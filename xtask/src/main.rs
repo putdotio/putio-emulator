@@ -17,8 +17,8 @@ const USAGE: &str = "Usage: cargo xtask <task>
   compare  Compare putemu with the live API. Needs PUTIO_TEST_TOKEN
   clips    Make the sample files again with ffmpeg
 
-  e2e --web <checkout>
-           Run the web TV browser tests of that checkout on putemu
+  e2e --web <checkout> [tv] [app]
+           Run the browser tests of web TV and of the web app on putemu
   web-files --web <checkout> --before <commit> [tv] [auth] [app]
            Compare the production files of <commit> and HEAD";
 
@@ -42,7 +42,7 @@ fn main() -> ExitCode {
         ["verify"] => verify(),
         ["compare"] => compare::live(root()),
         ["clips"] => clips::generate(root()),
-        ["e2e", "--web", checkout] => web::e2e(root(), Path::new(checkout)),
+        ["e2e", "--web", checkout, apps @ ..] => web::e2e(root(), Path::new(checkout), apps),
         [
             "web-files",
             "--web",

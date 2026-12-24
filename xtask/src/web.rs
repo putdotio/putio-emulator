@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use serde_json::Value;
 
@@ -10,36 +11,149 @@ use crate::side::Result;
 
 const PLAYWRIGHT_CONFIG: &str = "playwright.putemu.config.ts";
 
-/// Runs the browser tests of web TV on a fresh `putemu`.
-pub fn e2e(root: &Path, checkout: &Path) -> Result<()> {
-    let app = checkout.join("apps/tv");
+const PLAYER_TEST: &str = "e2e/players/outage.putemu.ts";
+
+/// A real bug of the web app: one failed stream request ended the video.
+const BROKEN: &str = "ff45fb034";
+const FIXED: &str = "22941f0f6";
+const REPEATS: usize = 3;
+
+/// The web app asks for these on every page. No player needs them.
+const NOT_ANSWERED: [(&str, &str); 4] = [
+    ("/v2/friends/waiting-requests-count", "comes with sharing"),
+    ("/v2/ifttt-client/status", "is not on a main screen"),
+    ("/v2/payment/info", "is about payments"),
+    ("/v2/transfers/count", "comes with transfers"),
+];
+
+/// Runs browser tests on a fresh `putemu`.
+pub fn e2e(root: &Path, checkout: &Path, names: &[&str]) -> Result<()> {
+    if names.iter().any(|name| !["tv", "app"].contains(name)) {
+        return Err("the browser tests are tv and app".into());
+    }
+    let wants = |name: &str| names.is_empty() || names.contains(&name);
+    let putemu = Putemu::start(root)?;
+    let mut problems = Vec::new();
+    if wants("tv") {
+        let tests = playwright(&putemu, &checkout.join("apps/tv"))?.status()?;
+        if !tests.success() {
+            problems.push(format!("tv: {tests}"));
+        }
+        problems.extend(log_problems(&putemu.run("log")?));
+    }
+    if wants("app") {
+        let copy = Copy::new(root, checkout)?;
+        for (commit, is_broken) in [("HEAD", false), (BROKEN, true), (FIXED, false)] {
+            println!("app at {commit}");
+            let found = replay(&putemu, checkout, &copy, commit, is_broken)?;
+            problems.extend(
+                found
+                    .iter()
+                    .map(|found| format!("app at {commit}: {found}")),
+            );
+        }
+    }
+    for problem in &problems {
+        println!("putemu: {problem}");
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("the browser tests have {} problems", problems.len()).into())
+    }
+}
+
+fn playwright(putemu: &Putemu, app: &Path) -> Result<Command> {
     if !app.join(PLAYWRIGHT_CONFIG).is_file() {
         return Err(format!("{} has no {PLAYWRIGHT_CONFIG}", app.display()).into());
     }
-    let putemu = Putemu::start(root)?;
     let mut path = OsString::from(putemu.folder());
     if let Some(rest) = std::env::var_os("PATH") {
         path.push(if cfg!(windows) { ";" } else { ":" });
         path.push(rest);
     }
-    let tests = child("pnpm")
+    let mut command = child("pnpm");
+    command
         .args(["exec", "playwright", "test", "--config", PLAYWRIGHT_CONFIG])
-        .current_dir(&app)
+        .current_dir(app)
         .env("PATH", path)
         .env("PUTEMU_URL", &putemu.base)
-        .status()?;
-    let problems = log_problems(&putemu.run("log")?);
-    for problem in &problems {
-        println!("putemu: {problem}");
+        .env("PUTEMU_TOKEN", &putemu.token);
+    Ok(command)
+}
+
+/// Builds the web app of a commit and runs the player test of the checkout on it.
+fn replay(
+    putemu: &Putemu,
+    checkout: &Path,
+    copy: &Copy,
+    commit: &str,
+    is_broken: bool,
+) -> Result<Vec<String>> {
+    copy.checkout(commit)?;
+    copy.build("@putdotio/app", &[("PUBLIC_PUTIO_API_URL", &putemu.base)])?;
+    let app = copy.0.join("apps/app");
+    for file in [PLAYWRIGHT_CONFIG, PLAYER_TEST] {
+        fs::copy(checkout.join("apps/app").join(file), app.join(file))?;
     }
-    if tests.success() && problems.is_empty() {
-        Ok(())
+    let report = app.join("putemu-report.json");
+    playwright(putemu, &app)?
+        .args(["--reporter=list,json", &format!("--repeat-each={REPEATS}")])
+        .env("PLAYWRIGHT_JSON_OUTPUT_NAME", &report)
+        .status()?;
+    let passes = passes(&serde_json::from_slice(&fs::read(&report)?)?);
+    let mut problems = replay_problems(&passes, is_broken);
+    let mut log = putemu.run("log")?;
+    log.retain(|entry| !is_left_out(entry));
+    problems.extend(log_problems(&log));
+    Ok(problems)
+}
+
+fn is_left_out(entry: &Value) -> bool {
+    let path = NOT_ANSWERED.iter().any(|(path, _)| entry["path"] == *path);
+    path && entry["method"] == "GET" && entry["operation"].is_null()
+}
+
+/// How often each test passed and failed.
+type Passes = BTreeMap<String, [usize; 2]>;
+
+fn passes(suite: &Value) -> Passes {
+    let list = |name: &str| suite[name].as_array().map_or(&[][..], Vec::as_slice);
+    let mut passes = Passes::new();
+    for spec in list("specs") {
+        let title = spec["title"].as_str().unwrap_or_default();
+        let count = passes.entry(title.to_owned()).or_default();
+        for test in spec["tests"].as_array().map_or(&[][..], Vec::as_slice) {
+            count[usize::from(test["status"] != "expected")] += 1;
+        }
+    }
+    for suite in list("suites") {
+        for (title, [passed, failed]) in self::passes(suite) {
+            let sum = passes.entry(title).or_default();
+            sum[0] += passed;
+            sum[1] += failed;
+        }
+    }
+    passes
+}
+
+/// The bug fails only its own test, each time. All else has to pass.
+fn replay_problems(passes: &Passes, is_broken: bool) -> Vec<String> {
+    let bug = if is_broken {
+        [0, REPEATS]
     } else {
-        Err(format!(
-            "browser tests: {tests}, problems in the log: {}",
-            problems.len()
-        )
-        .into())
+        [REPEATS, 0]
+    };
+    let expected = Passes::from([
+        ("plays a stream that answers".to_owned(), [REPEATS, 0]),
+        ("plays a stream that fails once".to_owned(), bug),
+    ]);
+    if *passes == expected {
+        Vec::new()
+    } else {
+        vec![format!(
+            "[passed, failed] is {passes:?} and not {expected:?}"
+        )]
     }
 }
 
@@ -107,12 +221,9 @@ pub fn files(root: &Path, checkout: &Path, before: &str, names: &[&str]) -> Resu
     let (before, after) = (commit(before)?, commit("HEAD")?);
 
     // The builds share one folder, because some of them depend on their path.
-    let copy = target(root).join(format!("web-files-{}", std::process::id()));
-    let built = build_all(&checkout.canonicalize()?, &copy, &before, &after, &apps);
-    if copy.exists() {
-        fs::remove_dir_all(&copy)?;
-    }
-    let [first, changed] = built?;
+    let copy = Copy::new(root, checkout)?;
+    let first = build(&copy, &before, &apps)?;
+    let changed = build(&copy, &after, &apps)?;
 
     let mut same = true;
     for (index, app) in apps.iter().enumerate() {
@@ -130,55 +241,64 @@ pub fn files(root: &Path, checkout: &Path, before: &str, names: &[&str]) -> Resu
     }
 }
 
-fn build_all(
-    from: &Path,
-    copy: &Path,
-    before: &str,
-    after: &str,
-    apps: &[&App],
-) -> Result<[Vec<Files>; 2]> {
-    let clone = child("git")
-        .args(["clone", "--quiet", "--no-checkout"])
-        .args([from, copy])
-        .status()?;
-    if !clone.success() {
-        return Err("cannot copy the web repository".into());
-    }
-    Ok([build(copy, before, apps)?, build(copy, after, apps)?])
-}
+/// A second checkout of the web repository, for builds. It goes away with this value.
+struct Copy(PathBuf);
 
-fn build(copy: &Path, commit: &str, apps: &[&App]) -> Result<Vec<Files>> {
-    let run = |program: &str, args: &[&str]| -> Result<()> {
+impl Copy {
+    fn new(root: &Path, checkout: &Path) -> Result<Self> {
+        let copy = Self(target(root).join(format!("web-{}", std::process::id())));
+        let clone = child("git")
+            .args(["clone", "--quiet", "--no-checkout"])
+            .args([&checkout.canonicalize()?, &copy.0])
+            .status()?;
+        if clone.success() {
+            Ok(copy)
+        } else {
+            Err("cannot copy the web repository".into())
+        }
+    }
+
+    fn checkout(&self, commit: &str) -> Result<()> {
+        let checkout = ["checkout", "--quiet", "--force", "--detach", commit];
+        self.run("git", &checkout, &[])?;
+        self.run("git", &["clean", "-ffdxq"], &[])?;
+        self.run("pnpm", &["install", "--frozen-lockfile", "--silent"], &[])
+    }
+
+    fn build(&self, package: &str, settings: &[(&str, &str)]) -> Result<()> {
+        let build = ["exec", "vp", "run", "--no-cache", "-F", package, "build"];
+        self.run("pnpm", &build, settings)
+    }
+
+    fn run(&self, program: &str, args: &[&str], settings: &[(&str, &str)]) -> Result<()> {
         let status = child(program)
             .args(args)
-            .current_dir(copy)
+            .current_dir(&self.0)
             .env("PUBLIC_APP_ENVIRONMENT", "production")
+            .envs(settings.iter().copied())
             .status()?;
         if status.success() {
             Ok(())
         } else {
             Err(format!("{program} {} failed: {status}", args.join(" ")).into())
         }
-    };
-    run(
-        "git",
-        &["checkout", "--quiet", "--force", "--detach", commit],
-    )?;
-    run("git", &["clean", "-ffdxq"])?;
-    run("pnpm", &["install", "--frozen-lockfile", "--silent"])?;
+    }
+}
+
+impl Drop for Copy {
+    fn drop(&mut self) {
+        if let Err(error) = fs::remove_dir_all(&self.0) {
+            eprintln!("cannot remove {}: {error}", self.0.display());
+        }
+    }
+}
+
+fn build(copy: &Copy, commit: &str, apps: &[&App]) -> Result<Vec<Files>> {
+    copy.checkout(commit)?;
     apps.iter()
         .map(|app| {
-            let build = [
-                "exec",
-                "vp",
-                "run",
-                "--no-cache",
-                "-F",
-                app.package,
-                "build",
-            ];
-            run("pnpm", &build)?;
-            let output = copy.join("apps").join(app.name).join(app.output);
+            copy.build(app.package, &[])?;
+            let output = copy.0.join("apps").join(app.name).join(app.output);
             let mut files = Files::new();
             read(&output, &output, &mut files)?;
             if files.is_empty() {
@@ -251,6 +371,44 @@ mod tests {
             assert_eq!(log_problems(&[bad]).len(), 1);
         }
         assert_eq!(log_problems(&[]).len(), 1);
+    }
+
+    #[test]
+    fn leaves_out_only_the_listed_requests() {
+        let entry = |method: &str, path: &str, operation: Value| {
+            is_left_out(&json!({ "method": method, "path": path, "operation": operation }))
+        };
+        assert!(entry("GET", "/v2/payment/info", Value::Null));
+        assert!(!entry("POST", "/v2/payment/info", Value::Null));
+        assert!(!entry("GET", "/v2/payment/plans", Value::Null));
+        assert!(!entry("GET", "/v2/payment/info", json!("payment.info")));
+    }
+
+    #[test]
+    fn a_replay_needs_the_bug_and_nothing_else() {
+        let report = |answers: &[bool], fails_once: &[bool]| {
+            let spec = |title: &str, all: &[bool]| {
+                let status = |passed: &bool| if *passed { "expected" } else { "unexpected" };
+                let test = |passed| json!({ "status": status(passed) });
+                json!({ "title": title, "tests": all.iter().map(test).collect::<Vec<_>>() })
+            };
+            let answers = spec("plays a stream that answers", answers);
+            let fails_once = spec("plays a stream that fails once", fails_once);
+            passes(&json!({ "suites": [{ "specs": [answers] }, { "specs": [fails_once] }] }))
+        };
+        let (good, bad) = ([true; 3], [false; 3]);
+        assert!(replay_problems(&report(&good, &good), false).is_empty());
+        assert!(replay_problems(&report(&good, &bad), true).is_empty());
+        for (passes, is_broken) in [
+            (report(&good, &good), true),
+            (report(&good, &bad), false),
+            (report(&bad, &bad), true),
+            (report(&good, &[false, true, false]), true),
+            (report(&good, &bad[..2]), true),
+            (Passes::new(), false),
+        ] {
+            assert_eq!(replay_problems(&passes, is_broken).len(), 1, "{passes:?}");
+        }
     }
 
     #[test]
