@@ -55,10 +55,16 @@ jobs:
             if (from) video.currentTime = from;
             video.play().catch(reject);
           }), from);
-          const play = async (options) => {
+          const play = async (options, codec = "avc1") => {
             const browser = await chromium.launch(options);
             try {
               const page = await browser.newPage();
+              if (codec !== "avc1") {
+                const clip = await (await fetch(link)).arrayBuffer();
+                const body = Buffer.from(clip);
+                for (let at; (at = body.indexOf("avc1")) >= 0;) body.write(codec, at);
+                await page.route("**/*", (route) => route.fulfill({ body, contentType: "video/mp4" }));
+              }
               await page.goto(link);
               return { version: browser.version(), before: await frames(page, 0), after: await frames(page, 40) };
             } catch (error) {
@@ -70,9 +76,10 @@ jobs:
           (async () => {
             const chrome = await play({ channel: "chrome" });
             const chromium = await play({});
-            console.log(JSON.stringify({ chrome, chromium }, null, 2));
+            const control = await play({ channel: "chrome" }, "zzzz");
+            console.log(JSON.stringify({ chrome, chromium, control }));
             if (chrome.failed || chrome.after.pictures < 5) process.exit(1);
-            if (!chromium.failed) throw new Error("the control played too");
+            if (!control.failed) throw new Error("the control played too");
           })();
           JS
           node play.cjs
