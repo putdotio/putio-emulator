@@ -5,6 +5,9 @@ use std::process::{Child, Command, Stdio};
 
 use serde_json::Value;
 
+/// Only the comparison itself may read this variable.
+pub const LIVE_TOKEN: &str = "PUTIO_TEST_TOKEN";
+
 /// A `putemu` that stops when this value goes away.
 pub struct Putemu {
     child: Child,
@@ -16,11 +19,7 @@ pub struct Putemu {
 
 impl Putemu {
     pub fn start(root: &Path) -> Result<Self, Box<dyn Error>> {
-        let build = Command::new(env!("CARGO"))
-            .args(["build", "--quiet", "--locked", "--package", "putemu"])
-            .current_dir(root)
-            .status()?;
-        if !build.success() {
+        if !build(root).status()?.success() {
             return Err("cannot build putemu".into());
         }
         let folder =
@@ -29,9 +28,7 @@ impl Putemu {
             .join("debug")
             .join(format!("putemu{}", std::env::consts::EXE_SUFFIX));
         let cache = folder.join("tmp");
-        let mut child = Command::new(&binary)
-            .args(["--json", "--port", "0", "start"])
-            .env("XDG_CACHE_HOME", &cache)
+        let mut child = command(&binary, &cache, "0", "start")
             .stdout(Stdio::piped())
             .spawn()?;
         let mut lines = BufReader::new(child.stdout.take().ok_or("no output")?).lines();
@@ -52,15 +49,13 @@ impl Putemu {
         })
     }
 
-    pub fn run(&self, command: &str) -> Result<Vec<Value>, Box<dyn Error>> {
+    pub fn run(&self, name: &str) -> Result<Vec<Value>, Box<dyn Error>> {
         let port = self.base.rsplit(':').next().ok_or("no port")?;
-        let output = Command::new(&self.binary)
-            .args(["--json", "--port", port, command])
-            .env("XDG_CACHE_HOME", &self.cache)
+        let output = command(&self.binary, &self.cache, port, name)
             .stderr(Stdio::inherit())
             .output()?;
         if !output.status.success() {
-            return Err(format!("putemu {command} failed").into());
+            return Err(format!("putemu {name} failed").into());
         }
         let text = String::from_utf8(output.stdout)?;
         Ok(text
@@ -70,9 +65,43 @@ impl Putemu {
     }
 }
 
+fn build(root: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO"));
+    command
+        .args(["build", "--quiet", "--locked", "--package", "putemu"])
+        .current_dir(root)
+        .env_remove(LIVE_TOKEN);
+    command
+}
+
+fn command(binary: &Path, cache: &Path, port: &str, name: &str) -> Command {
+    let mut command = Command::new(binary);
+    command
+        .args(["--json", "--port", port, name])
+        .env("XDG_CACHE_HOME", cache)
+        .env_remove(LIVE_TOKEN);
+    command
+}
+
 impl Drop for Putemu {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_child_process_gets_the_live_token() {
+        let path = Path::new("putemu");
+        for command in [build(path), command(path, path, "0", "start")] {
+            let removed = command
+                .get_envs()
+                .any(|(name, value)| name == LIVE_TOKEN && value.is_none());
+            assert!(removed, "{command:?}");
+        }
     }
 }

@@ -27,7 +27,7 @@ type Made = (String, Option<String>);
 /// Remembers every file below a folder by its path.
 pub fn name_files(side: &mut Side, folder: u64) -> Result<()> {
     for (path, file) in tree(side, folder, "")? {
-        side.name(file["id"].as_u64().ok_or("file without an id")?, path);
+        side.name(id(&file)?, path);
     }
     Ok(())
 }
@@ -42,13 +42,20 @@ pub fn copy(from: &Side, to: &mut Side) -> Result<()> {
 }
 
 fn copy_into(from: &Side, to: &Side, root: u64) -> Result<()> {
-    let mut made = contents(from, 0)?;
+    let checked = check(from, to, root)?;
+    copy_folder(from, to, 0, root, &checked)
+}
+
+/// Returns the files that the copy may change or delete.
+fn check(from: &Side, to: &Side, root: u64) -> Result<BTreeSet<u64>> {
+    let mut made = contents(&tree(from, 0, "")?);
     made.extend(
         LEFTOVERS
             .iter()
             .map(|(path, crc32)| ((*path).to_owned(), crc32.map(str::to_owned))),
     );
-    let strangers = strangers(&contents(to, root)?, &made);
+    let found = tree(to, root, "")?;
+    let strangers = strangers(&contents(&found), &made);
     if strangers > 0 {
         return Err(format!(
             "{FOLDER} on the test account holds {strangers} files that this command did not make. \
@@ -56,7 +63,7 @@ fn copy_into(from: &Side, to: &Side, root: u64) -> Result<()> {
         )
         .into());
     }
-    copy_folder(from, to, 0, root)
+    found.iter().map(|(_, file)| id(file)).collect()
 }
 
 /// Counts what this command did not make. A second file with one path counts too.
@@ -68,23 +75,27 @@ fn strangers(found: &[Made], made: &[Made]) -> usize {
         .count()
 }
 
-fn contents(side: &Side, folder: u64) -> Result<Vec<Made>> {
-    let files = tree(side, folder, "")?;
-    Ok(files
-        .into_iter()
+fn contents(files: &[(String, Value)]) -> Vec<Made> {
+    files
+        .iter()
         .map(|(path, file)| {
             let crc32 = (file["file_type"] != "FOLDER")
                 .then(|| file["crc32"].as_str().unwrap_or_default().to_owned());
-            (path, crc32)
+            (path.clone(), crc32)
         })
-        .collect())
+        .collect()
+}
+
+fn id(file: &Value) -> Result<u64> {
+    let id = file["id"].as_u64().filter(|id| *id > 0);
+    id.ok_or_else(|| "file without an id".into())
 }
 
 fn tree(side: &Side, folder: u64, path: &str) -> Result<Vec<(String, Value)>> {
     let mut files = Vec::new();
     for file in children(side, folder)? {
         let name = file["name"].as_str().ok_or("file without a name")?;
-        let id = file["id"].as_u64().ok_or("file without an id")?;
+        let id = id(&file)?;
         let path = format!("{path}{name}");
         let below = if file["file_type"] == "FOLDER" {
             tree(side, id, &format!("{path}/"))?
@@ -97,25 +108,36 @@ fn tree(side: &Side, folder: u64, path: &str) -> Result<Vec<(String, Value)>> {
     Ok(files)
 }
 
-fn copy_folder(from: &Side, to: &Side, source: u64, target: u64) -> Result<()> {
+fn copy_folder(
+    from: &Side,
+    to: &Side,
+    source: u64,
+    target: u64,
+    checked: &BTreeSet<u64>,
+) -> Result<()> {
+    let mut present = BTreeMap::new();
+    for file in children(to, target)? {
+        only_checked(&file, checked)?;
+        let name = file["name"].as_str().ok_or("file without a name")?;
+        present.insert(name.to_owned(), file);
+    }
     let form = format!("file_id={target}&sort_by=NAME_ASC");
     to.post("/v2/files/set-sort-by", &form)?.json()?;
-    let wanted = children(from, source)?;
-    let mut present: BTreeMap<_, _> = children(to, target)?
-        .into_iter()
-        .filter_map(|file| Some((file["name"].as_str()?.to_owned(), file)))
-        .collect();
-    for file in wanted {
+    for file in children(from, source)? {
         let name = file["name"].as_str().ok_or("file without a name")?;
-        let id = file["id"].as_u64().ok_or("file without an id")?;
+        let source = id(&file)?;
         let old = present.remove(name);
         if file["file_type"] == "FOLDER" {
-            copy_folder(from, to, id, folder(to, target, name)?)?;
+            let target = match old {
+                Some(old) => id(&old)?,
+                None => create_folder(to, target, name)?,
+            };
+            copy_folder(from, to, source, target, checked)?;
         } else if old.as_ref().is_none_or(|old| old["crc32"] != file["crc32"]) {
             if let Some(old) = old {
-                delete(to, &old)?;
+                delete(to, &old, checked)?;
             }
-            let content = from.get(&format!("/v2/files/{id}/stream"))?;
+            let content = from.get(&format!("/v2/files/{source}/stream"))?;
             let link = content
                 .headers
                 .get("location")
@@ -124,7 +146,18 @@ fn copy_folder(from: &Side, to: &Side, source: u64, target: u64) -> Result<()> {
             upload(to, target, name, &content.bytes)?;
         }
     }
-    present.values().try_for_each(|file| delete(to, file))
+    present
+        .values()
+        .try_for_each(|file| delete(to, file, checked))
+}
+
+/// A file can appear after the check. The copy must not touch it.
+fn only_checked(file: &Value, checked: &BTreeSet<u64>) -> Result<()> {
+    if checked.contains(&id(file)?) {
+        Ok(())
+    } else {
+        Err(format!("a new file appeared in {FOLDER}. The copy stopped").into())
+    }
 }
 
 fn children(side: &Side, folder: u64) -> Result<Vec<Value>> {
@@ -142,23 +175,26 @@ fn folder(side: &Side, parent: u64, name: &str) -> Result<u64> {
     let found = children(side, parent)?
         .into_iter()
         .find(|file| file["name"] == name && file["file_type"] == "FOLDER");
-    let folder = match found {
-        Some(folder) => folder,
-        None => {
-            let form = format!("name={}&parent_id={parent}", name.replace(' ', "+"));
-            side.post("/v2/files/create-folder", &form)?.json()?["file"].take()
-        }
-    };
-    folder["id"]
-        .as_u64()
-        .ok_or_else(|| "folder without an id".into())
+    match found {
+        Some(folder) => id(&folder),
+        None => create_folder(side, parent, name),
+    }
 }
 
-fn delete(side: &Side, file: &Value) -> Result<()> {
-    let id = file["id"]
-        .as_u64()
-        .filter(|id| *id > 0)
-        .ok_or("file without an id")?;
+fn create_folder(side: &Side, parent: u64, name: &str) -> Result<u64> {
+    let form = format!("name={}&parent_id={parent}", name.replace(' ', "+"));
+    let reply = side.post("/v2/files/create-folder", &form)?.json()?;
+    id(&reply["file"])
+}
+
+fn delete(side: &Side, file: &Value, checked: &BTreeSet<u64>) -> Result<()> {
+    only_checked(file, checked)?;
+    let id = id(file)?;
+    if file["file_type"] == "FOLDER" {
+        for (_, below) in tree(side, id, "")? {
+            only_checked(&below, checked)?;
+        }
+    }
     side.post(
         "/v2/files/delete?skip_trash=true",
         &format!("file_ids={id}"),
@@ -236,6 +272,34 @@ mod tests {
         let shows = children(&side, 0).unwrap()[1]["id"].as_u64().unwrap();
         let error = copy_into(&side, &side, shows).unwrap_err().to_string();
         assert!(error.contains("holds 3 files"), "{error}");
+        for entry in putemu.run("log").unwrap() {
+            assert_eq!(entry["method"], "GET", "{entry}");
+        }
+    }
+
+    #[test]
+    fn leaves_a_file_alone_that_appears_after_the_check() {
+        let putemu = Putemu::start(crate::root()).unwrap();
+        let side = Side::new(&putemu.base, &putemu.token).unwrap();
+        let checked = check(&side, &side, 0).unwrap();
+        let (_, late) = tree(&side, 0, "").unwrap().pop().unwrap();
+        let mut fewer = checked.clone();
+        fewer.remove(&id(&late).unwrap());
+
+        let folder = late["parent_id"].as_u64().unwrap();
+        let shows = tree(&side, 0, "")
+            .unwrap()
+            .into_iter()
+            .find(|(path, _)| path == "Shows")
+            .unwrap()
+            .1;
+        for error in [
+            copy_folder(&side, &side, folder, folder, &fewer).unwrap_err(),
+            delete(&side, &late, &fewer).unwrap_err(),
+            delete(&side, &shows, &fewer).unwrap_err(),
+        ] {
+            assert!(error.to_string().contains("new file appeared"), "{error}");
+        }
         for entry in putemu.run("log").unwrap() {
             assert_eq!(entry["method"], "GET", "{entry}");
         }
