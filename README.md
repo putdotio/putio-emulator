@@ -6,11 +6,6 @@
   <h1>putio-emulator</h1>
 
   <p>A put.io you can run on your own machine</p>
-
-  <p>
-    <a href="https://github.com/putdotio/putio-emulator/actions/workflows/verify.yml?query=branch%3Amain" style="text-decoration:none;"><img src="https://img.shields.io/github/actions/workflow/status/putdotio/putio-emulator/verify.yml?branch=main&style=flat&label=verify&colorA=000000&colorB=000000" alt="Verify"></a>
-    <a href="https://github.com/putdotio/putio-emulator/blob/main/LICENSE" style="text-decoration:none;"><img src="https://img.shields.io/github/license/putdotio/putio-emulator?style=flat&label=license&colorA=000000&colorB=000000" alt="License"></a>
-  </p>
 </div>
 
 > [!NOTE]
