@@ -46,8 +46,8 @@ value.
 A new question needs its request in `ALLOWED` of its area, with the files that
 the request changes. The command refuses to change a file that is not below its
 own folder.
-A sample file that you change or remove needs its old path and checksum in
-`LEFTOVERS` in [`fixture.rs`](xtask/src/fixture.rs).
+After you change or remove a sample file, the command stops at the old one.
+Move it out of the folder by hand, then run the command again.
 
 ## Check the web apps
 

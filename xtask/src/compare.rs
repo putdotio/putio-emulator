@@ -405,6 +405,7 @@ fn journey(side: &Side) -> Result<(Snapshots, Vec<Asked>)> {
         answers: Vec::new(),
         asked: Vec::new(),
     };
+    fixture::make_missing(side)?;
     for area in AREAS {
         (area.ask)(&mut ask)?;
     }

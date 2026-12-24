@@ -1,5 +1,6 @@
 use super::{EPISODE, FILMS, SHOWS, SUBTITLE, VIDEO};
 use crate::compare::{FLAG_VALUES, Known, Questions};
+use crate::fixture::MISSING;
 use crate::guard::{Allowed, Effect, Place};
 use crate::side::{Result, Token};
 
@@ -82,6 +83,7 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
         side.id(SUBTITLE)?,
         side.id(EPISODE)?,
     );
+    let missing = side.id(MISSING)?;
     let file = |id: u64, rest: &str| format!("/v2/files/{id}/{rest}");
 
     let content = ask.send(
@@ -170,7 +172,7 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
     for (name, id) in [
         ("a video", video),
         ("a folder", films),
-        ("a missing file", 1),
+        ("a missing file", missing),
     ] {
         ask.get(&format!("storage address of {name}"), &file(id, "url"))?;
         let question = format!("download of {name}");
@@ -188,7 +190,7 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
         ("a folder of folders", side.id(SHOWS)?),
         ("a folder of videos", side.id("Shows/Low Tide")?),
         ("a subtitle", subtitle),
-        ("a missing file", 1),
+        ("a missing file", missing),
     ] {
         let question = format!("VLC playlist of {name}");
         ask.send(&question, "GET", &file(id, "xspf"), Token::Download, &[])?;
@@ -235,7 +237,7 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
         "hls/media.m3u8",
         "mp4/stream",
     ] {
-        ask.get(&format!("missing file: {rest}"), &file(1, rest))?;
+        ask.get(&format!("missing file: {rest}"), &file(missing, rest))?;
     }
 
     ask.send("video file, headers only", "HEAD", link, Token::None, &[])?;
