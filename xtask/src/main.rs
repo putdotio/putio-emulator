@@ -4,6 +4,7 @@ mod compare;
 mod fixture;
 mod guard;
 mod putemu;
+mod release;
 mod side;
 mod web;
 
@@ -51,8 +52,9 @@ fn main() -> ExitCode {
             before,
             apps @ ..,
         ] => web::files(root(), Path::new(checkout), before, apps),
+        ["release", args @ ..] => release::run(root(), args),
         _ => {
-            eprintln!("{USAGE}");
+            eprintln!("{USAGE}{}", release::USAGE);
             return ExitCode::from(2);
         }
     };

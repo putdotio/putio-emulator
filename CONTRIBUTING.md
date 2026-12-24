@@ -64,6 +64,36 @@ cargo xtask e2e --web <checkout>
 cargo xtask web-files --web <checkout> --before origin/main tv
 ```
 
+## Releases
+
+A merge into `main` that changes the program releases it through Homebrew. The
+title of the pull request decides the version and becomes a line of the public
+notes, so write it for a stranger:
+
+| Title | Release |
+| --- | --- |
+| `feat: ...` | A new second number |
+| `fix: ...` | A new third number |
+| A `!` after any type, such as `feat!: ...` | Breaking: a new second number before 1.0.0, a new first number after it |
+| Every other type, or the scope `deps` | None |
+
+Work on `xtask`, tests and CI uses another type. Give a revert of a released
+change a `fix:` title. A title that names this repository or an issue stops the
+release.
+
+To rehearse a release without publishing, run the
+[workflow](.github/workflows/release.yml) on your branch:
+
+```sh
+gh workflow run release.yml --ref <branch>
+```
+
+The repository variable `PUTEMU_RELEASES` turns releases on with `on`. A run
+that stopped halfway continues when you run its failed jobs again.
+
+The program has its own [MIT license](crates/putemu/LICENSE). The repository
+keeps [its own](LICENSE).
+
 ## Sample files
 
 `cargo xtask clips` makes the sample files again. It needs `ffmpeg`.
