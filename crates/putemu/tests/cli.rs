@@ -8,6 +8,7 @@ const CACHE: &str = env!("CARGO_TARGET_TMPDIR");
 struct Putemu {
     child: Child,
     url: String,
+    video: String,
 }
 
 impl Putemu {
@@ -27,6 +28,7 @@ impl Putemu {
         Self {
             child,
             url: started["url"].as_str().unwrap().to_owned(),
+            video: started["video"].as_str().unwrap().to_owned(),
         }
     }
 
@@ -105,6 +107,15 @@ fn prints_its_version() {
     assert!(output.status.success());
     let version = format!("putemu {}\n", env!("CARGO_PKG_VERSION"));
     assert_eq!(String::from_utf8(output.stdout).unwrap(), version);
+}
+
+#[test]
+fn starts_with_a_link_to_a_video() {
+    let putemu = Putemu::start(&[]);
+    let mut response = ureq::get(&putemu.video).call().unwrap();
+    assert_eq!(response.headers()["content-type"], "video/mp4");
+    let bytes = response.body_mut().read_to_vec().unwrap();
+    assert_eq!(bytes, include_bytes!("../assets/counter.mp4"));
 }
 
 #[test]

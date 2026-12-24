@@ -10,6 +10,7 @@ use crate::operation::{Access, Evidence, Method, Operation, OptionKind, get};
 use crate::world::World;
 
 pub const ROOT: u64 = 0;
+pub const SAMPLE_VIDEO: u64 = 1001;
 const DEFAULT_PAGE: usize = 1000;
 const FILE_TYPES: OptionKind = OptionKind::OneOf(&[
     "FOLDER", "FILE", "AUDIO", "VIDEO", "IMAGE", "ARCHIVE", "PDF", "TEXT", "SWF",
@@ -143,7 +144,12 @@ impl Files {
             (101, Some(ROOT), "Films", Kind::Folder),
             (102, Some(ROOT), "Shows", Kind::Folder),
             (103, Some(102), "Low Tide", Kind::Folder),
-            (1001, Some(101), "Northbound (2019).mp4", video.clone()),
+            (
+                SAMPLE_VIDEO,
+                Some(101),
+                "Northbound (2019).mp4",
+                video.clone(),
+            ),
             (1002, Some(101), "Northbound (2019).en.srt", text),
             (1003, Some(103), "Low Tide – Episode 1.mp4", video.clone()),
             (1004, Some(103), "Low Tide – Episode 2.mp4", video),

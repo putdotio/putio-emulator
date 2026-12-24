@@ -47,6 +47,19 @@ A new question needs its request in `ALLOWED` of its area.
 A sample file that you change or remove needs its old path and checksum in
 `LEFTOVERS` in [`fixture.rs`](xtask/src/fixture.rs).
 
+## Check the web apps
+
+These need a checkout of the web repository with its dependencies installed.
+The first runs its web TV browser tests on `putemu` and stops every request to
+another host. The second builds two commits and compares the production files:
+
+```sh
+cargo xtask e2e --web <checkout>
+cargo xtask web-files --web <checkout> --before origin/main tv
+```
+
+## Sample files
+
 `cargo xtask clips` makes the sample files again. It needs `ffmpeg`.
 
 ## Pull requests

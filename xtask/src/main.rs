@@ -4,6 +4,7 @@ mod compare;
 mod fixture;
 mod putemu;
 mod side;
+mod web;
 
 use std::error::Error;
 use std::path::Path;
@@ -13,7 +14,12 @@ const USAGE: &str = "Usage: cargo xtask <task>
 
   verify   Check formatting, lints and tests
   compare  Compare putemu with the live API. Needs PUTIO_TEST_TOKEN
-  clips    Make the sample files again with ffmpeg";
+  clips    Make the sample files again with ffmpeg
+
+  e2e --web <checkout>
+           Run the web TV browser tests of that checkout on putemu
+  web-files --web <checkout> --before <commit> [tv] [auth] [app]
+           Compare the production files of <commit> and HEAD";
 
 const GATES: [&[&str]; 3] = [
     &["fmt", "--all", "--check"],
@@ -30,14 +36,20 @@ const GATES: [&[&str]; 3] = [
 
 fn main() -> ExitCode {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let task = match args.as_slice() {
-        [task] => task.as_str(),
-        _ => "",
-    };
-    let result = match task {
-        "verify" => verify(),
-        "compare" => compare::live(root()),
-        "clips" => clips::generate(root()),
+    let args: Vec<_> = args.iter().map(String::as_str).collect();
+    let result = match args.as_slice() {
+        ["verify"] => verify(),
+        ["compare"] => compare::live(root()),
+        ["clips"] => clips::generate(root()),
+        ["e2e", "--web", checkout] => web::e2e(root(), Path::new(checkout)),
+        [
+            "web-files",
+            "--web",
+            checkout,
+            "--before",
+            before,
+            apps @ ..,
+        ] => web::files(root(), Path::new(checkout), before, apps),
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -46,7 +58,7 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{task}: {error}");
+            eprintln!("{}: {error}", args[0]);
             ExitCode::FAILURE
         }
     }

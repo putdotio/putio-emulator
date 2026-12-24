@@ -3,7 +3,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 /// Only the comparison itself may read this variable.
 pub const LIVE_TOKEN: &str = "PUTIO_TEST_TOKEN";
@@ -12,7 +12,6 @@ pub const LIVE_TOKEN: &str = "PUTIO_TEST_TOKEN";
 pub struct Putemu {
     child: Child,
     binary: PathBuf,
-    cache: PathBuf,
     pub base: String,
     pub token: String,
 }
@@ -22,13 +21,10 @@ impl Putemu {
         if !build(root).status()?.success() {
             return Err("cannot build putemu".into());
         }
-        let folder =
-            std::env::var_os("CARGO_TARGET_DIR").map_or(root.join("target"), PathBuf::from);
-        let binary = folder
+        let binary = target(root)
             .join("debug")
             .join(format!("putemu{}", std::env::consts::EXE_SUFFIX));
-        let cache = folder.join("tmp");
-        let mut child = command(&binary, &cache, "0", "start")
+        let mut child = command(&binary, "0", "start")
             .stdout(Stdio::piped())
             .spawn()?;
         let mut lines = BufReader::new(child.stdout.take().ok_or("no output")?).lines();
@@ -43,15 +39,19 @@ impl Putemu {
         Ok(Self {
             child,
             binary,
-            cache,
             base: text("url")?,
             token: text("token")?,
         })
     }
 
+    /// The folder with the `putemu` program.
+    pub fn folder(&self) -> &Path {
+        self.binary.parent().unwrap_or(Path::new("."))
+    }
+
     pub fn run(&self, name: &str) -> Result<Vec<Value>, Box<dyn Error>> {
         let port = self.base.rsplit(':').next().ok_or("no port")?;
-        let output = command(&self.binary, &self.cache, port, name)
+        let output = command(&self.binary, port, name)
             .stderr(Stdio::inherit())
             .output()?;
         if !output.status.success() {
@@ -65,6 +65,23 @@ impl Putemu {
     }
 }
 
+pub fn target(root: &Path) -> PathBuf {
+    std::env::var_os("CARGO_TARGET_DIR").map_or(root.join("target"), PathBuf::from)
+}
+
+/// The requests and options in the log that `putemu` does not know.
+pub fn unknown(log: &[Value]) -> Vec<String> {
+    log.iter()
+        .filter(|entry| entry["operation"].is_null() || entry["unknown_options"] != json!([]))
+        .map(|entry| {
+            format!(
+                "{} {} is unknown or has unknown options {}",
+                entry["method"], entry["path"], entry["unknown_options"]
+            )
+        })
+        .collect()
+}
+
 fn build(root: &Path) -> Command {
     let mut command = Command::new(env!("CARGO"));
     command
@@ -74,18 +91,24 @@ fn build(root: &Path) -> Command {
     command
 }
 
-fn command(binary: &Path, cache: &Path, port: &str, name: &str) -> Command {
+fn command(binary: &Path, port: &str, name: &str) -> Command {
     let mut command = Command::new(binary);
     command
         .args(["--json", "--port", port, name])
-        .env("XDG_CACHE_HOME", cache)
         .env_remove(LIVE_TOKEN);
     command
 }
 
 impl Drop for Putemu {
+    /// Asks it to stop first, so it can remove the file with its address.
     fn drop(&mut self) {
-        let _ = self.child.kill();
+        let asked = Command::new("kill")
+            .arg(self.child.id().to_string())
+            .status()
+            .is_ok_and(|status| status.success());
+        if !asked {
+            let _ = self.child.kill();
+        }
         let _ = self.child.wait();
     }
 }
@@ -97,7 +120,7 @@ mod tests {
     #[test]
     fn no_child_process_gets_the_live_token() {
         let path = Path::new("putemu");
-        for command in [build(path), command(path, path, "0", "start")] {
+        for command in [build(path), command(path, "0", "start")] {
             let removed = command
                 .get_envs()
                 .any(|(name, value)| name == LIVE_TOKEN && value.is_none());
