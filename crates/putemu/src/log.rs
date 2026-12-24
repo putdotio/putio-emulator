@@ -1,10 +1,17 @@
 use std::collections::VecDeque;
 
 use serde::Serialize;
+use serde_json::{Value, json};
+
+use crate::operation::Values;
 
 const LIMIT: usize = 10_000;
 const TEXT: usize = 200;
 const OPTIONS: usize = 20;
+const RECORDS: usize = 1000;
+const RECORDED_BYTES: usize = 8 * 1024 * 1024;
+const TOKENS: [&str; 2] = ["oauth_token", "access_token"];
+const UNKNOWN: &str = "unknown";
 
 /// Text of a request that is safe to keep and to print. Control characters show as text.
 fn shown(text: &str) -> String {
@@ -69,6 +76,76 @@ impl Log {
 
     pub fn dropped(&self) -> u64 {
         self.count - self.entries.len() as u64
+    }
+}
+
+/// A whole request, as a test wants to see it.
+#[derive(Debug, Serialize)]
+pub struct Record {
+    pub method: String,
+    pub path: String,
+    pub query: Values,
+    /// The fields of a form or of a JSON object, as text.
+    pub form: Values,
+    pub json: Value,
+    pub authorization: Option<String>,
+}
+
+impl Record {
+    /// A token of another put.io could be real, so nobody gets to see it.
+    pub fn hide_tokens(&mut self, is_known: impl Fn(&str) -> bool) {
+        let hide = |token: &mut String| {
+            if !is_known(token) {
+                UNKNOWN.clone_into(token);
+            }
+        };
+        for name in TOKENS {
+            self.query.get_mut(name).map(hide);
+            self.form.get_mut(name).map(hide);
+            if let Some(token) = self.json.get_mut(name) {
+                let is_known = token.as_str().is_some_and(&is_known);
+                if !is_known {
+                    *token = json!(UNKNOWN);
+                }
+            }
+        }
+        if let Some(header) = &mut self.authorization {
+            let (scheme, token) = header.split_once(' ').unwrap_or(("", header));
+            if !is_known(token) {
+                *header = match scheme.to_lowercase().as_str() {
+                    "bearer" | "token" | "basic" => format!("{scheme} {UNKNOWN}"),
+                    _ => UNKNOWN.to_owned(),
+                };
+            }
+        }
+    }
+}
+
+/// The newest whole requests, up to a size.
+#[derive(Debug, Default)]
+pub struct Records {
+    entries: VecDeque<Record>,
+    sizes: VecDeque<usize>,
+    dropped: u64,
+}
+
+impl Records {
+    pub fn add(&mut self, record: Record) {
+        self.sizes.push_back(json!(record).to_string().len());
+        self.entries.push_back(record);
+        while self.entries.len() > RECORDS || self.sizes.iter().sum::<usize>() > RECORDED_BYTES {
+            self.entries.pop_front();
+            self.sizes.pop_front();
+            self.dropped += 1;
+        }
+    }
+
+    pub fn entries(&self) -> &VecDeque<Record> {
+        &self.entries
+    }
+
+    pub fn dropped(&self) -> u64 {
+        self.dropped
     }
 }
 
