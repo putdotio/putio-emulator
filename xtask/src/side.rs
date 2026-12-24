@@ -320,11 +320,9 @@ impl Side {
             Effect::Reads => return Ok(Vec::new()),
             Effect::Continues if self.begun.borrow().contains(url) => return Ok(Vec::new()),
             Effect::Continues => {
-                return {
-                    return Err(
-                        format!("{method} {shape} was refused: it is not from this run").into(),
-                    );
-                };
+                return Err(
+                    format!("{method} {shape} was refused: it is not from this run").into(),
+                );
             }
             Effect::Changes(places) => places,
         };
