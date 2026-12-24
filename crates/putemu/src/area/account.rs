@@ -126,6 +126,14 @@ pub const OPERATIONS: &[Operation] = &[
         answer: save_config,
     },
     get(
+        "config.list",
+        "/v2/config/list",
+        Access::Account,
+        &[],
+        Evidence::Assumed,
+        configs,
+    ),
+    get(
         "config.get",
         "/v2/config/{key}",
         Access::Account,
@@ -283,6 +291,15 @@ impl Account {
     pub fn is_on(&self, setting: &str) -> bool {
         self.settings.get(setting) == Some(&json!(true))
     }
+
+    /// Clients read this error when a user turned resume off on another device.
+    pub fn saves_positions(&self) -> Result<(), ApiError> {
+        if self.is_on("use_start_from") {
+            return Ok(());
+        }
+        let message = "The account saves no positions";
+        Err(ApiError::new(400, "FEATURE_DISABLED", message))
+    }
 }
 
 fn settings(state: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
@@ -291,6 +308,12 @@ fn settings(state: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
 
 /// Reads each setting with the type that it has now, as JSON or as a form.
 fn save_settings(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let is_kept = |name: &String| SETTINGS.iter().any(|(known, _)| known == name);
+    let dropped: Vec<_> = call.form.keys().filter(|name| !is_kept(name)).collect();
+    if !dropped.is_empty() {
+        let message = format!("putemu does not change {dropped:?} yet");
+        return Err(ApiError::unknown(message));
+    }
     let mut changed = Map::new();
     if let Some(is_on) = new_two_factor(state, call)? {
         changed.insert("two_factor_enabled".to_owned(), json!(is_on));
@@ -317,7 +340,13 @@ fn save_settings(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> 
             (OptionKind::Text, None) => json!(text),
             _ => return Err(invalid()),
         };
+        if *name == "played_threshold_percent" && value.as_u64() > Some(100) {
+            return Err(invalid());
+        }
         changed.insert((*name).to_owned(), value);
+    }
+    if changed.get("start_from") == Some(&json!(false)) {
+        state.files.clear_positions();
     }
     state.account.settings.extend(changed);
     ok(json!({}))
@@ -330,7 +359,7 @@ fn new_two_factor(state: &State, call: &Call<'_>) -> Result<Option<bool>, ApiErr
     };
     if let Some(Value::Object(wanted)) = call.json.get("two_factor_enabled") {
         let code = wanted.get("code").and_then(Value::as_str);
-        check_two_factor(code.unwrap_or_default(), "INVALID_CODE")?;
+        check_two_factor(code.unwrap_or_default())?;
         return Ok(Some(wanted.get("enable") == Some(&json!(true))));
     }
     if OptionKind::Flag.is_on(text) == state.account.is_on("two_factor_enabled") {
@@ -355,11 +384,11 @@ fn routes(_: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
 fn plan(_: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
     ok(json!({
         "expiration_date": null,
-        "extend_30": false,
-        "extend_365": false,
+        "extend_30": null,
+        "extend_365": null,
         "has_pending_payment": false,
         "last_payment": null,
-        "pending_bitpay": false,
+        "pending_bitpay": null,
         "plan": null,
     }))
 }
@@ -420,6 +449,12 @@ fn replace_config(state: &mut State, config: Map<String, Value>) -> Result<Reply
     }
     state.account.config = config;
     ok(json!({}))
+}
+
+/// The support page of the web app shows the config of each app.
+fn configs(state: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
+    let config = &state.account.config;
+    ok(json!({ "configs": [{ "config": config, "id": 1, "name": "putemu" }] }))
 }
 
 fn config_value(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {

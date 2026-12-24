@@ -47,7 +47,7 @@ code, use the token `putemu-token`, or type these made-up values:
 
 | Situation | What is wrong |
 | --- | --- |
-| `expired-account` | The account is not active. Its files go away in 7 days |
+| `expired-account` | The account is not active. Its files go away on a made-up date |
 | `lost-file` | The video of the link above shows in lists, but does not play |
 | `one-503` | The first request for an HLS stream fails |
 

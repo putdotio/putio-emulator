@@ -524,6 +524,15 @@ impl Files {
         }
     }
 
+    pub fn clear_positions(&mut self) {
+        let trashed = self.trash.iter_mut().flat_map(|entry| &mut entry.files);
+        for file in self.files.values_mut().chain(trashed) {
+            if let Kind::Video { start_from } = &mut file.kind {
+                *start_from = 0;
+            }
+        }
+    }
+
     pub fn mark_accessed(&mut self, id: u64, now: Timestamp) {
         if let Some(file) = self.files.get_mut(&id) {
             file.first_accessed_at.get_or_insert_with(|| time_text(now));

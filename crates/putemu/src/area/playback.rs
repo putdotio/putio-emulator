@@ -227,6 +227,7 @@ fn start_from(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
 }
 
 fn set_start_from(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    state.account.saves_positions()?;
     let id = content_file(state, call)?.id;
     let seconds = call
         .form

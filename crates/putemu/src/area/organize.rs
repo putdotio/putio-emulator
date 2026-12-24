@@ -313,7 +313,9 @@ fn remove_sort_by_settings(state: &mut State, _: &Call<'_>) -> Result<Reply, Api
     ok(json!({}))
 }
 
+/// A watched file keeps its saved position. One second stands for "watched".
 fn set_watch_status(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    state.account.saves_positions()?;
     let watched = call
         .form
         .get("watched")
@@ -323,8 +325,9 @@ fn set_watch_status(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiErro
         Some(value) => *value == json!(true),
         None => !watched.is_empty(),
     };
-    let seconds = u64::from(watched);
     for id in selected(state, call)? {
+        let saved = state.files.get(id).map_or(0, File::start_from);
+        let seconds = if watched { saved.max(1) } else { 0 };
         state.files.set_start_from(id, seconds);
     }
     ok(json!({}))

@@ -41,7 +41,8 @@ fn asks_for_a_code_after_two_factor_is_on() {
     let putemu = Putemu::start(&[]);
     let settings = |enable: bool, code: &str| {
         let body = json!({ "two_factor_enabled": { "enable": enable, "code": code } });
-        post(&putemu, "/v2/account/settings", "putemu-token", &body).0
+        let (status, body) = post(&putemu, "/v2/account/settings", "putemu-token", &body);
+        (status, body["error_type"].clone())
     };
     let plain = |enabled: bool| {
         let body = json!({ "two_factor_enabled": enabled, "dark_theme": true });
@@ -57,8 +58,8 @@ fn asks_for_a_code_after_two_factor_is_on() {
     assert_eq!(sent.0, 501);
     let saved = putemu.get(&format!("{path}?oauth_token=putemu-token")).1;
     assert_eq!(saved["settings"]["dark_theme"], true);
-    assert_eq!(settings(true, "000000"), 400);
-    assert_eq!(settings(true, "123456"), 200);
+    assert_eq!(settings(true, "000000"), (400, json!("invalid_code")));
+    assert_eq!(settings(true, "123456").0, 200);
 
     let (_, half) = login(&putemu, GOOD);
     assert_eq!(scope(&putemu, &half), json!("two_factor"));
@@ -76,6 +77,32 @@ fn asks_for_a_code_after_two_factor_is_on() {
         post(&putemu, path, token, &json!({ "code": code }))
     };
     assert_eq!(verify(&half, "000000").1["error_type"], "invalid_code");
+    let codes = |method: &str, path: &str| -> Vec<Value> {
+        let headers = [("authorization", "Bearer putemu-token")];
+        let path = format!("/v2/two_factor/recovery_codes{path}");
+        let (_, body) = putemu.send(method, &path, &headers, "");
+        body["recovery_codes"]["codes"].as_array().unwrap().clone()
+    };
+    let old = codes("GET", "");
+    let fresh = codes("POST", "/refresh");
+    assert_ne!(old, fresh);
+    assert_eq!(codes("GET", ""), fresh);
+    for (place, code) in fresh.iter().enumerate() {
+        let (_, half) = login(&putemu, GOOD);
+        let code = code["code"].as_str().unwrap();
+        assert_eq!((code.len(), code.find('-')), (9, Some(4)));
+        assert_eq!(codes("GET", "")[place]["used_at"], Value::Null);
+        assert_eq!(verify(&half, code).0, 200, "{code}");
+        assert!(codes("GET", "")[place]["used_at"].is_string());
+        let (_, half) = login(&putemu, GOOD);
+        for wrong in [code, old[place]["code"].as_str().unwrap(), "aaaa-bbbb"] {
+            let (status, body) = verify(&half, wrong);
+            assert_eq!(
+                (status, &body["error_type"]),
+                (400, &json!("code_not_found"))
+            );
+        }
+    }
     let (status, body) = verify(&half, "123456");
     assert_eq!(status, 200);
     assert_eq!(
@@ -149,6 +176,9 @@ fn lists_and_ends_sessions() {
     let (_, sessions) = putemu.get("/v2/oauth/clients/?oauth_token=putemu-token");
     let created = &sessions["clients"][2]["created_at"];
     assert_eq!(created, "2030-03-04T05:06:07");
+    let last_used = |place: usize| sessions["clients"][place]["last_used_at"].clone();
+    assert_eq!(last_used(0), "2030-03-04T05:06:07");
+    assert_eq!(last_used(1), Value::Null);
     assert_eq!(revoke("/v2/oauth/clients/3/delete"), 200);
     assert_eq!(scope(&putemu, &other), Value::Null);
     assert_eq!(revoke("/v2/oauth/grants/9/delete"), 200);
@@ -190,4 +220,28 @@ fn clears_only_what_the_client_names() {
         json!({ "files": true, "friends": true, "trash": true }),
     );
     assert_eq!(counts(), (0, 0, 0));
+}
+
+#[test]
+fn refuses_a_setting_that_it_would_drop() {
+    let putemu = Putemu::start(&[]);
+    let path = "/v2/account/settings";
+    let save = |body: &Value| post(&putemu, path, "putemu-token", body);
+    let theme = || {
+        let (_, body) = putemu.get(&format!("{path}?oauth_token=putemu-token"));
+        body["settings"]["dark_theme"].clone()
+    };
+    for name in ["username", "mail", "password", "current_password", "nope"] {
+        let (status, body) = save(&json!({ name: "x", "dark_theme": true }));
+        assert_eq!((status, theme()), (501, json!(false)), "{name}");
+        assert!(body["error_message"].as_str().unwrap().contains(name));
+    }
+    for (percent, status) in [(0, 200), (100, 200), (101, 400)] {
+        let body = json!({ "played_threshold_percent": percent });
+        assert_eq!(save(&body).0, status, "{percent}");
+    }
+    let (_, body) = putemu.get("/v2/payment/info?oauth_token=putemu-token");
+    for name in ["extend_30", "extend_365", "pending_bitpay"] {
+        assert_eq!(body[name], Value::Null, "{name}");
+    }
 }
