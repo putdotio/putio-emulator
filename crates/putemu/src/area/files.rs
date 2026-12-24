@@ -439,6 +439,15 @@ impl Files {
         id
     }
 
+    /// Makes a file with the sample video, for a transfer that ended.
+    pub fn create_video(&mut self, parent: u64, name: &str, now: Timestamp) -> u64 {
+        let id = self.create(parent, name, Vec::new(), now);
+        if let Some(file) = self.files.get_mut(&id) {
+            file.content = Content::sample(media::VIDEO);
+        }
+        id
+    }
+
     /// The memory that uploaded files take, also in the trash.
     pub fn stored(&self) -> usize {
         let trashed = self.trash.iter().flat_map(|entry| &entry.files);

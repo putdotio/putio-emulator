@@ -81,9 +81,8 @@ fn upload(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
         ));
     }
     if name.to_lowercase().ends_with(".torrent") {
-        return Err(ApiError::unknown(
-            "putemu does not start a transfer from a torrent file yet".to_owned(),
-        ));
+        let transfer = state.add_torrent(&name.clone(), parent, call.now);
+        return ok(json!({ "transfer": transfer }));
     }
     let id = state.files.create(parent, name, bytes, call.now);
     let file = state.files.get(id).ok_or_else(ApiError::not_found)?;

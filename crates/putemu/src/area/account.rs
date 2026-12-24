@@ -84,14 +84,6 @@ pub const OPERATIONS: &[Operation] = &[
         ifttt,
     ),
     get(
-        "transfers.count",
-        "/v2/transfers/count",
-        Access::Account,
-        &[],
-        Evidence::Live,
-        count_transfers,
-    ),
-    get(
         "rss.list",
         "/v2/rss/list",
         Access::Account,
@@ -393,10 +385,6 @@ fn plan(_: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
     }))
 }
 
-fn count_transfers(_: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
-    ok(json!({ "count": 0 }))
-}
-
 fn feeds(_: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
     ok(json!({ "feeds": [] }))
 }
@@ -419,6 +407,10 @@ fn clear(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     if call.flag("history") {
         state.history.clear();
     }
+    state.transfers.clear(
+        call.flag("active_transfers"),
+        call.flag("finished_transfers"),
+    );
     if call.flag("friends") {
         state.sharing.friends.clear();
     }
