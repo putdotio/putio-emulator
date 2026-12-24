@@ -209,10 +209,9 @@ impl Trial {
 
 #[tear_pbt::test]
 fn any_order_of_events_ends_in_a_new_world() {
-    let putemu = Putemu::start(&[]);
-    let new = putemu.world(&json!({})).view();
+    let new = Putemu::start(&[]).view();
     property(gens::vec(Step::arbitrary(), 1..=12), move |cx, steps| {
-        let mut trial = Trial::new(putemu.world(&json!({})));
+        let mut trial = Trial::new(Putemu::start(&[]));
         for step in steps.into_iter().chain([Step::Reset]) {
             if step == Step::Reset {
                 for (name, count) in [
