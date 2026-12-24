@@ -38,7 +38,13 @@ fn a_lost_file_shows_in_lists_but_has_no_content() {
     let list = format!("/v2/files/list?parent_id=101&oauth_token={}", world.token);
     let files = world.get(&list).1["files"].to_string();
     assert!(files.contains("\"id\":1001"), "{files}");
-    for path in ["/v2/files/1001/stream", HLS, "/stream/1001"] {
+    for path in [
+        HLS,
+        "/v2/files/1001/stream",
+        "/stream/1001",
+        "/hls/playlist/video-1001/index-v1-a1.m3u8",
+        "/hls/playlist/video-1001/iframes-v1-a1.m3u8",
+    ] {
         let (status, error) = world.get(&format!("{path}?oauth_token={}", world.token));
         assert_eq!(status, 410, "{path}");
         assert_eq!(error["error_type"], "FILE_LOST");

@@ -44,6 +44,7 @@ code, or use the token `putemu-token`.
 | `one-503` | The first request for an HLS stream fails |
 
 You can also write your own [JSON file](crates/putemu/situations) and use its path.
+Situations follow the put.io clients. Nobody compared their answers with put.io.
 
 - Every command has `--json` and `--port`. The port chooses the put.io.
 - A request that it does not know gets status 501 and the name of the missing part.

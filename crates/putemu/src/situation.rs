@@ -4,7 +4,7 @@ use std::fs;
 use serde::{Deserialize, Serialize};
 
 use crate::area::account::Plan;
-use crate::area::files::Files;
+use crate::area::files::{Files, Kind};
 use crate::fault::Fault;
 
 const KNOWN: [(&str, &str); 3] = [
@@ -76,8 +76,9 @@ impl TryFrom<Source> for Situation {
 impl Content {
     fn check(self) -> Result<Situation, String> {
         let files = Files::sample();
-        if let Some(id) = self.lost_files.iter().find(|id| files.get(**id).is_none()) {
-            return Err(format!("there is no file {id} to lose"));
+        let has_content = |id: u64| files.get(id).is_some_and(|file| file.kind != Kind::Folder);
+        if let Some(id) = self.lost_files.iter().find(|id| !has_content(**id)) {
+            return Err(format!("no file {id} has content to lose"));
         }
         for fault in &self.faults {
             fault.check()?;
@@ -115,6 +116,7 @@ mod tests {
             (r#"{"account": {"stattus": "active"}}"#, "unknown field"),
             (r#"{"account": {"status": "gone"}}"#, "unknown variant"),
             (r#"{"lost_files": [7]}"#, "no file 7"),
+            (r#"{"lost_files": [101]}"#, "no file 101"),
             (
                 r#"{"faults": [{"operation": "x", "effect": "hold"}]}"#,
                 "putemu operations",
