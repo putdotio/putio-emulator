@@ -1,0 +1,188 @@
+mod common;
+
+use std::io::{ErrorKind, Read};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use common::{Putemu, VIDEO};
+use serde_json::{Value, json};
+
+const LIST: &str = "/v2/files/list?oauth_token=putemu-token";
+const POSITION: &str = "/v2/files/1001/start-from?oauth_token=putemu-token";
+const SET_POSITION: &str = "/v2/files/1001/start-from/set?oauth_token=putemu-token";
+
+fn video(putemu: &Putemu, effect: &Value) {
+    putemu.fault(&json!({ "operation": "media.content", "effect": effect }));
+}
+
+fn set_position(putemu: &Putemu) -> u16 {
+    putemu.send("POST", SET_POSITION, &[], r#"{"time":30}"#).0
+}
+
+fn position(putemu: &Putemu) -> Value {
+    putemu.get(POSITION).1["start_from"].clone()
+}
+
+#[test]
+fn an_error_acts_on_its_operation_as_often_as_asked() {
+    let putemu = Putemu::start(&[]);
+    let effect = json!({ "status": 503 });
+    putemu.fault(&json!({ "operation": "files.list", "effect": effect, "times": 2 }));
+    let (status, error) = putemu.get(LIST);
+    assert_eq!(
+        (status, &error["error_type"]),
+        (503, &json!("PUTEMU_FAULT"))
+    );
+    assert_eq!(putemu.get(POSITION).0, 200);
+    assert_eq!((putemu.get(LIST).0, putemu.get(LIST).0), (503, 200));
+    assert_eq!(putemu.log(&[])[0]["status"], 503);
+
+    putemu.fault(&json!({ "operation": "files.list", "effect": { "status": 500 } }));
+    putemu.fault(&json!({ "operation": "files.list", "effect": { "status": 502 } }));
+    assert_eq!((putemu.get(LIST).0, putemu.get(LIST).0), (502, 502));
+    assert_eq!(putemu.control("POST", "fault/clear", &Value::Null).0, 200);
+    assert_eq!(putemu.get(LIST).0, 200);
+}
+
+#[test]
+fn a_wrong_fault_is_refused() {
+    let putemu = Putemu::start(&[]);
+    for fault in [
+        json!({ "operation": "files.nope", "effect": "hold" }),
+        json!({ "operation": "files.list", "effect": { "status": 200 } }),
+        json!({ "operation": "files.list", "effect": { "bytes_per_second": 0 } }),
+        json!({ "operation": "files.list", "effect": "hold", "time": 1 }),
+        json!({ "operation": "files.list" }),
+    ] {
+        assert_eq!(putemu.control("POST", "fault", &fault).0, 400, "{fault}");
+    }
+    assert_eq!(putemu.get(LIST).0, 200);
+}
+
+#[test]
+fn a_delay_comes_before_the_reply() {
+    let putemu = Putemu::start(&[]);
+    putemu.fault(&json!({ "operation": "files.list", "effect": { "delay_ms": 300 } }));
+    let start = Instant::now();
+    assert_eq!(putemu.get(LIST).0, 200);
+    assert!(start.elapsed() >= Duration::from_millis(300));
+}
+
+#[test]
+fn a_slow_link_takes_its_time_and_loses_nothing() {
+    let putemu = Putemu::start(&[]);
+    video(&putemu, &json!({ "bytes_per_second": VIDEO.len() * 2 }));
+    let start = Instant::now();
+    let mut bytes = vec![0; VIDEO.len()];
+    putemu.open_video().read_exact(&mut bytes).unwrap();
+    assert!(start.elapsed() >= Duration::from_millis(450));
+    assert!(bytes == VIDEO);
+}
+
+#[test]
+fn a_cut_reply_ends_early() {
+    let putemu = Putemu::start(&[]);
+    for limit in [0, 1000, 300_000] {
+        video(&putemu, &json!({ "cut_after": limit }));
+        let mut bytes = Vec::new();
+        let _ = putemu.open_video().read_to_end(&mut bytes);
+        assert!(bytes == VIDEO[..limit], "{} of {limit}", bytes.len());
+    }
+}
+
+#[test]
+fn a_stalled_reply_stays_open_and_silent() {
+    let putemu = Putemu::start(&[]);
+    video(&putemu, &json!({ "stall_after": 1000 }));
+    let mut stream = putemu.open_video();
+    let mut bytes = [0; 1000];
+    stream.read_exact(&mut bytes).unwrap();
+    assert_eq!(bytes, VIDEO[..1000]);
+    let silence = Some(Duration::from_millis(300));
+    stream.set_read_timeout(silence).unwrap();
+    let error = stream.read(&mut bytes).unwrap_err().kind();
+    assert!(matches!(error, ErrorKind::WouldBlock | ErrorKind::TimedOut));
+}
+
+#[test]
+fn a_changed_byte_is_the_only_difference() {
+    let putemu = Putemu::start(&[]);
+    video(&putemu, &json!({ "change_byte": 70_000 }));
+    let mut bytes = vec![0; VIDEO.len()];
+    putemu.open_video().read_exact(&mut bytes).unwrap();
+    let changed: Vec<_> = (0..bytes.len())
+        .filter(|i| bytes[*i] != VIDEO[*i])
+        .collect();
+    assert_eq!(changed, [70_000]);
+}
+
+#[test]
+fn a_lost_reply_still_does_its_work() {
+    let putemu = Putemu::start(&[]);
+    putemu.fault(&json!({ "operation": "files.start-from.set", "effect": "lose_reply" }));
+    let body = r#"{"time":30}"#;
+    let mut stream = putemu.open(&format!(
+        "POST {SET_POSITION} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\n\r\n{body}",
+        body.len()
+    ));
+    let mut reply = Vec::new();
+    stream.read_to_end(&mut reply).unwrap();
+    assert_eq!(String::from_utf8(reply).unwrap(), "");
+    assert_eq!(position(&putemu), 30);
+}
+
+#[test]
+fn a_held_request_waits_for_its_release() {
+    let putemu = Putemu::start(&[]);
+    let hold = json!({ "operation": "files.start-from.set", "effect": "hold", "times": 1 });
+    let release = json!({ "operation": "files.start-from.set" });
+    for (name, body, reply) in [
+        ("fault/release", &release, json!({ "released": 1 })),
+        ("fault/clear", &Value::Null, json!({ "done": true })),
+    ] {
+        putemu.send("POST", SET_POSITION, &[], r#"{"time":0}"#);
+        putemu.fault(&hold);
+        thread::scope(|scope| {
+            let held = scope.spawn(|| set_position(&putemu));
+            putemu.wait_for_fault("waiting", 1);
+            assert_eq!(position(&putemu), 0);
+            assert_eq!(putemu.control("POST", name, body), (200, reply));
+            assert_eq!(held.join().unwrap(), 200);
+        });
+        assert_eq!(position(&putemu), 30);
+        assert_eq!(set_position(&putemu), 200);
+    }
+}
+
+#[test]
+fn a_new_fault_leaves_a_held_request_alone() {
+    let putemu = Putemu::start(&[]);
+    let name = "files.start-from.set";
+    putemu.fault(&json!({ "operation": name, "effect": "hold", "times": 1 }));
+    thread::scope(|scope| {
+        let held = scope.spawn(|| set_position(&putemu));
+        putemu.wait_for_fault("waiting", 1);
+        putemu.fault(&json!({ "operation": name, "effect": { "status": 503 } }));
+        assert_eq!(set_position(&putemu), 503);
+        putemu.wait_for_fault("waiting", 1);
+        let release = json!({ "operation": name });
+        putemu.control("POST", "fault/release", &release);
+        assert_eq!(held.join().unwrap(), 200);
+    });
+    assert_eq!(position(&putemu), 30);
+}
+
+#[test]
+fn a_part_of_a_file_is_only_that_part() {
+    let putemu = Putemu::start(&[]);
+    let mut reply = ureq::get(&putemu.video)
+        .header("range", "bytes=1000-1999")
+        .call()
+        .unwrap();
+    assert_eq!(reply.status(), 206);
+    let expected = format!("bytes 1000-1999/{}", VIDEO.len());
+    assert_eq!(reply.headers()["content-range"], expected.as_str());
+    let bytes = reply.body_mut().read_to_vec().unwrap();
+    assert!(bytes == VIDEO[1000..2000]);
+}

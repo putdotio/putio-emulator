@@ -432,7 +432,7 @@ fn content(
     response
 }
 
-fn set(response: &mut Response, name: HeaderName, value: &str) {
+fn set(response: &mut Response<Bytes>, name: HeaderName, value: &str) {
     if let Ok(value) = HeaderValue::from_bytes(value.as_bytes()) {
         response.headers_mut().insert(name, value);
     }
