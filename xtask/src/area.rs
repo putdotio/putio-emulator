@@ -1,8 +1,10 @@
 pub mod account;
 pub mod auth;
 pub mod files;
+pub mod history;
 pub mod organize;
 pub mod playback;
+pub mod sharing;
 pub mod trash;
 
 use crate::compare::{Known, Questions};
@@ -40,4 +42,6 @@ pub const AREAS: &[Area] = &[
     area!(playback),
     area!(organize),
     area!(trash),
+    area!(history),
+    area!(sharing),
 ];

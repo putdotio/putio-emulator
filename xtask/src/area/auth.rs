@@ -2,7 +2,14 @@ use crate::compare::{Known, Questions};
 use crate::guard::{Allowed, Effect};
 use crate::side::{Result, Token};
 
-pub const ALLOWED: &[Allowed] = &[("GET", "/v2/oauth2/validate", Effect::Reads)];
+pub const ALLOWED: &[Allowed] = &[
+    ("GET", "/v2/oauth2/validate", Effect::Reads),
+    ("GET", "/v2/oauth/grants/", Effect::Reads),
+    ("GET", "/v2/oauth/grants", Effect::Reads),
+    ("GET", "/v2/oauth/clients/", Effect::Reads),
+    ("GET", "/v2/oauth/clients", Effect::Reads),
+    ("GET", "/v2/oauth/apps/popular", Effect::Reads),
+];
 
 pub const KNOWN: &[Known] = &[];
 
@@ -16,6 +23,9 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
             token,
             &[],
         )?;
+    }
+    for path in ["grants/", "grants", "clients/", "clients", "apps/popular"] {
+        ask.shape(&format!("oauth {path}"), &format!("/v2/oauth/{path}"))?;
     }
     Ok(())
 }

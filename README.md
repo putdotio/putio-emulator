@@ -9,7 +9,7 @@
 </div>
 
 > [!NOTE]
-> In development. You can sign in, list files and play a video. There is no release yet.
+> In development. You can sign in, manage files and play a video. Transfers and uploads are missing. There is no release yet.
 
 `putemu` is one program that behaves like the put.io API, so you can build and
 test a put.io client without an account or a network connection.
@@ -23,7 +23,14 @@ putemu start
 
 It prints a link to a video that plays in your browser. Point your client at
 `http://127.0.0.1:7888`. You can sign in with a device
-code, or use the token `putemu-token`.
+code, use the token `putemu-token`, or type these made-up values:
+
+| Field | Value |
+| --- | --- |
+| Username or mail | `robin` or `robin@example.com` |
+| Password | `putemu-password` |
+| Two-factor code, when it is on | `123456` |
+| Key of the password reset link | `putemu-reset-key`. `putemu` sends no mail |
 
 | Command | What it does |
 | --- | --- |

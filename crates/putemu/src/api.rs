@@ -14,6 +14,7 @@ pub struct Call<'a> {
     /// The body when it is JSON, with the types that `form` does not keep.
     pub json: Value,
     pub session: Option<Session>,
+    pub authorization: Option<&'a str>,
     pub setup: &'a Setup,
     /// The address that the client used, so links in the reply work for it.
     pub base: &'a str,
@@ -98,7 +99,7 @@ impl ApiError {
         )
     }
 
-    fn unauthorized() -> Self {
+    pub fn unauthorized() -> Self {
         Self::new(
             401,
             "Unauthorized",
@@ -130,8 +131,9 @@ pub fn answer(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     match (call.operation.access, &call.session) {
         (Access::Public, _)
         | (Access::Account, Some(Session::Account { .. }))
-        | (Access::Media | Access::Subtitle, Some(_)) => {}
-        (Access::Account, Some(Session::Download)) => {
+        | (Access::Media | Access::Subtitle, Some(Session::Account { .. } | Session::Download)) => {
+        }
+        (_, Some(_)) => {
             return Err(ApiError::not_understood(401, "invalid_scope"));
         }
         (Access::Media, None) => {
@@ -207,6 +209,7 @@ mod tests {
                 form: values(form),
                 json: Value::Null,
                 session: None,
+                authorization: None,
                 setup: &setup,
                 base: "",
                 now: Timestamp::UNIX_EPOCH,

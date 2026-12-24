@@ -22,14 +22,6 @@ const FAILS_ONCE: &str = "plays a stream that fails once";
 /// The part of the test that waits for the video to play.
 const PLAYBACK: &str = "at playVideo (";
 
-/// The web app asks for these on every page. No player needs them.
-const NOT_ANSWERED: [(&str, &str); 4] = [
-    ("/v2/friends/waiting-requests-count", "comes with sharing"),
-    ("/v2/ifttt-client/status", "is not on a main screen"),
-    ("/v2/payment/info", "is about payments"),
-    ("/v2/transfers/count", "comes with transfers"),
-];
-
 /// Runs browser tests on a fresh `putemu`.
 pub fn e2e(root: &Path, checkout: &Path, names: &[&str]) -> Result<()> {
     if names.iter().any(|name| !["tv", "app"].contains(name)) {
@@ -132,11 +124,6 @@ fn replay(
     Ok(problems)
 }
 
-fn is_left_out(entry: &Value) -> bool {
-    let path = NOT_ANSWERED.iter().any(|(path, _)| entry["path"] == *path);
-    path && entry["method"] == "GET" && entry["operation"].is_null()
-}
-
 /// Whether the video played. Anything but a pass or a failed playback is an error of the run.
 fn played(
     report: &Value,
@@ -190,12 +177,7 @@ fn list<'a>(value: &'a Value, name: &str) -> &'a [Value] {
 
 /// What `putemu` does not know, and whether the log is whole. Numbers start at 1.
 fn log_problems(log: &[Value]) -> Vec<String> {
-    let known: Vec<_> = log
-        .iter()
-        .filter(|entry| !is_left_out(entry))
-        .cloned()
-        .collect();
-    let mut problems = unknown(&known);
+    let mut problems = unknown(log);
     let last = log.last().and_then(|entry| entry["number"].as_u64());
     match last {
         None => problems.push("the log is empty".to_owned()),
@@ -408,17 +390,6 @@ mod tests {
             assert_eq!(log_problems(&[bad]).len(), 1);
         }
         assert_eq!(log_problems(&[]).len(), 1);
-    }
-
-    #[test]
-    fn leaves_out_only_the_listed_requests() {
-        let entry = |method: &str, path: &str, operation: Value| {
-            is_left_out(&json!({ "method": method, "path": path, "operation": operation }))
-        };
-        assert!(entry("GET", "/v2/payment/info", Value::Null));
-        assert!(!entry("POST", "/v2/payment/info", Value::Null));
-        assert!(!entry("GET", "/v2/payment/plans", Value::Null));
-        assert!(!entry("GET", "/v2/payment/info", json!("payment.info")));
     }
 
     #[test]

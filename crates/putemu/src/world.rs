@@ -9,6 +9,8 @@ use tokio::sync::watch;
 use crate::area::account::Account;
 use crate::area::auth::{Auth, Session};
 use crate::area::files::Files;
+use crate::area::history::History;
+use crate::area::sharing::Sharing;
 use crate::fault::Faults;
 use crate::log::{Log, Records};
 use crate::situation::{self, Situation};
@@ -67,6 +69,8 @@ pub struct State {
     pub auth: Auth,
     pub account: Account,
     pub files: Files,
+    pub history: History,
+    pub sharing: Sharing,
     pub lost_files: BTreeSet<u64>,
 }
 
@@ -109,7 +113,8 @@ impl World {
 
     /// Does what the link page does. Returns false for a code it never gave out.
     pub fn approve(&mut self, code: &str) -> bool {
-        self.state.auth.approve(&self.setup, code)
+        let now = self.now();
+        self.state.auth.approve(&self.setup, now, code)
     }
 
     pub fn session(&self, token: &str) -> Option<Session> {
@@ -162,6 +167,8 @@ impl State {
                 ..Account::sample()
             },
             files: Files::sample(),
+            history: History::sample(),
+            sharing: Sharing::sample(),
             lost_files: situation.lost_files.clone(),
         }
     }
@@ -200,6 +207,7 @@ mod tests {
             form: [].into(),
             json: Value::Null,
             session,
+            authorization: None,
             setup: &world.setup,
             base: "http://putemu",
             now: Timestamp::UNIX_EPOCH,

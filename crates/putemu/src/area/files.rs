@@ -390,6 +390,10 @@ impl Files {
         });
     }
 
+    pub fn empty_trash(&mut self) {
+        self.trash.clear();
+    }
+
     /// Takes one entry out of the trash.
     pub fn take_trashed(&mut self, id: u64) -> Option<Trashed> {
         let index = self.trash.iter().position(|entry| entry.id() == Some(id))?;

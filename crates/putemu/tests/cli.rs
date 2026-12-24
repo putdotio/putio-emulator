@@ -75,7 +75,7 @@ fn can_approve_every_device_by_itself() {
 fn reports_what_it_does_not_know() {
     let putemu = Putemu::start(&[]);
     let token = "oauth_token=putemu-token";
-    let (status, error) = putemu.get(&format!("/v2/rss/list?{token}"));
+    let (status, error) = putemu.get(&format!("/v2/zips/list?{token}"));
     assert_eq!(
         (status, error["error_type"].as_str()),
         (501, Some("PUTEMU_UNKNOWN_REQUEST"))
@@ -84,7 +84,7 @@ fn reports_what_it_does_not_know() {
         error["error_message"]
             .as_str()
             .unwrap()
-            .contains("GET /v2/rss/list")
+            .contains("GET /v2/zips/list")
     );
     assert_eq!(putemu.get(&format!("/v2/files/list?{token}")).0, 200);
     assert_eq!(
@@ -94,7 +94,7 @@ fn reports_what_it_does_not_know() {
 
     let unknown = putemu.log(&["--unknown"]);
     assert_eq!(unknown.len(), 2);
-    assert_eq!(unknown[0]["path"], "/v2/rss/list");
+    assert_eq!(unknown[0]["path"], "/v2/zips/list");
     assert_eq!(unknown[1]["unknown_options"], json!(["invisible"]));
     let log = putemu.log(&[]);
     assert_eq!(log.len(), 3);
