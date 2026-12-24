@@ -13,7 +13,8 @@ mod visitor;
 mod world;
 
 use std::error::Error;
-use std::io::Write;
+use std::fmt::{self, Display, Formatter};
+use std::io::{self, Write};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,6 +22,7 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 use control::Running;
 use operation::Options;
@@ -104,18 +106,41 @@ fn main() -> ExitCode {
         Command::Close => close(&cli),
         Command::Approve { code } => approve(&cli, code),
         Command::Log { unknown } => show_log(&cli, *unknown),
-        Command::Operations => {
-            show_operations(cli.json);
-            Ok(())
-        }
+        Command::Operations => show_operations(cli.json),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
+        Err(error) if error.is::<ReaderLeft>() => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("putemu: {error}");
+            warn(&error);
             ExitCode::FAILURE
         }
     }
+}
+
+/// Whoever read the output closed it, as `head` does. That is no failure.
+#[derive(Debug)]
+struct ReaderLeft;
+
+impl Display for ReaderLeft {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str("nobody reads the output")
+    }
+}
+
+impl Error for ReaderLeft {}
+
+/// Prints a line. `println!` would panic when the reader has left.
+fn say(text: impl Display) -> Result<(), Box<dyn Error>> {
+    match writeln!(io::stdout(), "{text}") {
+        Err(error) if error.kind() == io::ErrorKind::BrokenPipe => Err(ReaderLeft.into()),
+        other => Ok(other?),
+    }
+}
+
+/// A warning that nobody can read is lost.
+fn warn(text: impl Display) {
+    let _ = writeln!(io::stderr(), "putemu: {text}");
 }
 
 #[tokio::main]
@@ -124,28 +149,44 @@ async fn start(cli: &Cli, options: &world::Options) -> Result<(), Box<dyn Error>
     getrandom::fill(&mut secret)?;
     let secret: String = secret.iter().map(|byte| format!("{byte:02x}")).collect();
     let unknown = Arc::new(AtomicU64::new(0));
-    let app = App::new(secret, watcher(cli.json, Arc::clone(&unknown)));
+    let left = Arc::new(Notify::new());
+    let app = App::new(
+        secret,
+        watcher(cli.json, Arc::clone(&unknown), Arc::clone(&left)),
+    );
     let started = control::open(&app, cli.port, options.clone())?;
-    if cli.json {
-        println!("{started}");
-    } else {
-        show_world(&started);
-        if !options.approve_codes {
-            println!("Sign in a device with: putemu approve CODE");
+    let shown = show_start(cli, options, &started);
+    if shown.is_ok() {
+        tokio::select! {
+            () = stopped() => {}
+            () = left.notified() => {}
         }
-        println!();
     }
-    stopped().await;
     let _ = tokio::time::timeout(LAST_REPLIES, app.close()).await;
+    shown?;
     let unknown = unknown.load(Ordering::Relaxed);
     if unknown > 0 && !cli.json {
-        println!("\n{unknown} requests had a part that putemu does not know.");
+        say(format_args!(
+            "\n{unknown} requests had a part that putemu does not know."
+        ))?;
     }
     Ok(())
 }
 
+fn show_start(cli: &Cli, options: &world::Options, started: &Value) -> Result<(), Box<dyn Error>> {
+    if cli.json {
+        return say(started);
+    }
+    show_world(started)?;
+    if !options.approve_codes {
+        say("Sign in a device with: putemu approve CODE")?;
+    }
+    say("")
+}
+
 /// Prints each request, with the port of its world when it is not the first one.
-fn watcher(json: bool, unknown: Arc<AtomicU64>) -> Watcher {
+/// Tells `left` when nobody reads the output anymore.
+fn watcher(json: bool, unknown: Arc<AtomicU64>, left: Arc<Notify>) -> Watcher {
     Box::new(move |setup, entry| {
         unknown.fetch_add(u64::from(entry.unknown), Ordering::Relaxed);
         let mut entry = json!(entry);
@@ -157,26 +198,29 @@ fn watcher(json: bool, unknown: Arc<AtomicU64>) -> Watcher {
         } else {
             format!("[{}] {}", setup.address.port(), line(&entry))
         };
-        // Nobody has to read the output. A closed pipe must not break a request.
-        let _ = writeln!(std::io::stdout(), "{text}");
+        if say(text).is_err_and(|error| error.is::<ReaderLeft>()) {
+            left.notify_one();
+        }
     })
 }
 
-fn show_world(started: &Value) {
+fn show_world(started: &Value) -> Result<(), Box<dyn Error>> {
     let text = |name: &str| started[name].as_str().unwrap_or_default().to_owned();
-    println!("put.io API emulator runs at {}", text("url"));
-    println!("Signed-in token: {}", text("token"));
-    println!("Play a video in your browser: {}", text("video"));
+    say(format_args!("put.io API emulator runs at {}", text("url")))?;
+    say(format_args!("Signed-in token: {}", text("token")))?;
+    say(format_args!(
+        "Play a video in your browser: {}",
+        text("video")
+    ))
 }
 
 fn make_world(cli: &Cli, options: &world::Options) -> Result<(), Box<dyn Error>> {
     let started = Running::find(cli.port)?.call("POST", "world", &json!(options).to_string())?;
     if cli.json {
-        println!("{started}");
+        say(started)
     } else {
-        show_world(&started);
+        show_world(&started)
     }
-    Ok(())
 }
 
 async fn stopped() {
@@ -208,42 +252,43 @@ fn fault(
     let fault = json!({ "operation": operation, "effect": effect, "times": times });
     let reply = Running::find(cli.port)?.call("POST", "fault", &fault.to_string())?;
     if cli.json {
-        println!("{reply}");
+        say(reply)
     } else {
-        println!("{operation} is broken now. End it with: putemu reset");
+        say(format_args!(
+            "{operation} is broken now. End it with: putemu reset"
+        ))
     }
-    Ok(())
 }
 
 fn reset(cli: &Cli) -> Result<(), Box<dyn Error>> {
     let reply = Running::find(cli.port)?.call("POST", "reset", "")?;
     if cli.json {
-        println!("{reply}");
+        say(reply)
     } else {
-        println!("The emulator on port {} is new again", cli.port);
+        say(format_args!(
+            "The emulator on port {} is new again",
+            cli.port
+        ))
     }
-    Ok(())
 }
 
 fn close(cli: &Cli) -> Result<(), Box<dyn Error>> {
     let reply = Running::find(cli.port)?.call("POST", "close", "")?;
     if cli.json {
-        println!("{reply}");
+        say(reply)
     } else {
-        println!("The emulator on port {} is closed", cli.port);
+        say(format_args!("The emulator on port {} is closed", cli.port))
     }
-    Ok(())
 }
 
 fn approve(cli: &Cli, code: &str) -> Result<(), Box<dyn Error>> {
     let reply =
         Running::find(cli.port)?.call("POST", "approve", &json!({ "code": code }).to_string())?;
     if cli.json {
-        println!("{reply}");
+        say(reply)
     } else {
-        println!("Signed in the device with code {code}");
+        say(format_args!("Signed in the device with code {code}"))
     }
-    Ok(())
 }
 
 fn show_log(cli: &Cli, only_unknown: bool) -> Result<(), Box<dyn Error>> {
@@ -254,14 +299,16 @@ fn show_log(cli: &Cli, only_unknown: bool) -> Result<(), Box<dyn Error>> {
             continue;
         }
         if cli.json {
-            println!("{entry}");
+            say(entry)?;
         } else {
-            println!("{}", line(entry));
+            say(line(entry))?;
         }
     }
     let dropped = reply["dropped"].as_u64().unwrap_or(0);
     if dropped > 0 {
-        eprintln!("putemu: {dropped} older requests are gone from the log");
+        warn(format_args!(
+            "{dropped} older requests are gone from the log"
+        ));
     }
     Ok(())
 }
@@ -292,7 +339,7 @@ fn line(entry: &Value) -> String {
     line
 }
 
-fn show_operations(json: bool) {
+fn show_operations(json: bool) -> Result<(), Box<dyn Error>> {
     for operation in area::operations() {
         let method = operation.method.name();
         if json {
@@ -310,13 +357,14 @@ fn show_operations(json: bool) {
                 "path": operation.path,
                 "evidence": operation.evidence,
             });
-            println!("{entry}");
+            say(entry)?;
         } else {
             let evidence = format!("{:?}", operation.evidence).to_lowercase();
-            println!(
+            say(format_args!(
                 "{evidence:10} {:28} {method:6} {}",
                 operation.name, operation.path
-            );
+            ))?;
         }
     }
+    Ok(())
 }

@@ -1,6 +1,9 @@
 mod common;
 
-use common::{Putemu, run};
+use std::io::{BufRead, BufReader, Read};
+use std::process::{Command, Stdio};
+
+use common::{CACHE, Putemu, run, wait_for};
 use serde_json::{Value, json};
 
 #[test]
@@ -185,4 +188,84 @@ fn reports_a_body_that_it_does_not_read() {
     );
     assert_eq!(log[3]["unknown_options"], json!(["hidden"]));
     assert_eq!(putemu.log(&["--unknown"]), [log[0].clone(), log[3].clone()]);
+}
+
+fn port_of(putemu: &Putemu) -> &str {
+    putemu.url.rsplit(':').next().unwrap()
+}
+
+fn run_unread(cache: &str, args: &[&str]) {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = Command::new(env!("CARGO_BIN_EXE_putemu"))
+        .args(args)
+        .env("XDG_CACHE_HOME", cache)
+        .stdout(writer)
+        .output()
+        .unwrap();
+    let errors = String::from_utf8(output.stderr).unwrap();
+    assert_eq!((output.status.code(), &*errors), (Some(0), ""), "{args:?}");
+}
+
+#[test]
+fn a_start_that_nobody_reads_leaves_nothing_behind() {
+    let cache = format!("{CACHE}/unread");
+    let _ = std::fs::remove_dir_all(&cache);
+    run_unread(&cache, &["--port", "0", "start"]);
+    let left = std::fs::read_dir(format!("{cache}/putemu")).unwrap();
+    assert_eq!(left.count(), 0);
+}
+
+#[test]
+fn every_command_ends_quietly_when_nobody_reads_its_output() {
+    let putemu = Putemu::start(&[]);
+    putemu.read("/v2/files/list");
+    let (_, code) = putemu.get("/v2/oauth2/oob/code?app_id=1");
+    let code = code["code"].as_str().unwrap();
+    let port = port_of(&putemu);
+    let commands: [(&str, &[&str]); 9] = [
+        ("0", &["start"]),
+        (port, &["--help"]),
+        (port, &["operations"]),
+        (port, &["log"]),
+        (port, &["world"]),
+        (port, &["approve", code]),
+        (port, &["fault", "files.list", "status=503"]),
+        (port, &["reset"]),
+        (port, &["close"]),
+    ];
+    for (port, command) in commands {
+        for json in [&[][..], &["--json"]] {
+            let other = putemu.world(&json!({}));
+            let port = if command == ["close"] {
+                port_of(&other)
+            } else {
+                port
+            };
+            run_unread(CACHE, &[&["--port", port], json, command].concat());
+        }
+    }
+}
+
+#[test]
+fn start_answers_and_ends_when_its_reader_leaves() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_putemu"))
+        .args(["--json", "--port", "0", "start"])
+        .env("XDG_CACHE_HOME", CACHE)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let started: Value = serde_json::from_str(&line).unwrap();
+    let url = started["url"].as_str().unwrap();
+    let list = format!("{url}/v2/files/list?oauth_token=putemu-token");
+    assert_eq!(ureq::get(list).call().unwrap().status(), 200);
+    let status = wait_for(|| child.try_wait().unwrap());
+    let mut errors = String::new();
+    child.stderr.unwrap().read_to_string(&mut errors).unwrap();
+    assert_eq!((status.code(), &*errors), (Some(0), ""));
 }

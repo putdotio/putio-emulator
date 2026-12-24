@@ -55,7 +55,7 @@ static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
         .build()
         .into()
 });
-const CACHE: &str = env!("CARGO_TARGET_TMPDIR");
+pub const CACHE: &str = env!("CARGO_TARGET_TMPDIR");
 
 /// One world. The first one stops its `putemu` when this value goes away.
 pub struct Putemu {
@@ -75,10 +75,10 @@ impl Putemu {
             .stdout(Stdio::piped())
             .spawn()
             .unwrap();
-        let mut line = String::new();
-        BufReader::new(child.stdout.take().unwrap())
-            .read_line(&mut line)
-            .unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let line = lines.next().unwrap().unwrap();
+        // putemu ends when nobody reads its output.
+        std::thread::spawn(move || lines.for_each(drop));
         Self::new(Some(child), &serde_json::from_str(&line).unwrap())
     }
 
