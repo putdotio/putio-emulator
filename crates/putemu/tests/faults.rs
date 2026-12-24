@@ -4,7 +4,7 @@ use std::io::{ErrorKind, Read};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{Putemu, VIDEO};
+use common::{Putemu, VIDEO, names};
 use serde_json::{Value, json};
 
 const LIST: &str = "/v2/files/list?oauth_token=putemu-token";
@@ -243,6 +243,24 @@ fn a_held_request_waits_for_its_release() {
         assert_eq!(position(&putemu), 30);
         assert_eq!(set_position(&putemu), 200);
     }
+}
+
+#[test]
+fn a_held_reply_arrives_with_old_content() {
+    let putemu = Putemu::start(&[]);
+    let hold = json!({ "operation": "files.list", "effect": "hold_reply", "times": 1 });
+    putemu.fault(&hold);
+    thread::scope(|scope| {
+        let old = scope.spawn(|| putemu.read("/v2/files/list?parent_id=0").1);
+        putemu.wait_for_fault("waiting", 1);
+        let film = json!({ "file_ids": "101" });
+        assert_eq!(putemu.post("/v2/files/delete", &film).0, 200);
+        let release = json!({ "operation": "files.list" });
+        let released = putemu.control("POST", "fault/release", &release).1;
+        assert_eq!(released, json!({ "released": 1 }));
+        assert_eq!(names(&old.join().unwrap()), ["Films", "Shows"]);
+    });
+    assert_eq!(putemu.names(0), ["Shows"]);
 }
 
 #[test]

@@ -61,6 +61,8 @@ pub enum Effect {
     LoseReply,
     /// The request waits until a test releases it.
     Hold,
+    /// The request does its work, but its reply waits until a test releases it.
+    HoldReply,
 }
 
 impl Effect {
@@ -68,7 +70,7 @@ impl Effect {
     fn acts(self, moment: Moment) -> bool {
         match (self, moment) {
             (Self::Status(_) | Self::DelayMs(_) | Self::Hold, Moment::Before)
-            | (Self::LoseReply, Moment::Reply(_)) => true,
+            | (Self::LoseReply | Self::HoldReply, Moment::Reply(_)) => true,
             (Self::StopUploadAfter(place), Moment::Upload(length)) => {
                 length.is_none_or(|length| place < length)
             }
@@ -197,7 +199,8 @@ impl Faults {
             *times -= 1;
         }
         let effect = active.fault.effect;
-        let gate = matches!(effect, Effect::Hold).then(|| active.gate.subscribe());
+        let gate =
+            matches!(effect, Effect::Hold | Effect::HoldReply).then(|| active.gate.subscribe());
         Some((effect, gate))
     }
 
@@ -246,8 +249,13 @@ pub async fn around(
         && ![StatusCode::NO_CONTENT, StatusCode::NOT_MODIFIED].contains(&reply.status());
     let is_open = reply.extensions().get::<Connection>().is_some();
     let length = (!is_open).then(|| if has_body { reply.body().len() } else { 0 });
-    let effect = claim(Moment::Reply(length)).map(|(effect, _)| effect);
-    Some((reply, effect))
+    let Some((effect, gate)) = claim(Moment::Reply(length)) else {
+        return Some((reply, None));
+    };
+    if let Some(mut gate) = gate {
+        let _ = gate.changed().await;
+    }
+    Some((reply, Some(effect)))
 }
 
 /// Sends a reply piece by piece, so a fault or a reset can end it.

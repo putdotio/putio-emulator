@@ -44,7 +44,10 @@ fn is_local_host(host: &str) -> bool {
     host.parse::<Authority>().is_ok_and(|host| {
         let name = host.host();
         let address = name.trim_start_matches('[').trim_end_matches(']');
-        name.eq_ignore_ascii_case("localhost")
+        // Browsers and systems keep these names on this machine.
+        let name = name.to_ascii_lowercase();
+        name == "localhost"
+            || name.ends_with(".localhost")
             || address
                 .parse::<IpAddr>()
                 .is_ok_and(|address| address.is_loopback())
@@ -72,7 +75,13 @@ mod tests {
 
     #[test]
     fn answers_programs_and_pages_of_this_machine() {
-        for host in ["127.0.0.1:7888", "localhost", "LOCALHOST:1", "[::1]:80"] {
+        for host in [
+            "127.0.0.1:7888",
+            "localhost",
+            "LOCALHOST:1",
+            "[::1]:80",
+            "tv.localhost",
+        ] {
             assert!(local(&[("host", host)]), "{host}");
         }
         let host = ("host", "127.0.0.1:7888");
@@ -81,6 +90,7 @@ mod tests {
             "http://localhost:5173",
             "https://127.0.0.1",
             "http://[::1]:3000",
+            "https://tv.example.localhost",
         ] {
             assert!(local(&[host, cross, ("origin", page)]), "{page}");
             assert!(local(&[host, cross, ("referer", page)]), "{page}");
@@ -95,6 +105,7 @@ mod tests {
         for host in [
             "example.com",
             "localhost.example.com",
+            "examplelocalhost",
             "127.0.0.1.example.com",
             "192.168.1.2:7888",
             "0.0.0.0:7888",
