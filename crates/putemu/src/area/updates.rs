@@ -132,6 +132,9 @@ impl Seen {
         for (_, transfer) in gone(&self.transfers, &new.transfers) {
             add("transfer_delete", transfer);
         }
+        if self.transfers.len() != new.transfers.len() {
+            add("transfers_count", &json!(new.transfers.len()));
+        }
         for (id, conversion) in &new.conversions {
             if self.conversions.get(id) != Some(conversion) {
                 add("mp4_update", conversion);

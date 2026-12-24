@@ -101,6 +101,15 @@ fn hears_how_the_clock_moves_a_transfer() {
     let added = post(&putemu, "/v2/transfers/add", &json!({ "url": url }));
     let created = client.wait_for("transfer_create");
     assert_eq!(created, added["transfer"]);
+    let id = &added["transfer"]["id"];
+    post(
+        &putemu,
+        "/v2/transfers/cancel",
+        &json!({ "transfer_ids": id.to_string() }),
+    );
+    assert_eq!(client.wait_for("transfers_count"), 0);
+    post(&putemu, "/v2/transfers/add", &json!({ "url": url }));
+    let created = client.wait_for("transfer_create");
     at(&putemu, "10:00:07");
     assert_eq!(client.wait_for("transfer_update")["percent_done"], 50);
     at(&putemu, "10:01:00");

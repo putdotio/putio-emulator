@@ -91,6 +91,8 @@ a secret. A test sends the secret as `Authorization: Bearer SECRET`:
   A link to `fail.example` fails after 7 seconds. Move the clock to skip the wait.
 - A video that is not an MP4, such as `film.mkv`, needs a conversion first. It takes
   12 seconds of the clock. A video whose name starts with `fail` fails after 7.
+- The web app hears of each change over SockJS at `/socket/sockjs`, without a
+  WebSocket. A cut or a stall of `updates.open` breaks its connection.
 - A request whose client left before the reply is in the log without a status.
 - A record hides a token from elsewhere in `oauth_token`, `access_token` and the
   `Authorization` header. All other fields show as sent, also passwords.
