@@ -219,7 +219,7 @@ mod tests {
             json: Value::Null,
             upload: None,
             session,
-            authorization: None,
+            headers: &axum::http::HeaderMap::new(),
             setup: &world.setup,
             base: "http://putemu",
             now: Timestamp::UNIX_EPOCH,

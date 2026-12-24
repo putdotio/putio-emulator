@@ -484,7 +484,7 @@ fn validate(_: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
 
 /// Knows one user, by name or mail address.
 fn login(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
-    let given = call.authorization.and_then(basic);
+    let given = call.header("authorization").and_then(basic);
     let (user, password) = given.ok_or_else(ApiError::unauthorized)?;
     let account = &state.account;
     if ![&account.username, &account.mail].contains(&&user) || password != state.auth.password {
@@ -508,6 +508,12 @@ fn basic(header: &str) -> Option<(String, String)> {
     if !scheme.eq_ignore_ascii_case("basic") {
         return None;
     }
+    let text = String::from_utf8(base64(text)?).ok()?;
+    let (user, password) = text.split_once(':')?;
+    Some((user.to_owned(), password.to_owned()))
+}
+
+pub fn base64(text: &str) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     let (mut value, mut bits) = (0_u32, 0);
     for sign in text.trim_end_matches('=').bytes() {
@@ -527,9 +533,7 @@ fn basic(header: &str) -> Option<(String, String)> {
             value &= (1 << bits) - 1;
         }
     }
-    let text = String::from_utf8(bytes).ok()?;
-    let (user, password) = text.split_once(':')?;
-    Some((user.to_owned(), password.to_owned()))
+    Some(bytes)
 }
 
 pub fn check_two_factor(code: &str) -> Result<(), ApiError> {

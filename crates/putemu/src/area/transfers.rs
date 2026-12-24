@@ -305,12 +305,11 @@ impl Transfers {
 
 impl State {
     /// Starts a transfer from an uploaded torrent file.
-    pub fn add_torrent(&mut self, name: &str, parent: u64, now: Timestamp) -> Value {
-        let id = self.transfers.add("", name, parent, now);
-        self.transfer_json(id, now)
+    pub fn add_torrent(&mut self, name: &str, parent: u64, now: Timestamp) -> u64 {
+        self.transfers.add("", name, parent, now)
     }
 
-    fn transfer_json(&self, id: u64, now: Timestamp) -> Value {
+    pub fn transfer_json(&self, id: u64, now: Timestamp) -> Value {
         let transfer = self.transfers.get(id);
         transfer.map_or(Value::Null, |transfer| transfer.json(self, now))
     }

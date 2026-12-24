@@ -1,11 +1,12 @@
 use axum::body::{BodyDataStream, Bytes};
-use axum::http::{HeaderMap, header};
+use axum::http::{HeaderMap, HeaderName, header};
 use futures_util::{Stream, StreamExt, stream};
 use multer::Multipart;
 
 use crate::api::{ApiError, check_access};
+use crate::area::uploads::{Turn, Uploads};
 use crate::fault::end_connection;
-use crate::operation::{Operation, Values};
+use crate::operation::{Method, Operation, PathValues, Values};
 use crate::server::{Host, Left};
 use crate::world::Life;
 
@@ -21,27 +22,32 @@ pub enum Stopped {
     Left,
 }
 
-/// The bytes that arrived so far. They go away with this value, if no file took them.
+/// The bytes that arrived so far. The bytes of a form go away with this value, if no file
+/// took them. A `tus` upload stays, so its client can come back.
 pub struct Unfinished<'a> {
     host: &'a Host,
     life: &'a Life,
-    id: u64,
+    turn: Turn,
 }
 
 impl<'a> Unfinished<'a> {
-    fn new(host: &'a Host, life: &'a Life) -> Result<Self, Stopped> {
+    fn new(
+        host: &'a Host,
+        life: &'a Life,
+        begin: impl FnOnce(&mut Uploads) -> Result<Turn, ApiError>,
+    ) -> Result<Self, Stopped> {
         let mut world = host.enter(life).ok_or_else(reset)?;
-        let id = world.state.uploads.begin();
-        Ok(Self { host, life, id })
+        let turn = begin(&mut world.state.uploads).map_err(Stopped::Refused)?;
+        Ok(Self { host, life, turn })
     }
 
     pub fn id(&self) -> u64 {
-        self.id
+        self.turn.id
     }
 
     fn store(&self, piece: &[u8]) -> Result<(), Stopped> {
         let mut world = self.host.enter(self.life).ok_or_else(reset)?;
-        let stored = world.state.store(self.id, piece);
+        let stored = world.state.store(self.turn, piece);
         stored.map_err(Stopped::Refused)
     }
 }
@@ -49,7 +55,7 @@ impl<'a> Unfinished<'a> {
 impl Drop for Unfinished<'_> {
     fn drop(&mut self) {
         if let Some(mut world) = self.host.enter(self.life) {
-            world.state.uploads.take(self.id);
+            world.state.uploads.leave(self.turn.id);
         }
     }
 }
@@ -63,7 +69,7 @@ fn reset() -> Stopped {
 pub async fn receive<'a>(
     host: &'a Host,
     life: &'a Life,
-    operation: &Operation,
+    (operation, path): (&Operation, &PathValues),
     token: Option<&str>,
     headers: &HeaderMap,
     body: &mut BodyDataStream,
@@ -78,10 +84,19 @@ pub async fn receive<'a>(
         world.faults.end_of_upload(operation.name, length)
     };
     let mut pieces = std::pin::pin!(pieces(body, end).fuse());
+    let is_tus = text(header::CONTENT_TYPE) == Some("application/offset+octet-stream");
     let received = match boundary {
-        Ok(boundary) => read_form(host, life, Multipart::new(&mut pieces, boundary)).await,
-        Err(_) => {
-            let message = "putemu reads an upload only from a form with files";
+        _ if operation.method == Method::Patch && is_tus => {
+            let upload = path.text.first().and_then(|id| id.parse().ok());
+            let offset = text(HeaderName::from_static("upload-offset"));
+            let offset = offset.and_then(|offset| offset.parse().ok());
+            read_rest(host, life, (upload, offset), &mut pieces).await
+        }
+        Ok(boundary) if operation.method == Method::Post => {
+            read_form(host, life, Multipart::new(&mut pieces, boundary)).await
+        }
+        _ => {
+            let message = "putemu does not know this type of upload";
             Err(Stopped::Refused(ApiError::unknown(message.to_owned())))
         }
     };
@@ -90,12 +105,26 @@ pub async fn receive<'a>(
     received
 }
 
+/// Reads the bytes that a `tus` client sends from an offset on.
+async fn read_rest<'a>(
+    host: &'a Host,
+    life: &'a Life,
+    (upload, offset): (Option<u64>, Option<usize>),
+    pieces: &mut (impl Stream<Item = Result<Bytes, axum::Error>> + Unpin),
+) -> Result<(Values, Unfinished<'a>), Stopped> {
+    let unfinished = Unfinished::new(host, life, |uploads| uploads.resume(upload, offset))?;
+    while let Some(piece) = pieces.next().await {
+        unfinished.store(&piece.map_err(|_| Stopped::Left)?)?;
+    }
+    Ok((Values::new(), unfinished))
+}
+
 async fn read_form<'a>(
     host: &'a Host,
     life: &'a Life,
     mut form: Multipart<'_>,
 ) -> Result<(Values, Unfinished<'a>), Stopped> {
-    let unfinished = Unfinished::new(host, life)?;
+    let unfinished = Unfinished::new(host, life, |uploads| Ok(uploads.begin()))?;
     let mut fields = Values::new();
     let mut text_length = 0;
     while let Some(mut field) = form.next_field().await.map_err(broken)? {
