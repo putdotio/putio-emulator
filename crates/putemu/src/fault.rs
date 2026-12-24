@@ -58,31 +58,47 @@ struct Active {
     gate: watch::Sender<()>,
 }
 
+impl Fault {
+    pub fn check(&self) -> Result<(), &'static str> {
+        if !operations().any(|known| known.name == self.operation) {
+            return Err("a fault needs an operation from `putemu operations`");
+        }
+        if matches!(self.effect, Effect::Status(status) if !(400..600).contains(&status)) {
+            return Err("the status of a fault is from 400 to 599");
+        }
+        Ok(())
+    }
+}
+
 impl Active {
+    fn new(fault: Fault) -> Self {
+        Self {
+            fault,
+            gate: watch::Sender::new(()),
+        }
+    }
+
     fn is_spent(&self) -> bool {
         self.fault.times == Some(0)
     }
 }
 
 impl Faults {
+    /// The faults have passed their check.
+    pub fn new(faults: &[Fault]) -> Self {
+        Self(faults.iter().cloned().map(Active::new).collect())
+    }
+
     /// Replaces the fault that the operation has. A request that it holds stays held.
     pub fn add(&mut self, fault: Fault) -> Result<(), &'static str> {
-        if !operations().any(|known| known.name == fault.operation) {
-            return Err("a fault needs an operation from `putemu operations`");
-        }
-        if matches!(fault.effect, Effect::Status(status) if !(400..600).contains(&status)) {
-            return Err("the status of a fault is from 400 to 599");
-        }
+        fault.check()?;
         for active in &mut self.0 {
             if active.fault.operation == fault.operation {
                 active.fault.times = Some(0);
             }
         }
         self.remove_spent();
-        self.0.push(Active {
-            fault,
-            gate: watch::Sender::new(()),
-        });
+        self.0.push(Active::new(fault));
         Ok(())
     }
 

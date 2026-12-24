@@ -1,0 +1,6 @@
+{
+  "account": {
+    "status": "inactive",
+    "days_until_files_are_deleted": 7
+  }
+}
