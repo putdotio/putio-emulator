@@ -1,0 +1,30 @@
+name: Verify
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  verify:
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - run: cargo xtask verify
+      - uses: putdotio/.github/.github/actions/links@f5c75a956d896b80bdf80b267db0791f6b8b2dac # v6.0.0
+      - if: ${{ !cancelled() }}
+        uses: putdotio/.github/.github/actions/scan@f5c75a956d896b80bdf80b267db0791f6b8b2dac # v6.0.0
