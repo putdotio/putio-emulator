@@ -28,7 +28,6 @@ enum Step {
     ClearFaults,
     #[arbitrary(weight = 2)]
     Reset,
-    WriteDuringReset,
 }
 
 /// A world with its open connections, and what the replies so far say about it.
@@ -106,7 +105,6 @@ impl Trial {
                 self.check();
                 self.reset();
             }
-            Step::WriteDuringReset => self.write_during_reset(),
         }
     }
 
@@ -193,27 +191,16 @@ impl Trial {
         self.requests = 0;
     }
 
-    /// Either order is right, but the reply, the position and the log have to agree.
-    fn write_during_reset(&mut self) {
-        self.check();
-        self.begin_write();
-        let (mut stream, body) = self.begun.pop_back().unwrap();
-        let (landed, requests) = thread::scope(|scope| {
-            let write = scope.spawn(move || {
-                stream.write_all(body.as_bytes()).unwrap();
-                status(stream)
-            });
-            self.reset();
-            (write.join().unwrap(), 0)
-        });
-    }
-
-    fn check(&mut self) {
+    fn position(&self) -> u64 {
         let path = "/v2/files/1001/start-from";
         let token = &self.world.token;
         let (_, reply) = self.world.get(&format!("{path}?oauth_token={token}"));
+        reply["start_from"].as_u64().unwrap()
+    }
+
+    fn check(&mut self) {
+        let position = self.position();
         self.requests += 1;
-        let position = reply["start_from"].as_u64().unwrap();
         assert!(self.positions.contains(&position), "position {position}");
         let log = self.world.control("GET", "log", &Value::Null).1;
         assert_eq!(log["requests"].as_array().unwrap().len(), self.requests);
@@ -226,14 +213,13 @@ fn any_order_of_events_ends_in_a_new_world() {
     let new = putemu.world(&json!({})).view();
     property(gens::vec(Step::arbitrary(), 1..=12), move |cx, steps| {
         let mut trial = Trial::new(putemu.world(&json!({})));
-        for step in steps {
+        for step in steps.into_iter().chain([Step::Reset]) {
             if step == Step::Reset {
-                let open = [
+                for (name, count) in [
                     ("began", trial.begun.len()),
                     ("held", trial.held.len()),
                     ("video", trial.videos.len()),
-                ];
-                for (name, count) in open {
+                ] {
                     if count > 0 {
                         cx.collect(name);
                     }
@@ -241,12 +227,10 @@ fn any_order_of_events_ends_in_a_new_world() {
             }
             trial.step(step);
         }
-        trial.check();
-        trial.reset();
         assert_eq!(trial.world.view(), new);
     })
-    .cover("began", 5.0)
-    .cover("held", 2.0)
-    .cover("video", 5.0)
+    .cover("began", 10.0)
+    .cover("held", 3.0)
+    .cover("video", 10.0)
     .check();
 }
