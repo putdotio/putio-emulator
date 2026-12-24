@@ -18,7 +18,12 @@ pub const OPERATIONS: &[Operation] = &[
         &[
             ("download_token", OptionKind::StrictFlag),
             ("features", OptionKind::StrictFlag),
+            ("intercom", OptionKind::StrictFlag),
             ("pas", OptionKind::StrictFlag),
+            ("platform", OptionKind::Text),
+            ("profitwell", OptionKind::StrictFlag),
+            ("push_token", OptionKind::StrictFlag),
+            ("sharing", OptionKind::StrictFlag),
         ],
         Evidence::Live,
         info,
@@ -48,6 +53,24 @@ pub const OPERATIONS: &[Operation] = &[
         &[],
         Evidence::Live,
         config,
+    ),
+    Operation {
+        name: "config.save",
+        method: Method::Put,
+        path: "/v2/config",
+        access: Access::Account,
+        query: &[],
+        form: &[("config", OptionKind::Text)],
+        evidence: Evidence::Documented,
+        answer: save_config,
+    },
+    get(
+        "config.get",
+        "/v2/config/{key}",
+        Access::Account,
+        &[],
+        Evidence::Live,
+        config_value,
     ),
     Operation {
         name: "config.set",
@@ -206,19 +229,35 @@ fn config(state: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
     ok(json!({ "config": state.account.config }))
 }
 
+fn save_config(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let config = call.json.get("config").and_then(Value::as_object);
+    let config = config.ok_or_else(|| ApiError::invalid_value("config"))?;
+    replace_config(state, config.clone())
+}
+
+fn replace_config(state: &mut State, config: Map<String, Value>) -> Result<Reply, ApiError> {
+    let mut values = config.values();
+    let is_large = values.any(|value| value.to_string().len() > CONFIG_VALUE);
+    if is_large || config.len() > CONFIG_KEYS {
+        let message = "putemu keeps no config of this size";
+        return Err(ApiError::new(413, "PUTEMU_TOO_LARGE", message));
+    }
+    state.account.config = config;
+    ok(json!({}))
+}
+
+fn config_value(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    ok(json!({ "value": state.account.config.get(call.key()) }))
+}
+
 fn set_config(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     let value = call
         .json
         .get("value")
         .ok_or_else(|| ApiError::invalid_value("value"))?;
-    let config = &mut state.account.config;
-    let is_full = config.len() >= CONFIG_KEYS && !config.contains_key(call.key());
-    if is_full || value.to_string().len() > CONFIG_VALUE {
-        let message = "putemu keeps no config of this size";
-        return Err(ApiError::new(413, "PUTEMU_TOO_LARGE", message));
-    }
+    let mut config = state.account.config.clone();
     config.insert(call.key().to_owned(), value.clone());
-    ok(json!({}))
+    replace_config(state, config)
 }
 
 fn delete_config(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
@@ -261,6 +300,15 @@ fn info(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     }
     if call.flag("features") {
         info["features"] = json!({});
+    }
+    if call.flag("intercom") {
+        info["user_hash"] = json!("putemu-user-hash");
+    }
+    if call.flag("profitwell") {
+        info["paddle_user_id"] = Value::Null;
+    }
+    if call.flag("push_token") {
+        info["push_token"] = json!("putemu-push-token");
     }
     if call.flag("pas") {
         info["pas"] = json!({ "user_hash": "putemu-user-hash" });

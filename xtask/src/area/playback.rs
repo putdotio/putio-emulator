@@ -1,5 +1,5 @@
 use super::{EPISODE, FILMS, SUBTITLE, VIDEO};
-use crate::compare::{Known, Questions};
+use crate::compare::{FLAG_VALUES, Known, Questions};
 use crate::guard::{Allowed, Effect, Place};
 use crate::side::{Result, Token};
 
@@ -17,6 +17,19 @@ pub const ALLOWED: &[Allowed] = &[
         "/v2/files/{}/start-from/delete",
         Effect::Changes(&[Place::Below("{}")]),
     ),
+    (
+        "POST",
+        "/v2/files/{}/start-from",
+        Effect::Changes(&[Place::Below("{}")]),
+    ),
+    (
+        "POST",
+        "/v2/files/{}/start-from/delete",
+        Effect::Changes(&[Place::Below("{}")]),
+    ),
+    ("GET", "/v2/files/{}/url", Effect::Reads),
+    ("GET", "/v2/files/{}/download", Effect::Reads),
+    ("GET", "/v2/files/{}/xspf", Effect::Reads),
     ("GET", "/v2/files/{}/mp4", Effect::Reads),
     ("GET", "/v2/files/{}/mp4/stream", Effect::Reads),
     ("GET", "/v2/files/{}/stream", Effect::Reads),
@@ -24,23 +37,32 @@ pub const ALLOWED: &[Allowed] = &[
     ("GET", "/hls/playlist/{}/{}", Effect::Reads),
     ("GET", "/hls/stream-new/{}/{}", Effect::Reads),
     ("GET", "/hls/stream/{}/{}", Effect::Reads),
+    ("GET", "/download/{}", Effect::Reads),
     ("GET", "/stream/{}", Effect::Reads),
     ("HEAD", "/stream/{}", Effect::Reads),
 ];
 
+const DOWNLOADED: &str = "downloaded video";
 const NO_TOKEN: &str = "HLS video playlist without a token";
 
-pub const KNOWN: &[Known] = &[(
-    NO_TOKEN,
-    &[
-        "body",
-        "headers access-control-allow-credentials",
-        "headers access-control-allow-origin",
-        "headers access-control-expose-headers",
-        "headers content-type",
-    ],
-    "put.io sends a web page here",
-)];
+pub const KNOWN: &[Known] = &[
+    (
+        DOWNLOADED,
+        &["headers content-disposition"],
+        "put.io makes the browser save the file, putemu shows it",
+    ),
+    (
+        NO_TOKEN,
+        &[
+            "body",
+            "headers access-control-allow-credentials",
+            "headers access-control-allow-origin",
+            "headers access-control-expose-headers",
+            "headers content-type",
+        ],
+        "put.io sends a web page here",
+    ),
+];
 
 pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
     let side = ask.side;
@@ -124,9 +146,40 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
         &file(video, "start-from/set"),
         "time=-1",
     )?;
+    ask.post("save the position", &file(video, "start-from"), "time=42")?;
+    ask.get("position after save", &file(video, "start-from"))?;
+    ask.post(
+        "clear the position with a post",
+        &file(video, "start-from/delete"),
+        "",
+    )?;
+    ask.get("position after that", &file(video, "start-from"))?;
     ask.get("position of a folder", &file(films, "start-from"))?;
     ask.get("position of a text file", &file(subtitle, "start-from"))?;
 
+    for (name, id) in [
+        ("a video", video),
+        ("a folder", films),
+        ("a missing file", 1),
+    ] {
+        ask.get(&format!("storage address of {name}"), &file(id, "url"))?;
+        let question = format!("download of {name}");
+        ask.send(
+            &question,
+            "GET",
+            &file(id, "download"),
+            Token::Download,
+            &[],
+        )?;
+    }
+    for (name, id) in [("a video", video), ("a missing file", 1)] {
+        let question = format!("VLC playlist of {name}");
+        ask.send(&question, "GET", &file(id, "xspf"), Token::Download, &[])?;
+    }
+    let direct = side.json(&file(video, "url"))?["url"].take();
+    let direct = direct.as_str().ok_or("no storage address")?;
+    ask.send(DOWNLOADED, "GET", direct, Token::None, &[])?;
+    ask.get("subtitles + languages", &format!("{path}?languages=eng"))?;
     ask.get("conversion", &file(video, "mp4"))?;
     ask.send(
         "converted video",
@@ -171,6 +224,28 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
         let path = format!("{hls}?max_subtitle_count={count}");
         ask.send(
             &format!("HLS + max_subtitle_count {count}"),
+            "GET",
+            &path,
+            Token::Download,
+            &[],
+        )?;
+    }
+    for query in FLAG_VALUES
+        .map(|value| format!("original={value}"))
+        .into_iter()
+        .chain(
+            [
+                "max_subtitle_count=-1",
+                "subtitle_key=all",
+                "subtitle_languages=eng",
+                "subtitle_languages=tur",
+            ]
+            .map(str::to_owned),
+        )
+    {
+        let path = format!("{hls}?{query}");
+        ask.send(
+            &format!("HLS + {query}"),
             "GET",
             &path,
             Token::Download,

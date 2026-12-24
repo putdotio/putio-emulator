@@ -7,10 +7,11 @@ use serde_json::{Map, Value, json};
 use super::playback::content_url;
 use crate::api::{ApiError, Call, Reply, ok};
 use crate::media::{self, CLIP};
-use crate::operation::{Access, Evidence, Method, Operation, OptionKind, get};
+use crate::operation::{Access, Evidence, Method, Operation, OptionKind, Options, get};
 use crate::world::State;
 
 pub const ROOT: u64 = 0;
+const SHARED_WITH_YOU: i64 = -2;
 pub const SAMPLE_VIDEO: u64 = 1001;
 const DEFAULT_PAGE: usize = 1000;
 const MADE_UP_SEARCH_LIMIT: usize = 290;
@@ -35,33 +36,46 @@ pub const SORTS: [&str; 12] = [
     "WATCH_DESC",
 ];
 
+const LIST_OPTIONS: Options = &[
+    ("parent_id", OptionKind::Number),
+    ("per_page", OptionKind::Number),
+    ("file_type", OptionKind::Text),
+    ("sort_by", OptionKind::OneOf(&SORTS)),
+    ("breadcrumbs", OptionKind::Flag),
+    ("total", OptionKind::Flag),
+    ("codecs_parent", OptionKind::Flag),
+    ("media_info_parent", OptionKind::Flag),
+    ("media_metadata", OptionKind::Flag),
+    ("media_metadata_parent", OptionKind::Flag),
+    ("mp4_status", OptionKind::Flag),
+    ("mp4_status_parent", OptionKind::Flag),
+    ("mp4_stream_url", OptionKind::Flag),
+    ("mp4_stream_url_parent", OptionKind::Flag),
+    ("stream_url", OptionKind::Flag),
+    ("stream_url_parent", OptionKind::Flag),
+    ("video_metadata", OptionKind::Flag),
+    ("video_metadata_parent", OptionKind::Flag),
+    ("content_type", OptionKind::Text),
+    ("hidden", OptionKind::Flag),
+    ("no_cursor", OptionKind::Flag),
+];
+
 pub const OPERATIONS: &[Operation] = &[
     get(
         "files.list",
         "/v2/files/list",
         Access::Account,
-        &[
-            ("parent_id", OptionKind::Number),
-            ("per_page", OptionKind::Number),
-            ("file_type", OptionKind::Text),
-            ("sort_by", OptionKind::OneOf(&SORTS)),
-            ("breadcrumbs", OptionKind::Flag),
-            ("total", OptionKind::Flag),
-            ("codecs_parent", OptionKind::Flag),
-            ("media_info_parent", OptionKind::Flag),
-            ("media_metadata", OptionKind::Flag),
-            ("media_metadata_parent", OptionKind::Flag),
-            ("mp4_status", OptionKind::Flag),
-            ("mp4_status_parent", OptionKind::Flag),
-            ("mp4_stream_url", OptionKind::Flag),
-            ("mp4_stream_url_parent", OptionKind::Flag),
-            ("stream_url", OptionKind::Flag),
-            ("stream_url_parent", OptionKind::Flag),
-            ("video_metadata", OptionKind::Flag),
-            ("video_metadata_parent", OptionKind::Flag),
-        ],
+        LIST_OPTIONS,
         Evidence::Live,
         list,
+    ),
+    get(
+        "files.list.shared-with-you",
+        "/v2/files/list/items-shared-with-you",
+        Access::Account,
+        LIST_OPTIONS,
+        Evidence::Live,
+        list_shared,
     ),
     Operation {
         name: "files.list.continue",
@@ -549,9 +563,13 @@ fn list(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
         size: page_size(call).unwrap_or(DEFAULT_PAGE),
         sort_by: sort_by.unwrap_or_else(|| folder_sort(state, parent).to_owned()),
         types: file_types(call)?,
+        content_type: call.query.get("content_type").cloned().unwrap_or_default(),
         source: Source::Folder(parent.id),
     };
     let mut body = page(state, call, &listing);
+    if call.flag("no_cursor") {
+        body["cursor"] = Value::Null;
+    }
     body["parent"] = detailed_json(state, call, parent, "_parent");
     if parent.kind == Kind::Folder {
         body["total"] = json!(listing.files(state).len());
@@ -563,6 +581,21 @@ fn list(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
             .into_iter()
             .map(|folder| json!([folder.id, folder.name]))
             .collect();
+    }
+    ok(body)
+}
+
+/// Nobody shares files with the sample account.
+fn list_shared(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let root = state.files.get(ROOT).ok_or_else(ApiError::not_found)?;
+    let mut parent = file_json(state, call, root);
+    parent.insert("id".to_owned(), json!(SHARED_WITH_YOU));
+    parent.insert("name".to_owned(), json!("Items shared with you"));
+    parent.insert("parent_id".to_owned(), json!(ROOT));
+    parent.insert("folder_type".to_owned(), json!("SHARED_ROOT"));
+    let mut body = json!({ "cursor": null, "files": [], "parent": parent, "total": 0 });
+    if call.flag("breadcrumbs") {
+        body["breadcrumbs"] = json!([[ROOT, root.name]]);
     }
     ok(body)
 }
@@ -583,6 +616,7 @@ fn search(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
         size: page_size(call).unwrap_or(DEFAULT_PAGE),
         sort_by: BEST_FIRST.to_owned(),
         types: String::new(),
+        content_type: String::new(),
         source: Source::Search(text),
     };
     found(state, call, &listing)
@@ -616,6 +650,7 @@ pub struct Listing {
     size: usize,
     sort_by: String,
     types: String,
+    content_type: String,
     source: Source,
 }
 
@@ -635,19 +670,21 @@ impl Listing {
             size,
             sort_by,
             types,
+            content_type,
             ..
         } = self;
-        format!("putemu:{start}:{size}:{sort_by}:{types}:{name}:{value}")
+        format!("putemu:{start}:{size}:{sort_by}:{types}:{content_type}:{name}:{value}")
     }
 
     pub fn of_cursor(cursor: &str) -> Option<Self> {
-        let mut parts = cursor.strip_prefix("putemu:")?.splitn(6, ':');
+        let mut parts = cursor.strip_prefix("putemu:")?.splitn(7, ':');
         let mut next = || parts.next();
         Some(Self {
             start: next()?.parse().ok()?,
             size: next()?.parse().ok()?,
             sort_by: next()?.to_owned(),
             types: next()?.to_owned(),
+            content_type: next()?.to_owned(),
             source: match (next()?, next()?) {
                 ("folder", id) => Source::Folder(id.parse().ok()?),
                 ("search", text) => Source::Search(text.to_owned()),
@@ -684,6 +721,7 @@ impl Listing {
             .filter(|file| {
                 self.types.is_empty() || self.types.split(',').any(|kind| kind == file.file_type())
             })
+            .filter(|file| self.content_type.is_empty() || self.content_type == content_type(file))
             .collect();
         state.files.sort(&mut files, &self.sort_by);
         files

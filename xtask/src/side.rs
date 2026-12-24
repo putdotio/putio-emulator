@@ -237,7 +237,8 @@ impl Side {
             .find(|(known, shape, _)| *known == method && fits(shape, uri.path()))
             .copied()
             .ok_or_else(|| {
-                format!("{method} request is not in the list of allowed requests").into()
+                let shape = path_shape(uri.path());
+                format!("{method} {shape} is not in the list of allowed requests").into()
             })
     }
 
@@ -338,7 +339,10 @@ impl Side {
                 .lines()
                 .map(|line| json!(self.text(line, &mut keys)))
                 .collect()
-        } else if content_type.starts_with("text/html") || content_type.starts_with("image/") {
+        } else if content_type.starts_with("text/html")
+            || content_type.starts_with("application/xspf")
+            || content_type.starts_with("image/")
+        {
             json!("not compared")
         } else if content_type == "video/MP2T" {
             json!({ "first_byte": answer.bytes.first(), "empty": answer.bytes.is_empty() })
@@ -493,6 +497,21 @@ fn multipart(parent: u64, name: &str, content: &[u8]) -> Vec<u8> {
     body.extend(content);
     body.extend(format!("\r\n--{BOUNDARY}--\r\n").bytes());
     body
+}
+
+/// The short words of a path. Any other part can be a key.
+pub fn path_shape(path: &str) -> String {
+    let plain = |part: &str| {
+        part.len() < 16
+            && part
+                .chars()
+                .all(|sign| sign.is_ascii_lowercase() || sign == '-')
+    };
+    let parts: Vec<_> = path
+        .split('/')
+        .map(|part| if plain(part) { part } else { "*" })
+        .collect();
+    parts.join("/")
 }
 
 /// `{…}` in the shape stands for any name.
