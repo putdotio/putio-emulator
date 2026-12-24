@@ -4,9 +4,9 @@ use std::path::Path;
 use serde_json::{Value, json};
 
 use crate::area::AREAS;
-use crate::fixture;
+use crate::fixture::{self, CREATE_FOLDER};
 use crate::putemu::{LIVE_TOKEN, Putemu, unknown};
-use crate::side::{Answer, Body, Result, Side, Token, fits};
+use crate::side::{Answer, Body, Result, Side, Token, fits, key};
 
 /// Every form of a flag that clients and people use.
 pub const FLAG_VALUES: [&str; 7] = ["1", "true", "True", "yes", "0", "false", ""];
@@ -15,6 +15,11 @@ const LIVE: &str = "https://api.put.io";
 type Snapshots = Vec<(String, Value)>;
 
 /// Differences that stay for now: the question, the exact fields and the reason.
+pub const OWN_WORDS: (&[&str], &str) = (
+    &["body error_message"],
+    "putemu says it in its own words, because this program never prints live text",
+);
+
 pub type Known = (&'static str, &'static [&'static str], &'static str);
 
 #[derive(Debug, PartialEq, Eq)]
@@ -42,6 +47,7 @@ pub fn live(root: &Path) -> Result<()> {
     let putemu = Putemu::start(root)?;
     let mut ours = Side::new(&putemu.base, &putemu.token)?;
     fixture::name_files(&mut ours, 0)?;
+    ours.sort_like(&live)?;
 
     let (live, asked_live) = journey(&live)?;
     let (ours, mut asked) = journey(&ours)?;
@@ -196,6 +202,10 @@ fn compare(field: &str, live: &Value, ours: &Value, found: &mut Vec<(String, Str
             }
         }
         _ if live == ours => {}
+        // Our own words for a time, a file or a key hold nothing of the account.
+        (Value::String(text), _) if text.starts_with('<') && text.ends_with('>') => {
+            found.push((field.to_owned(), format!("is {text}, putemu has {ours}")));
+        }
         _ if kind(live) == kind(ours) => found.push((
             field.to_owned(),
             format!("has another value, putemu has {ours}"),
@@ -204,6 +214,26 @@ fn compare(field: &str, live: &Value, ours: &Value, found: &mut Vec<(String, Str
             field.to_owned(),
             format!("is {} live and {} in putemu", kind(live), kind(ours)),
         )),
+    }
+}
+
+/// Numbers the keys again, because a question can leave a part of the reply out.
+fn number_keys(value: &mut Value, keys: &mut Vec<String>) {
+    match value {
+        Value::Object(object) => object
+            .values_mut()
+            .for_each(|value| number_keys(value, keys)),
+        Value::Array(items) => items.iter_mut().for_each(|value| number_keys(value, keys)),
+        Value::String(text) => {
+            let Some((before, rest)) = text.split_once("<key ") else {
+                return;
+            };
+            let Some((old, after)) = rest.split_once('>') else {
+                return;
+            };
+            *text = format!("{before}{}{after}", key(old, keys));
+        }
+        _ => {}
     }
 }
 
@@ -271,6 +301,7 @@ impl Questions<'_> {
         });
         let mut plain = self.side.plain(answer);
         change(&mut plain);
+        number_keys(&mut plain, &mut Vec::new());
         self.answers.push((question.to_owned(), plain));
     }
 
@@ -297,6 +328,17 @@ impl Questions<'_> {
         Ok(answer)
     }
 
+    /// Makes a folder, and calls it by its path on both sides.
+    pub fn create(&mut self, question: &str, parent: u64, path: &str) -> Result<u64> {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let form = format!("name={name}&parent_id={parent}");
+        let answer = self.side.post(CREATE_FOLDER, &form)?;
+        let id = fixture::id(&answer.json()?["file"])?;
+        self.side.name(id, path);
+        self.add(question, ("POST", CREATE_FOLDER, &form), &answer, |_| {});
+        Ok(id)
+    }
+
     /// Compares only what `change` leaves of the reply.
     pub fn part(
         &mut self,
@@ -306,6 +348,18 @@ impl Questions<'_> {
     ) -> Result<()> {
         let answer = self.side.get(path)?;
         self.add(question, ("GET", path, ""), &answer, change);
+        Ok(())
+    }
+
+    pub fn post_part(
+        &mut self,
+        question: &str,
+        path: &str,
+        form: &str,
+        change: impl FnOnce(&mut Value),
+    ) -> Result<()> {
+        let answer = self.side.post(path, form)?;
+        self.add(question, ("POST", path, form), &answer, change);
         Ok(())
     }
 
@@ -341,7 +395,7 @@ mod tests {
         assert_eq!(unproven(&putemu, &asked).unwrap(), Vec::<String>::new());
         for (drop, problem) in [
             (
-                (|asked| asked.query.ends_with("breadcrumbs=yes")) as fn(&Asked) -> bool,
+                (|asked| asked.query.contains("breadcrumbs=yes")) as fn(&Asked) -> bool,
                 "files.list with breadcrumbs=yes",
             ),
             (
