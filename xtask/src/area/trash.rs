@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use serde_json::{Value, json};
 
 use crate::compare::{FLAG_VALUES, Known, OWN_WORDS, Questions, types};
@@ -64,6 +66,17 @@ fn is_code(text: &str) -> bool {
     text.len() == 8 && text.chars().all(|sign| sign.is_ascii_alphanumeric())
 }
 
+/// put.io can finish a restore after its reply.
+fn wait_for(ask: &Questions<'_>, file: u64) -> Result<()> {
+    for _ in 0..40 {
+        if ask.side.get(&format!("/v2/files/{file}"))?.status == 200 {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    Err("a restored file did not come back".into())
+}
+
 pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
     let root = ask.side.root.ok_or("there is no folder to work in")?;
     let scratch = ask.create("create a folder to delete from", root, SCRATCH)?;
@@ -81,6 +94,7 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
         &format!("/v2/files/list?parent_id={one}"),
     )?;
     ask.post("restore", "/v2/trash/restore", &ids(one))?;
+    wait_for(ask, below)?;
     ask.part("trash after a restore", list, own_entries)?;
     ask.get("details of a restored folder", &details(one))?;
     ask.get("details of what is below it", &details(below))?;
@@ -89,7 +103,9 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
     let other = ask.create("create another One", scratch, "Scratch/Other")?;
     let form = format!("file_id={other}&name=One");
     ask.post("give it the old name", "/v2/files/rename", &form)?;
+    ask.next_second();
     ask.post("restore to a taken name", "/v2/trash/restore", &ids(one))?;
+    wait_for(ask, below)?;
     ask.part(
         "list after that restore",
         &format!("/v2/files/list?parent_id={scratch}"),

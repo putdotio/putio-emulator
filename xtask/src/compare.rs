@@ -1,5 +1,6 @@
 use std::fmt;
 use std::path::Path;
+use std::time::Duration;
 
 use serde_json::{Value, json};
 
@@ -337,6 +338,12 @@ impl Questions<'_> {
         self.side.name(id, path);
         self.add(question, ("POST", CREATE_FOLDER, &form), &answer, |_| {});
         Ok(id)
+    }
+
+    /// put.io sorts files of the same second by name, so a question about the
+    /// order of dates must not depend on the speed of the network.
+    pub fn next_second(&self) {
+        std::thread::sleep(Duration::from_millis(1100));
     }
 
     /// Compares only what `change` leaves of the reply.

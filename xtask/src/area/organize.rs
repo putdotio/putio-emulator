@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 use super::{SUBTITLE, VIDEO};
 use crate::compare::{FLAG_VALUES, Known, OWN_WORDS, Questions};
 use crate::fixture::{CREATE_FOLDER, SCRATCH};
@@ -134,9 +132,9 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
         &format!("file_ids={second}&parent_id={beta}"),
     )?;
 
+    ask.next_second();
     ask.create("create a folder with a number", scratch, "Scratch/z10")?;
-    // put.io can sort two folders of one second by name.
-    std::thread::sleep(Duration::from_millis(1100));
+    ask.next_second();
     ask.create("create a folder with less", scratch, "Scratch/z9")?;
     for sort in SORTS {
         ask.post(
