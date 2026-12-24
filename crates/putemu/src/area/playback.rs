@@ -97,22 +97,6 @@ pub const OPERATIONS: &[Operation] = &[
         clear_start_from,
     ),
     get(
-        "files.mp4",
-        "/v2/files/{id}/mp4",
-        Access::Account,
-        &[],
-        Evidence::Live,
-        mp4_status,
-    ),
-    get(
-        "files.mp4.stream",
-        "/v2/files/{id}/mp4/stream",
-        Access::Media,
-        &[],
-        Evidence::Documented,
-        mp4_stream,
-    ),
-    get(
         "files.stream",
         "/v2/files/{id}/stream",
         Access::Media,
@@ -249,16 +233,6 @@ fn clear_start_from(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiErro
     ok(json!({}))
 }
 
-fn mp4_status(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
-    let id = any_file(state, call)?.id;
-    ok(json!({ "mp4": { "id": id, "status": "NOT_AVAILABLE" } }))
-}
-
-fn mp4_stream(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
-    any_file(state, call)?;
-    Err(ApiError::new(404, "MP4_NOT_FOUND", "mp4 not found"))
-}
-
 fn stream(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     let id = content_file(state, call)?.id;
     Ok(Reply::Redirect(content_url(call.base, call.setup, id)))
@@ -319,7 +293,7 @@ fn hls_master(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
             "No media info available",
         ));
     }
-    only_clip(file)?;
+    can_stream(state, file)?;
     let limit = call
         .query
         .get("max_subtitle_count")
@@ -463,13 +437,13 @@ fn keyed_video(state: &State, key: &str) -> Result<u64, ApiError> {
         .and_then(|id| state.files.get(id))
         .filter(|file| matches!(file.kind, Kind::Video { .. }))
         .ok_or_else(ApiError::not_found)?;
-    only_clip(file)?;
+    can_stream(state, file)?;
     Ok(file.id)
 }
 
 /// The stream is cut in advance, so there is none for other videos.
-fn only_clip(file: &File) -> Result<(), ApiError> {
-    if file.content.is_clip() {
+fn can_stream(state: &State, file: &File) -> Result<(), ApiError> {
+    if file.content.is_clip() || state.conversions.is_completed(file.id) {
         return Ok(());
     }
     let message = "putemu makes a stream only for its own sample video";
@@ -488,7 +462,7 @@ fn subtitle_key(track: &File) -> String {
     format!("subtitle-{}", track.id)
 }
 
-fn signed(call: &Call<'_>, path: &str) -> String {
+pub fn signed(call: &Call<'_>, path: &str) -> String {
     let token = &call.setup.download_token;
     format!("{}{path}?oauth_token={token}", call.base)
 }

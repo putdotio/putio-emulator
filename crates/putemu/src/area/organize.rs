@@ -134,7 +134,7 @@ pub fn ids(call: &Call<'_>, field: &str) -> Result<Vec<u64>, ApiError> {
         .map_err(|_| ApiError::invalid_value(field))
 }
 
-fn selected(state: &State, call: &Call<'_>) -> Result<Vec<u64>, ApiError> {
+pub fn selected(state: &State, call: &Call<'_>) -> Result<Vec<u64>, ApiError> {
     let Some(cursor) = call.form.get("cursor").filter(|text| !text.is_empty()) else {
         return ids(call, "file_ids");
     };

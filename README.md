@@ -89,6 +89,8 @@ a secret. A test sends the secret as `Authorization: Bearer SECRET`:
   sample video has an HLS stream, also when you upload it.
 - A transfer ends after 14 seconds of the clock with a copy of the sample video.
   A link to `fail.example` fails after 7 seconds. Move the clock to skip the wait.
+- A video that is not an MP4, such as `film.mkv`, needs a conversion first. It takes
+  12 seconds of the clock. A video whose name starts with `fail` fails after 7.
 - A request whose client left before the reply is in the log without a status.
 - A record hides a token from elsewhere in `oauth_token`, `access_token` and the
   `Authorization` header. All other fields show as sent, also passwords.

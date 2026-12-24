@@ -6,7 +6,7 @@ use axum::body::Bytes;
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
 
-use super::playback::content_url;
+use super::playback::{content_url, signed};
 use crate::api::{ApiError, Call, Reply, ok};
 use crate::media::{self, CLIP};
 use crate::operation::{Access, Evidence, Method, Operation, OptionKind, Options, get};
@@ -315,6 +315,11 @@ impl File {
             Kind::Video { start_from } => start_from,
             _ => 0,
         }
+    }
+
+    /// Whether put.io makes an MP4 copy before it plays the video.
+    pub fn needs_convert(&self) -> bool {
+        matches!(self.kind, Kind::Video { .. }) && self.content_type() != "video/mp4"
     }
 
     pub fn file_type(&self) -> &'static str {
@@ -943,7 +948,10 @@ pub fn file_json(state: &State, call: &Call<'_>, file: &File) -> Map<String, Val
     put("icon", json!(icon));
     put("id", json!(file.id));
     put("is_hidden", json!(false));
-    put("is_mp4_available", json!(false));
+    put(
+        "is_mp4_available",
+        json!(state.conversions.is_completed(file.id)),
+    );
     put("is_shared", json!(false));
     put("name", json!(file.name));
     put("opensubtitles_hash", Value::Null);
@@ -975,11 +983,16 @@ fn detailed_json(state: &State, call: &Call<'_>, file: &File, suffix: &str) -> V
     if !matches!(file.kind, Kind::Video { .. }) {
         return Value::Object(json);
     }
+    let has_mp4 = state.conversions.is_completed(file.id);
     let asked = |name: &str| call.flag(&format!("{name}{suffix}"));
     let mut put = |name: &str, value: Value| json.insert(name.to_owned(), value);
     if asked("mp4_status") || (suffix.is_empty() && asked("mp4_stream_url")) {
-        put("mp4_size", Value::Null);
-        put("need_convert", json!(false));
+        put("mp4_size", json!(has_mp4.then_some(media::VIDEO.len())));
+        put("need_convert", json!(file.needs_convert()));
+    }
+    if has_mp4 && (asked("mp4_stream_url") || (!suffix.is_empty() && asked("mp4_status"))) {
+        let url = signed(call, &format!("/v2/files/{}/mp4/stream", file.id));
+        put("mp4_stream_url", json!(url));
     }
     if asked("stream_url") {
         put(

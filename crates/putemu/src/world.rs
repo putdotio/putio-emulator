@@ -8,6 +8,7 @@ use tokio::sync::watch;
 
 use crate::area::account::Account;
 use crate::area::auth::{Auth, Session};
+use crate::area::conversions::Conversions;
 use crate::area::files::Files;
 use crate::area::history::History;
 use crate::area::sharing::Sharing;
@@ -74,6 +75,7 @@ pub struct State {
     pub history: History,
     pub sharing: Sharing,
     pub transfers: Transfers,
+    pub conversions: Conversions,
     pub uploads: Uploads,
     pub lost_files: BTreeSet<u64>,
 }
@@ -117,7 +119,9 @@ impl World {
 
     /// Does everything that the clock made happen since the last request.
     pub fn settle(&mut self) {
-        self.state.settle_transfers(self.now());
+        let now = self.now();
+        self.state.settle_transfers(now);
+        self.state.conversions.settle(now);
     }
 
     /// Does what the link page does. Returns false for a code it never gave out.
@@ -179,6 +183,7 @@ impl State {
             history: History::sample(),
             sharing: Sharing::sample(),
             transfers: Transfers::default(),
+            conversions: Conversions::default(),
             uploads: Uploads::default(),
             lost_files: situation.lost_files.clone(),
         }
