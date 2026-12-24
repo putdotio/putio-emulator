@@ -13,6 +13,7 @@ use axum::http::{
     HeaderMap, HeaderName, HeaderValue, Method as HttpMethod, Request, StatusCode, header,
 };
 use axum::response::Response;
+use axum::serve::{Listener, ListenerExt};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -77,7 +78,10 @@ impl App {
         }
         let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
         listener.set_nonblocking(true)?;
-        let listener = TcpListener::from_std(listener)?;
+        let listener = TcpListener::from_std(listener)?.tap_io(|stream| {
+            // Without it, a reply in two pieces can wait 40 ms for the client.
+            let _ = stream.set_nodelay(true);
+        });
         let address = listener.local_addr()?;
         let secret = self.secret.clone();
         running.push(Running { address, secret }.save()?);
@@ -530,5 +534,45 @@ fn allow_origin(request: &HeaderMap, response: &mut HeaderMap) {
             header::ACCESS_CONTROL_EXPOSE_HEADERS,
             HeaderValue::from_static(exposed),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::area::files::Kind;
+
+    #[tokio::test]
+    async fn a_request_from_before_a_reset_finds_no_world() {
+        let app = App::new(String::new(), Box::new(|_, _| {}));
+        let options = Options {
+            record: true,
+            ..Options::default()
+        };
+        let setup = Setup::new(1, ([127, 0, 0, 1], 1).into(), options);
+        let world = Mutex::new(World::new(setup));
+        let host = Host { app, world };
+        let old = lock(&host.world).life();
+        lock(&host.world).reset();
+        let new = lock(&host.world).life();
+
+        for (life, seconds, requests) in [(old, 0, 0), (new, 30, 1)] {
+            let request = Request::post("/v2/files/1001/start-from/set?oauth_token=putemu-token")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(r#"{"time":30}"#))
+                .unwrap();
+            let (parts, body) = request.into_parts();
+            let _ = reply(&host, &life, &parts, body).await;
+            let world = lock(&host.world);
+            let file = world.state.files.get(1001).unwrap();
+            assert_eq!(
+                file.kind,
+                Kind::Video {
+                    start_from: seconds
+                }
+            );
+            assert_eq!(world.log.entries().count(), requests);
+            assert_eq!(world.records.as_ref().unwrap().entries().len(), requests);
+        }
     }
 }

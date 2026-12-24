@@ -4,14 +4,32 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
+use std::sync::LazyLock;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
 pub const VIDEO: &[u8] = include_bytes!("../../assets/counter.mp4");
+/// Reads a reply to its end and returns its status.
+pub fn status(mut stream: TcpStream) -> u16 {
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).unwrap();
+    let status = reply.split(' ').nth(1).unwrap_or_default();
+    status.parse().unwrap()
+}
+
 /// Long enough for a slow machine. Only a broken putemu needs all of it.
 pub const DEADLINE: Duration = Duration::from_secs(10);
+/// A connection for each request, because a fault can end one.
+static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_global(Some(DEADLINE * 2))
+        .max_idle_connections(0)
+        .build()
+        .into()
+});
 const CACHE: &str = env!("CARGO_TARGET_TMPDIR");
 
 /// One world. The first one stops its `putemu` when this value goes away.
@@ -89,7 +107,22 @@ impl Putemu {
     pub fn open(&self, request: &str) -> TcpStream {
         let mut stream = TcpStream::connect(self.url.strip_prefix("http://").unwrap()).unwrap();
         stream.set_read_timeout(Some(DEADLINE)).unwrap();
+        stream.set_nodelay(true).unwrap();
         stream.write_all(request.as_bytes()).unwrap();
+        stream
+    }
+
+    /// Sends a write without its body. Returns when `putemu` waits for the rest.
+    pub fn begin_write(&self, length: usize) -> TcpStream {
+        let mut stream = self.open(&format!(
+            "POST /v2/files/1001/start-from/set HTTP/1.1\r\nHost: 127.0.0.1\r\n\
+             Authorization: Bearer {}\r\nContent-Type: application/json\r\n\
+             Content-Length: {length}\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n",
+            self.token
+        ));
+        let mut ready = [0; 25];
+        stream.read_exact(&mut ready).unwrap();
+        assert_eq!(&ready, b"HTTP/1.1 100 Continue\r\n\r\n");
         stream
     }
 
@@ -117,6 +150,7 @@ impl Putemu {
             self.control("GET", "fault", &Value::Null).1,
             read("/v2/account/info?download_token=1&"),
             read("/v2/config?"),
+            read("/v2/trash/list?"),
         ];
         for folder in [0, 101, 102, 103] {
             parts.push(read(&format!("/v2/files/list?parent_id={folder}&")));
@@ -172,11 +206,6 @@ impl Putemu {
         headers: &[(&str, &str)],
         body: &str,
     ) -> (u16, Value) {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .timeout_global(Some(DEADLINE * 2))
-            .build()
-            .into();
         let mut request = ureq::http::Request::builder()
             .method(method)
             .uri(format!("{}{path}", self.url));
@@ -184,12 +213,12 @@ impl Putemu {
             request = request.header(*name, *value);
         }
         let mut response = if body.is_empty() {
-            agent.run(request.body(()).unwrap()).unwrap()
+            AGENT.run(request.body(()).unwrap()).unwrap()
         } else {
             if headers.iter().all(|(name, _)| *name != "content-type") {
                 request = request.header("content-type", "application/json");
             }
-            agent.run(request.body(body.to_owned()).unwrap()).unwrap()
+            AGENT.run(request.body(body.to_owned()).unwrap()).unwrap()
         };
         let body = response.body_mut().read_to_vec().unwrap();
         (

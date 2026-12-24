@@ -1,9 +1,9 @@
 mod common;
 
-use std::io::{Read, Write};
+use std::io::Read;
 use std::thread;
 
-use common::{Putemu, VIDEO};
+use common::{Putemu, VIDEO, status};
 use serde_json::{Value, json};
 
 fn reset(world: &Putemu) {
@@ -90,20 +90,11 @@ fn waiting_requests_get_an_error_and_change_nothing() {
 }
 
 #[test]
-fn a_write_that_arrives_half_before_the_reset_does_not_land() {
+fn a_write_that_began_before_the_reset_does_not_land() {
     let putemu = Putemu::start(&[]);
-    let mut late = putemu.open(
-        "POST /v2/files/1001/start-from/set HTTP/1.1\r\nHost: 127.0.0.1\r\n\
-         Authorization: Bearer putemu-token\r\nContent-Type: application/json\r\n\
-         Content-Length: 11\r\nConnection: close\r\n\r\n{\"time\"",
-    );
-    late.flush().unwrap();
-    assert_eq!(position(&putemu), 0);
+    let late = putemu.begin_write(11);
     reset(&putemu);
-    let _ = late.write_all(b":30}");
-    let mut reply = String::new();
-    let _ = late.read_to_string(&mut reply);
-    assert!(reply.starts_with("HTTP/1.1 503"), "{reply}");
+    assert_eq!(status(late), 503);
     assert_eq!(position(&putemu), 0);
     assert_eq!(putemu.log(&[]).len(), 1);
 }
