@@ -208,6 +208,10 @@ fn says_which_links_are_wrong() {
     assert_eq!(count(&putemu), 1);
     for (urls, status) in [
         ("nope".to_owned(), 400),
+        (
+            json!([{ "url": LINK }, { "url": LINK, "save_parent_id": "101" }]).to_string(),
+            400,
+        ),
         (json!([{ "url": LINK, "new": 1 }]).to_string(), 501),
         (json!(vec![json!({ "url": LINK }); 101]).to_string(), 403),
     ] {

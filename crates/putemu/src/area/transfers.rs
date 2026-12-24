@@ -401,13 +401,17 @@ fn add_multi(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
         let message = format!("putemu does not know {name} of a new transfer yet");
         return Err(ApiError::unknown(message));
     }
+    let wanted: Vec<_> = urls
+        .iter()
+        .map(|wanted| {
+            let parent = &wanted["save_parent_id"];
+            let is_valid = parent.is_null() || parent.is_u64();
+            is_valid.then(|| (wanted["url"].as_str().unwrap_or_default(), parent.as_u64()))
+        })
+        .collect::<Option<_>>()
+        .ok_or_else(|| ApiError::invalid_value("urls"))?;
     let (mut transfers, mut errors) = (Vec::new(), Vec::new());
-    for wanted in &urls {
-        let url = wanted["url"].as_str().unwrap_or_default();
-        let parent = match &wanted["save_parent_id"] {
-            Value::Null => None,
-            id => Some(id.as_u64().ok_or_else(|| ApiError::invalid_value("urls"))?),
-        };
+    for (url, parent) in wanted {
         match start(state, url, parent, call.now) {
             Ok(id) => transfers.push(state.transfer_json(id, call.now)),
             Err(error) => errors.push(json!({
