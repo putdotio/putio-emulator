@@ -11,6 +11,16 @@ const PRIVATE_HOSTS: [&str; 3] = [".corp", ".lan", ".local"];
 /// Long enough to find them also when a program has no gap after them.
 const LONG_PRIVATE_HOSTS: [&str; 4] = [".home.arpa", ".internal", ".intranet", ".ts.net"];
 const PUBLIC_HOSTS: [&str; 2] = ["api.put.io", "app.put.io"];
+/// Public repositories that a title may name. The name of any other one stops
+/// the release. `putio-sdk` stands for each language, `putio-sync` for each app.
+const PUBLIC_REPOSITORIES: [&str; 6] = [
+    "putio-android",
+    "putio-cli",
+    "putio-ios",
+    "putio-roku",
+    "putio-sdk",
+    "putio-sync",
+];
 const TOKENS: [&str; 10] = [
     "ghp_",
     "gho_",
@@ -88,6 +98,15 @@ pub fn machine(name: &str, content: &[u8], traces: &[String]) -> Result<()> {
 /// Checks text that people read: the formula, the notes and a title.
 pub fn text(name: &str, text: &str) -> Result<()> {
     bytes(name, text.as_bytes())?;
+    let lower = text.to_lowercase();
+    let private = lower.match_indices("putio-").any(|(at, _)| {
+        !PUBLIC_REPOSITORIES
+            .iter()
+            .any(|public| lower[at..].starts_with(public))
+    });
+    if private {
+        return Err(format!("{name} has the name of a private repository").into());
+    }
     let number = text
         .match_indices('#')
         .any(|(at, _)| text[at + 1..].starts_with(|next: char| next.is_ascii_digit()));
@@ -283,6 +302,7 @@ mod tests {
             "See https://github.com/putdotio/putio-emulator/pull/12",
             "see putdotio/putio-emulator",
             "Play a video (#12)",
+            "Play a video in putio-secret",
         ] {
             assert!(text("x", bad).is_err(), "{bad}");
         }
