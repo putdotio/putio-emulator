@@ -187,7 +187,8 @@ impl Transfer {
 
     /// A download is always the sample video, so its name says that it is a video.
     fn file_name(&self) -> String {
-        if self.name.to_lowercase().ends_with(".mp4") {
+        let name = self.name.to_lowercase();
+        if [".mp4", ".mkv"].iter().any(|end| name.ends_with(end)) {
             self.name.clone()
         } else {
             format!("{}.mp4", self.name)

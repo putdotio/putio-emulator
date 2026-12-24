@@ -9,6 +9,7 @@ pub const ALLOWED: &[Allowed] = &[
     ("GET", "/v2/transfers/count", Effect::Reads),
     ("GET", "/v2/transfers/list", Effect::Reads),
     ("GET", "/v2/transfers/{}", Effect::Reads),
+    ("GET", "/v2/mp4/queue", Effect::Reads),
 ];
 
 pub const KNOWN: &[Known] = &[];
@@ -31,5 +32,9 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
         frame,
     )?;
     ask.get("a missing transfer", "/v2/transfers/1")?;
+    ask.part("videos on their way to MP4", "/v2/mp4/queue", |plain| {
+        let mp4s = &mut plain["body"]["mp4s"];
+        *mp4s = types(&mp4s.is_array().into());
+    })?;
     Ok(())
 }

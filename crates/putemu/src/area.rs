@@ -1,5 +1,6 @@
 pub mod account;
 pub mod auth;
+pub mod conversions;
 pub mod files;
 pub mod history;
 pub mod organize;
@@ -20,6 +21,7 @@ const AREAS: &[&[Operation]] = &[
     organize::OPERATIONS,
     uploads::OPERATIONS,
     transfers::OPERATIONS,
+    conversions::OPERATIONS,
     trash::OPERATIONS,
     history::OPERATIONS,
     sharing::OPERATIONS,
