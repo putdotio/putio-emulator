@@ -88,7 +88,7 @@ impl Putemu {
             child,
             url: text("url"),
             token: text("token"),
-            video: text("video"),
+            video: started["video"].as_str().unwrap_or_default().to_owned(),
             secret: text("secret"),
         }
     }

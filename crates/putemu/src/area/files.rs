@@ -816,16 +816,25 @@ fn list(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     ok(body)
 }
 
-/// Nobody shares files with the sample account.
+/// Only a situation has files that a friend shared.
 fn list_shared(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
-    file_types(call)?;
     let root = state.files.get(ROOT).ok_or_else(ApiError::not_found)?;
+    let listing = Listing {
+        start: 0,
+        size: page_size(call).unwrap_or(DEFAULT_PAGE),
+        sort_by: "NAME_ASC".to_owned(),
+        types: file_types(call)?,
+        content_type: String::new(),
+        source: Source::Shared,
+    };
     let mut parent = file_json(state, call.base, root);
     parent.insert("id".to_owned(), json!(SHARED_WITH_YOU));
     parent.insert("name".to_owned(), json!("Items shared with you"));
     parent.insert("parent_id".to_owned(), json!(ROOT));
     parent.insert("folder_type".to_owned(), json!("SHARED_ROOT"));
-    let mut body = json!({ "cursor": null, "files": [], "parent": parent, "total": 0 });
+    let mut body = page(state, call, &listing);
+    body["parent"] = json!(parent);
+    body["total"] = json!(listing.files(state).len());
     if call.flag("breadcrumbs") {
         body["breadcrumbs"] = json!([[ROOT, root.name]]);
     }
@@ -889,6 +898,7 @@ pub struct Listing {
 #[derive(Debug, PartialEq, Eq)]
 enum Source {
     Folder(u64),
+    Shared,
     Search(String),
 }
 
@@ -896,6 +906,7 @@ impl Listing {
     fn cursor(&self, start: usize) -> String {
         let (name, value) = match &self.source {
             Source::Folder(id) => ("folder", id.to_string()),
+            Source::Shared => ("shared", String::new()),
             Source::Search(text) => ("search", text.clone()),
         };
         let Self {
@@ -919,6 +930,7 @@ impl Listing {
             content_type: next()?.to_owned(),
             source: match (next()?, next()?) {
                 ("folder", id) => Source::Folder(id.parse().ok()?),
+                ("shared", _) => Source::Shared,
                 ("search", text) => Source::Search(text.to_owned()),
                 _ => return None,
             },
@@ -940,6 +952,7 @@ impl Listing {
             .all()
             .filter(|file| match &self.source {
                 Source::Folder(id) => file.parent == Some(*id),
+                Source::Shared => file.shared_by.is_some(),
                 Source::Search(text) => {
                     let name = file.stem().to_lowercase();
                     let names: Vec<_> = name.split(|sign: char| !sign.is_alphanumeric()).collect();

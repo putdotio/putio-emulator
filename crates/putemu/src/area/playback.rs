@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 use super::files::{File, Kind, ROOT, any_file, content_file};
 use crate::api::{ApiError, Call, Reply, ok};
-use crate::media::{self, Language, SubtitleLink};
+use crate::media::{self, SubtitleLink};
 use crate::operation::{Access, Evidence, Method, Operation, OptionKind, get};
 use crate::world::{Setup, State};
 
@@ -185,12 +185,17 @@ fn subtitles(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
         .iter()
         .map(|track| subtitle(call, file, track))
         .collect();
-    let is_default = |track: &&File| track.language.as_ref().is_some_and(|known| known.default);
-    let place = found.iter().position(is_default).unwrap_or(0);
     let default = tracks
-        .get(place)
+        .get(default_track(&found).unwrap_or(0))
         .map_or(Value::Null, |track| track["key"].clone());
     ok(json!({ "default": default, "subtitles": tracks }))
+}
+
+/// The first one that wants it, because a stream can have only one.
+fn default_track(tracks: &[&File]) -> Option<usize> {
+    tracks
+        .iter()
+        .position(|track| track.language.as_ref().is_some_and(|known| known.default))
 }
 
 fn subtitle_download(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
@@ -300,17 +305,15 @@ fn hls_master(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
         .get("max_subtitle_count")
         .and_then(|value| value.parse().ok())
         .unwrap_or(usize::MAX);
-    let tracks: Vec<_> = state
-        .files
-        .subtitles(file)
-        .into_iter()
-        .take(limit)
-        .map(|track| SubtitleLink {
-            language: track.language.clone().unwrap_or_else(|| Language {
-                code: "Unknown".to_owned(),
-                name: "Unknown".to_owned(),
-                default: false,
-            }),
+    let mut found = state.files.subtitles(file);
+    found.truncate(limit);
+    let default = default_track(&found);
+    let tracks: Vec<_> = found
+        .iter()
+        .enumerate()
+        .map(|(place, track)| SubtitleLink {
+            language: track.language.clone(),
+            is_default: default == Some(place),
             name: track.stem().to_owned(),
             url: signed(
                 call,

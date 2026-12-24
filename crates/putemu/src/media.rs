@@ -42,7 +42,8 @@ const VOD_HEADER: &str = "#EXT-X-ALLOW-CACHE:YES\n#EXT-X-PLAYLIST-TYPE:VOD\n\
                           #EXT-X-VERSION:3\n#EXT-X-MEDIA-SEQUENCE:1\n";
 
 pub struct SubtitleLink {
-    pub language: Language,
+    pub language: Option<Language>,
+    pub is_default: bool,
     pub name: String,
     pub url: String,
 }
@@ -79,16 +80,15 @@ pub fn master_playlist(video: &str, keyframes: &str, subtitles: &[SubtitleLink])
         largest * 8 / 2,
     );
     for link in subtitles {
-        let SubtitleLink {
-            language,
-            name,
-            url,
-        } = link;
-        let is_default = if language.default { "YES" } else { "NO" };
+        let (code, language) = link
+            .language
+            .as_ref()
+            .map_or(("Unknown", "Unknown"), |known| (&known.code, &known.name));
+        let is_default = if link.is_default { "YES" } else { "NO" };
         text += &format!(
-            "\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs0\",LANGUAGE=\"{}\",\
-             NAME=\"{} - {name}\",AUTOSELECT={is_default},DEFAULT={is_default},URI=\"{url}\"\n",
-            language.code, language.name,
+            "\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs0\",LANGUAGE=\"{code}\",\
+             NAME=\"{language} - {}\",AUTOSELECT={is_default},DEFAULT={is_default},URI=\"{}\"\n",
+            link.name, link.url,
         );
     }
     text

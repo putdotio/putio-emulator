@@ -1,6 +1,6 @@
 mod common;
 
-use common::Putemu;
+use common::{Putemu, names};
 use serde_json::{Value, json};
 
 fn situation() -> Value {
@@ -10,6 +10,8 @@ fn situation() -> Value {
             { "id": 12, "name": "Dunes.en.srt",
               "text": "1\n00:00:00,000 --> 00:00:09,000\nSand\n",
               "language": { "code": "en", "name": "English" } },
+            { "id": 14, "name": "Dunes.zu.srt",
+              "language": { "code": "zu", "name": "Zulu", "default": true } },
             { "id": 13, "name": "Dunes.tr.srt",
               "text": "1\n00:00:00,000 --> 00:00:09,000\nKum\n",
               "language": { "code": "tr", "name": "Turkish", "default": true } },
@@ -33,7 +35,7 @@ fn own_files_replace_the_sample_and_come_back_after_a_reset() {
         assert_eq!(world.names(0), ["Films", "Tide.mp4"]);
         assert_eq!(
             world.names(10),
-            ["Dunes.en.srt", "Dunes.tr.srt", "Dunes.mp4"]
+            ["Dunes.en.srt", "Dunes.tr.srt", "Dunes.zu.srt", "Dunes.mp4"]
         );
         assert_eq!(world.read("/v2/files/1001").0, 404);
         let dunes = world.read("/v2/files/11").1["file"].clone();
@@ -52,6 +54,29 @@ fn own_files_replace_the_sample_and_come_back_after_a_reset() {
         world.get(world.video.strip_prefix(&world.url).unwrap()).0,
         200
     );
+}
+
+#[test]
+fn a_shared_file_is_in_the_shared_list() {
+    let putemu = Putemu::start(&[]);
+    let world = putemu.world(&situation());
+    for path in [
+        "/v2/files/list?parent_id=-2",
+        "/v2/files/list/items-shared-with-you",
+    ] {
+        let list = world.read(path).1;
+        assert_eq!(names(&list), ["Tide.mp4"]);
+        assert_eq!(list["total"], 1);
+        assert_eq!(names(&putemu.read(path).1), [""; 0]);
+    }
+}
+
+#[test]
+fn a_world_can_have_no_files() {
+    let putemu = Putemu::start(&[]);
+    let world = putemu.world(&json!({ "situation": { "files": [] } }));
+    assert_eq!(world.names(0), [""; 0]);
+    assert_eq!(world.video, "");
 }
 
 #[test]
@@ -80,6 +105,7 @@ fn own_subtitles_have_a_language_and_a_text() {
     for line in [
         "LANGUAGE=\"en\",NAME=\"English - Dunes.en\",AUTOSELECT=NO,DEFAULT=NO",
         "LANGUAGE=\"tr\",NAME=\"Turkish - Dunes.tr\",AUTOSELECT=YES,DEFAULT=YES",
+        "LANGUAGE=\"zu\",NAME=\"Zulu - Dunes.zu\",AUTOSELECT=NO,DEFAULT=NO",
     ] {
         assert!(playlist.contains(line), "{playlist}");
     }
