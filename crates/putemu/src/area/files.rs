@@ -13,7 +13,7 @@ use crate::world::State;
 pub const ROOT: u64 = 0;
 pub const SAMPLE_VIDEO: u64 = 1001;
 const DEFAULT_PAGE: usize = 1000;
-const LONGEST_SEARCH: usize = 250;
+const MADE_UP_SEARCH_LIMIT: usize = 290;
 const BEST_FIRST: &str = "BEST";
 const TYPES: [&str; 9] = [
     "FOLDER", "FILE", "AUDIO", "VIDEO", "IMAGE", "ARCHIVE", "PDF", "TEXT", "SWF",
@@ -574,7 +574,7 @@ fn list_continue(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> 
 
 fn search(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     let text = call.query.get("query").cloned().unwrap_or_default();
-    if text.len() > LONGEST_SEARCH {
+    if text.len() > MADE_UP_SEARCH_LIMIT {
         let message = "The search text is too long";
         return Err(ApiError::new(400, "SEARCH_TOO_LONG_QUERY", message));
     }

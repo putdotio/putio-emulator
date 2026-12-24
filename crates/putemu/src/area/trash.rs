@@ -8,7 +8,7 @@ use crate::operation::{Access, Evidence, Operation, OptionKind, get};
 use crate::world::State;
 
 const DEFAULT_PAGE: usize = 50;
-const KEPT_DAYS: i64 = 10;
+const MADE_UP_DAYS: i64 = 11;
 
 pub const OPERATIONS: &[Operation] = &[
     get(
@@ -105,7 +105,7 @@ fn trashed_json(state: &State, call: &Call<'_>, entry: &Trashed) -> Option<Value
     ];
     let mut json = file_json(state, call, entry.files.first()?);
     json.retain(|name, _| FIELDS.contains(&name.as_str()));
-    let kept = SignedDuration::from_hours(24 * KEPT_DAYS);
+    let kept = SignedDuration::from_hours(24 * MADE_UP_DAYS);
     let expires = entry.deleted_at.checked_add(kept);
     let expires = expires.unwrap_or(Timestamp::MAX);
     if entry.files.first()?.kind == Kind::Folder {

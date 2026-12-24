@@ -7,7 +7,7 @@ use crate::api::{ApiError, Call, Reply, ok};
 use crate::operation::{Access, Evidence, Method, Operation, OptionKind, Options};
 use crate::world::State;
 
-const LONGEST_NAME: usize = 255;
+const MADE_UP_NAME_LIMIT: usize = 290;
 
 pub const OPERATIONS: &[Operation] = &[
     post(
@@ -170,7 +170,7 @@ fn checked_name(call: &Call<'_>) -> Result<String, ApiError> {
     if name.contains('/') {
         return refuse("SLASH_IN_NAME", "Name cannot contain a slash");
     }
-    if name.len() > LONGEST_NAME {
+    if name.len() > MADE_UP_NAME_LIMIT {
         return refuse("NAME_TOO_LONG", "Name is too long");
     }
     Ok(name.clone())
