@@ -5,7 +5,7 @@
 
   <h1>putio-emulator</h1>
 
-  <p>A put.io you can run on your own machine</p>
+  <p>An offline put.io API emulator for building and testing clients</p>
 </div>
 
 > [!NOTE]

@@ -25,13 +25,18 @@ use control::Running;
 use operation::Options;
 use server::{App, Watcher};
 
+/// A release sets its version when it is built.
+const VERSION: &str = match option_env!("PUTEMU_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
 const DEFAULT_PORT: u16 = 7888;
 /// A video that still streams must not keep a stopped putemu alive.
 const LAST_REPLIES: Duration = Duration::from_secs(1);
 
-/// A put.io you can run on your own machine
+/// An offline put.io API emulator for building and testing clients
 #[derive(Parser)]
-#[command(version, arg_required_else_help = true)]
+#[command(version = VERSION, arg_required_else_help = true)]
 struct Cli {
     /// Print JSON, one object per line
     #[arg(long, global = true)]
@@ -45,9 +50,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Start put.io on this machine and show its requests
+    /// Start the emulator on this machine and show its requests
     Start(world::Options),
-    /// Make another put.io in the running putemu, with its own port and token
+    /// Make another emulator in the running putemu, with its own port and token
     World(world::Options),
     /// Break the replies of one operation, for example: fault files.list status=503
     Fault {
@@ -62,9 +67,9 @@ enum Command {
         #[arg(long)]
         times: Option<u32>,
     },
-    /// End every open reply and start this put.io again
+    /// End every open reply and start this emulator again
     Reset,
-    /// End a put.io that `putemu world` made, and free its port
+    /// End an emulator that `putemu world` made, and free its port
     Close,
     /// Sign in the device that shows this code
     Approve { code: String },
@@ -152,7 +157,7 @@ fn watcher(json: bool, unknown: Arc<AtomicU64>) -> Watcher {
 
 fn show_world(started: &Value) {
     let text = |name: &str| started[name].as_str().unwrap_or_default().to_owned();
-    println!("put.io runs at {}", text("url"));
+    println!("put.io API emulator runs at {}", text("url"));
     println!("Signed-in token: {}", text("token"));
     println!("Play a video in your browser: {}", text("video"));
 }
@@ -208,7 +213,7 @@ fn reset(cli: &Cli) -> Result<(), Box<dyn Error>> {
     if cli.json {
         println!("{reply}");
     } else {
-        println!("put.io on port {} is new again", cli.port);
+        println!("The emulator on port {} is new again", cli.port);
     }
     Ok(())
 }
@@ -218,7 +223,7 @@ fn close(cli: &Cli) -> Result<(), Box<dyn Error>> {
     if cli.json {
         println!("{reply}");
     } else {
-        println!("put.io on port {} is closed", cli.port);
+        println!("The emulator on port {} is closed", cli.port);
     }
     Ok(())
 }
