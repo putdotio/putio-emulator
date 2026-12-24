@@ -96,21 +96,21 @@ pub struct Record {
 impl Record {
     /// A token of another put.io could be real, so nobody gets to see it.
     pub fn hide_tokens(&mut self, is_known: impl Fn(&str) -> bool) {
-        let hide = |token: &mut String| {
-            if !is_known(token) {
-                UNKNOWN.clone_into(token);
-            }
-        };
-        for name in TOKENS {
-            self.query.get_mut(name).map(hide);
-            self.form.get_mut(name).map(hide);
-            if let Some(token) = self.json.get_mut(name) {
-                let is_known = token.as_str().is_some_and(&is_known);
-                if !is_known {
-                    *token = json!(UNKNOWN);
+        for values in [&mut self.query, &mut self.form] {
+            for (name, value) in values {
+                if TOKENS.contains(&name.as_str()) {
+                    if !is_known(value) {
+                        UNKNOWN.clone_into(value);
+                    }
+                } else if let Ok(mut json @ (Value::Object(_) | Value::Array(_))) =
+                    serde_json::from_str(value)
+                {
+                    hide_in(&mut json, &is_known);
+                    *value = json.to_string();
                 }
             }
         }
+        hide_in(&mut self.json, &is_known);
         if let Some(header) = &mut self.authorization {
             let (scheme, token) = header.split_once(' ').unwrap_or(("", header));
             if !is_known(token) {
@@ -120,6 +120,22 @@ impl Record {
                 };
             }
         }
+    }
+}
+
+fn hide_in(json: &mut Value, is_known: &impl Fn(&str) -> bool) {
+    match json {
+        Value::Array(items) => items.iter_mut().for_each(|item| hide_in(item, is_known)),
+        Value::Object(fields) => {
+            for (name, value) in fields {
+                if !TOKENS.contains(&name.as_str()) {
+                    hide_in(value, is_known);
+                } else if !value.as_str().is_some_and(is_known) {
+                    *value = json!(UNKNOWN);
+                }
+            }
+        }
+        _ => {}
     }
 }
 
