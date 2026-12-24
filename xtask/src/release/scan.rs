@@ -1,0 +1,280 @@
+//! Stops a release that shows something private or misses a license.
+
+use std::fs;
+use std::path::Path;
+
+use super::pack::{LIBRARIES, LICENSE, PROGRAM, RUST};
+use super::{Result, Target, licenses, output};
+
+const HOMES: [&str; 3] = ["/Users/", "/home/", "/root/"];
+const PRIVATE_HOSTS: [&str; 7] = [
+    ".corp",
+    ".home.arpa",
+    ".internal",
+    ".intranet",
+    ".lan",
+    ".local",
+    ".ts.net",
+];
+const PUBLIC_HOSTS: [&str; 2] = ["api.put.io", "app.put.io"];
+/// Repositories that anyone can read. All others stay out of public text.
+const PUBLIC_REPOSITORIES: [&str; 5] = [
+    "homebrew-tap",
+    "putio-android",
+    "putio-cli",
+    "putio-ios",
+    "putio-sync",
+];
+const TOKENS: [&str; 10] = [
+    "ghp_",
+    "gho_",
+    "ghs_",
+    "ghu_",
+    "github_pat_",
+    "glpat-",
+    "npm_",
+    "ops_",
+    "xoxb-",
+    "xoxp-",
+];
+const TOKEN_LENGTH: usize = 20;
+const SYMBOLS: [&[u8]; 4] = [b".symtab\0", b".debug_info\0", b"__ZN4core", b"_ZN4core"];
+const SYSTEM_LIBRARIES: [&[u8]; 3] = [b"/ld-linux", b"/ld-musl", b"libc.so."];
+
+pub fn archive(root: &Path, target: Target, version: &str, folder: &Path) -> Result<()> {
+    let name = target.folder(version);
+    let file = format!("{name}.tar.gz");
+    let mut files: Vec<_> = output("tar", &["-tzf", &file], folder)?
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    files.sort();
+    let mut expected = vec![format!("{name}/")];
+    expected.extend([LIBRARIES, LICENSE, RUST, PROGRAM].map(|file| format!("{name}/{file}")));
+    expected.sort();
+    if files != expected {
+        return Err(format!("{file} holds {files:?}").into());
+    }
+    bytes(&file, output("tar", &["-tvzf", &file], folder)?.as_bytes())?;
+
+    let open = folder.join(format!("open-{}", target.name));
+    fs::create_dir_all(&open)?;
+    let result = archive_from(root, target, &file, &open, &name);
+    fs::remove_dir_all(&open)?;
+    result
+}
+
+fn archive_from(root: &Path, target: Target, file: &str, open: &Path, name: &str) -> Result<()> {
+    output("tar", &["-xzf", &format!("../{file}")], open)?;
+    let read = |part: &str| -> Result<Vec<u8>> {
+        let path = open.join(name).join(part);
+        if !fs::symlink_metadata(&path)?.is_file() {
+            return Err(format!("{part} in {file} is not a file").into());
+        }
+        let content = fs::read(path)?;
+        bytes(&format!("{part} in {file}"), &content)?;
+        Ok(content)
+    };
+    program(target, &format!("{PROGRAM} in {file}"), &read(PROGRAM)?)?;
+    if read(LICENSE)? != fs::read(root.join("crates/putemu/LICENSE"))? {
+        return Err(format!("{file} has another license").into());
+    }
+    if read(LIBRARIES)? != licenses::libraries(root, target)?.as_bytes() {
+        return Err(format!("{file} misses the license of a library").into());
+    }
+    if read(RUST)? != licenses::rust(root)? {
+        return Err(format!("{file} misses the licenses of Rust").into());
+    }
+    Ok(())
+}
+
+/// Checks text that people read: the formula, the notes and a title.
+pub fn text(name: &str, text: &str) -> Result<()> {
+    bytes(name, text.as_bytes())?;
+    let number = text
+        .match_indices('#')
+        .any(|(at, _)| text[at + 1..].starts_with(|next: char| next.is_ascii_digit()));
+    if number {
+        return Err(format!("{name} has the number of an issue").into());
+    }
+    Ok(())
+}
+
+fn program(target: Target, name: &str, content: &[u8]) -> Result<()> {
+    if SYMBOLS.iter().any(|symbol| contains(content, symbol)) {
+        return Err(format!("{name} has symbols").into());
+    }
+    if target.is_linux() && SYSTEM_LIBRARIES.iter().any(|part| contains(content, part)) {
+        return Err(format!("{name} needs a system library").into());
+    }
+    Ok(())
+}
+
+fn bytes(name: &str, content: &[u8]) -> Result<()> {
+    let found = HOMES
+        .iter()
+        .find(|home| contains(content, home.as_bytes()))
+        .map(|_| "a home folder")
+        .or_else(|| words(content).find_map(private));
+    match found {
+        // The value stays out of the message, because it may be a secret.
+        Some(what) => Err(format!("{name} has {what}").into()),
+        None => Ok(()),
+    }
+}
+
+/// The parts that can be a host, an address, a repository or a token.
+fn words(content: &[u8]) -> impl Iterator<Item = &str> {
+    content
+        .split(|byte| !(byte.is_ascii_alphanumeric() || b"-._".contains(byte)))
+        .filter_map(|word| std::str::from_utf8(word).ok())
+        .filter(|word| word.len() > 4)
+}
+
+fn private(word: &str) -> Option<&'static str> {
+    let lower = word.to_lowercase();
+    let host = lower.trim_matches('.');
+    if PRIVATE_HOSTS
+        .iter()
+        .any(|end| host.strip_suffix(end).is_some_and(|name| !name.is_empty()))
+        || private_address(host)
+        || host.ends_with(".put.io") && !PUBLIC_HOSTS.contains(&host)
+    {
+        return Some("a private host");
+    }
+    if lower.match_indices("putio-").any(|(at, _)| {
+        !PUBLIC_REPOSITORIES
+            .iter()
+            .any(|name| lower[at..].starts_with(name))
+    }) {
+        return Some("the name of a private repository");
+    }
+    let prefixed = TOKENS.iter().any(|start| {
+        word.match_indices(start).any(|(at, _)| {
+            let rest = &word.as_bytes()[at + start.len()..];
+            rest.len() >= TOKEN_LENGTH
+                && rest[..TOKEN_LENGTH]
+                    .iter()
+                    .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+        })
+    });
+    let web_token = word.starts_with("eyJ") && word.matches('.').count() == 2;
+    let capitals = word.len() == TOKEN_LENGTH
+        && word
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+        && word.bytes().any(|byte| byte.is_ascii_digit())
+        && word.bytes().any(|byte| byte.is_ascii_uppercase());
+    (prefixed || web_token || capitals).then_some("a token")
+}
+
+fn private_address(word: &str) -> bool {
+    let parts: Vec<u8> = word
+        .split('.')
+        .map_while(|part| part.parse().ok())
+        .collect();
+    word.split('.').count() == 4
+        && match parts[..] {
+            [10, _, _, _] | [192, 168, _, _] => true,
+            [172, second, _, _] => (16..32).contains(&second),
+            [100, second, _, _] => (64..128).contains(&second),
+            _ => false,
+        }
+}
+
+fn contains(content: &[u8], part: &[u8]) -> bool {
+    content.windows(part.len()).any(|window| window == part)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{LINUX_X64, MAC, pack};
+    use super::*;
+
+    const VERSION: &str = "0.0.1";
+
+    /// Packs an archive with this program and says why the check refuses it.
+    fn refused(target: Target, program: &str, change: impl Fn(&Path)) -> Option<String> {
+        let folder = std::env::temp_dir().join(format!(
+            "putemu-scan-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let name = target.folder(VERSION);
+        let content = folder.join(&name);
+        let root = crate::root();
+        fs::create_dir_all(&content).unwrap();
+        fs::write(content.join(PROGRAM), program).unwrap();
+        fs::copy(root.join("crates/putemu/LICENSE"), content.join(LICENSE)).unwrap();
+        let libraries = licenses::libraries(root, target).unwrap();
+        fs::write(content.join(LIBRARIES), libraries).unwrap();
+        fs::write(content.join(RUST), licenses::rust(root).unwrap()).unwrap();
+        change(&content);
+        pack::pack(&folder, &name).unwrap();
+        let result = archive(root, target, VERSION, &folder);
+        fs::remove_dir_all(folder).unwrap();
+        result.err().map(|error| error.to_string())
+    }
+
+    fn cut(file: &Path, part: &str) {
+        let text = fs::read_to_string(file).unwrap();
+        assert!(text.contains(part));
+        fs::write(file, text.replacen(part, "", 1)).unwrap();
+    }
+
+    #[test]
+    fn stops_an_archive_that_shows_or_misses_something() {
+        let fine = "putemu 0.0.1 http://127.0.0.1:7888 http://api.put.io/v2/docs";
+        assert_eq!(refused(LINUX_X64, fine, |_| {}), None);
+        assert_eq!(refused(MAC, fine, |_| {}), None);
+        for (program, expected) in [
+            ("at /home/robin/putemu/src/main.rs", "a home folder"),
+            ("x\0/Users/robin/.cargo\0", "a home folder"),
+            ("http://build.example.internal/", "a private host"),
+            ("connect to 192.168.1.20:80", "a private host"),
+            ("https://staging.put.io", "a private host"),
+            ("ghp_abcdefghijklmnopqrstuvwxyz0123456789", "a token"),
+            ("token=ABCDEFGHIJ0123456789&x", "a token"),
+            (
+                "https://github.com/putdotio/putio-emulator",
+                "a private repo",
+            ),
+            ("\0.symtab\0.strtab\0", "symbols"),
+            ("/lib64/ld-linux-x86-64.so.2", "a system library"),
+        ] {
+            let error = refused(LINUX_X64, program, |_| {}).unwrap_or_default();
+            let found = error.contains(expected)
+                || error.contains("name of a private repository") && expected == "a private repo";
+            assert!(found, "{program}: {error}");
+        }
+        for (part, expected) in [
+            ("- tokio 1", "the license of a library"),
+            ("- musl\n", "the license of a library"),
+        ] {
+            let error = refused(LINUX_X64, fine, |content| {
+                cut(&content.join(LIBRARIES), part);
+            });
+            assert!(error.unwrap_or_default().contains(expected), "{part}");
+        }
+        let other = refused(LINUX_X64, fine, |content| {
+            cut(&content.join(LICENSE), "MIT License");
+        });
+        assert!(other.unwrap_or_default().contains("another license"));
+        let more = refused(LINUX_X64, fine, |content| {
+            fs::write(content.join("notes.txt"), "x").unwrap();
+        });
+        assert!(more.unwrap_or_default().contains("holds"));
+    }
+
+    #[test]
+    fn stops_text_with_a_link_into_this_repository() {
+        assert!(text("x", "Play a video with putio-cli or #tags").is_ok());
+        for bad in [
+            "See https://github.com/putdotio/putio-emulator/pull/12",
+            "see putdotio/putio-emulator",
+            "Play a video (#12)",
+        ] {
+            assert!(text("x", bad).is_err(), "{bad}");
+        }
+    }
+}

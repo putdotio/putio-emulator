@@ -1,0 +1,332 @@
+name: Release
+
+on:
+  push:
+    branches: [main, l4-release-build] # rehearsal only
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+  queue: max
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  TAP: putdotio/homebrew-tap
+
+jobs:
+  plan:
+    runs-on: ${{ vars.CI_RUNNER_ARM64 }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      last: ${{ steps.last.outputs.tag }}
+      version: ${{ steps.next.outputs.version }}
+      formula: ${{ steps.last.outputs.formula }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - name: Find the last release
+        id: last
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir last
+          tag=$(gh api --paginate "repos/$TAP/releases" --jq '.[] | select(.draft | not) | .tag_name | select(startswith("putemu-v"))' | sort -V | tail -n 1)
+          echo "tag=$tag" >>"$GITHUB_OUTPUT"
+          [ -n "$tag" ] || exit 0
+          gh release download "$tag" --repo "$TAP" --dir last --pattern SOURCE_COMMIT --pattern putemu.rb
+          git clone --quiet --depth 1 "https://github.com/$TAP" tap
+          if ! cmp -s last/putemu.rb tap/Formula/putemu.rb; then
+            echo "the tap does not have the formula of $tag yet"
+            echo "formula=missing" >>"$GITHUB_OUTPUT"
+          fi
+      - name: Decide the next version
+        id: next
+        env:
+          TAG: ${{ steps.last.outputs.tag }}
+        run: |
+          set -- notes
+          if [ -n "$TAG" ]; then set -- "$@" "${TAG#putemu-v}" "$(cat last/SOURCE_COMMIT)"; fi
+          if [ "$GITHUB_REF" != refs/heads/main ]; then set -- "$@" --rehearse; fi
+          cargo xtask release plan "$@" >>"$GITHUB_OUTPUT"
+          cat notes/notes.md || echo "nothing to release"
+      - if: steps.next.outputs.version != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: notes
+          path: notes/notes.md
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  build:
+    name: Build ${{ matrix.system }}
+    needs: plan
+    if: needs.plan.outputs.version != '' && (vars.PUTEMU_RELEASES == 'on' || github.event_name == 'workflow_dispatch' || github.ref != 'refs/heads/main')
+    strategy:
+      matrix:
+        include:
+          - system: linux-arm64
+            runner: ${{ vars.CI_RUNNER_ARM64 }}
+          - system: linux-x64
+            runner: ubuntu-24.04
+          - system: macos-arm64
+            runner: blacksmith-6vcpu-macos-27
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      linux-arm64: ${{ steps.build.outputs.linux-arm64 }}
+      linux-x64: ${{ steps.build.outputs.linux-x64 }}
+      macos-arm64: ${{ steps.build.outputs.macos-arm64 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: |
+          rustup toolchain install --no-self-update
+          if [ "$RUNNER_OS" = Linux ]; then rustup target add "$(uname -m)-unknown-linux-musl"; fi
+      - name: Build
+        id: build
+        env:
+          SYSTEM: ${{ matrix.system }}
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          cargo xtask release build "$VERSION" out
+          hash=$(openssl dgst -sha256 -r "out/putemu-$VERSION-$SYSTEM.tar.gz" | cut -d ' ' -f 1)
+          echo "$SYSTEM=$hash" >>"$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: archive-${{ matrix.system }}
+          path: out/*.tar.gz
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  finish:
+    name: Check the public text
+    needs: [plan, build]
+    runs-on: ${{ vars.CI_RUNNER_ARM64 }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      formula: ${{ steps.finish.outputs.formula }}
+      notes: ${{ steps.finish.outputs.notes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the pinned Rust toolchain
+        run: rustup toolchain install --no-self-update
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: release
+          merge-multiple: true
+      - name: Write the formula and check everything
+        id: finish
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          cargo xtask release finish "$VERSION" release
+          cat release/putemu.rb
+          for file in putemu.rb:formula notes.md:notes; do
+            echo "${file#*:}=$(sha256sum "release/${file%:*}" | cut -d ' ' -f 1)" >>"$GITHUB_OUTPUT"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: formula
+          path: release/putemu.rb
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  install:
+    name: Install on ${{ matrix.system }}
+    needs: [plan, finish]
+    strategy:
+      matrix:
+        include:
+          - system: linux-arm64
+            runner: ${{ vars.CI_RUNNER_ARM64 }}
+          - system: linux-x64
+            runner: ubuntu-24.04
+          - system: macos-arm64
+            runner: blacksmith-6vcpu-macos-27
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
+      SYSTEM: ${{ matrix.system }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Homebrew/actions/setup-homebrew@adc387859055a3361ce97cd8b835d79563269a3f # 2026.12.21.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: "{archive-${{ matrix.system }},formula}"
+          path: release
+          merge-multiple: true
+      - name: Audit and install the formula
+        run: |
+          tap=$(brew --repository)/Library/Taps/putdotio/homebrew-rehearsal
+          mkdir -p "$tap/Formula"
+          cp release/putemu.rb "$tap/Formula/"
+          brew trust --tap putdotio/rehearsal
+          brew readall --os=all --arch=all putdotio/rehearsal
+          brew audit --strict --formula putdotio/rehearsal/putemu
+          sed "s|https://github.com/$TAP/releases/download/putemu-v$VERSION|file://$PWD/release|" release/putemu.rb >"$tap/Formula/putemu.rb"
+          brew install putdotio/rehearsal/putemu
+          brew test putdotio/rehearsal/putemu
+      - name: Start it and get the video
+        run: .github/try.sh "$(brew --prefix)/bin/putemu" "$VERSION"
+      - name: Start it on an old and on a very small system
+        if: runner.os == 'Linux'
+        run: |
+          mkdir open
+          tar -xzf "release/putemu-$VERSION-$SYSTEM.tar.gz" -C open --strip-components 1
+          for image in debian/eol:jessie busybox:1.37; do
+            docker run --rm --network none -v "$PWD/open/putemu:/putemu:ro" "$image" sh -c '
+              /putemu start >/tmp/out & sleep 2; cat /tmp/out
+              link=$(sed -n "s/^Play a video in your browser: //p" /tmp/out); test -n "$link" || exit 1
+              if command -v wget; then wget -q -O /tmp/video "$link" && test -s /tmp/video; fi'
+          done
+
+  # Holds the bot key, so it runs no code from this repository.
+  publish:
+    needs: [plan, build, finish, install]
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' && vars.PUTEMU_RELEASES == 'on' &&
+      needs.plan.result == 'success' &&
+      (needs.install.result == 'success' || needs.plan.outputs.version == '' && needs.plan.outputs.formula == 'missing')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      LAST: ${{ needs.plan.outputs.last }}
+      TAG: ${{ needs.plan.outputs.version != '' && format('putemu-v{0}', needs.plan.outputs.version) || needs.plan.outputs.last }}
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - if: needs.plan.outputs.version != ''
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: release
+          merge-multiple: true
+      - name: Check the files against the hashes of the other jobs
+        if: needs.plan.outputs.version != ''
+        env:
+          FORMULA: ${{ needs.finish.outputs.formula }}
+          LINUX_ARM64: ${{ needs.build.outputs.linux-arm64 }}
+          LINUX_X64: ${{ needs.build.outputs.linux-x64 }}
+          MACOS_ARM64: ${{ needs.build.outputs.macos-arm64 }}
+          NOTES: ${{ needs.finish.outputs.notes }}
+        run: |
+          cd release
+          sha256sum --strict --check - <<END
+          $LINUX_ARM64  putemu-$VERSION-linux-arm64.tar.gz
+          $LINUX_X64  putemu-$VERSION-linux-x64.tar.gz
+          $MACOS_ARM64  putemu-$VERSION-macos-arm64.tar.gz
+          $FORMULA  putemu.rb
+          $NOTES  notes.md
+          END
+          files=(*)
+          test "${#files[@]}" -eq 5
+          for hash in "$LINUX_ARM64" "$LINUX_X64" "$MACOS_ARM64"; do
+            grep -Fq "sha256 \"$hash\"" putemu.rb
+          done
+          mv notes.md ..
+          echo "$GITHUB_SHA" >SOURCE_COMMIT
+      - name: Clone the tap
+        run: git clone --quiet --depth 1 "https://github.com/$TAP" tap
+      - name: Make a token for the tap
+        id: bot
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.PUTIO_CI_APP_CLIENT_ID }}
+          private-key: ${{ secrets.PUTIO_CI_APP_PRIVATE_KEY }}
+          owner: putdotio
+          repositories: homebrew-tap
+          permission-contents: write
+      - name: Publish the release
+        env:
+          GH_REPO: ${{ env.TAP }}
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
+          releases() { gh api --paginate "repos/$TAP/releases" --jq ".[] | select(.draft == $1) | select(.tag_name | startswith(\"putemu-v\")) | $2"; }
+          newest=$(releases false .tag_name | sort -V | tail -n 1)
+          if [ "$newest" = "$TAG" ]; then
+            if [ -n "$VERSION" ]; then
+              gh release download "$TAG" --pattern SOURCE_COMMIT --output - | cmp - release/SOURCE_COMMIT
+            fi
+            echo "$TAG is published already"
+            exit 0
+          fi
+          if [ "$newest" != "$LAST" ]; then
+            echo "::error::$newest came out after this run began. Start a new run"
+            exit 1
+          fi
+          releases true .id | while read -r id; do
+            gh api --method DELETE "repos/$TAP/releases/$id"
+          done
+          gh release create "$TAG" --draft --target main --title "putemu $VERSION" --notes-file notes.md
+          gh release upload "$TAG" release/*
+          gh release download "$TAG" --dir draft
+          diff -r release draft
+          gh release edit "$TAG" --draft=false
+      - name: Get the public files without the token
+        run: |
+          mkdir public
+          cd public
+          curl -fsSL --retry 5 --retry-all-errors -o putemu.rb "https://github.com/$TAP/releases/download/$TAG/putemu.rb"
+          test "$(grep -c '^ *url "' putemu.rb)" -eq 3
+          sed -n 's/^ *url "\(.*\)"$/\1/p' putemu.rb | while read -r url; do
+            case $url in "https://github.com/$TAP/releases/download/$TAG/"*) ;; *) exit 1 ;; esac
+            hash=$(curl -fsSL --retry 5 --retry-all-errors "$url" | sha256sum | cut -d ' ' -f 1)
+            grep -Fq "sha256 \"$hash\"" putemu.rb
+          done
+          cp putemu.rb ../tap/Formula/putemu.rb
+      - name: Commit only the formula
+        id: commit
+        working-directory: tap
+        env:
+          BOT: ${{ steps.bot.outputs.app-slug }}[bot]
+        run: |
+          git add --all
+          changed=$(git diff --cached --name-only --no-renames)
+          if [ -z "$changed" ]; then
+            echo "the tap has this formula already"
+            exit 0
+          fi
+          if [ "$changed" != Formula/putemu.rb ]; then
+            echo "::error::the change to the tap touches other files"
+            exit 1
+          fi
+          git -c "user.name=$BOT" -c "user.email=$BOT@users.noreply.github.com" commit --quiet --message "chore: brew formula update for $TAG"
+          echo "made=true" >>"$GITHUB_OUTPUT"
+      - name: Push the formula
+        if: steps.commit.outputs.made == 'true'
+        working-directory: tap
+        env:
+          GH_TOKEN: ${{ steps.bot.outputs.token }}
+        run: |
+          gh auth setup-git
+          git push --quiet origin HEAD:main

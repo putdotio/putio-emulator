@@ -25,6 +25,11 @@ jobs:
       - name: Install the pinned Rust toolchain
         run: rustup toolchain install --no-self-update
       - run: cargo xtask verify
+      - name: Check the title, because it can become public
+        if: github.event_name == 'pull_request'
+        run: cargo xtask release title "$TITLE"
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
       - uses: putdotio/.github/.github/actions/links@78844d204dc880eb4bac08cae478e0741074690b # v6.0.1
       - if: ${{ !cancelled() }}
         uses: putdotio/.github/.github/actions/scan@78844d204dc880eb4bac08cae478e0741074690b # v6.0.1

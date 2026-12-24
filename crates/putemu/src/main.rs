@@ -24,13 +24,18 @@ use control::Running;
 use operation::Options;
 use server::{App, Watcher};
 
+/// A release sets its version when it is built.
+const VERSION: &str = match option_env!("PUTEMU_VERSION") {
+    Some(version) => version,
+    None => env!("CARGO_PKG_VERSION"),
+};
 const DEFAULT_PORT: u16 = 7888;
 /// A video that still streams must not keep a stopped putemu alive.
 const LAST_REPLIES: Duration = Duration::from_secs(1);
 
 /// A put.io you can run on your own machine
 #[derive(Parser)]
-#[command(version, arg_required_else_help = true)]
+#[command(version = VERSION, arg_required_else_help = true)]
 struct Cli {
     /// Print JSON, one object per line
     #[arg(long, global = true)]
