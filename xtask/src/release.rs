@@ -20,10 +20,8 @@ pub const USAGE: &str = "
   release plan <folder> [<version> <commit>] [--rehearse]
            Print the next version and write its notes. The version and the
            commit are those of the last release
-  release title <title>
-           Check the title of a pull request, because it becomes public
-  release build <version> <folder>
-           Build the archive for this machine
+  release build <version> <folder> <system>
+           Build the archive for linux-arm64, linux-x64 or macos-arm64
   release finish <version> <folder>
            Write the formula, then check the three archives and all public text";
 
@@ -74,10 +72,9 @@ pub fn run(root: &Path, args: &[&str]) -> Result<()> {
             }
             Ok(())
         }
-        ["title", title] => plan::check_title(title),
-        ["build", version, folder] => {
+        ["build", version, folder, system] => {
             plan::Version::parse(version)?;
-            pack::build(root, version, Path::new(folder))
+            pack::build(root, version, Path::new(folder), system)
         }
         ["finish", version, folder] => {
             plan::Version::parse(version)?;

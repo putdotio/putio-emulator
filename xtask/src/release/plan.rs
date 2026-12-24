@@ -3,7 +3,7 @@
 use std::fmt;
 use std::path::Path;
 
-use super::{Result, output, scan};
+use super::{Result, output};
 
 /// Only a commit that changes one of these changes the program.
 const PROGRAM: [&str; 4] = [
@@ -82,13 +82,6 @@ pub fn next(
     })
 }
 
-pub fn check_title(title: &str) -> Result<()> {
-    match change(title) {
-        Some((_, text)) => scan::text("the title", &text),
-        None => Ok(()),
-    }
-}
-
 /// Reads a title such as `feat(scope)!: text (#1)`. A title that changes
 /// nothing for users gives nothing.
 fn change(title: &str) -> Option<(Kind, String)> {
@@ -145,6 +138,7 @@ fn notes(changes: &[(Kind, String)]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::scan;
     use super::*;
 
     #[test]
@@ -183,8 +177,6 @@ mod tests {
             "## New\n\n- Play a video\n\n## Fixed\n\n- Keep (#1) here\n"
         );
         assert!(scan::text("the notes", &notes(&changes)).is_err());
-        assert!(check_title("fix: keep (#1) here (#12)").is_err());
-        assert!(check_title("feat: play a video (#4)").is_ok());
     }
 
     #[test]

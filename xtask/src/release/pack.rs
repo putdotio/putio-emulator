@@ -1,9 +1,9 @@
-//! Builds the program for this machine and packs it with its licenses.
+//! Builds the program for one system and packs it with its licenses.
 
 use std::fs;
 use std::path::Path;
 
-use super::{LINUX_ARM, LINUX_X64, MAC, Result, Target, licenses, output, scan};
+use super::{Result, TARGETS, licenses, output, scan};
 use crate::putemu::{child, target as target_folder};
 
 pub const PROGRAM: &str = "putemu";
@@ -11,8 +11,12 @@ pub const LICENSE: &str = "LICENSE";
 pub const LIBRARIES: &str = "LIBRARY-LICENSES.txt";
 pub const RUST: &str = "RUST-LICENSES.html";
 
-pub fn build(root: &Path, version: &str, folder: &Path) -> Result<()> {
-    let target = this_machine()?;
+pub fn build(root: &Path, version: &str, folder: &Path, system: &str) -> Result<()> {
+    let target = TARGETS
+        .into_iter()
+        .find(|target| target.name == system)
+        .ok_or_else(|| format!("no release for {system}"))?;
+    output("rustup", &["target", "add", target.triple], root)?;
     let home = std::env::var("HOME")?;
     let cargo = std::env::var("CARGO_HOME").unwrap_or(format!("{home}/.cargo"));
     let rustup = std::env::var("RUSTUP_HOME").unwrap_or(format!("{home}/.rustup"));
@@ -31,6 +35,8 @@ pub fn build(root: &Path, version: &str, folder: &Path) -> Result<()> {
         .args(["--target", target.triple])
         .env("CARGO_ENCODED_RUSTFLAGS", flags)
         .env("PUTEMU_VERSION", version)
+        // Links the x64 program on an arm64 machine too.
+        .env("CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER", "rust-lld")
         .current_dir(root)
         .status()?;
     if !status.success() {
@@ -96,13 +102,4 @@ pub fn sha256(folder: &Path, file: &str) -> Result<String> {
         return Err(format!("no hash for {file}").into());
     }
     Ok(hash.to_owned())
-}
-
-fn this_machine() -> Result<Target> {
-    match (std::env::consts::OS, std::env::consts::ARCH) {
-        ("macos", "aarch64") => Ok(MAC),
-        ("linux", "aarch64") => Ok(LINUX_ARM),
-        ("linux", "x86_64") => Ok(LINUX_X64),
-        (system, machine) => Err(format!("no release for {system} on {machine}").into()),
-    }
 }
