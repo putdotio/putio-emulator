@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::putemu::{Putemu, child, target, unknown};
 use crate::side::Result;
@@ -17,6 +17,10 @@ const PLAYER_TEST: &str = "e2e/players/outage.putemu.ts";
 const BROKEN: &str = "ff45fb034";
 const FIXED: &str = "22941f0f6";
 const REPEATS: usize = 3;
+const ANSWERS: &str = "plays a stream that answers";
+const FAILS_ONCE: &str = "plays a stream that fails once";
+/// The part of the test that waits for the video to play.
+const PLAYBACK: &str = "at playVideo (";
 
 /// The web app asks for these on every page. No player needs them.
 const NOT_ANSWERED: [(&str, &str); 4] = [
@@ -82,7 +86,7 @@ fn playwright(putemu: &Putemu, app: &Path) -> Result<Command> {
     Ok(command)
 }
 
-/// Builds the web app of a commit and runs the player test of the checkout on it.
+/// Builds the web app of a commit and runs the player tests of the checkout on it.
 fn replay(
     putemu: &Putemu,
     checkout: &Path,
@@ -97,15 +101,34 @@ fn replay(
         fs::copy(checkout.join("apps/app").join(file), app.join(file))?;
     }
     let report = app.join("putemu-report.json");
-    playwright(putemu, &app)?
-        .args(["--reporter=list,json", &format!("--repeat-each={REPEATS}")])
-        .env("PLAYWRIGHT_JSON_OUTPUT_NAME", &report)
-        .status()?;
-    let passes = passes(&serde_json::from_slice(&fs::read(&report)?)?);
-    let mut problems = replay_problems(&passes, is_broken);
-    let mut log = putemu.run("log")?;
-    log.retain(|entry| !is_left_out(entry));
-    problems.extend(log_problems(&log));
+    let mut problems = Vec::new();
+    // A test starts with a reset, so each one runs alone and leaves its own log.
+    for run in 1..=REPEATS {
+        for title in [ANSWERS, FAILS_ONCE] {
+            if report.exists() {
+                fs::remove_file(&report)?;
+            }
+            let tests = playwright(putemu, &app)?
+                .args(["--reporter=list,json", "--grep", title])
+                .env("PLAYWRIGHT_JSON_OUTPUT_NAME", &report)
+                .status()?;
+            let log = putemu.run("log")?;
+            let mut found = log_problems(&log);
+            let result = fs::read(&report)
+                .map_err(|error| format!("no report: {error}"))
+                .and_then(|text| serde_json::from_slice(&text).map_err(|error| error.to_string()))
+                .and_then(|report| played(&report, tests.code(), title, &log));
+            match result {
+                Ok(played) if played == (is_broken && title == FAILS_ONCE) => {
+                    found.push(format!("played is {played}"));
+                }
+                Ok(_) => {}
+                Err(error) => found.push(error),
+            }
+            let label = |found| format!("{title}, run {run}: {found}");
+            problems.extend(found.into_iter().map(label));
+        }
+    }
     Ok(problems)
 }
 
@@ -114,55 +137,71 @@ fn is_left_out(entry: &Value) -> bool {
     path && entry["method"] == "GET" && entry["operation"].is_null()
 }
 
-/// How often each test passed and failed.
-type Passes = BTreeMap<String, [usize; 2]>;
-
-fn passes(suite: &Value) -> Passes {
-    let list = |name: &str| suite[name].as_array().map_or(&[][..], Vec::as_slice);
-    let mut passes = Passes::new();
-    for spec in list("specs") {
-        let title = spec["title"].as_str().unwrap_or_default();
-        let count = passes.entry(title.to_owned()).or_default();
-        for test in spec["tests"].as_array().map_or(&[][..], Vec::as_slice) {
-            count[usize::from(test["status"] != "expected")] += 1;
-        }
+/// Whether the video played. Anything but a pass or a failed playback is an error of the run.
+fn played(
+    report: &Value,
+    exit: Option<i32>,
+    title: &str,
+    log: &[Value],
+) -> std::result::Result<bool, String> {
+    if report["errors"] != json!([]) {
+        return Err(format!("the run has errors: {}", report["errors"]));
     }
-    for suite in list("suites") {
-        for (title, [passed, failed]) in self::passes(suite) {
-            let sum = passes.entry(title).or_default();
-            sum[0] += passed;
-            sum[1] += failed;
-        }
-    }
-    passes
-}
-
-/// The bug fails only its own test, each time. All else has to pass.
-fn replay_problems(passes: &Passes, is_broken: bool) -> Vec<String> {
-    let bug = if is_broken {
-        [0, REPEATS]
-    } else {
-        [REPEATS, 0]
+    let mut results = Vec::new();
+    find_results(report, title, &mut results);
+    let [result] = results.as_slice() else {
+        return Err(format!("{} results and not 1", results.len()));
     };
-    let expected = Passes::from([
-        ("plays a stream that answers".to_owned(), [REPEATS, 0]),
-        ("plays a stream that fails once".to_owned(), bug),
-    ]);
-    if *passes == expected {
-        Vec::new()
-    } else {
-        vec![format!(
-            "[passed, failed] is {passes:?} and not {expected:?}"
-        )]
+    let failed_once = |entry: &Value| entry["operation"] == "files.hls" && entry["status"] == 503;
+    if title == FAILS_ONCE && !log.iter().any(failed_once) {
+        return Err("the stream request never failed".to_owned());
+    }
+    let errors = list(result, "errors");
+    let in_playback = |error: &Value| {
+        let message = error["message"].as_str().unwrap_or_default();
+        message.contains(PLAYBACK)
+    };
+    match (result["status"].as_str(), exit) {
+        (Some("passed"), Some(0)) if errors.is_empty() => Ok(true),
+        (Some("failed"), Some(1)) if errors.len() == 1 && errors.iter().all(in_playback) => {
+            Ok(false)
+        }
+        (status, exit) => Err(format!(
+            "status {status:?}, exit code {exit:?}, errors {errors:?}"
+        )),
     }
 }
 
+fn find_results<'a>(suite: &'a Value, title: &str, results: &mut Vec<&'a Value>) {
+    for spec in list(suite, "specs") {
+        if spec["title"] == title {
+            let tests = list(spec, "tests").iter();
+            results.extend(tests.flat_map(|test| list(test, "results")));
+        }
+    }
+    for suite in list(suite, "suites") {
+        find_results(suite, title, results);
+    }
+}
+
+fn list<'a>(value: &'a Value, name: &str) -> &'a [Value] {
+    value[name].as_array().map_or(&[], Vec::as_slice)
+}
+
+/// What `putemu` does not know, and whether the log is whole. Numbers start at 1.
 fn log_problems(log: &[Value]) -> Vec<String> {
-    let mut problems = unknown(log);
-    match log.first().map(|entry| &entry["number"]) {
+    let known: Vec<_> = log
+        .iter()
+        .filter(|entry| !is_left_out(entry))
+        .cloned()
+        .collect();
+    let mut problems = unknown(&known);
+    let last = log.last().and_then(|entry| entry["number"].as_u64());
+    match last {
         None => problems.push("the log is empty".to_owned()),
-        Some(number) if *number != 1 => {
-            problems.push(format!("the log starts at request {number}"));
+        Some(last) if last != log.len() as u64 => {
+            let dropped = last.saturating_sub(log.len() as u64);
+            problems.push(format!("the log dropped {dropped} requests"));
         }
         Some(_) => {}
     }
@@ -353,8 +392,6 @@ fn around_time(file: &[u8]) -> Option<(&[u8], &[u8])> {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
     #[test]
@@ -385,30 +422,44 @@ mod tests {
     }
 
     #[test]
-    fn a_replay_needs_the_bug_and_nothing_else() {
-        let report = |answers: &[bool], fails_once: &[bool]| {
-            let spec = |title: &str, all: &[bool]| {
-                let status = |passed: &bool| if *passed { "expected" } else { "unexpected" };
-                let test = |passed| json!({ "status": status(passed) });
-                json!({ "title": title, "tests": all.iter().map(test).collect::<Vec<_>>() })
-            };
-            let answers = spec("plays a stream that answers", answers);
-            let fails_once = spec("plays a stream that fails once", fails_once);
-            passes(&json!({ "suites": [{ "specs": [answers] }, { "specs": [fails_once] }] }))
+    fn only_a_failed_playback_counts_as_the_bug() {
+        let report = |status: &str, errors: &[&str]| {
+            let errors: Vec<_> = errors
+                .iter()
+                .map(|text| json!({ "message": text }))
+                .collect();
+            let results = json!([{ "status": status, "errors": errors }]);
+            let spec = json!({ "title": FAILS_ONCE, "tests": [{ "results": results }] });
+            json!({ "errors": [], "suites": [{ "suites": [{ "specs": [spec] }] }] })
         };
-        let (good, bad) = ([true; 3], [false; 3]);
-        assert!(replay_problems(&report(&good, &good), false).is_empty());
-        assert!(replay_problems(&report(&good, &bad), true).is_empty());
-        for (passes, is_broken) in [
-            (report(&good, &good), true),
-            (report(&good, &bad), false),
-            (report(&bad, &bad), true),
-            (report(&good, &[false, true, false]), true),
-            (report(&good, &bad[..2]), true),
-            (Passes::new(), false),
+        let playback = "Timeout\n    at playVideo (outage.putemu.ts:34:71)";
+        let log = [json!({ "operation": "files.hls", "status": 503 })];
+        let failed = report("failed", &[playback]);
+        assert_eq!(
+            played(&report("passed", &[]), Some(0), FAILS_ONCE, &log),
+            Ok(true)
+        );
+        assert_eq!(played(&failed, Some(1), FAILS_ONCE, &log), Ok(false));
+
+        let mut broken = failed.clone();
+        broken["errors"] = json!([{ "message": "worker died" }]);
+        let setup = "Error: putemu failed\n    at outage.putemu.ts:42:3";
+        for (report, exit) in [
+            (report("skipped", &[]), Some(0)),
+            (report("interrupted", &[playback]), Some(130)),
+            (report("timedOut", &[playback]), Some(1)),
+            (report("failed", &[setup]), Some(1)),
+            (report("failed", &[playback, setup]), Some(1)),
+            (report("failed", &[]), Some(1)),
+            (report("passed", &[]), Some(1)),
+            (failed.clone(), None),
+            (broken, Some(1)),
+            (json!({ "errors": [], "suites": [] }), Some(1)),
+            (json!({}), Some(0)),
         ] {
-            assert_eq!(replay_problems(&passes, is_broken).len(), 1, "{passes:?}");
+            assert!(played(&report, exit, FAILS_ONCE, &log).is_err(), "{report}");
         }
+        assert!(played(&failed, Some(1), FAILS_ONCE, &[]).is_err());
     }
 
     #[test]
