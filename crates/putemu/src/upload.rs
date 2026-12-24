@@ -1,6 +1,6 @@
 use axum::body::{BodyDataStream, Bytes};
 use axum::http::{HeaderMap, header};
-use futures_util::{StreamExt, stream};
+use futures_util::{Stream, StreamExt, stream};
 use multer::Multipart;
 
 use crate::api::{ApiError, check_access};
@@ -69,6 +69,7 @@ pub async fn receive<'a>(
     body: &mut BodyDataStream,
 ) -> Result<(Values, Unfinished<'a>), Stopped> {
     let text = |name| headers.get(name).and_then(|value| value.to_str().ok());
+    let boundary = multer::parse_boundary(text(header::CONTENT_TYPE).unwrap_or_default());
     let length = text(header::CONTENT_LENGTH).and_then(|length| length.parse().ok());
     let end = {
         let mut world = host.enter(life).ok_or_else(reset)?;
@@ -76,13 +77,24 @@ pub async fn receive<'a>(
         check_access(operation, session.as_ref()).map_err(Stopped::Refused)?;
         world.faults.end_of_upload(operation.name, length)
     };
-    let content_type = text(header::CONTENT_TYPE).unwrap_or_default();
-    let boundary = multer::parse_boundary(content_type).map_err(|_| {
-        Stopped::Refused(ApiError::unknown(
-            "putemu reads an upload only from a form with files".to_owned(),
-        ))
-    })?;
-    let mut form = Multipart::new(pieces(body, end), boundary);
+    let mut pieces = std::pin::pin!(pieces(body, end).fuse());
+    let received = match boundary {
+        Ok(boundary) => read_form(host, life, Multipart::new(&mut pieces, boundary)).await,
+        Err(_) => {
+            let message = "putemu reads an upload only from a form with files";
+            Err(Stopped::Refused(ApiError::unknown(message.to_owned())))
+        }
+    };
+    // A fault can still end the rest.
+    discard(pieces).await.map_err(|Left| Stopped::Left)?;
+    received
+}
+
+async fn read_form<'a>(
+    host: &'a Host,
+    life: &'a Life,
+    mut form: Multipart<'_>,
+) -> Result<(Values, Unfinished<'a>), Stopped> {
     let unfinished = Unfinished::new(host, life)?;
     let mut fields = Values::new();
     let mut text_length = 0;
@@ -132,7 +144,7 @@ fn broken(error: multer::Error) -> Stopped {
 fn pieces(
     body: &mut BodyDataStream,
     end: Option<usize>,
-) -> impl futures_util::Stream<Item = Result<Bytes, axum::Error>> + Send {
+) -> impl Stream<Item = Result<Bytes, axum::Error>> + Send {
     stream::unfold((body, end), |(body, end)| async move {
         if end == Some(0) {
             end_connection();
@@ -150,7 +162,9 @@ fn pieces(
 }
 
 /// Reads what is left of a body and forgets it.
-pub async fn discard(body: &mut BodyDataStream) -> Result<(), Left> {
+pub async fn discard<E>(
+    mut body: impl Stream<Item = Result<Bytes, E>> + Unpin,
+) -> Result<(), Left> {
     let mut length = 0;
     while let Some(piece) = body.next().await {
         length += piece.map_err(|_| Left)?.len();

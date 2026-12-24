@@ -201,6 +201,8 @@ pub struct File {
 
 #[derive(Clone, Debug)]
 pub struct Content {
+    /// A new name does not change what the bytes are.
+    content_type: &'static str,
     pub bytes: Bytes,
     pub crc32: u32,
     /// Only these bytes take memory. All other files share the samples.
@@ -233,17 +235,19 @@ impl Kind {
 }
 
 impl Content {
-    fn sample(bytes: &'static [u8]) -> Self {
+    fn sample(name: &str, bytes: &'static [u8]) -> Self {
         Self {
+            content_type: content_type(name),
             crc32: crc32fast::hash(bytes),
             bytes: Bytes::from_static(bytes),
             is_uploaded: false,
         }
     }
 
-    fn uploaded(mut bytes: Vec<u8>) -> Self {
+    fn uploaded(name: &str, mut bytes: Vec<u8>) -> Self {
         bytes.shrink_to_fit();
         Self {
+            content_type: content_type(name),
             crc32: crc32fast::hash(&bytes),
             bytes: bytes.into(),
             is_uploaded: true,
@@ -329,7 +333,7 @@ impl File {
     pub fn content_type(&self) -> &'static str {
         match self.kind {
             Kind::Folder => "application/x-directory",
-            _ => content_type(&self.name),
+            _ => self.content.content_type,
         }
     }
 
@@ -375,11 +379,14 @@ impl Files {
                 updated_at: "2026-01-05T12:00:00".to_owned(),
                 first_accessed_at: None,
                 sort_by: (id != ROOT).then_some("NAME_ASC"),
-                content: Content::sample(match kind {
-                    Kind::Video { .. } => media::VIDEO,
-                    Kind::Text => media::SUBTITLE.as_bytes(),
-                    _ => &[],
-                }),
+                content: Content::sample(
+                    name,
+                    match kind {
+                        Kind::Video { .. } => media::VIDEO,
+                        Kind::Text => media::SUBTITLE.as_bytes(),
+                        _ => &[],
+                    },
+                ),
                 kind,
             };
             (id, file)
@@ -422,7 +429,7 @@ impl Files {
             first_accessed_at: None,
             sort_by,
             kind: Kind::Folder,
-            content: Content::sample(&[]),
+            content: Content::sample(name, &[]),
         };
         self.files.insert(id, file);
         id
@@ -433,7 +440,7 @@ impl Files {
         let id = self.create_folder(parent, name, None, now);
         if let Some(file) = self.files.get_mut(&id) {
             file.kind = Kind::of_name(name);
-            file.content = Content::uploaded(bytes);
+            file.content = Content::uploaded(name, bytes);
         }
         self.make_name_free(id, now);
         id
@@ -582,7 +589,11 @@ impl Files {
         };
         self.children(folder)
             .into_iter()
-            .filter(|other| other.extension() == Some("srt") && other.name.starts_with(file.stem()))
+            .filter(|other| {
+                other.kind == Kind::Text
+                    && other.extension() == Some("srt")
+                    && other.name.starts_with(file.stem())
+            })
             .collect()
     }
 

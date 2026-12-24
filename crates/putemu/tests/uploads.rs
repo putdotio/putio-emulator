@@ -216,11 +216,15 @@ fn a_fault_stops_an_upload_after_some_bytes() {
         putemu.fault(&json!({ "operation": "files.upload", "effect": effect, "times": 1 }));
     };
     let content = bytes(3 * MB);
-    for place in [0, 1000, 2 * MB] {
+    let whole = form("Cut.bin", FILMS, &content).len();
+    for place in [0, 1000, 2 * MB, whole - 1] {
         stop(place);
         let body = form("Cut.bin", FILMS, &content);
         let mut stream = begin(&putemu, &putemu.token, body.len());
-        let _ = stream.write_all(&body);
+        // The end of the form comes first, and the end of the request later.
+        let _ = stream.write_all(&body[..whole - 2]);
+        sleep(Duration::from_millis(50));
+        let _ = stream.write_all(&body[whole - 2..]);
         assert_eq!(rest(stream), b"", "{place}");
         wait_for_left(&putemu, "files.upload");
         assert!(!films(&putemu).contains(&"Cut.bin".to_owned()));
@@ -261,4 +265,44 @@ fn a_refused_upload_hears_why() {
             assert!(reason.contains("no copy of an upload"), "{record}");
         }
     }
+}
+
+#[test]
+fn a_new_name_does_not_change_the_type() {
+    let putemu = Putemu::start(&[]);
+    let token = &putemu.token;
+    let rename = |id: &Value, name: &str| {
+        let body = json!({ "file_id": id, "name": name }).to_string();
+        let path = format!("/v2/files/rename?oauth_token={token}");
+        assert_eq!(putemu.send("POST", &path, &[], &body).0, 200);
+    };
+    rename(&json!(1001), "Northbound.txt");
+    let video = putemu.get(&format!("/v2/files/1001?oauth_token={token}")).1;
+    assert_eq!(video["file"]["content_type"], "video/mp4");
+
+    upload(&putemu, "Notes.mp4", VIDEO);
+    let notes = upload(&putemu, "Notes.bin", b"notes").1["file"]["id"].clone();
+    rename(&notes, "Notes.srt");
+    let video = putemu.get(&format!(
+        "/v2/files/list?parent_id={FILMS}&oauth_token={token}"
+    ));
+    let files = video.1["files"].as_array().unwrap().clone();
+    let video = files
+        .iter()
+        .find(|file| file["name"] == "Notes.mp4")
+        .unwrap();
+    let path = format!("/v2/files/{}/subtitles?oauth_token={token}", video["id"]);
+    assert_eq!(putemu.get(&path).1["subtitles"], json!([]));
+}
+
+#[test]
+fn a_form_without_a_file_makes_none() {
+    let putemu = Putemu::start(&[]);
+    let before = films(&putemu);
+    let body =
+        "--x\r\ncontent-disposition: form-data; name=\"filename\"\r\n\r\nNo.bin\r\n--x--\r\n";
+    let mut stream = begin(&putemu, &putemu.token, body.len());
+    stream.write_all(body.as_bytes()).unwrap();
+    assert_eq!(reply(stream).0, 400);
+    assert_eq!(films(&putemu), before);
 }
