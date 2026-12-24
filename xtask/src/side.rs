@@ -39,8 +39,10 @@ pub struct Side {
     /// The folder that stands for the root folder on the live side. Without it
     /// this side refuses every change.
     pub root: Option<u64>,
-    /// Files below that folder that this side deleted.
-    deleted: RefCell<BTreeSet<u64>>,
+    /// Files below that folder that this side put in the trash.
+    trashed: RefCell<BTreeSet<u64>>,
+    /// Files below that folder that this side deleted for good.
+    gone: RefCell<BTreeSet<u64>>,
 }
 
 pub enum Body<'a> {
@@ -83,7 +85,8 @@ impl Side {
             username: String::new(),
             names: RefCell::default(),
             root: None,
-            deleted: RefCell::default(),
+            trashed: RefCell::default(),
+            gone: RefCell::default(),
         };
         let info = side.json("/v2/account/info?download_token=1")?;
         side.download_token = info["info"]["download_token"]
@@ -150,6 +153,9 @@ impl Side {
         };
         let allowed = self.check(method, &url)?;
         let changed = self.guard(allowed, &url, &body)?;
+        let for_good = url
+            .split(['?', '&'])
+            .any(|option| option == "skip_trash=true");
         let token = match token {
             Token::Account => Some(self.token.as_str()),
             Token::Download => Some(self.download_token.as_str()),
@@ -210,8 +216,8 @@ impl Side {
             .with_config()
             .limit(MAX_BODY)
             .read_to_vec()?;
-        if status == 200 && allowed.1.ends_with("/files/delete") {
-            self.deleted.borrow_mut().extend(changed);
+        if status == 200 {
+            self.remember(allowed.1, for_good, changed);
         }
         Ok(Answer {
             status,
@@ -269,10 +275,14 @@ impl Side {
         }
         for (place, id) in &files {
             let own = match place {
-                _ if self.deleted.borrow().contains(id) => true,
-                Place::Into(_) => Some(*id) == self.root || self.is_below(*id)?,
-                Place::Below(_) => self.is_below(*id)?,
-                Place::Trashed(_) => false,
+                Place::Into(_) if Some(*id) == self.root => true,
+                Place::Into(_) | Place::Below(_) => match self.is_below(*id)? {
+                    Some(below) => below,
+                    None => self.gone.borrow().contains(id),
+                },
+                Place::Trashed(_) => {
+                    self.trashed.borrow().contains(id) || self.gone.borrow().contains(id)
+                }
             };
             if !own {
                 let folder = fixture::FOLDER;
@@ -285,26 +295,42 @@ impl Side {
         Ok(files.into_iter().map(|(_, id)| id).collect())
     }
 
+    /// A restored file is an ordinary file again: the next change asks where it is.
+    fn remember(&self, shape: &str, for_good: bool, files: Vec<u64>) {
+        let mut trashed = self.trashed.borrow_mut();
+        match shape {
+            "/v2/files/delete" if for_good => self.gone.borrow_mut().extend(files),
+            "/v2/files/delete" => trashed.extend(files),
+            "/v2/trash/restore" => trashed.retain(|file| !files.contains(file)),
+            "/v2/trash/delete" => {
+                trashed.retain(|file| !files.contains(file));
+                self.gone.borrow_mut().extend(files);
+            }
+            _ => {}
+        }
+    }
+
     /// Asks the account itself, so no list in this program can be wrong.
-    fn is_below(&self, file: u64) -> Result<bool> {
+    /// `None` when the account does not have the file.
+    fn is_below(&self, file: u64) -> Result<Option<bool>> {
         let Some(root) = self.root else {
-            return Ok(false);
+            return Ok(Some(false));
         };
         let mut next = file;
         for _ in 0..MAX_DEPTH {
             if next == 0 || next == root {
-                return Ok(next == root && file != root);
+                return Ok(Some(next == root && file != root));
             }
             let path = format!("/v2/files/list?parent_id={next}&per_page=1");
             let answer = self.get(&path)?;
             if answer.status == 404 {
-                return Ok(false);
+                return Ok((next != file).then_some(false));
             }
             next = answer.json()?["parent"]["parent_id"]
                 .as_u64()
                 .unwrap_or_default();
         }
-        Ok(false)
+        Ok(Some(false))
     }
 
     pub fn get(&self, path: &str) -> Result<Answer> {
@@ -582,7 +608,8 @@ mod tests {
             username: String::new(),
             names: RefCell::default(),
             root: None,
-            deleted: RefCell::default(),
+            trashed: RefCell::default(),
+            gone: RefCell::default(),
         };
         let live = side("https://api.put.io");
         for (method, url) in [
@@ -680,5 +707,46 @@ mod tests {
 
         side.root = None;
         assert!(change(&side, episode).is_err());
+    }
+
+    #[test]
+    fn asks_again_where_a_restored_file_is() {
+        let putemu = Putemu::start(crate::root()).unwrap();
+        let mut side = Side::new(&putemu.base, &putemu.token).unwrap();
+        let mut other = Side::new(&putemu.base, &putemu.token).unwrap();
+        fixture::name_files(&mut side, 0).unwrap();
+        other.root = Some(0);
+        let (shows, films) = (side.id("Shows").unwrap(), side.id(area::FILMS).unwrap());
+        side.root = Some(shows);
+        let folder = |name: &str| {
+            let form = format!("name={name}&parent_id={shows}");
+            let reply = side.post("/v2/files/create-folder", &form).unwrap();
+            fixture::id(&reply.json().unwrap()["file"]).unwrap()
+        };
+        let send = |path: &str, id: u64| {
+            let sent = side.post(path, &format!("file_ids={id}"));
+            sent.map(|answer| answer.status).ok()
+        };
+        let (delete, for_good) = ("/v2/files/delete", "/v2/files/delete?skip_trash=true");
+        let (restore, empty) = ("/v2/trash/restore", "/v2/trash/delete");
+
+        let one = folder("one");
+        assert_eq!((send(restore, one), send(empty, one)), (None, None));
+        assert_eq!(send(delete, one), Some(200));
+        assert_eq!(send(delete, one), None);
+        assert_eq!(send(restore, one), Some(200));
+        let moved = other.post(
+            "/v2/files/move",
+            &format!("file_ids={one}&parent_id={films}"),
+        );
+        assert_eq!(moved.unwrap().status, 200);
+        for path in [delete, for_good, restore, empty] {
+            assert_eq!(send(path, one), None, "{path}");
+        }
+        assert_eq!(side.get(&format!("/v2/files/{one}")).unwrap().status, 200);
+
+        let two = folder("two");
+        assert_eq!(send(for_good, two), Some(200));
+        assert_eq!(send(delete, two), Some(200));
     }
 }

@@ -2,6 +2,7 @@ use serde_json::{Value, json};
 
 use super::{EPISODE, FILMS, SUBTITLE, VIDEO};
 use crate::compare::{FLAG_VALUES, Known, OWN_WORDS, Questions, types};
+use crate::fixture::MISSING;
 use crate::guard::{Allowed, Effect};
 use crate::side::{Body, Result, Token};
 
@@ -99,6 +100,7 @@ fn own_files(found: &mut Value) {
 
 pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
     let side = ask.side;
+    let missing = side.id(MISSING)?;
     let (films, video, subtitle, episode) = (
         side.id(FILMS)?,
         side.id(VIDEO)?,
@@ -203,7 +205,7 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
             &format!("/v2/files/list?parent_id={films}&content_type={content_type}"),
         )?;
     }
-    ask.get("details of a missing file", "/v2/files/1")?;
+    ask.get("details of a missing file", &format!("/v2/files/{missing}"))?;
     ask.part("details of the root", "/v2/files/0", |root| {
         root["body"] = types(&root["body"]);
     })?;
@@ -264,7 +266,10 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
         "/v2/files/search/continue",
         "cursor=zzz",
     )?;
-    ask.get("list a missing folder", "/v2/files/list?parent_id=1")?;
+    ask.get(
+        "list a missing folder",
+        &format!("/v2/files/list?parent_id={missing}"),
+    )?;
 
     let mut page = ask.get(
         "first page",
@@ -288,7 +293,7 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
     ask.get("next file without a type", &file(episode, "next-file"))?;
     ask.get(
         "missing file: next-file?file_type=VIDEO",
-        &file(1, "next-file?file_type=VIDEO"),
+        &file(missing, "next-file?file_type=VIDEO"),
     )?;
 
     let headers = [

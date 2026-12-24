@@ -10,6 +10,8 @@ pub const CREATE_FOLDER: &str = "/v2/files/create-folder";
 const UPLOAD: &str = "https://upload.put.io/v2/files/upload";
 
 pub const SCRATCH: &str = "Scratch";
+/// The name of the file that `make_missing` deleted.
+pub const MISSING: &str = "Missing";
 
 /// What the copy sends, apart from the requests of the areas.
 pub const ALLOWED: &[Allowed] = &[
@@ -35,12 +37,6 @@ pub const ALLOWED: &[Allowed] = &[
     ),
 ];
 
-/// Files that an earlier version of this command made: the path in the folder
-/// and the checksum, or `None` for a folder. The next run deletes them.
-const LEFTOVERS: &[Leftover] = &[];
-
-type Leftover = (&'static str, Option<&'static str>);
-
 type Made = (String, Option<String>);
 
 /// The one change outside the folder: it makes the folder itself.
@@ -57,28 +53,38 @@ pub fn name_files(side: &mut Side, folder: u64) -> Result<()> {
     Ok(())
 }
 
+/// Makes a folder and deletes it for good, so a question about a missing file
+/// never names a file of someone else.
+pub fn make_missing(side: &Side) -> Result<()> {
+    let root = side.root.ok_or("there is no folder to work in")?;
+    let folder = create_folder(side, root, SCRATCH)?;
+    let form = format!("file_ids={folder}");
+    side.post("/v2/files/delete?skip_trash=true", &form)?
+        .json()?;
+    if side.get(&format!("/v2/files/{folder}"))?.status != 404 {
+        return Err("a deleted folder is still there".into());
+    }
+    side.name(folder, MISSING);
+    Ok(())
+}
+
 /// Makes one folder on the test account equal to the files in `putemu`.
 /// It changes nothing outside that folder.
 pub fn copy(from: &Side, to: &mut Side) -> Result<()> {
     let root = folder(to, 0, FOLDER)?;
     to.root = Some(root);
-    copy_into(from, to, root, LEFTOVERS)?;
+    copy_into(from, to, root)?;
     name_files(to, root)
 }
 
-fn copy_into(from: &Side, to: &Side, root: u64, leftovers: &[Leftover]) -> Result<()> {
-    let checked = check(from, to, root, leftovers)?;
+fn copy_into(from: &Side, to: &Side, root: u64) -> Result<()> {
+    let checked = check(from, to, root)?;
     copy_folder(from, to, 0, root, &checked)
 }
 
 /// Returns the files that the copy may change or delete.
-fn check(from: &Side, to: &Side, root: u64, leftovers: &[Leftover]) -> Result<BTreeSet<u64>> {
-    let mut made = contents(&tree(from, 0, "")?);
-    made.extend(
-        leftovers
-            .iter()
-            .map(|(path, crc32)| ((*path).to_owned(), crc32.map(str::to_owned))),
-    );
+fn check(from: &Side, to: &Side, root: u64) -> Result<BTreeSet<u64>> {
+    let made = contents(&tree(from, 0, "")?);
     let found = tree(to, root, "")?;
     let strangers = strangers(&contents(&found), &made);
     if strangers > 0 {
@@ -291,7 +297,7 @@ mod tests {
         let putemu = Putemu::start(crate::root()).unwrap();
         let side = Side::new(&putemu.base, &putemu.token).unwrap();
         let shows = children(&side, 0).unwrap()[1]["id"].as_u64().unwrap();
-        let error = copy_into(&side, &side, shows, &[]).unwrap_err().to_string();
+        let error = copy_into(&side, &side, shows).unwrap_err().to_string();
         assert!(error.contains("holds 3 files"), "{error}");
         for entry in putemu.run("log").unwrap() {
             assert_eq!(entry["method"], "GET", "{entry}");
@@ -299,31 +305,10 @@ mod tests {
     }
 
     #[test]
-    fn knows_the_files_of_an_earlier_version() {
-        let putemu = Putemu::start(crate::root()).unwrap();
-        let side = Side::new(&putemu.base, &putemu.token).unwrap();
-        let shows = children(&side, 0).unwrap()[1]["id"].as_u64().unwrap();
-        let clip = tree(&side, shows, "").unwrap()[1].1["crc32"].clone();
-        let clip: &str = clip.as_str().unwrap().to_owned().leak();
-        let leftovers = [
-            ("Low Tide", None),
-            ("Low Tide/Low Tide – Episode 1.mp4", Some(clip)),
-            ("Low Tide/Low Tide – Episode 2.mp4", Some(clip)),
-        ];
-        assert_eq!(check(&side, &side, shows, &leftovers).unwrap().len(), 3);
-        for missing in 0..leftovers.len() {
-            let mut fewer = leftovers.to_vec();
-            fewer.remove(missing);
-            let error = check(&side, &side, shows, &fewer).unwrap_err();
-            assert!(error.to_string().contains("holds 1 files"), "{error}");
-        }
-    }
-
-    #[test]
     fn leaves_a_file_alone_that_appears_after_the_check() {
         let putemu = Putemu::start(crate::root()).unwrap();
         let side = Side::new(&putemu.base, &putemu.token).unwrap();
-        let checked = check(&side, &side, 0, &[]).unwrap();
+        let checked = check(&side, &side, 0).unwrap();
         let (_, late) = tree(&side, 0, "").unwrap().pop().unwrap();
         let mut fewer = checked.clone();
         fewer.remove(&id(&late).unwrap());
