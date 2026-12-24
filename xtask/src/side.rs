@@ -34,7 +34,8 @@ pub struct Side {
     base: String,
     token: String,
     pub download_token: String,
-    names: BTreeMap<u64, String>,
+    username: String,
+    names: RefCell<BTreeMap<u64, String>>,
     /// The folder that stands for the root folder on the live side. Without it
     /// this side refuses every change.
     pub root: Option<u64>,
@@ -79,7 +80,8 @@ impl Side {
             base: base.to_owned(),
             token: token.to_owned(),
             download_token: String::new(),
-            names: BTreeMap::new(),
+            username: String::new(),
+            names: RefCell::default(),
             root: None,
             deleted: RefCell::default(),
         };
@@ -88,15 +90,45 @@ impl Side {
             .as_str()
             .ok_or("no download token")?
             .to_owned();
+        side.username = info["info"]["username"]
+            .as_str()
+            .ok_or("no username")?
+            .to_owned();
         Ok(side)
     }
 
-    pub fn name(&mut self, id: u64, name: String) {
-        self.names.insert(id, name);
+    /// Gives this `putemu` the sort order of the live account, because new
+    /// folders show it. The live side can never do this.
+    pub fn sort_like(&self, live: &Self) -> Result<()> {
+        let uri: Uri = self.base.parse()?;
+        if uri.host() != Some("127.0.0.1") {
+            return Err("only putemu can change its settings".into());
+        }
+        let settings = live.json("/v2/account/settings")?;
+        let sort_by = settings["settings"]["sort_by"]
+            .as_str()
+            .ok_or("no sort order")?;
+        let url = format!("{}/v2/account/settings", self.base);
+        let saved = self
+            .agent
+            .post(url)
+            .header("authorization", format!("Bearer {}", self.token))
+            .content_type("application/x-www-form-urlencoded")
+            .send(format!("sort_by={sort_by}"));
+        if saved.is_ok_and(|reply| reply.status() == 200) {
+            Ok(())
+        } else {
+            Err("putemu did not save the sort order".into())
+        }
+    }
+
+    pub fn name(&self, id: u64, name: &str) {
+        self.names.borrow_mut().insert(id, name.to_owned());
     }
 
     pub fn id(&self, name: &str) -> Result<u64> {
         self.names
+            .borrow()
             .iter()
             .find(|(_, known)| *known == name)
             .map(|(id, _)| *id)
@@ -236,8 +268,10 @@ impl Side {
         }
         for (place, id) in &files {
             let own = match place {
+                _ if self.deleted.borrow().contains(id) => true,
                 Place::Into(_) => Some(*id) == self.root || self.is_below(*id)?,
-                Place::Below(_) => self.deleted.borrow().contains(id) || self.is_below(*id)?,
+                Place::Below(_) => self.is_below(*id)?,
+                Place::Trashed(_) => false,
             };
             if !own {
                 let folder = fixture::FOLDER;
@@ -337,14 +371,13 @@ impl Side {
                 json!(0)
             }
             Value::Number(number) => {
-                match number
-                    .as_u64()
-                    .and_then(|id| Some((id, self.names.get(&id)?)))
-                {
+                let names = self.names.borrow();
+                match number.as_u64().and_then(|id| Some((id, names.get(&id)?))) {
                     Some((id, file)) if id > 0 => json!(format!("<{file}>")),
                     _ => value.clone(),
                 }
             }
+            Value::String(text) if *text == self.username => json!("<username>"),
             Value::String(text) if matches!(name, "key" | "default" | "cursor") => {
                 json!(key(text, keys))
             }
@@ -365,8 +398,8 @@ impl Side {
                 keys,
             );
         }
-        if is_time(text) {
-            return "<time>".to_owned();
+        if let Some(time) = time(text) {
+            return time;
         }
         let Some(start) = text.find("http").filter(|start| {
             text[*start..].starts_with("http://") || text[*start..].starts_with("https://")
@@ -396,9 +429,10 @@ impl Side {
         let path = address.splitn(4, '/').nth(3).unwrap_or_default();
         let mut plain = "<put.io>".to_owned();
         let mut previous = "";
+        let names = self.names.borrow();
         for part in path.split('/') {
             plain.push('/');
-            let named = part.parse().ok().and_then(|id| self.names.get(&id));
+            let named = part.parse().ok().and_then(|id| names.get(&id));
             plain += &match named {
                 Some(name) => format!("<{name}>"),
                 None if KEYED.contains(&previous) => key(part, keys),
@@ -482,7 +516,7 @@ fn is_name(part: &str) -> bool {
 }
 
 /// Numbers keys by first use, so two uses of one key stay equal.
-fn key(text: &str, keys: &mut Vec<String>) -> String {
+pub fn key(text: &str, keys: &mut Vec<String>) -> String {
     let index = keys
         .iter()
         .position(|known| known == text)
@@ -493,14 +527,14 @@ fn key(text: &str, keys: &mut Vec<String>) -> String {
     format!("<key {}>", index + 1)
 }
 
-fn is_time(text: &str) -> bool {
-    text.len() == 19
-        && text.bytes().enumerate().all(|(index, byte)| match index {
-            4 | 7 => byte == b'-',
-            10 => byte == b'T',
-            13 | 16 => byte == b':',
-            _ => byte.is_ascii_digit(),
-        })
+/// The form of a time without the time itself.
+fn time(text: &str) -> Option<String> {
+    let form: String = text
+        .chars()
+        .map(|sign| if sign.is_ascii_digit() { '0' } else { sign })
+        .collect();
+    let is_time = form.starts_with("0000-00-00") && form.len() > 10 && form.contains("00:00:00");
+    is_time.then(|| format!("<time {form}>"))
 }
 
 #[cfg(test)]
@@ -516,7 +550,8 @@ mod tests {
             base: base.to_owned(),
             token: String::new(),
             download_token: String::new(),
-            names: BTreeMap::new(),
+            username: String::new(),
+            names: RefCell::default(),
             root: None,
             deleted: RefCell::default(),
         };
@@ -529,7 +564,10 @@ mod tests {
             assert!(live.check(method, url).is_ok(), "{method} {url}");
         }
         for (method, url) in [
-            ("POST", "https://api.put.io/v2/files/move"),
+            ("POST", "https://api.put.io/v2/trash/empty"),
+            ("POST", "https://api.put.io/v2/events/delete"),
+            ("POST", "https://api.put.io/v2/account/settings"),
+            ("POST", "https://api.put.io/v2/oauth/clients/delete-all"),
             ("DELETE", "https://api.put.io/v2/files/list"),
             ("POST", "https://api.put.io/v2/files/1/stream"),
             ("GET", "https://api.put.io/v2/files/1/stream/more"),
@@ -548,7 +586,7 @@ mod tests {
         let ours = side("http://127.0.0.1:7888");
         assert!(ours.check("GET", "http://127.0.0.1:7888/v2/config").is_ok());
         assert!(ours.check("GET", "https://api.put.io/v2/config").is_err());
-        let refused = ours.post("/v2/files/move", "").err().unwrap().to_string();
+        let refused = ours.post("/v2/trash/empty", "").err().unwrap().to_string();
         assert!(refused.contains("not in the list"), "{refused}");
     }
 

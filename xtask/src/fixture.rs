@@ -9,6 +9,8 @@ pub const FOLDER: &str = "putemu-fixture";
 pub const CREATE_FOLDER: &str = "/v2/files/create-folder";
 const UPLOAD: &str = "https://upload.put.io/v2/files/upload";
 
+pub const SCRATCH: &str = "Scratch";
+
 /// What the copy sends, apart from the requests of the areas.
 pub const ALLOWED: &[Allowed] = &[
     (
@@ -50,7 +52,7 @@ pub fn first_folder() -> String {
 pub fn name_files(side: &mut Side, folder: u64) -> Result<()> {
     side.root = Some(folder);
     for (path, file) in tree(side, folder, "")? {
-        side.name(id(&file)?, path);
+        side.name(id(&file)?, &path);
     }
     Ok(())
 }
@@ -92,10 +94,20 @@ fn check(from: &Side, to: &Side, root: u64, leftovers: &[Leftover]) -> Result<BT
 /// Counts what this command did not make. A second file with one path counts too.
 fn strangers(found: &[Made], made: &[Made]) -> usize {
     let mut paths = BTreeSet::new();
+    let known = |file: &Made| made.contains(file) || is_scratch(file, made);
     found
         .iter()
-        .filter(|file| !made.contains(file) || !paths.insert(&file.0))
+        .filter(|file| !known(file) || !paths.insert(&file.0))
         .count()
+}
+
+/// The questions make folders in `SCRATCH` and move sample files there. A run
+/// that stopped early leaves them.
+fn is_scratch((path, crc32): &Made, made: &[Made]) -> bool {
+    let inside = path
+        .strip_prefix(SCRATCH)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+    inside && (crc32.is_none() || made.iter().any(|(_, known)| known == crc32))
 }
 
 fn contents(files: &[(String, Value)]) -> Vec<Made> {
@@ -109,7 +121,7 @@ fn contents(files: &[(String, Value)]) -> Vec<Made> {
         .collect()
 }
 
-fn id(file: &Value) -> Result<u64> {
+pub fn id(file: &Value) -> Result<u64> {
     let id = file["id"].as_u64().filter(|id| *id > 0);
     id.ok_or_else(|| "file without an id".into())
 }
@@ -258,8 +270,17 @@ mod tests {
             ("Films/a.mp4", Some("0b")),
             ("Films/a.mp4", None),
             ("a.mp4", Some("0a")),
+            ("Scratch/a.mp4", Some("0b")),
+            ("Scratches", None),
         ] {
             assert_eq!(strangers(&made(&[stranger]), &known), 1, "{stranger:?}");
+        }
+        for scratch in [
+            ("Scratch", None),
+            ("Scratch/new", None),
+            ("Scratch/new/a.mp4", Some("0a")),
+        ] {
+            assert_eq!(strangers(&made(&[scratch]), &known), 0, "{scratch:?}");
         }
         let twice = made(&[("Films", None), ("Films", None)]);
         assert_eq!(strangers(&twice, &known), 1);
