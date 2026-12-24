@@ -546,8 +546,8 @@ mod tests {
     async fn a_request_from_before_a_reset_finds_no_world() {
         let app = App::new(String::new(), Box::new(|_, _| {}));
         let options = Options {
-            approve_codes: false,
             record: true,
+            ..Options::default()
         };
         let setup = Setup::new(1, ([127, 0, 0, 1], 1).into(), options);
         let world = Mutex::new(World::new(setup));
