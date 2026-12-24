@@ -4,13 +4,17 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::area::AREAS;
+use crate::area::{AREAS, NOT_SENT};
 use crate::fixture::{self, CREATE_FOLDER};
 use crate::putemu::{LIVE_TOKEN, Putemu, unknown};
 use crate::side::{Answer, Body, Result, Side, Token, fits, key, path_shape};
 
 /// Every form of a flag that clients and people use.
 pub const FLAG_VALUES: [&str; 7] = ["1", "true", "True", "yes", "0", "false", ""];
+/// Longer than every made-up limit of `putemu` for a text.
+pub const LONG_TEXT: usize = 300;
+/// What a reply has around its content.
+const FRAME: [&str; 5] = ["breadcrumbs", "cursor", "parent", "status", "total"];
 const LIVE: &str = "https://api.put.io";
 
 type Snapshots = Vec<(String, Value)>;
@@ -50,8 +54,9 @@ pub fn live(root: &Path) -> Result<()> {
     fixture::name_files(&mut ours, 0)?;
     ours.sort_like(&live)?;
 
-    let (live, asked_live) = journey(&live)?;
-    let (ours, mut asked) = journey(&ours)?;
+    let operations = putemu.run("operations")?;
+    let (live, asked_live) = journey(&live, &operations)?;
+    let (ours, mut asked) = journey(&ours, &operations)?;
     keep_answered(&mut asked, &asked_live);
     let (known, new): (Vec<_>, Vec<_>) = differences(&live, &ours)
         .into_iter()
@@ -65,7 +70,11 @@ pub fn live(root: &Path) -> Result<()> {
     for difference in &new {
         println!("NEW    {difference}");
     }
-    let unproven = unproven(&putemu, &asked)?;
+    for (operation, option, reason) in NOT_SENT {
+        println!("not sent  {operation} {option}: {reason}");
+    }
+    let mut unproven = unknown(&putemu.run("log")?);
+    unproven.extend(self::unproven(&operations, &asked));
     for problem in &unproven {
         println!("NEW    {problem}");
     }
@@ -102,10 +111,10 @@ fn keep_answered(asked: &mut [Asked], live: &[Asked]) {
 }
 
 /// What `putemu` says it can do, but the questions did not prove.
-fn unproven(putemu: &Putemu, asked: &[Asked]) -> Result<Vec<String>> {
-    let log = putemu.run("log")?;
-    let mut found = unknown(&log);
-    for operation in putemu.run("operations")? {
+fn unproven(operations: &[Value], asked: &[Asked]) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut not_sent = Vec::new();
+    for operation in operations {
         if operation["evidence"] != "live" {
             continue;
         }
@@ -135,8 +144,7 @@ fn unproven(putemu: &Putemu, asked: &[Asked]) -> Result<Vec<String>> {
             };
             let sent: Vec<_> = proofs.iter().map(|asked| sent(asked)).collect();
             let options = operation[place].as_object().into_iter().flatten();
-            for (option, _) in options.filter(|(_, kind)| *kind == "flag" || *kind == "strict_flag")
-            {
+            for (option, _) in options.filter(|(_, kind)| is_flag(kind)) {
                 if !sent
                     .iter()
                     .any(|all| all.iter().all(|(name, _)| name != option))
@@ -150,9 +158,56 @@ fn unproven(putemu: &Putemu, asked: &[Asked]) -> Result<Vec<String>> {
                     }
                 }
             }
+            let options = operation[place].as_object().into_iter().flatten();
+            for (option, kind) in options.filter(|(_, kind)| !is_flag(kind)) {
+                let has = |value: Option<&str>| {
+                    sent.iter().flatten().any(|(name, sent)| {
+                        name == option && value.is_none_or(|value| value == sent)
+                    })
+                };
+                if !has(None) {
+                    not_sent.push(format!("{name} {option}"));
+                    continue;
+                }
+                let values = kind["one_of"].as_array().into_iter().flatten();
+                for value in values.filter_map(Value::as_str) {
+                    if !has(Some(value)) {
+                        not_sent.push(format!("{name} {option}={value}"));
+                    }
+                }
+            }
         }
     }
-    Ok(found)
+    let excused: Vec<_> = NOT_SENT
+        .iter()
+        .map(|(operation, option, _)| format!("{operation} {option}"))
+        .collect();
+    for option in not_sent.iter().filter(|option| !excused.contains(option)) {
+        found.push(format!("no question covers {option}"));
+    }
+    for option in excused.iter().filter(|option| !not_sent.contains(option)) {
+        found.push(format!("a question covers {option}, so its reason must go"));
+    }
+    found
+}
+
+fn is_flag(kind: &Value) -> bool {
+    *kind == "flag" || *kind == "strict_flag"
+}
+
+/// Whether the known differences of a question cover all content of the reply.
+fn is_excused(question: &str, reply: &Value) -> bool {
+    let is_known = |field: &str| {
+        let mut known = AREAS.iter().flat_map(|area| area.known);
+        known.any(|(known, fields, _)| *known == question && fields.contains(&field))
+    };
+    let names = reply["body"].as_object().into_iter().flatten();
+    let mut content = names
+        .map(|(name, _)| name)
+        .filter(|name| !FRAME.contains(&name.as_str()))
+        .peekable();
+    is_known("body")
+        || content.peek().is_some() && content.all(|name| is_known(&format!("body {name}")))
 }
 
 fn differences(live: &Snapshots, ours: &Snapshots) -> Vec<Difference> {
@@ -290,17 +345,32 @@ struct Asked {
     path: String,
     query: String,
     form: String,
-    /// Whether the reply was a success. An error proves only the error.
+    /// Whether the reply was a success with content that no known difference
+    /// covers. An error proves only the error.
     answered: bool,
 }
 
 pub struct Questions<'a> {
     pub side: &'a Side,
+    /// What `putemu operations` says.
+    operations: &'a [Value],
     pub answers: Snapshots,
     asked: Vec<Asked>,
 }
 
 impl Questions<'_> {
+    /// Every value that `putemu` knows for an option.
+    pub fn values(&self, operation: &str, option: &str) -> Result<Vec<String>> {
+        let known = self.operations.iter().find(|one| one["name"] == operation);
+        let known = known.ok_or("no such operation")?;
+        let kind = [&known["query"][option], &known["form"][option]]
+            .into_iter()
+            .find_map(|kind| kind["one_of"].as_array());
+        let values = kind.ok_or("the option has no list of values")?;
+        let values = values.iter().filter_map(Value::as_str);
+        Ok(values.map(str::to_owned).collect())
+    }
+
     fn add(
         &mut self,
         question: &str,
@@ -313,16 +383,16 @@ impl Questions<'_> {
             Some((_, rest)) => rest.find('/').map_or("", |start| &rest[start..]),
             None => address,
         };
+        let mut plain = self.side.plain(answer);
+        change(&mut plain);
         self.asked.push(Asked {
             question: question.to_owned(),
             method: method.to_owned(),
             path: path.to_owned(),
             query: query.to_owned(),
             form: form.to_owned(),
-            answered: (200..400).contains(&answer.status),
+            answered: (200..400).contains(&answer.status) && !is_excused(question, &plain),
         });
-        let mut plain = self.side.plain(answer);
-        change(&mut plain);
         number_keys(&mut plain, &mut Vec::new());
         self.answers.push((question.to_owned(), plain));
     }
@@ -399,9 +469,10 @@ impl Questions<'_> {
     }
 }
 
-fn journey(side: &Side) -> Result<(Snapshots, Vec<Asked>)> {
+fn journey(side: &Side, operations: &[Value]) -> Result<(Snapshots, Vec<Asked>)> {
     let mut ask = Questions {
         side,
+        operations,
         answers: Vec::new(),
         asked: Vec::new(),
     };
@@ -420,8 +491,11 @@ mod tests {
         let putemu = Putemu::start(crate::root()).unwrap();
         let mut side = Side::new(&putemu.base, &putemu.token).unwrap();
         fixture::name_files(&mut side, 0).unwrap();
-        let (answers, asked) = journey(&side).unwrap();
-        assert_eq!(unproven(&putemu, &asked).unwrap(), Vec::<String>::new());
+        let operations = putemu.run("operations").unwrap();
+        let (answers, asked) = journey(&side, &operations).unwrap();
+        let log = putemu.run("log").unwrap();
+        assert_eq!(unknown(&log), Vec::<String>::new());
+        assert_eq!(unproven(&operations, &asked), Vec::<String>::new());
         for (drop, problem) in [
             (
                 (|asked| asked.query.contains("breadcrumbs=yes")) as fn(&Asked) -> bool,
@@ -437,7 +511,7 @@ mod tests {
             for asked in fewer.iter_mut().filter(|asked| drop(asked)) {
                 asked.answered = false;
             }
-            let found = unproven(&putemu, &fewer).unwrap();
+            let found = unproven(&operations, &fewer);
             let problem = format!("no question covers {problem}");
             assert!(found.contains(&problem), "{problem}: {found:?}");
         }
@@ -447,10 +521,7 @@ mod tests {
         live.retain(|live| live.question != "config");
         let mut both = asked;
         keep_answered(&mut both, &live);
-        assert_eq!(
-            unproven(&putemu, &both).unwrap(),
-            ["no question covers config"]
-        );
+        assert_eq!(unproven(&operations, &both), ["no question covers config"]);
         answers
     }
 

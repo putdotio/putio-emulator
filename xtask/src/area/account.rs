@@ -45,6 +45,10 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
     }
     ask.shape("account + platform", "/v2/account/info?platform=web")?;
     ask.shape("confirmations", "/v2/account/confirmation/list")?;
+    ask.shape(
+        "confirmations + type",
+        "/v2/account/confirmation/list?type=mail_change",
+    )?;
     ask.shape("routes", "/v2/tunnel/routes")?;
     ask.shape("number of transfers", "/v2/transfers/count")?;
     ask.shape("RSS feeds", "/v2/rss/list")?;

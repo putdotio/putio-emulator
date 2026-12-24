@@ -26,7 +26,7 @@ cargo xtask verify
 
 ## Compare with put.io
 
-A new or changed answer needs a question in its
+A new or changed `Live` answer needs a question in its
 [comparison area](xtask/src/area.rs). This asks the live API and `putemu` the
 same questions and lists every field that differs. Build first, so no build
 script can read the token:
@@ -46,6 +46,8 @@ value.
 A new question needs its request in `ALLOWED` of its area, with the files that
 the request changes. The command refuses to change a file that is not below its
 own folder.
+An option of a `Live` answer needs a question too, or its reason in `NOT_SENT`.
+The command prints that list.
 After you change or remove a sample file, the command stops at the old one.
 Move it out of the folder by hand, then run the command again.
 

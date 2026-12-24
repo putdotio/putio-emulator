@@ -1,7 +1,7 @@
 use serde_json::{Value, json};
 
 use super::{EPISODE, FILMS, SUBTITLE, VIDEO};
-use crate::compare::{FLAG_VALUES, Known, OWN_WORDS, Questions, types};
+use crate::compare::{FLAG_VALUES, Known, LONG_TEXT, OWN_WORDS, Questions, types};
 use crate::fixture::MISSING;
 use crate::guard::{Allowed, Effect};
 use crate::side::{Body, Result, Token};
@@ -244,7 +244,7 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
             found["body"] = json!(names.map(Iterator::collect::<Vec<_>>));
         })?;
     }
-    let long = "x".repeat(300);
+    let long = "x".repeat(LONG_TEXT);
     ask.get(
         "search for a long text",
         &format!("/v2/files/search?query={long}"),
@@ -252,15 +252,21 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
     let first = side.json("/v2/files/search?query=tide&per_page=1")?;
     let cursor = first["cursor"].as_str().ok_or("search has no cursor")?;
     let form = format!("cursor={}", encoded(cursor));
-    ask.post_part(
-        "second page of a search",
-        "/v2/files/search/continue",
-        &form,
-        |page| {
-            let files = page["body"]["files"].as_array().map(Vec::len);
-            page["body"] = json!({ "total": types(&page["body"]["total"]), "files": files });
-        },
-    )?;
+    for (name, query, form) in [
+        ("", "", form.clone()),
+        (" + per_page", "?per_page=1", form.clone()),
+        (" + per_page in the form", "", format!("{form}&per_page=1")),
+    ] {
+        ask.post_part(
+            &format!("second page of a search{name}"),
+            &format!("/v2/files/search/continue{query}"),
+            &form,
+            |page| {
+                let files = page["body"]["files"].as_array().map(Vec::len);
+                page["body"] = json!({ "total": types(&page["body"]["total"]), "files": files });
+            },
+        )?;
+    }
     ask.post(
         "a wrong search cursor",
         "/v2/files/search/continue",
@@ -274,6 +280,13 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
     let mut page = ask.get(
         "first page",
         &format!("/v2/files/list?parent_id={films}&per_page=1"),
+    )?;
+    let body = page.json()?;
+    let cursor = body["cursor"].as_str().ok_or("the list has no cursor")?;
+    ask.post(
+        "page 2 + per_page in the form",
+        "/v2/files/list/continue",
+        &format!("cursor={}&per_page=1", encoded(cursor)),
     )?;
     let mut number = 1;
     while let Some(cursor) = page.json()?["cursor"].as_str() {
