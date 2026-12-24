@@ -1,22 +1,31 @@
 use super::{EPISODE, FILMS, SUBTITLE, VIDEO};
 use crate::compare::{Known, Questions};
+use crate::guard::{Allowed, Effect, Place};
 use crate::side::{Result, Token};
 
-pub const ALLOWED: &[(&str, &str)] = &[
-    ("GET", "/v2/files/{}/subtitles"),
-    ("GET", "/v2/files/{}/subtitles/{}"),
-    ("GET", "/v2/files/{}/start-from"),
-    ("POST", "/v2/files/{}/start-from/set"),
-    ("GET", "/v2/files/{}/start-from/delete"),
-    ("GET", "/v2/files/{}/mp4"),
-    ("GET", "/v2/files/{}/mp4/stream"),
-    ("GET", "/v2/files/{}/stream"),
-    ("GET", "/v2/files/{}/hls/media.m3u8"),
-    ("GET", "/hls/playlist/{}/{}"),
-    ("GET", "/hls/stream-new/{}/{}"),
-    ("GET", "/hls/stream/{}/{}"),
-    ("GET", "/stream/{}"),
-    ("HEAD", "/stream/{}"),
+pub const ALLOWED: &[Allowed] = &[
+    ("GET", "/v2/files/{}/subtitles", Effect::Reads),
+    ("GET", "/v2/files/{}/subtitles/{}", Effect::Reads),
+    ("GET", "/v2/files/{}/start-from", Effect::Reads),
+    (
+        "POST",
+        "/v2/files/{}/start-from/set",
+        Effect::Changes(&[Place::Below("{}")]),
+    ),
+    (
+        "GET",
+        "/v2/files/{}/start-from/delete",
+        Effect::Changes(&[Place::Below("{}")]),
+    ),
+    ("GET", "/v2/files/{}/mp4", Effect::Reads),
+    ("GET", "/v2/files/{}/mp4/stream", Effect::Reads),
+    ("GET", "/v2/files/{}/stream", Effect::Reads),
+    ("GET", "/v2/files/{}/hls/media.m3u8", Effect::Reads),
+    ("GET", "/hls/playlist/{}/{}", Effect::Reads),
+    ("GET", "/hls/stream-new/{}/{}", Effect::Reads),
+    ("GET", "/hls/stream/{}/{}", Effect::Reads),
+    ("GET", "/stream/{}", Effect::Reads),
+    ("HEAD", "/stream/{}", Effect::Reads),
 ];
 
 const NO_TOKEN: &str = "HLS video playlist without a token";

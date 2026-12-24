@@ -2,6 +2,7 @@ mod area;
 mod clips;
 mod compare;
 mod fixture;
+mod guard;
 mod putemu;
 mod side;
 mod web;
