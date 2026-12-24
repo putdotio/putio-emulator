@@ -147,9 +147,17 @@ fn only_the_last_connection_can_add_bytes() {
     let putemu = Putemu::start(&[]);
     let content = content();
     let upload = begin(&putemu, content.len());
-    let mut old = patch_some(&putemu, &upload, &content, MB);
-    let mut place = offset(&putemu, &upload);
+    let (mut old, mut place) = loop {
+        let old = patch_some(&putemu, &upload, &content, MB);
+        let place = offset(&putemu, &upload);
+        // The question can overtake the first bytes.
+        if place > 0 {
+            break (old, place);
+        }
+    };
     assert!(place <= MB);
+    let wrong = patch(&putemu, &upload, place + 1, b"x");
+    assert_eq!(wrong.status, 409);
     let _ = old.write_all(&content[MB..]);
     let reply = String::from_utf8(rest(old)).unwrap();
     assert!(reply.starts_with("HTTP/1.1 409"), "{reply}");
@@ -225,4 +233,46 @@ fn a_torrent_file_starts_a_transfer() {
         json!(["Tide.torrent", "TORRENT", 101])
     );
     assert_eq!(done.header("putio-file-id"), "");
+}
+
+#[test]
+fn a_wrong_offset_does_not_disturb_an_upload() {
+    let putemu = Putemu::start(&[]);
+    let content = content();
+    let upload = begin(&putemu, content.len());
+    putemu.fault(&json!({ "operation": "uploads.append", "effect": "hold", "times": 1 }));
+    let mut first = patch_some(&putemu, &upload, &content, MB);
+    putemu.wait_for_fault("waiting", 1);
+    putemu.control(
+        "POST",
+        "fault/release",
+        &json!({ "operation": "uploads.append" }),
+    );
+    for _ in 0..20 {
+        assert_eq!(patch(&putemu, &upload, content.len(), b"x").status, 409);
+    }
+    first.write_all(&content[MB..]).unwrap();
+    let reply = String::from_utf8(rest(first)).unwrap();
+    assert!(reply.starts_with("HTTP/1.1 204"), "{reply}");
+}
+
+#[test]
+fn an_upload_without_an_end_still_becomes_a_file() {
+    let putemu = Putemu::start(&[]);
+    let upload = begin(&putemu, 3);
+    let path = upload.strip_prefix(&putemu.url).unwrap();
+    let head = loop {
+        // It has all bytes, but not the last chunk.
+        let _stream = putemu.open(&format!(
+            "PATCH {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\
+             Authorization: token {}\r\nUpload-Offset: 0\r\n\
+             Content-Type: application/offset+octet-stream\r\n\r\n3\r\nabc\r\n",
+            putemu.token
+        ));
+        let head = send(&putemu, "HEAD", &upload, &[], b"");
+        if head.header("upload-offset") == "3" {
+            break head;
+        }
+    };
+    assert!(has_content(&putemu, head.header("putio-file-id"), b"abc"));
 }
