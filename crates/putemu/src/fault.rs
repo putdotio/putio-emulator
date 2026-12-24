@@ -65,7 +65,7 @@ impl Active {
 }
 
 impl Faults {
-    /// Replaces the fault that the operation has.
+    /// Replaces the fault that the operation has. A request that it holds stays held.
     pub fn add(&mut self, fault: Fault) -> Result<(), &'static str> {
         if !operations().any(|known| known.name == fault.operation) {
             return Err("a fault needs an operation from `putemu operations`");
@@ -73,8 +73,12 @@ impl Faults {
         if matches!(fault.effect, Effect::Status(status) if !(400..600).contains(&status)) {
             return Err("the status of a fault is from 400 to 599");
         }
-        self.0
-            .retain(|active| active.is_spent() || active.fault.operation != fault.operation);
+        for active in &mut self.0 {
+            if active.fault.operation == fault.operation {
+                active.fault.times = Some(0);
+            }
+        }
+        self.remove_spent();
         self.0.push(Active {
             fault,
             gate: watch::Sender::new(()),
@@ -110,9 +114,13 @@ impl Faults {
             .collect()
     }
 
-    fn claim(&mut self, operation: &str) -> Option<(Effect, watch::Receiver<()>)> {
+    fn remove_spent(&mut self) {
         self.0
             .retain(|active| !active.is_spent() || active.gate.receiver_count() > 0);
+    }
+
+    fn claim(&mut self, operation: &str) -> Option<(Effect, watch::Receiver<()>)> {
+        self.remove_spent();
         let active = self
             .0
             .iter_mut()
