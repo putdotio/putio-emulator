@@ -114,6 +114,7 @@ fn keep_answered(asked: &mut [Asked], live: &[Asked]) {
 fn unproven(operations: &[Value], asked: &[Asked]) -> Vec<String> {
     let mut found = Vec::new();
     let mut not_sent = Vec::new();
+    let mut unanswered = Vec::new();
     for operation in operations {
         if operation["evidence"] != "live" {
             continue;
@@ -128,6 +129,7 @@ fn unproven(operations: &[Value], asked: &[Asked]) -> Vec<String> {
             .collect();
         if proofs.is_empty() {
             found.push(format!("no question covers {name}"));
+            unanswered.push(name);
             continue;
         }
         for place in ["query", "form"] {
@@ -180,6 +182,7 @@ fn unproven(operations: &[Value], asked: &[Asked]) -> Vec<String> {
     }
     let excused: Vec<_> = NOT_SENT
         .iter()
+        .filter(|(operation, ..)| !unanswered.contains(operation))
         .map(|(operation, option, _)| format!("{operation} {option}"))
         .collect();
     for option in not_sent.iter().filter(|option| !excused.contains(option)) {
@@ -515,6 +518,12 @@ mod tests {
             let problem = format!("no question covers {problem}");
             assert!(found.contains(&problem), "{problem}: {found:?}");
         }
+        let mut fewer = asked.clone();
+        fewer.retain(|asked| asked.path != "/v2/files/move");
+        assert_eq!(
+            unproven(&operations, &fewer),
+            ["no question covers files.move"]
+        );
         let mut live = asked.clone();
         live.insert(0, asked[0].clone());
         live[0].question = "another page".to_owned();
