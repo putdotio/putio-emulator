@@ -76,7 +76,9 @@ impl Putemu {
         let mut response = if body.is_empty() {
             agent.run(request.body(()).unwrap()).unwrap()
         } else {
-            let request = request.header("content-type", "application/json");
+            if headers.iter().all(|(name, _)| *name != "content-type") {
+                request = request.header("content-type", "application/json");
+            }
             agent.run(request.body(body.to_owned()).unwrap()).unwrap()
         };
         let body = response.body_mut().read_to_string().unwrap();

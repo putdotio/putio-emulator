@@ -64,7 +64,7 @@ pub const OPERATIONS: &[Operation] = &[
         "/v2/files/{id}/mp4/stream",
         Access::Media,
         &[],
-        Evidence::Live,
+        Evidence::Documented,
         mp4_stream,
     ),
     get(

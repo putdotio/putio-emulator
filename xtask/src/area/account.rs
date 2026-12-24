@@ -12,7 +12,6 @@ pub const ALLOWED: &[(&str, &str)] = &[
 pub const KNOWN: &[Known] = &[];
 
 pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
-    let side = ask.side;
     for (name, token) in [("a wrong", Token::Is("nope")), ("no", Token::None)] {
         ask.send(
             &format!("account with {name} token"),
@@ -31,9 +30,8 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
         }
     }
     ask.shape("settings", "/v2/account/settings")?;
-    let mut config = side.plain(&side.get("/v2/config")?);
-    let autoplay = types(&config["body"]["config"]["autoplay_next_video"]);
-    config["body"]["config"] = json!({ "autoplay_next_video": autoplay });
-    ask.answers.push(("config".to_owned(), config));
-    Ok(())
+    ask.part("config", "/v2/config", |plain| {
+        let autoplay = types(&plain["body"]["config"]["autoplay_next_video"]);
+        plain["body"]["config"] = json!({ "autoplay_next_video": autoplay });
+    })
 }

@@ -190,3 +190,36 @@ fn lists_the_options_of_the_address_and_the_form() {
         json!({ "cursor": "text", "per_page": "number" })
     );
 }
+
+#[test]
+fn reports_a_body_that_it_does_not_read() {
+    let putemu = Putemu::start(&[]);
+    let path = "/v2/config/theme?oauth_token=putemu-token";
+    let send = |kind: &str, body: &str| putemu.send("PUT", path, &[("content-type", kind)], body);
+    let (status, error) = send("text/plain", "dark");
+    assert_eq!(
+        (status, error["error_type"].as_str()),
+        (501, Some("PUTEMU_UNKNOWN_REQUEST"))
+    );
+    assert_eq!(send("application/json", "[]").0, 400);
+    assert_eq!(
+        send("application/json", &" ".repeat(1024 * 1024 + 1)).0,
+        413
+    );
+
+    let log = putemu.log(&[]);
+    let seen: Vec<_> = log
+        .iter()
+        .map(|entry| (&entry["operation"], &entry["status"], &entry["unknown"]))
+        .collect();
+    let name = json!("config.set");
+    assert_eq!(
+        seen,
+        [
+            (&name, &json!(501), &json!(true)),
+            (&name, &json!(400), &json!(false)),
+            (&name, &json!(413), &json!(false)),
+        ]
+    );
+    assert_eq!(putemu.log(&["--unknown"]), log[..1]);
+}

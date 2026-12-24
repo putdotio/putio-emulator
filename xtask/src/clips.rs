@@ -1,9 +1,10 @@
 use std::error::Error;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
 
 use serde_json::{Value, json};
+
+use crate::putemu::child;
 
 const SECONDS: u32 = 60;
 const SEGMENT_SECONDS: &str = "10";
@@ -191,7 +192,7 @@ fn path(path: &Path) -> Result<&str, Box<dyn Error>> {
 }
 
 fn ffmpeg(args: &[&str]) -> Result<(), Box<dyn Error>> {
-    let status = Command::new("ffmpeg")
+    let status = child("ffmpeg")
         .args(["-v", "error", "-y"])
         .args(args)
         .status()?;
@@ -203,7 +204,7 @@ fn ffmpeg(args: &[&str]) -> Result<(), Box<dyn Error>> {
 }
 
 fn ffprobe(args: &[&str]) -> Result<Value, Box<dyn Error>> {
-    let output = Command::new("ffprobe")
+    let output = child("ffprobe")
         .args(["-v", "error", "-of", "json"])
         .args(args)
         .output()?;

@@ -152,10 +152,10 @@ async fn start(cli: &Cli, approve_codes: bool) -> Result<(), Box<dyn Error>> {
     served?;
     let unknown = server::lock(&app.log)
         .entries()
-        .filter(|entry| entry.is_unknown())
+        .filter(|entry| entry.unknown)
         .count();
     if unknown > 0 && !json {
-        println!("\n{unknown} requests had a path or an option that putemu does not know.");
+        println!("\n{unknown} requests had a part that putemu does not know.");
     }
     Ok(())
 }
@@ -191,10 +191,7 @@ fn show_log(cli: &Cli, only_unknown: bool) -> Result<(), Box<dyn Error>> {
     let reply = Running::find(cli.port)?.call("GET", "log", "")?;
     let requests = reply["requests"].as_array().map_or(&[][..], Vec::as_slice);
     for entry in requests {
-        let options = entry["unknown_options"]
-            .as_array()
-            .is_some_and(|names| !names.is_empty());
-        if only_unknown && !entry["operation"].is_null() && !options {
+        if only_unknown && entry["unknown"] != true {
             continue;
         }
         if cli.json {
@@ -228,6 +225,8 @@ fn line(entry: &Value) -> String {
         .collect();
     if !options.is_empty() {
         line += &format!("  <- putemu ignored {}", options.join(", "));
+    } else if entry["unknown"] == true && !entry["operation"].is_null() {
+        line += "  <- putemu does not know a part of this request";
     }
     line
 }
