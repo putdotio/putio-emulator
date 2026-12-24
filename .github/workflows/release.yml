@@ -81,7 +81,7 @@ jobs:
           - system: linux-arm64
             runner: ${{ vars.CI_RUNNER_ARM64 }}
           - system: linux-x64
-            runner: zci-android
+            runner: ${{ vars.CI_RUNNER_X64 }}
           - system: macos-arm64
             runner: ${{ vars.CI_RUNNER_MACOS }}
     runs-on: ${{ matrix.runner }}
@@ -173,7 +173,7 @@ jobs:
             platform: linux/arm64
           # An arm64 machine that also runs x64 programs.
           - system: linux-x64
-            runner: zci-android
+            runner: ${{ vars.CI_RUNNER_X64 }}
             platform: linux/amd64
           - system: macos-arm64
             runner: ${{ vars.CI_RUNNER_MACOS }}
