@@ -78,12 +78,14 @@ async fn reply(app: &App, parts: &Parts, body: Option<&Bytes>) -> Response {
         return record(app, parts, None, None, Vec::new(), error_reply(&error));
     };
     let file = values.id;
-    let refuse = |response| record(app, parts, Some(operation), file, Vec::new(), response);
+    let query = pairs(parts.uri.query().unwrap_or_default().as_bytes());
+    let refuse = |response| {
+        let unknown = operation::unknown_options(operation, &query, &Values::new());
+        record(app, parts, Some(operation), file, unknown, response)
+    };
     let Some(body) = body else {
         return refuse(too_large());
     };
-
-    let query = pairs(parts.uri.query().unwrap_or_default().as_bytes());
     let (form, json) = match form_values(&parts.headers, body) {
         Ok(values) => values,
         Err(error) => return refuse(error_reply(&error)),

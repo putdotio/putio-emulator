@@ -202,10 +202,10 @@ fn reports_a_body_that_it_does_not_read() {
         (501, Some("PUTEMU_UNKNOWN_REQUEST"))
     );
     assert_eq!(send("application/json", "[]").0, 400);
-    assert_eq!(
-        send("application/json", &" ".repeat(1024 * 1024 + 1)).0,
-        413
-    );
+    let large = " ".repeat(1024 * 1024 + 1);
+    assert_eq!(send("application/json", &large).0, 413);
+    let hidden = format!("{path}&hidden=1");
+    assert_eq!(putemu.send("PUT", &hidden, &[], &large).0, 413);
 
     let log = putemu.log(&[]);
     let seen: Vec<_> = log
@@ -219,7 +219,9 @@ fn reports_a_body_that_it_does_not_read() {
             (&name, &json!(501), &json!(true)),
             (&name, &json!(400), &json!(false)),
             (&name, &json!(413), &json!(false)),
+            (&name, &json!(413), &json!(true)),
         ]
     );
-    assert_eq!(putemu.log(&["--unknown"]), log[..1]);
+    assert_eq!(log[3]["unknown_options"], json!(["hidden"]));
+    assert_eq!(putemu.log(&["--unknown"]), [log[0].clone(), log[3].clone()]);
 }

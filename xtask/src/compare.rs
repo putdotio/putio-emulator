@@ -45,9 +45,7 @@ pub fn live(root: &Path) -> Result<()> {
 
     let (live, asked_live) = journey(&live)?;
     let (ours, mut asked) = journey(&ours)?;
-    for (ours, live) in asked.iter_mut().zip(asked_live) {
-        ours.answered &= live.answered;
-    }
+    keep_answered(&mut asked, &asked_live);
     let (known, new): (Vec<_>, Vec<_>) = differences(&live, &ours)
         .into_iter()
         .partition(|difference| reason(difference).is_some());
@@ -85,6 +83,15 @@ fn reason(difference: &Difference) -> Option<&'static str> {
             difference.question == *question && fields.contains(&difference.field.as_str())
         })
         .map(|(_, _, reason)| *reason)
+}
+
+/// A question proves something only when both sides answered it.
+fn keep_answered(asked: &mut [Asked], live: &[Asked]) {
+    for ours in asked {
+        ours.answered &= live
+            .iter()
+            .any(|live| live.question == ours.question && live.answered);
+    }
 }
 
 /// What `putemu` says it can do, but the questions did not prove.
@@ -226,6 +233,7 @@ pub fn types(value: &Value) -> Value {
 /// A request whose reply was compared.
 #[derive(Clone, Debug)]
 struct Asked {
+    question: String,
     method: String,
     path: String,
     query: String,
@@ -254,6 +262,7 @@ impl Questions<'_> {
             None => address,
         };
         self.asked.push(Asked {
+            question: question.to_owned(),
             method: method.to_owned(),
             path: path.to_owned(),
             query: query.to_owned(),
@@ -349,6 +358,16 @@ mod tests {
             let problem = format!("no question covers {problem}");
             assert!(found.contains(&problem), "{problem}: {found:?}");
         }
+        let mut live = asked.clone();
+        live.insert(0, asked[0].clone());
+        live[0].question = "another page".to_owned();
+        live.retain(|live| live.question != "config");
+        let mut both = asked;
+        keep_answered(&mut both, &live);
+        assert_eq!(
+            unproven(&putemu, &both).unwrap(),
+            ["no question covers config"]
+        );
         answers
     }
 

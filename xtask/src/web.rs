@@ -208,17 +208,14 @@ fn compare(app: &str, first: &Files, changed: &Files) -> Vec<String> {
         problems.push(format!("{} is new", path.display()));
     }
     for (path, first) in first {
-        let same = match changed.get(path) {
-            None => {
-                problems.push(format!("{} is gone", path.display()));
-                continue;
-            }
-            Some(changed) if (app, path.as_path()) == (STAMPED.0, Path::new(STAMPED.1)) => {
-                around_time(first).is_some() && around_time(first) == around_time(changed)
-            }
-            Some(changed) => first == changed,
+        let Some(changed) = changed.get(path) else {
+            problems.push(format!("{} is gone", path.display()));
+            continue;
         };
-        if !same {
+        let only_time = (app, path.as_path()) == (STAMPED.0, Path::new(STAMPED.1))
+            && around_time(first).is_some()
+            && around_time(first) == around_time(changed);
+        if first != changed && !only_time {
             problems.push(format!("{} differs", path.display()));
         }
     }
@@ -270,6 +267,8 @@ mod tests {
         let good = files(&[("a.js", "x"), ("nitro.json", &new)]);
         assert_eq!(compare("auth", &first, &good), Vec::<String>::new());
         assert_eq!(compare("app", &first, &good), ["nitro.json differs"]);
+        let timeless = files(&[("nitro.json", &nitro(""))]);
+        assert_eq!(compare("auth", &timeless, &timeless), Vec::<String>::new());
 
         for line in [
             "\"date\": \"2026-01-06T09:30:00.000Z\", \"more\": \"x\",",
