@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::area::AREAS;
 use crate::fixture;
-use crate::putemu::Putemu;
+use crate::putemu::{LIVE_TOKEN, Putemu};
 use crate::side::{Answer, Result, Side, Token};
 
 const LIVE: &str = "https://api.put.io";
@@ -31,7 +31,7 @@ impl fmt::Display for Difference {
 }
 
 pub fn live(root: &Path) -> Result<()> {
-    let token = std::env::var("PUTIO_TEST_TOKEN")
+    let token = std::env::var(LIVE_TOKEN)
         .map_err(|_| "set PUTIO_TEST_TOKEN to the token of a test account")?;
     let mut live = Side::new(LIVE, &token)?;
     {

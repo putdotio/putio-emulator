@@ -339,7 +339,16 @@ fn fits(shape: &str, path: &str) -> bool {
         && shape
             .split('/')
             .zip(path.split('/'))
-            .all(|(expected, part)| expected == part || (expected == "{}" && !part.is_empty()))
+            .all(|(expected, part)| expected == part || (expected == "{}" && is_name(part)))
+}
+
+/// Refuses parts that a server could read as another path.
+fn is_name(part: &str) -> bool {
+    let part = part.to_lowercase();
+    !matches!(part.as_str(), "" | "." | "..")
+        && !["%2e", "%2f", "%5c", "\\"]
+            .iter()
+            .any(|hidden| part.contains(hidden))
 }
 
 /// Numbers keys by first use, so two uses of one key stay equal.
@@ -392,6 +401,11 @@ mod tests {
             ("POST", "https://api.put.io/v2/files/1/stream"),
             ("GET", "https://api.put.io/v2/files/1/stream/more"),
             ("GET", "https://api.put.io/v2/files//stream"),
+            ("GET", "https://api.put.io/v2/files/./stream"),
+            ("GET", "https://api.put.io/v2/files/../stream"),
+            ("GET", "https://api.put.io/v2/files/%2e%2E/stream"),
+            ("GET", "https://api.put.io/v2/files/1%2Fmove/stream"),
+            ("GET", "https://api.put.io/v2/files/1%5cmove/stream"),
             ("GET", "http://api.put.io/v2/files/list"),
             ("GET", "https://put.io.example.com/v2/files/list"),
             ("GET", "https://example.com/v2/files/list"),

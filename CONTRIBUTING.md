@@ -28,10 +28,12 @@ cargo xtask verify
 
 A new or changed answer needs a question in its
 [comparison area](xtask/src/area.rs). This asks the live API and `putemu` the
-same questions and lists every field that differs:
+same questions and lists every field that differs. Build first, so no build
+script can read the token:
 
 ```sh
-PUTIO_TEST_TOKEN=... cargo xtask compare
+cargo build --package xtask
+PUTIO_TEST_TOKEN=... target/debug/xtask compare
 ```
 
 Use a test account. The command keeps copies of the sample files there, in a
