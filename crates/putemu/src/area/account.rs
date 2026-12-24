@@ -10,8 +10,8 @@ use crate::operation::{Access, Evidence, Method, Operation, OptionKind, Options,
 use crate::world::State;
 
 /// These keep the memory small. They are not limits of put.io.
-const CONFIG_KEYS: usize = 1000;
-const CONFIG_VALUE: usize = 50_000;
+const CONFIG_KEYS: usize = 1111;
+const CONFIG_VALUE: usize = 44_444;
 pub const USER_ID: u64 = 1;
 pub const MADE_UP_DATE: &str = "2026-01-05T12:00:00";
 
@@ -245,7 +245,7 @@ impl Account {
             plan: Plan::default(),
             username: "robin".to_owned(),
             mail: "robin@example.com".to_owned(),
-            disk_size: 100_000_000_000,
+            disk_size: 111_222_333_444,
             settings: object(json!({
                 "beta_user": false,
                 "callback_url": "",

@@ -7,7 +7,7 @@ use crate::api::{ApiError, Call, Reply, ok};
 use crate::operation::{Access, Evidence, Operation, OptionKind, get};
 use crate::world::State;
 
-const DEFAULT_PAGE: usize = 50;
+const DEFAULT_PAGE: usize = 33;
 const MADE_UP_DAYS: i64 = 11;
 
 pub const OPERATIONS: &[Operation] = &[

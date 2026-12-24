@@ -15,7 +15,7 @@ use crate::world::State;
 pub const ROOT: u64 = 0;
 const SHARED_WITH_YOU: i64 = -2;
 pub const SAMPLE_VIDEO: u64 = 1001;
-const DEFAULT_PAGE: usize = 1000;
+const DEFAULT_PAGE: usize = 777;
 /// For a name and for a search.
 pub const MADE_UP_TEXT_LIMIT: usize = 222;
 const BEST_FIRST: &str = "BEST";

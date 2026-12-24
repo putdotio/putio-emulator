@@ -3,10 +3,11 @@
 use std::fmt;
 use std::path::Path;
 
-use super::{Result, output};
+use super::{Result, output, scan};
 
 /// Only a commit that changes one of these changes what users install.
-const PROGRAM: [&str; 5] = [
+const PROGRAM: [&str; 6] = [
+    "Cargo.toml",
     "crates/putemu/Cargo.toml",
     "crates/putemu/assets",
     "crates/putemu/situations",
@@ -102,22 +103,42 @@ fn change(title: &str) -> Option<(Kind, String)> {
         "fix" => Kind::Fix,
         _ => return None,
     };
-    let text = match text.rsplit_once(" (#") {
-        Some((text, number))
-            if number
-                .strip_suffix(')')
-                .is_some_and(|number| number.bytes().all(|byte| byte.is_ascii_digit())) =>
-        {
-            text
-        }
-        _ => text,
-    };
-    let mut letters = text.trim().chars();
-    let first = letters.next()?.to_uppercase();
-    Some((kind, first.chain(letters).collect()))
+    Some((kind, sentence(text)))
 }
 
+/// Cuts every number such as `(#1)` or `#1` and starts with a capital letter.
+fn sentence(title: &str) -> String {
+    let (mut text, mut rest) = (String::new(), title);
+    while let Some((before, after)) = rest.split_once('#') {
+        let number = after.trim_start_matches(|letter: char| letter.is_ascii_digit());
+        if number.len() == after.len() {
+            text += before;
+            text.push('#');
+            rest = after;
+            continue;
+        }
+        let inside = before.strip_suffix('(').zip(number.strip_prefix(')'));
+        let (before, after) = inside.unwrap_or((before, number));
+        text += before.trim_end();
+        rest = after;
+    }
+    text += rest;
+    let mut letters = text.trim().chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
+}
+
+/// A title that is not fit for the public still counts for the version.
 fn notes(changes: &[(Kind, String)]) -> String {
+    let fit = |text: &String| match scan::title(text) {
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!("Left out of the notes: {text} ({error})");
+            false
+        }
+    };
+    let changes: Vec<_> = changes.iter().filter(|(_, text)| fit(text)).collect();
     let sections = [
         (Kind::Breaking, "Breaking changes"),
         (Kind::Feature, "New"),
@@ -134,12 +155,14 @@ fn notes(changes: &[(Kind, String)]) -> String {
             notes.push(format!("## {name}\n\n{lines}"));
         }
     }
+    if notes.is_empty() {
+        return "Other changes\n".to_owned();
+    }
     notes.join("\n")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::scan;
     use super::*;
 
     #[test]
@@ -165,19 +188,51 @@ mod tests {
         }
     }
 
+    fn notes_of(titles: &[&str]) -> String {
+        let changes: Vec<_> = titles.iter().copied().filter_map(change).collect();
+        assert_eq!(changes.len(), titles.len());
+        let notes = notes(&changes);
+        scan::text("the notes", &notes).unwrap();
+        notes
+    }
+
     #[test]
-    fn the_notes_hold_no_number_of_a_pull_request() {
-        let titles = [
-            "fix: keep (#1) here (#12)",
-            "feat: play a video (#4)",
-            "docs: say more (#5)",
-        ];
-        let changes: Vec<_> = titles.into_iter().filter_map(change).collect();
+    fn the_notes_hold_no_number_of_an_issue() {
         assert_eq!(
-            notes(&changes),
-            "## New\n\n- Play a video\n\n## Fixed\n\n- Keep (#1) here\n"
+            notes_of(&[
+                "fix: keep (#1) here (#12)",
+                "fix: show error #404 again",
+                "fix: read #tags in putio-cli",
+                "feat: play a video (#4)",
+            ]),
+            "## New\n\n- Play a video\n\n## Fixed\n\n- Keep here\n- Show error again\n\
+             - Read #tags in putio-cli\n"
         );
-        assert!(scan::text("the notes", &notes(&changes)).is_err());
+    }
+
+    #[test]
+    fn a_title_that_is_not_fit_for_the_public_blocks_nothing() {
+        for bad in [
+            "fix: follow https://example.com/page",
+            "fix: follow www.example.com",
+            "fix: follow [this](page)",
+            "fix: thank @robin",
+            "fix: write to robin@example.com",
+            "fix: play in putio-secret",
+            "fix: play in putio-cli-something",
+            "fix: play in putdotio/secret",
+            "fix: play in putio-emulator",
+            "fix: ask staging.put.io",
+            "fix: read /home/robin/file",
+            "fix: (#12)",
+        ] {
+            assert_eq!(notes_of(&[bad]), "Other changes\n", "{bad}");
+            assert_eq!(
+                notes_of(&[bad, "feat: play a video"]),
+                "## New\n\n- Play a video\n",
+                "{bad}"
+            );
+        }
     }
 
     #[test]
@@ -215,6 +270,10 @@ mod tests {
         commit("crates/putemu/src/main.rs", "fix: end a reply");
         let (version, notes) = next(&folder, last, false).unwrap().unwrap();
         assert_eq!(version.to_string(), "0.1.1");
+        assert_eq!(notes, "## Fixed\n\n- End a reply\n");
+        commit("Cargo.toml", "feat: ask @robin for a smaller program");
+        let (version, notes) = next(&folder, last, false).unwrap().unwrap();
+        assert_eq!(version.to_string(), "0.2.0");
         assert_eq!(notes, "## Fixed\n\n- End a reply\n");
         let unknown = Some((Version::parse("0.1.0").unwrap(), "0000000"));
         assert!(next(&folder, unknown, false).is_err());

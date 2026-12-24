@@ -7,7 +7,7 @@ use crate::media;
 use crate::operation::{Access, Evidence, Operation, OptionKind, get};
 use crate::world::State;
 
-const DEFAULT_PAGE: usize = 50;
+const DEFAULT_PAGE: usize = 33;
 
 pub const OPERATIONS: &[Operation] = &[
     get(

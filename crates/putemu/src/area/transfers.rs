@@ -12,7 +12,7 @@ use crate::world::State;
 const DOWNLOADS_AFTER: i64 = 2;
 const DOWNLOAD_SECONDS: i64 = 10;
 const COMPLETING_SECONDS: i64 = 2;
-const MADE_UP_URL_LIMIT: usize = 100;
+const MADE_UP_URL_LIMIT: usize = 77;
 /// Every download from this host fails.
 const FAILING_HOST: &str = "fail.example";
 const FAILS_AT_PERCENT: i64 = 50;

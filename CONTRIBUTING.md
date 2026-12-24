@@ -78,8 +78,9 @@ notes, so write it for a stranger:
 | Every other type, or the scope `deps` | None |
 
 Work on `xtask`, tests and CI uses another type. Give a revert of a released
-change a `fix:` title. A title that names this repository or an issue stops the
-release.
+change a `fix:` title. Numbers such as `(#12)` are cut. A title with a link, a
+mention or the name of a private repository stays out of the notes, and still
+counts for the version.
 
 To rehearse a release without publishing, run the
 [workflow](.github/workflows/release.yml) on your branch:
@@ -90,6 +91,13 @@ gh workflow run release.yml --ref <branch>
 
 The repository variable `PUTEMU_RELEASES` turns releases on with `on`. A run
 that stopped halfway continues when you run its failed jobs again.
+
+To take a bad version back:
+
+1. Set `PUTEMU_RELEASES` to `off`.
+2. Put the formula of the version before back in the tap.
+3. Merge the fix. Then set the variable to `on` and run the workflow on `main`.
+   Without a fix, that run puts the formula of the bad version back.
 
 The program has its own [MIT license](crates/putemu/LICENSE). The repository
 keeps [its own](LICENSE).

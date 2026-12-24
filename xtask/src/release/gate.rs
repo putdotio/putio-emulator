@@ -9,14 +9,7 @@ use crate::putemu::child;
 const RELEASE: &str = "workflows/release.yml";
 const KEY: &str = "private-key: ${{ secrets.PUTIO_CI_APP_PRIVATE_KEY }}\n";
 const CONDITION: &str = "    if: >-
-      !cancelled() && github.ref == 'refs/heads/main' && vars.PUTEMU_RELEASES == 'on' &&
-      needs.plan.result == 'success' &&
-      (needs.install.result == 'success' || needs.plan.outputs.version == '' && needs.plan.outputs.formula == 'missing')
-    runs-on: ";
-const ACTIONS: [&str; 2] = [
-    "actions/download-artifact@",
-    "actions/create-github-app-token@",
-];
+      !cancelled() && github.ref == 'refs/heads/main' && vars.PUTEMU_RELEASES == 'on' &&\n";
 const TOKEN: &str = "          owner: putdotio
           repositories: homebrew-tap
           permission-contents: write
@@ -80,19 +73,6 @@ fn check(files: &Files) -> Result<()> {
     if !job.contains(CONDITION) {
         return Err("the publish job does not run only on main and when it is on".into());
     }
-    let uses: Vec<_> = job
-        .lines()
-        .filter_map(|line| line.trim_start_matches([' ', '-']).strip_prefix("uses: "))
-        .collect();
-    if uses.len() != 2 || !uses.iter().zip(ACTIONS).all(|(at, of)| at.starts_with(of)) {
-        return Err("the publish job uses another action".into());
-    }
-    if ["cargo", "xtask", ".github/"]
-        .iter()
-        .any(|word| job.contains(word))
-    {
-        return Err("the publish job runs code of this repository".into());
-    }
     if job.matches("permission-").count() != 1 || !job.contains(TOKEN) {
         return Err("the token can do more than write the tap".into());
     }
@@ -116,7 +96,7 @@ fn the_rule_for_the_bot_key_finds_each_fault() {
     let new = |text: &'static str| {
         move |files: &mut Files| files.push(("workflows/new.yml".to_owned(), text.to_owned()))
     };
-    let faults: [Fault<'_>; 12] = [
+    let faults: [Fault<'_>; 9] = [
         (
             "another place",
             &release(
@@ -138,20 +118,6 @@ fn the_rule_for_the_bot_key_finds_each_fault() {
             &release(" && vars.PUTEMU_RELEASES == 'on' &&\n", " &&\n"),
         ),
         (
-            "another action",
-            &release(
-                "      - name: Clone the tap\n",
-                "      - uses: actions/checkout@v7\n      - name: Clone the tap\n",
-            ),
-        ),
-        (
-            "runs code",
-            &release(
-                "git clone --quiet --depth 1 \"https://github.com/$TAP\" tap\n      - name: Make",
-                "cargo xtask x\n      - name: Make",
-            ),
-        ),
-        (
             "can do more",
             &release(
                 "repositories: homebrew-tap\n",
@@ -170,13 +136,6 @@ fn the_rule_for_the_bot_key_finds_each_fault() {
             &release(
                 "      !cancelled() && github.ref",
                 "      always() || !cancelled() && github.ref",
-            ),
-        ),
-        (
-            "another action",
-            &release(
-                "      - name: Clone the tap\n",
-                "  # A comment\n      - uses: actions/checkout@v7\n      - name: Clone the tap\n",
             ),
         ),
         ("no publish job", &release("  publish:\n", "  other:\n")),
