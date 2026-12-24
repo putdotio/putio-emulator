@@ -4,7 +4,7 @@ use super::auth::DOWNLOAD_TOKEN;
 use super::files::ROOT;
 use crate::api::{ApiError, Call, Reply, ok};
 use crate::media;
-use crate::operation::{Access, Evidence, Operation, OptionKind, get};
+use crate::operation::{Access, Evidence, Method, Operation, OptionKind, get};
 use crate::world::World;
 
 pub const USER_ID: u64 = 1;
@@ -37,6 +37,26 @@ pub const OPERATIONS: &[Operation] = &[
         Evidence::Live,
         config,
     ),
+    Operation {
+        name: "config.set",
+        method: Method::Put,
+        path: "/v2/config/{key}",
+        access: Access::Account,
+        query: &[],
+        form: &[("value", OptionKind::Text)],
+        evidence: Evidence::Assumed,
+        answer: set_config,
+    },
+    Operation {
+        name: "config.delete",
+        method: Method::Delete,
+        path: "/v2/config/{key}",
+        access: Access::Account,
+        query: &[],
+        form: &[],
+        evidence: Evidence::Assumed,
+        answer: delete_config,
+    },
     get(
         "media.avatar",
         "/avatars/{key}",
@@ -108,6 +128,23 @@ fn settings(world: &mut World, _: &Call<'_>) -> Result<Reply, ApiError> {
 
 fn config(world: &mut World, _: &Call<'_>) -> Result<Reply, ApiError> {
     ok(json!({ "config": world.account.config }))
+}
+
+fn set_config(world: &mut World, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let value = call
+        .json
+        .get("value")
+        .ok_or_else(|| ApiError::invalid_value("value"))?;
+    world
+        .account
+        .config
+        .insert(call.key().to_owned(), value.clone());
+    ok(json!({}))
+}
+
+fn delete_config(world: &mut World, call: &Call<'_>) -> Result<Reply, ApiError> {
+    world.account.config.remove(call.key());
+    ok(json!({}))
 }
 
 fn avatar(_: &mut World, _: &Call<'_>) -> Result<Reply, ApiError> {

@@ -11,6 +11,8 @@ pub struct Call<'a> {
     pub path: PathValues,
     pub query: Values,
     pub form: Values,
+    /// The body when it is JSON, with the types that `form` does not keep.
+    pub json: Value,
     pub session: Option<Session>,
     /// The address that the client used, so links in the reply work for it.
     pub base: &'a str,

@@ -1,6 +1,7 @@
 mod api;
 mod area;
 mod control;
+mod fault;
 mod log;
 mod media;
 mod operation;
@@ -116,6 +117,7 @@ async fn start(cli: &Cli, approve_codes: bool) -> Result<(), Box<dyn Error>> {
     let app = Arc::new(App {
         world: Mutex::new(World::new(approve_codes)),
         log: Mutex::new(Log::default()),
+        faults: Mutex::new(Vec::new()),
         address,
         secret,
         watcher: Box::new(move |entry| {
@@ -227,10 +229,7 @@ fn line(entry: &Value) -> String {
 
 fn show_operations(json: bool) {
     for operation in area::operations() {
-        let method = match operation.method {
-            operation::Method::Get => "GET",
-            operation::Method::Post => "POST",
-        };
+        let method = operation.method.name();
         if json {
             let entry = json!({
                 "name": operation.name,
@@ -242,7 +241,7 @@ fn show_operations(json: bool) {
         } else {
             let evidence = format!("{:?}", operation.evidence).to_lowercase();
             println!(
-                "{evidence:10} {:28} {method:4} {}",
+                "{evidence:10} {:28} {method:6} {}",
                 operation.name, operation.path
             );
         }

@@ -48,16 +48,39 @@ impl Putemu {
     }
 
     fn get(&self, path: &str) -> (u16, Value) {
+        self.send("GET", path, &[], "")
+    }
+
+    fn send(&self, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> (u16, Value) {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .build()
             .into();
-        let mut response = agent.get(format!("{}{path}", self.url)).call().unwrap();
+        let mut request = ureq::http::Request::builder()
+            .method(method)
+            .uri(format!("{}{path}", self.url));
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let mut response = if body.is_empty() {
+            agent.run(request.body(()).unwrap()).unwrap()
+        } else {
+            let request = request.header("content-type", "application/json");
+            agent.run(request.body(body.to_owned()).unwrap()).unwrap()
+        };
         let body = response.body_mut().read_to_string().unwrap();
         (
             response.status().as_u16(),
             serde_json::from_str(&body).unwrap_or(Value::Null),
         )
+    }
+}
+
+impl Putemu {
+    fn secret(&self) -> String {
+        let state = std::fs::read(format!("{CACHE}/putemu/{}.json", self.port())).unwrap();
+        let state: Value = serde_json::from_slice(&state).unwrap();
+        format!("Bearer {}", state["secret"].as_str().unwrap())
     }
 }
 
@@ -170,22 +193,71 @@ fn controls_need_the_secret_and_refuse_web_pages() {
     let putemu = Putemu::start(&[]);
     assert_eq!(putemu.get("/_putemu/log").0, 403);
 
-    let state = std::fs::read(format!("{CACHE}/putemu/{}.json", putemu.port())).unwrap();
-    let state: Value = serde_json::from_slice(&state).unwrap();
-    let secret = format!("Bearer {}", state["secret"].as_str().unwrap());
-    let status = |origin: Option<&str>| {
-        let agent: ureq::Agent = ureq::Agent::config_builder()
-            .http_status_as_error(false)
-            .build()
-            .into();
-        let mut request = agent
-            .get(format!("{}/_putemu/log", putemu.url))
-            .header("authorization", &secret);
-        if let Some(origin) = origin {
-            request = request.header("origin", origin);
-        }
-        request.call().unwrap().status().as_u16()
+    let secret = putemu.secret();
+    let secret = ("authorization", secret.as_str());
+    let origin = ("origin", "https://example.com");
+    let status = |headers: &[_]| putemu.send("GET", "/_putemu/log", headers, "").0;
+    assert_eq!(status(&[secret]), 200);
+    assert_eq!(status(&[secret, origin]), 403);
+}
+
+#[test]
+fn a_fault_acts_on_its_operation_only() {
+    let putemu = Putemu::start(&[]);
+    let secret = putemu.secret();
+    let add = |fault: Value| {
+        let headers = [("authorization", secret.as_str())];
+        let fault = fault.to_string();
+        putemu.send("POST", "/_putemu/fault", &headers, &fault).0
     };
-    assert_eq!(status(None), 200);
-    assert_eq!(status(Some("https://example.com")), 403);
+    let list = "/v2/files/list?oauth_token=putemu-token";
+    assert_eq!(
+        add(json!({ "operation": "files.nope", "status": 503 })),
+        400
+    );
+    assert_eq!(
+        add(json!({ "operation": "files.list", "status": 200 })),
+        400
+    );
+    assert_eq!(putemu.get(list).0, 200);
+
+    assert_eq!(
+        add(json!({ "operation": "files.list", "status": 503 })),
+        200
+    );
+    let (status, error) = putemu.get(list);
+    assert_eq!(
+        (status, error["error_type"].as_str()),
+        (503, Some("PUTEMU_FAULT"))
+    );
+    assert_eq!(
+        putemu.get("/v2/account/info?oauth_token=putemu-token").0,
+        200
+    );
+    assert_eq!(putemu.log(&[])[1]["status"], 503);
+
+    add(json!({ "operation": "files.list", "status": 500 }));
+    assert_eq!(putemu.get(list).0, 500);
+}
+
+#[test]
+fn changes_a_config_value_with_put_and_delete() {
+    let putemu = Putemu::start(&[]);
+    let config = || {
+        putemu.get("/v2/config?oauth_token=putemu-token").1["config"]["autoplay_next_video"].clone()
+    };
+    let path = "/v2/config/autoplay_next_video?oauth_token=putemu-token";
+    assert_eq!(config(), json!(true));
+    assert_eq!(
+        putemu.send("PUT", path, &[], r#"{"value":{"on":false}}"#).0,
+        200
+    );
+    assert_eq!(config(), json!({ "on": false }));
+    assert_eq!(putemu.send("DELETE", path, &[], "").0, 200);
+    assert_eq!(config(), Value::Null);
+
+    let (status, error) = putemu.send("PATCH", path, &[], "");
+    assert_eq!(status, 501);
+    assert!(error["error_message"].as_str().unwrap().contains("PATCH"));
+    assert_eq!(putemu.log(&["--unknown"]).len(), 1);
 }

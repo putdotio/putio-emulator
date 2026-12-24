@@ -15,6 +15,7 @@ use tokio::net::TcpListener;
 
 use crate::api::{self, ApiError, Call, Reply};
 use crate::control;
+use crate::fault::{self, Fault};
 use crate::log::{Entry, Log};
 use crate::media::{Range, byte_range};
 use crate::operation::{self, Method, Values};
@@ -28,6 +29,7 @@ pub type Watcher = Box<dyn Fn(&Entry) + Send + Sync>;
 pub struct App {
     pub world: Mutex<World>,
     pub log: Mutex<Log>,
+    pub faults: Mutex<Vec<Fault>>,
     pub address: SocketAddr,
     pub secret: String,
     pub watcher: Watcher,
@@ -60,7 +62,7 @@ async fn handle(State(app): State<Arc<App>>, request: Request<Body>) -> Response
     let mut response = if parts.method == HttpMethod::OPTIONS {
         preflight(&parts.headers)
     } else {
-        reply(&app, &parts, &body)
+        reply(&app, &parts, &body).await
     };
     if response.status() != StatusCode::RANGE_NOT_SATISFIABLE {
         allow_origin(&parts.headers, response.headers_mut());
@@ -68,13 +70,9 @@ async fn handle(State(app): State<Arc<App>>, request: Request<Body>) -> Response
     response
 }
 
-fn reply(app: &App, parts: &Parts, body: &Bytes) -> Response {
+async fn reply(app: &App, parts: &Parts, body: &Bytes) -> Response {
     let path = parts.uri.path();
-    let method = match parts.method {
-        HttpMethod::GET | HttpMethod::HEAD => Some(Method::Get),
-        HttpMethod::POST => Some(Method::Post),
-        _ => None,
-    };
+    let method = Method::of_request(parts.method.as_str());
     let Some((operation, values)) = method.and_then(|method| operation::find(method, path)) else {
         let missing = format!("{} {path}", parts.method);
         record(app, parts, None, None, 501, Vec::new());
@@ -86,8 +84,8 @@ fn reply(app: &App, parts: &Parts, body: &Bytes) -> Response {
     };
 
     let query = pairs(parts.uri.query().unwrap_or_default().as_bytes());
-    let form = match form_values(&parts.headers, body) {
-        Ok(form) => form,
+    let (form, json) = match form_values(&parts.headers, body) {
+        Ok(values) => values,
         Err(error) => {
             record(
                 app,
@@ -102,23 +100,27 @@ fn reply(app: &App, parts: &Parts, body: &Bytes) -> Response {
     };
     let unknown = operation::unknown_options(operation, &query, &form);
     let file = values.id;
-    let token = token(&parts.headers, &query);
-    let mut world = lock(&app.world);
-    let call = Call {
-        operation,
-        path: values,
-        session: token.and_then(|token| world.auth.session(&token)),
-        query,
-        form,
-        base: &base(app, &parts.headers),
-        now: Timestamp::now(),
-    };
-    let result = api::answer(&mut world, &call);
-    drop(world);
-    let response = match result {
-        Ok(reply) => send(reply, &parts.headers),
-        Err(error) => error_reply(&error),
-    };
+    let response = fault::around(app, operation, || {
+        let token = token(&parts.headers, &query);
+        let mut world = lock(&app.world);
+        let call = Call {
+            operation,
+            path: values,
+            session: token.and_then(|token| world.auth.session(&token)),
+            query,
+            form,
+            json,
+            base: &base(app, &parts.headers),
+            now: Timestamp::now(),
+        };
+        let result = api::answer(&mut world, &call);
+        drop(world);
+        match result {
+            Ok(reply) => send(reply, &parts.headers),
+            Err(error) => error_reply(&error),
+        }
+    })
+    .await;
     record(
         app,
         parts,
@@ -164,9 +166,10 @@ fn pairs(text: &[u8]) -> Values {
     form_urlencoded::parse(text).into_owned().collect()
 }
 
-fn form_values(headers: &HeaderMap, body: &Bytes) -> Result<Values, ApiError> {
+/// The fields of the body as text, and the body itself when it is JSON.
+fn form_values(headers: &HeaderMap, body: &Bytes) -> Result<(Values, Value), ApiError> {
     if body.is_empty() {
-        return Ok(Values::new());
+        return Ok((Values::new(), Value::Null));
     }
     let content_type = headers
         .get(header::CONTENT_TYPE)
@@ -174,15 +177,18 @@ fn form_values(headers: &HeaderMap, body: &Bytes) -> Result<Values, ApiError> {
         .and_then(|value| value.split(';').next())
         .unwrap_or_default();
     match content_type {
-        "application/x-www-form-urlencoded" => Ok(pairs(body)),
+        "application/x-www-form-urlencoded" => Ok((pairs(body), Value::Null)),
         "application/json" => match serde_json::from_slice(body) {
-            Ok(Value::Object(object)) => Ok(object
-                .into_iter()
-                .map(|(name, value)| match value {
-                    Value::String(text) => (name, text),
-                    other => (name, other.to_string()),
-                })
-                .collect()),
+            Ok(Value::Object(object)) => {
+                let fields = object
+                    .iter()
+                    .map(|(name, value)| match value {
+                        Value::String(text) => (name.clone(), text.clone()),
+                        other => (name.clone(), other.to_string()),
+                    })
+                    .collect();
+                Ok((fields, Value::Object(object)))
+            }
             _ => Err(ApiError::new(
                 400,
                 "BadRequest",
@@ -217,7 +223,7 @@ pub fn json_reply(status: StatusCode, body: &Value) -> Response {
     )
 }
 
-fn error_reply(error: &ApiError) -> Response {
+pub fn error_reply(error: &ApiError) -> Response {
     let status = StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     json_reply(status, &error.body())
 }

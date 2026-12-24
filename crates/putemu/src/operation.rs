@@ -10,6 +10,35 @@ use crate::world::World;
 pub enum Method {
     Get,
     Post,
+    Put,
+    Patch,
+    Delete,
+}
+
+impl Method {
+    const ALL: [(Self, &'static str); 5] = [
+        (Self::Get, "GET"),
+        (Self::Post, "POST"),
+        (Self::Put, "PUT"),
+        (Self::Patch, "PATCH"),
+        (Self::Delete, "DELETE"),
+    ];
+
+    /// `HEAD` asks for the same answer as `GET`.
+    pub fn of_request(name: &str) -> Option<Self> {
+        let name = if name == "HEAD" { "GET" } else { name };
+        Self::ALL
+            .iter()
+            .find(|(_, known)| *known == name)
+            .map(|(method, _)| *method)
+    }
+
+    pub fn name(self) -> &'static str {
+        Self::ALL
+            .iter()
+            .find(|(method, _)| *method == self)
+            .map_or("", |(_, name)| name)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -155,6 +184,15 @@ mod tests {
         assert!(find(Method::Post, "/v2/files/12/subtitles").is_none());
         assert!(find(Method::Get, "/v2/files/abc/subtitles").is_none());
         assert!(find(Method::Get, "/v2/files/12/subtitles/").is_none());
+    }
+
+    #[test]
+    fn knows_the_methods_that_clients_use() {
+        for name in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
+            assert_eq!(Method::of_request(name).map(Method::name), Some(name));
+        }
+        assert_eq!(Method::of_request("HEAD"), Some(Method::Get));
+        assert_eq!(Method::of_request("TRACE"), None);
     }
 
     #[test]
