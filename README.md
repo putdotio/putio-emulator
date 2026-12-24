@@ -9,7 +9,7 @@
 </div>
 
 > [!NOTE]
-> In development. You can sign in, manage and upload files, add transfers and play a video. There is no release yet.
+> In development. You can sign in, manage and upload files, add transfers and play a video.
 
 `putemu` is one program that behaves like the put.io API, so you can build and
 test a put.io client without an account or a network connection.
@@ -17,7 +17,7 @@ test a put.io client without an account or a network connection.
 ## Use it
 
 ```bash
-cargo install --git https://github.com/putdotio/putio-emulator putemu
+brew install putdotio/tap/putemu
 putemu start
 ```
 
