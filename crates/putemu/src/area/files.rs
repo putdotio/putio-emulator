@@ -383,14 +383,37 @@ impl Files {
     }
 
     /// Puts files back where they were, or into the root when that is gone.
-    pub fn restore(&mut self, mut trashed: Trashed) {
-        if let Some(top) = trashed.files.first_mut()
-            && top.parent.is_none_or(|parent| self.get(parent).is_none())
-        {
-            top.parent = Some(ROOT);
+    pub fn restore(&mut self, entries: Vec<Trashed>, now: Timestamp) {
+        let tops: Vec<_> = entries.iter().filter_map(Trashed::id).collect();
+        let files = entries.into_iter().flat_map(|entry| entry.files);
+        self.files.extend(files.map(|file| (file.id, file)));
+        for id in tops {
+            let parent = self.get(id).and_then(|file| file.parent);
+            let is_gone = parent.is_none_or(|parent| self.get(parent).is_none());
+            if let Some(file) = self.files.get_mut(&id).filter(|_| is_gone) {
+                file.parent = Some(ROOT);
+            }
+            self.make_name_free(id, now);
         }
-        let files = trashed.files.into_iter().map(|file| (file.id, file));
-        self.files.extend(files);
+    }
+
+    fn make_name_free(&mut self, id: u64, now: Timestamp) {
+        let Some(file) = self.get(id) else {
+            return;
+        };
+        let name = file.name.to_lowercase();
+        let siblings = self.all().filter(|other| other.parent == file.parent);
+        let is_taken = siblings
+            .into_iter()
+            .any(|other| other.id != id && other.name.to_lowercase() == name);
+        if let Some(file) = self.files.get_mut(&id).filter(|_| is_taken) {
+            let code = format!("{:08x}", crc32fast::hash(&id.to_le_bytes()));
+            file.name = match file.extension() {
+                Some(extension) => format!("{} {code}.{extension}", file.stem()),
+                None => format!("{} {code}", file.name),
+            };
+            file.updated_at = exact_time(now);
+        }
     }
 
     pub fn children(&self, folder: u64) -> Vec<&File> {

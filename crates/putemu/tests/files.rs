@@ -78,3 +78,53 @@ fn a_file_goes_to_the_trash_and_comes_back() {
     assert_eq!(names(&putemu, trash), Vec::<String>::new());
     assert_eq!(names(&putemu, root), Vec::<String>::new());
 }
+
+#[test]
+fn the_trash_keeps_what_a_client_excludes() {
+    let putemu = Putemu::start(&[]);
+    let token = "oauth_token=putemu-token";
+    for id in [FILMS, SHOWS] {
+        post(
+            &putemu,
+            "/v2/files/delete",
+            json!({ "file_ids": id.to_string() }),
+        );
+    }
+    let (_, page) = putemu.get(&format!("/v2/trash/list?per_page=1&{token}"));
+    let form = json!({ "cursor": page["cursor"], "exclude_ids": SHOWS.to_string() });
+    assert_eq!(post(&putemu, "/v2/trash/delete", form).0, 200);
+    assert_eq!(names(&putemu, "/v2/trash/list?per_page=50"), ["Shows"]);
+}
+
+#[test]
+fn a_folder_comes_back_into_a_parent_that_comes_back_later() {
+    let putemu = Putemu::start(&[]);
+    for id in [LOW_TIDE, SHOWS] {
+        post(
+            &putemu,
+            "/v2/files/delete",
+            json!({ "file_ids": id.to_string() }),
+        );
+    }
+    let both = json!({ "file_ids": format!("{LOW_TIDE},{SHOWS}") });
+    assert_eq!(post(&putemu, "/v2/trash/restore", both).0, 200);
+    let shows = format!("/v2/files/list?parent_id={SHOWS}");
+    assert_eq!(names(&putemu, &shows), ["Low Tide"]);
+}
+
+#[test]
+fn a_form_saves_subtitle_languages_as_a_list() {
+    let putemu = Putemu::start(&[]);
+    let headers = [
+        ("authorization", "Bearer putemu-token"),
+        ("content-type", "application/x-www-form-urlencoded"),
+    ];
+    let path = "/v2/account/settings";
+    let sent = putemu.send("POST", path, &headers, "subtitle_languages=eng,tur");
+    assert_eq!(sent.0, 200);
+    let (_, saved) = putemu.get(&format!("{path}?oauth_token=putemu-token"));
+    assert_eq!(
+        saved["settings"]["subtitle_languages"],
+        json!(["eng", "tur"])
+    );
+}

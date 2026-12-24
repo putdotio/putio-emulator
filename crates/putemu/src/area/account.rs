@@ -186,6 +186,9 @@ fn save_settings(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> 
             (OptionKind::Number, _) => json!(text.parse::<u64>().map_err(|_| invalid())?),
             (OptionKind::OneOf(known), _) if known.contains(&text.as_str()) => json!(text),
             (OptionKind::Text, Some(value)) => value.clone(),
+            (OptionKind::Text, None) if *name == "subtitle_languages" => {
+                json!(text.split(',').collect::<Vec<_>>())
+            }
             (OptionKind::Text, None) => json!(text),
             _ => return Err(invalid()),
         };

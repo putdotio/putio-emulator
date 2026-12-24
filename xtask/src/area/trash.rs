@@ -1,4 +1,4 @@
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::compare::{FLAG_VALUES, Known, OWN_WORDS, Questions, types};
 use crate::fixture::SCRATCH;
@@ -59,6 +59,11 @@ fn own_entries(found: &mut Value) {
     }
 }
 
+/// put.io makes a taken name different with eight letters and digits.
+fn is_code(text: &str) -> bool {
+    text.len() == 8 && text.chars().all(|sign| sign.is_ascii_alphanumeric())
+}
+
 pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
     let root = ask.side.root.ok_or("there is no folder to work in")?;
     let scratch = ask.create("create a folder to delete from", root, SCRATCH)?;
@@ -79,6 +84,32 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
     ask.part("trash after a restore", list, own_entries)?;
     ask.get("details of a restored folder", &details(one))?;
     ask.get("details of what is below it", &details(below))?;
+
+    ask.post("move One away", "/v2/files/delete", &ids(one))?;
+    let other = ask.create("create another One", scratch, "Scratch/Other")?;
+    let form = format!("file_id={other}&name=One");
+    ask.post("give it the old name", "/v2/files/rename", &form)?;
+    ask.post("restore to a taken name", "/v2/trash/restore", &ids(one))?;
+    ask.part(
+        "list after that restore",
+        &format!("/v2/files/list?parent_id={scratch}"),
+        |list| {
+            for file in list["body"]["files"].as_array_mut().into_iter().flatten() {
+                let suffix = file["name"]
+                    .as_str()
+                    .and_then(|name| name.strip_prefix("One "));
+                if suffix.is_some_and(is_code) {
+                    file["name"] = json!("One <code>");
+                }
+            }
+        },
+    )?;
+    let form = format!("file_ids={other}");
+    ask.post(
+        "delete the other One",
+        "/v2/files/delete?skip_trash=true",
+        &form,
+    )?;
 
     ask.post("move to the trash again", "/v2/files/delete", &ids(one))?;
     ask.post("delete from the trash", "/v2/trash/delete", &ids(one))?;

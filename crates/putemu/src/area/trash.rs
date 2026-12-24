@@ -122,7 +122,11 @@ fn selected(state: &State, call: &Call<'_>) -> Result<Vec<u64>, ApiError> {
     let trash: Vec<_> = state.files.trash().iter().filter_map(Trashed::id).collect();
     if call.form.get("cursor").is_some_and(|text| !text.is_empty()) {
         cursor(call)?;
-        return Ok(trash);
+        let excluded = ids(call, "exclude_ids")?;
+        return Ok(trash
+            .into_iter()
+            .filter(|id| !excluded.contains(id))
+            .collect());
     }
     let ids = ids(call, "file_ids")?;
     if ids.iter().any(|id| !trash.contains(id)) {
@@ -133,11 +137,12 @@ fn selected(state: &State, call: &Call<'_>) -> Result<Vec<u64>, ApiError> {
 }
 
 fn restore(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
-    for id in selected(state, call)? {
-        if let Some(entry) = state.files.take_trashed(id) {
-            state.files.restore(entry);
-        }
-    }
+    let ids = selected(state, call)?;
+    let entries = ids
+        .into_iter()
+        .filter_map(|id| state.files.take_trashed(id))
+        .collect();
+    state.files.restore(entries, call.now);
     ok(json!({}))
 }
 
