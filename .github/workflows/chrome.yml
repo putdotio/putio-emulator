@@ -1,0 +1,78 @@
+name: Chrome trial
+
+on:
+  pull_request:
+
+permissions: {}
+
+jobs:
+  play:
+    runs-on: ${{ vars.CI_RUNNER_ARM64 }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Google Chrome and the browser of web CI
+        working-directory: ${{ runner.temp }}
+        run: |
+          npm install --silent --no-save playwright@1.66.1
+          npx playwright install --with-deps chrome
+          npx playwright install --with-deps --only-shell chromium
+          uname -m; google-chrome --version
+      - name: Start putemu
+        run: |
+          rustup toolchain install --no-self-update
+          cargo build --locked --package putemu
+          target/debug/putemu start &
+          curl --retry 20 --retry-connrefused --retry-delay 1 -fsSo /dev/null http://127.0.0.1:7888/v2/oauth2/validate
+      - name: Count frames before and after a seek
+        working-directory: ${{ runner.temp }}
+        run: |
+          cat > play.cjs <<'JS'
+          const { chromium } = require("playwright");
+          const link = "http://127.0.0.1:7888/v2/files/1001/stream?oauth_token=putemu-token";
+          const frames = (page, from) => page.evaluate((from) => new Promise((resolve, reject) => {
+            const video = document.querySelector("video");
+            const canvas = Object.assign(document.createElement("canvas"), { width: 640, height: 360 });
+            const times = [];
+            const pictures = new Set();
+            setTimeout(() => reject(new Error(`frames ${times.length}, media error ${video.error?.code}`)), 15000);
+            const next = (_, frame) => {
+              if (frame.mediaTime >= from) {
+                times.push(frame.mediaTime);
+                const context = canvas.getContext("2d");
+                context.drawImage(video, 0, 0);
+                pictures.add(context.getImageData(0, 0, 640, 360).data.join());
+              }
+              if (times.length === 5) resolve({ times, pictures: pictures.size });
+              else video.requestVideoFrameCallback(next);
+            };
+            video.requestVideoFrameCallback(next);
+            video.muted = true;
+            if (from) video.currentTime = from;
+            video.play().catch(reject);
+          }), from);
+          const play = async (options) => {
+            const browser = await chromium.launch(options);
+            try {
+              const page = await browser.newPage();
+              await page.goto(link);
+              return { version: browser.version(), before: await frames(page, 0), after: await frames(page, 40) };
+            } catch (error) {
+              return { version: browser.version(), failed: error.message.split("\n")[0] };
+            } finally {
+              await browser.close();
+            }
+          };
+          (async () => {
+            const chrome = await play({ channel: "chrome" });
+            const chromium = await play({});
+            console.log(JSON.stringify({ chrome, chromium }, null, 2));
+            if (chrome.failed || chrome.after.pictures < 5) process.exit(1);
+            if (!chromium.failed) throw new Error("the control played too");
+          })();
+          JS
+          node play.cjs
