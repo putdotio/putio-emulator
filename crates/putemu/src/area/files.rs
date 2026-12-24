@@ -1,5 +1,5 @@
 use std::cmp::Ordering;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
@@ -401,17 +401,24 @@ impl Files {
         let Some(file) = self.get(id) else {
             return;
         };
-        let name = file.name.to_lowercase();
-        let siblings = self.all().filter(|other| other.parent == file.parent);
-        let is_taken = siblings
-            .into_iter()
-            .any(|other| other.id != id && other.name.to_lowercase() == name);
-        if let Some(file) = self.files.get_mut(&id).filter(|_| is_taken) {
-            let code = format!("{:08x}", crc32fast::hash(&id.to_le_bytes()));
-            file.name = match file.extension() {
+        let siblings = self
+            .all()
+            .filter(|other| other.parent == file.parent && other.id != id);
+        let taken: BTreeSet<_> = siblings.map(|other| other.name.to_lowercase()).collect();
+        let with_code = |number: u64| {
+            let code = format!("{:08x}", crc32fast::hash(&(id + number).to_le_bytes()));
+            match file.extension() {
                 Some(extension) => format!("{} {code}.{extension}", file.stem()),
                 None => format!("{} {code}", file.name),
-            };
+            }
+        };
+        let mut name = file.name.clone();
+        let mut codes = (0..).map(with_code);
+        while taken.contains(&name.to_lowercase()) {
+            name = codes.next().unwrap_or_default();
+        }
+        if let Some(file) = self.files.get_mut(&id).filter(|file| file.name != name) {
+            file.name = name;
             file.updated_at = exact_time(now);
         }
     }

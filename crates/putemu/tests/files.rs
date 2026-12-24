@@ -128,3 +128,34 @@ fn a_form_saves_subtitle_languages_as_a_list() {
         json!(["eng", "tur"])
     );
 }
+
+#[test]
+fn a_restored_folder_never_shares_its_name() {
+    let putemu = Putemu::start(&[]);
+    let films = json!({ "file_ids": FILMS.to_string() });
+    let create = |name: &str| {
+        let form = json!({ "name": name, "parent_id": 0 });
+        let (status, body) = post(&putemu, "/v2/files/create-folder", form);
+        assert_eq!(status, 200, "{name}");
+        body["file"]["id"].as_u64().unwrap()
+    };
+    let restore_next_to_another = || {
+        post(&putemu, "/v2/files/delete", films.clone());
+        let other = create("Films");
+        post(&putemu, "/v2/trash/restore", films.clone());
+        let path = format!("/v2/files/{FILMS}?oauth_token=putemu-token");
+        let name = putemu.get(&path).1["file"]["name"].clone();
+        (other, name.as_str().unwrap().to_owned())
+    };
+    let (other, first) = restore_next_to_another();
+    assert!(first.starts_with("Films "), "{first}");
+
+    let other = json!({ "file_ids": other.to_string() });
+    post(&putemu, "/v2/files/delete", other);
+    let form = json!({ "file_id": FILMS, "name": "Films" });
+    assert_eq!(post(&putemu, "/v2/files/rename", form).0, 200);
+    create(&first);
+    let (_, second) = restore_next_to_another();
+    assert!(second.starts_with("Films "), "{second}");
+    assert_ne!(first, second);
+}

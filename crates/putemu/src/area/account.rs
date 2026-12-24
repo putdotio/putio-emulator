@@ -187,7 +187,8 @@ fn save_settings(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> 
             (OptionKind::OneOf(known), _) if known.contains(&text.as_str()) => json!(text),
             (OptionKind::Text, Some(value)) => value.clone(),
             (OptionKind::Text, None) if *name == "subtitle_languages" => {
-                json!(text.split(',').collect::<Vec<_>>())
+                let codes = text.split(',').filter(|code| !code.is_empty());
+                json!(codes.collect::<Vec<_>>())
             }
             (OptionKind::Text, None) => json!(text),
             _ => return Err(invalid()),
