@@ -49,6 +49,13 @@ pub const NOT_SENT: &[(&str, &str, &str)] = &[
     ("files.next", "file_type=TEXT", NEXT),
     ("files.next", "file_type=SWF", NEXT),
 ];
+/// Answers of operations that are `Live`, but that were never compared: the
+/// operation, what the client sends and the reason.
+pub const NOT_COMPARED: &[(&str, &str, &str)] = &[
+    ("files.upload", "a .torrent file", TORRENT),
+    ("uploads.append", "a .torrent file", TORRENT),
+];
+const TORRENT: &str = "it could start a download in the account";
 const CURSOR: &str =
     "a cursor selects files that the comparison cannot check before it changes them";
 const WITH_CURSOR: &str = "it works only together with a cursor";

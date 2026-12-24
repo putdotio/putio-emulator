@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::area::{AREAS, NOT_SENT};
+use crate::area::{AREAS, NOT_COMPARED, NOT_SENT};
 use crate::fixture::{self, CREATE_FOLDER};
 use crate::putemu::{LIVE_TOKEN, Putemu, unknown};
 use crate::side::{Answer, Body, Result, Side, Token, fits, key, path_shape};
@@ -70,7 +70,7 @@ pub fn live(root: &Path) -> Result<()> {
     for difference in &new {
         println!("NEW    {difference}");
     }
-    for (operation, option, reason) in NOT_SENT {
+    for (operation, option, reason) in NOT_SENT.iter().chain(NOT_COMPARED) {
         println!("not sent  {operation} {option}: {reason}");
     }
     let mut unproven = unknown(&putemu.run("log")?);

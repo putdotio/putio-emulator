@@ -298,7 +298,7 @@ async fn reply(
             query,
             form,
             json,
-            upload: upload.as_ref().map(Unfinished::id),
+            upload: upload.as_ref().map(Unfinished::turn),
             now: world.now(),
             setup: &world.setup,
             base: &base(&world.setup, &parts.headers),

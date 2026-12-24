@@ -280,7 +280,7 @@ impl Side {
             .with_config()
             .limit(MAX_BODY)
             .read_to_vec()?;
-        if let Some(address) = headers.get("location").filter(|_| begins) {
+        if let Some(address) = headers.get("location").filter(|_| begins && status == 201) {
             self.begun.borrow_mut().insert(address.clone());
         }
         if status == 200 {
@@ -687,13 +687,15 @@ fn time(text: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{self, BufRead, BufReader, Write};
+    use std::net::TcpListener;
+
     use super::*;
     use crate::area;
     use crate::putemu::Putemu;
 
-    #[test]
-    fn refuses_every_request_that_is_not_in_the_list() {
-        let side = |base: &str| Side {
+    fn side(base: &str) -> Side {
+        Side {
             agent: Agent::new_with_defaults(),
             base: base.to_owned(),
             token: String::new(),
@@ -704,7 +706,11 @@ mod tests {
             trashed: RefCell::default(),
             gone: RefCell::default(),
             begun: RefCell::default(),
-        };
+        }
+    }
+
+    #[test]
+    fn refuses_every_request_that_is_not_in_the_list() {
         let live = side("https://api.put.io");
         for (method, url) in [
             ("GET", "https://api.put.io/v2/files/list?parent_id=1"),
@@ -822,6 +828,39 @@ mod tests {
 
         side.root = None;
         assert!(change(&side, episode).is_err());
+    }
+
+    #[test]
+    fn goes_on_only_with_an_upload_that_began() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", server.local_addr().unwrap());
+        let mut side = side(&base);
+        side.root = Some(1);
+        let address = side.tus_url() + "1";
+        for (status, goes_on) in [("200 OK", false), ("201 Created", true)] {
+            std::thread::scope(|scope| {
+                let answer = |status: &str| {
+                    let mut stream = server.accept().unwrap().0;
+                    let mut head = BufReader::new(&stream).lines().map_while(io::Result::ok);
+                    head.find(String::is_empty).unwrap();
+                    let reply = format!(
+                        "HTTP/1.1 {status}\r\nLocation: {address}\r\n\
+                         Content-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    stream.write_all(reply.as_bytes()).unwrap();
+                };
+                let server = scope.spawn(move || answer(status));
+                let begin = Body::Begin {
+                    parent: 1,
+                    name: "x",
+                    length: 1,
+                };
+                side.send("POST", &side.tus_url(), Token::Account, &[], begin)
+                    .unwrap();
+                server.join().unwrap();
+            });
+            assert_eq!(side.begun.borrow().contains(&address), goes_on, "{status}");
+        }
     }
 
     #[test]

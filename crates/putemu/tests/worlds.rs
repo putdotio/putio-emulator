@@ -23,10 +23,7 @@ fn a_world_has_its_own_address_token_and_data() {
         assert_eq!(ureq::get(&world.video).call().unwrap().status(), 200);
     }
 
-    let theme = |world: &Putemu| {
-        let path = format!("/v2/config?oauth_token={}", world.token);
-        world.get(&path).1["config"]["theme"].clone()
-    };
+    let theme = |world: &Putemu| world.read("/v2/config").1["config"]["theme"].clone();
     let set = format!("/v2/config/theme?oauth_token={}", one.token);
     one.send("PUT", &set, &[], r#"{"value":"dark"}"#);
     assert_eq!(theme(&one), json!("dark"));
@@ -61,10 +58,7 @@ fn a_fault_and_the_log_stay_in_their_world() {
     let (one, two) = (putemu.world(&json!({})), putemu.world(&json!({})));
     let fault = json!({ "operation": "files.list", "effect": { "status": 503 } });
     assert_eq!(one.control("POST", "fault", &fault).0, 200);
-    let list = |world: &Putemu| {
-        let path = format!("/v2/files/list?oauth_token={}", world.token);
-        world.get(&path).0
-    };
+    let list = |world: &Putemu| world.read("/v2/files/list").0;
     assert_eq!((list(&one), list(&two), list(&two)), (503, 200, 200));
     assert_eq!((one.log(&[]).len(), two.log(&[]).len()), (1, 2));
     assert_eq!(putemu.log(&[]).len(), 0);

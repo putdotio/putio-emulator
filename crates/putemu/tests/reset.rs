@@ -11,14 +11,11 @@ fn reset(world: &Putemu) {
 }
 
 fn position(world: &Putemu) -> Value {
-    let path = format!("/v2/files/1001/start-from?oauth_token={}", world.token);
-    world.get(&path).1["start_from"].clone()
+    world.read("/v2/files/1001/start-from").1["start_from"].clone()
 }
 
 fn set_position(world: &Putemu) -> (u16, Value) {
-    let token = &world.token;
-    let path = format!("/v2/files/1001/start-from/set?oauth_token={token}");
-    world.send("POST", &path, &[], r#"{"time":30}"#)
+    world.post("/v2/files/1001/start-from/set", &json!({ "time": 30 }))
 }
 
 #[test]
@@ -108,9 +105,8 @@ fn a_control_that_began_before_the_reset_changes_nothing() {
         reset(&putemu);
         assert_eq!(code(&putemu), known);
         putemu.fault(&hold);
-        let list = format!("/v2/files/list?oauth_token={}", putemu.token);
         thread::scope(|scope| {
-            let held = scope.spawn(|| putemu.get(&list).0);
+            let held = scope.spawn(|| putemu.read("/v2/files/list").0);
             putemu.wait_for_fault("waiting", 1);
             late.write_all(body.as_bytes()).unwrap();
             assert_eq!(status(late), 400, "{name}");

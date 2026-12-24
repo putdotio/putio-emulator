@@ -41,8 +41,8 @@ impl<'a> Unfinished<'a> {
         Ok(Self { host, life, turn })
     }
 
-    pub fn id(&self) -> u64 {
-        self.turn.id
+    pub fn turn(&self) -> Turn {
+        self.turn
     }
 
     fn store(&self, piece: &[u8]) -> Result<(), Stopped> {
@@ -87,7 +87,7 @@ pub async fn receive<'a>(
     let is_tus = text(header::CONTENT_TYPE) == Some("application/offset+octet-stream");
     let received = match boundary {
         _ if operation.method == Method::Patch && is_tus => {
-            let upload = path.text.first().and_then(|id| id.parse().ok());
+            let upload = path.text.first().map_or("", String::as_str);
             let offset = text(HeaderName::from_static("upload-offset"));
             let offset = offset.and_then(|offset| offset.parse().ok());
             read_rest(host, life, (upload, offset), &mut pieces).await
@@ -109,7 +109,7 @@ pub async fn receive<'a>(
 async fn read_rest<'a>(
     host: &'a Host,
     life: &'a Life,
-    (upload, offset): (Option<u64>, Option<usize>),
+    (upload, offset): (&str, Option<usize>),
     pieces: &mut (impl Stream<Item = Result<Bytes, axum::Error>> + Unpin),
 ) -> Result<(Values, Unfinished<'a>), Stopped> {
     let unfinished = Unfinished::new(host, life, |uploads| uploads.resume(upload, offset))?;

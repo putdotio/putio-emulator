@@ -32,8 +32,7 @@ fn every_link_to_a_video_gives_the_video() {
     assert_eq!(status, 302);
     assert_eq!(length(&download), common::VIDEO.len());
 
-    let path = format!("{VIDEO_PATH}/url?oauth_token=putemu-token");
-    let url = putemu.get(&path).1["url"].clone();
+    let url = putemu.read(&format!("{VIDEO_PATH}/url")).1["url"].clone();
     assert_eq!(length(url.as_str().unwrap()), common::VIDEO.len());
 
     let (status, _, playlist) = read(&link("xspf"));
@@ -64,51 +63,41 @@ fn the_playlist_of_a_folder_has_its_own_videos() {
 #[test]
 fn a_form_saves_and_clears_the_position() {
     let putemu = Putemu::start(&[]);
-    let headers = [("authorization", "Bearer putemu-token")];
     let path = format!("{VIDEO_PATH}/start-from");
-    let position = || {
-        let (_, body) = putemu.get(&format!("{path}?oauth_token=putemu-token"));
-        body["start_from"].clone()
-    };
-    let save = |body: Value| putemu.send("POST", &path, &headers, &body.to_string()).0;
+    let position = || putemu.read(&path).1["start_from"].clone();
+    let save = |body: Value| putemu.post(&path, &body).0;
     assert_eq!((save(json!({ "time": 42 })), position()), (200, json!(42)));
     assert_eq!((save(json!({ "time": -1 })), position()), (400, json!(42)));
     let clear = format!("{path}/delete");
-    assert_eq!(putemu.send("POST", &clear, &headers, "").0, 200);
+    assert_eq!(putemu.post(&clear, &json!({})).0, 200);
     assert_eq!(position(), json!(0));
 }
 
 #[test]
 fn a_list_keeps_its_content_type_on_the_next_page() {
     let putemu = Putemu::start(&[]);
-    let headers = [("authorization", "Bearer putemu-token")];
-    let folder = json!({ "name": "Extras", "parent_id": 103 }).to_string();
-    let (status, _) = putemu.send("POST", "/v2/files/create-folder", &headers, &folder);
-    assert_eq!(status, 200);
+    let folder = json!({ "name": "Extras", "parent_id": 103 });
+    assert_eq!(putemu.post("/v2/files/create-folder", &folder).0, 200);
     let list = "/v2/files/list?parent_id=103&per_page=1&content_type=video/mp4";
-    let (_, first) = putemu.get(&format!("{list}&oauth_token=putemu-token"));
-    let body = json!({ "cursor": first["cursor"] }).to_string();
-    let (_, second) = putemu.send("POST", "/v2/files/list/continue", &headers, &body);
+    let (_, first) = putemu.read(list);
+    let body = json!({ "cursor": first["cursor"] });
+    let (_, second) = putemu.post("/v2/files/list/continue", &body);
     let id = |body: &Value| body["files"][0]["id"].clone();
     assert_eq!((id(&first), id(&second)), (json!(1003), json!(1004)));
     assert_eq!(second["cursor"], Value::Null);
-    let (_, plain) = putemu.get(&format!("{list}&no_cursor=1&oauth_token=putemu-token"));
+    let (_, plain) = putemu.read(&format!("{list}&no_cursor=1"));
     assert_eq!(plain["cursor"], Value::Null);
 }
 
 #[test]
 fn a_watched_video_keeps_its_position() {
     let putemu = Putemu::start(&[]);
-    let headers = [("authorization", "Bearer putemu-token")];
     let send = |path: &str, body: Value| {
-        let (status, body) = putemu.send("POST", path, &headers, &body.to_string());
+        let (status, body) = putemu.post(path, &body);
         (status, body["error_type"].clone())
     };
     let start_from = format!("{VIDEO_PATH}/start-from");
-    let position = || {
-        let (_, body) = putemu.get(&format!("{start_from}?oauth_token=putemu-token"));
-        body["start_from"].clone()
-    };
+    let position = || putemu.read(&start_from).1["start_from"].clone();
     let save = || send(&start_from, json!({ "time": 42 }));
     let mark = |watched: bool| {
         let body = json!({ "file_ids": "1001", "watched": watched });
