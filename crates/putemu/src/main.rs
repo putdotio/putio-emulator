@@ -63,7 +63,7 @@ enum Command {
         /// A name from `putemu operations`
         operation: String,
         /// status=503, delay_ms=500, bytes_per_second=50000, cut_after=1000,
-        /// stall_after=1000, change_byte=1000, lose_reply or hold.
+        /// stall_after=1000, change_byte=1000, lose_reply, hold or hold_reply.
         /// For an upload also stop_upload_after=1000
         #[arg(verbatim_doc_comment)]
         effect: String,
@@ -367,4 +367,33 @@ fn show_operations(json: bool) -> Result<(), Box<dyn Error>> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use clap::CommandFactory;
+    use serde_json::json;
+
+    use super::Cli;
+    use crate::fault::Effect;
+
+    #[test]
+    fn the_help_of_fault_names_every_effect() {
+        let mut cli = Cli::command();
+        let help = cli.find_subcommand_mut("fault").unwrap();
+        let help = help.render_long_help().to_string();
+        let words: HashSet<_> = help
+            .split(|letter: char| !letter.is_ascii_lowercase() && letter != '_')
+            .collect();
+        // The error for a wrong name lists the names that fit.
+        let error = serde_json::from_value::<Effect>(json!("nope")).unwrap_err();
+        let error = error.to_string();
+        let effects: Vec<_> = error.split('`').skip(3).step_by(2).collect();
+        assert!(effects.contains(&"hold"), "{error}");
+        for effect in effects {
+            assert!(words.contains(effect), "the help does not name {effect}");
+        }
+    }
 }
