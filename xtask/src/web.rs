@@ -106,22 +106,12 @@ pub fn files(root: &Path, checkout: &Path, before: &str, names: &[&str]) -> Resu
     let (before, after) = (commit(before)?, commit("HEAD")?);
 
     // The builds share one folder, because some of them depend on their path.
-    let copy = target(root).join("web-files");
+    let copy = target(root).join(format!("web-files-{}", std::process::id()));
+    let built = build_all(&checkout.canonicalize()?, &copy, &before, &after, &apps);
     if copy.exists() {
         fs::remove_dir_all(&copy)?;
     }
-    let from = checkout.canonicalize()?;
-    let clone = Command::new("git")
-        .args(["clone", "--quiet", "--no-checkout"])
-        .args([&from, &copy])
-        .status()?;
-    if !clone.success() {
-        return Err("cannot copy the web repository".into());
-    }
-    let first = build(&copy, &before, &apps)?;
-    let second = build(&copy, &before, &apps)?;
-    let changed = build(&copy, &after, &apps)?;
-    fs::remove_dir_all(&copy)?;
+    let [first, second, changed] = built?;
 
     let mut same = true;
     for (index, app) in apps.iter().enumerate() {
@@ -140,6 +130,27 @@ pub fn files(root: &Path, checkout: &Path, before: &str, names: &[&str]) -> Resu
     } else {
         Err("the production files are not the same".into())
     }
+}
+
+fn build_all(
+    from: &Path,
+    copy: &Path,
+    before: &str,
+    after: &str,
+    apps: &[&App],
+) -> Result<[Vec<Files>; 3]> {
+    let clone = Command::new("git")
+        .args(["clone", "--quiet", "--no-checkout"])
+        .args([from, copy])
+        .status()?;
+    if !clone.success() {
+        return Err("cannot copy the web repository".into());
+    }
+    Ok([
+        build(copy, before, apps)?,
+        build(copy, before, apps)?,
+        build(copy, after, apps)?,
+    ])
 }
 
 fn build(copy: &Path, commit: &str, apps: &[&App]) -> Result<Vec<Files>> {
@@ -197,8 +208,8 @@ fn read(top: &Path, folder: &Path, files: &mut Files) -> Result<()> {
     Ok(())
 }
 
-/// Returns the build stamps and every other difference. A stamp is a line that
-/// differs between two builds of the same commit.
+/// Returns the build stamps and every other difference. A stamp is a quoted
+/// value that differs between two builds of the same commit.
 fn compare(first: &Files, second: &Files, changed: &Files) -> (Vec<String>, Vec<String>) {
     let mut stamps = Vec::new();
     let mut problems = Vec::new();
@@ -225,7 +236,7 @@ fn compare(first: &Files, second: &Files, changed: &Files) -> (Vec<String>, Vec<
         }
         for (index, line) in first.iter().enumerate() {
             let number = index + 1;
-            if *line != second[index] {
+            if *line != second[index] && only_a_value_differs(line, second[index], changed[index]) {
                 stamps.push(format!("{name} line {number}"));
             } else if *line != changed[index] {
                 problems.push(format!("{name} line {number} differs"));
@@ -233,6 +244,27 @@ fn compare(first: &Files, second: &Files, changed: &Files) -> (Vec<String>, Vec<
         }
     }
     (stamps, problems)
+}
+
+/// Whether the third line has the same text around the value that changes.
+fn only_a_value_differs(first: &[u8], second: &[u8], changed: &[u8]) -> bool {
+    let start = first.iter().zip(second).take_while(|(a, b)| a == b).count();
+    let end = first[start..]
+        .iter()
+        .rev()
+        .zip(second[start..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let quote = |byte: &u8| *byte == b'"';
+    let (before, after) = (&first[..start], &first[first.len() - end..]);
+    let (Some(open), Some(close)) = (before.iter().rposition(quote), after.iter().position(quote))
+    else {
+        return false;
+    };
+    let (before, after) = (&before[..=open], &after[close..]);
+    changed.len() >= before.len() + after.len()
+        && changed.starts_with(before)
+        && changed.ends_with(after)
 }
 
 fn lines(file: &[u8]) -> Vec<&[u8]> {
@@ -272,29 +304,40 @@ mod tests {
                 .map(|(path, text)| (PathBuf::from(path), text.as_bytes().to_vec()))
                 .collect()
         };
-        let first = files(&[("a.js", "x\ny"), ("time.json", "{\n1\n}")]);
-        let second = files(&[("a.js", "x\ny"), ("time.json", "{\n2\n}")]);
-        let good = files(&[("a.js", "x\ny"), ("time.json", "{\n3\n}")]);
+        let first = files(&[("a.js", "x\ny"), ("time.json", "{\n\"at\": \"10:01\",\n}")]);
+        let second = files(&[("a.js", "x\ny"), ("time.json", "{\n\"at\": \"10:02\",\n}")]);
+        let good = files(&[("a.js", "x\ny"), ("time.json", "{\n\"at\": \"11:30\",\n}")]);
         let (stamps, problems) = compare(&first, &second, &good);
         assert_eq!(stamps, ["time.json line 2"]);
         assert_eq!(problems, Vec::<String>::new());
 
         for (bad, problem) in [
             (
-                files(&[("a.js", "x\nz"), ("time.json", "{\n3\n}")]),
+                files(&[("a.js", "x\nz"), ("time.json", "{\n\"at\": \"11:30\",\n}")]),
                 "a.js line 2 differs",
             ),
             (
-                files(&[("a.js", "x\ny"), ("time.json", "[\n3\n}")]),
+                files(&[("a.js", "x\ny"), ("time.json", "[\n\"at\": \"11:30\",\n}")]),
                 "time.json line 1 differs",
+            ),
+            (
+                files(&[("a.js", "x\ny"), ("time.json", "{\n\"to\": \"11:30\",\n}")]),
+                "time.json line 2 differs",
             ),
             (files(&[("a.js", "x\ny")]), "time.json is gone"),
             (
-                files(&[("a.js", "x\ny"), ("b.js", ""), ("time.json", "{\n3\n}")]),
+                files(&[
+                    ("a.js", "x\ny"),
+                    ("b.js", ""),
+                    ("time.json", "{\n\"at\": \"11:30\",\n}"),
+                ]),
                 "b.js is new",
             ),
             (
-                files(&[("a.js", "x\ny\nz"), ("time.json", "{\n3\n}")]),
+                files(&[
+                    ("a.js", "x\ny\nz"),
+                    ("time.json", "{\n\"at\": \"11:30\",\n}"),
+                ]),
                 "a.js has another number of lines",
             ),
         ] {
