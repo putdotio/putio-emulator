@@ -51,16 +51,17 @@ pub async fn serve(
 
 async fn handle(State(app): State<Arc<App>>, request: Request<Body>) -> Response {
     let (parts, body) = request.into_parts();
-    let Ok(body) = to_bytes(body, BODY_LIMIT).await else {
-        return json_reply(StatusCode::PAYLOAD_TOO_LARGE, &json!({ "status": "ERROR" }));
-    };
+    let body = to_bytes(body, BODY_LIMIT).await.ok();
     if let Some(path) = parts.uri.path().strip_prefix(control::PREFIX) {
-        return control::handle(&app, path, &parts, &body);
+        return match body {
+            Some(body) => control::handle(&app, path, &parts, &body),
+            None => too_large(),
+        };
     }
     let mut response = if parts.method == HttpMethod::OPTIONS {
         preflight(&parts.headers)
     } else {
-        reply(&app, &parts, &body).await
+        reply(&app, &parts, body.as_ref()).await
     };
     if response.status() != StatusCode::RANGE_NOT_SATISFIABLE {
         allow_origin(&parts.headers, response.headers_mut());
@@ -68,36 +69,28 @@ async fn handle(State(app): State<Arc<App>>, request: Request<Body>) -> Response
     response
 }
 
-async fn reply(app: &App, parts: &Parts, body: &Bytes) -> Response {
+async fn reply(app: &App, parts: &Parts, body: Option<&Bytes>) -> Response {
     let path = parts.uri.path();
     let method = Method::of_request(parts.method.as_str());
     let Some((operation, values)) = method.and_then(|method| operation::find(method, path)) else {
         let missing = format!("{} {path}", parts.method);
-        record(app, parts, None, None, 501, Vec::new());
-        return error_reply(&ApiError::new(
-            501,
-            "PUTEMU_UNKNOWN_REQUEST",
-            format!("putemu does not know {missing} yet"),
-        ));
+        let error = ApiError::unknown(format!("putemu does not know {missing} yet"));
+        return record(app, parts, None, None, Vec::new(), error_reply(&error));
     };
-
+    let file = values.id;
     let query = pairs(parts.uri.query().unwrap_or_default().as_bytes());
+    let refuse = |response| {
+        let unknown = operation::unknown_options(operation, &query, &Values::new());
+        record(app, parts, Some(operation), file, unknown, response)
+    };
+    let Some(body) = body else {
+        return refuse(too_large());
+    };
     let (form, json) = match form_values(&parts.headers, body) {
         Ok(values) => values,
-        Err(error) => {
-            record(
-                app,
-                parts,
-                Some(operation),
-                values.id,
-                error.status,
-                Vec::new(),
-            );
-            return error_reply(&error);
-        }
+        Err(error) => return refuse(error_reply(&error)),
     };
     let unknown = operation::unknown_options(operation, &query, &form);
-    let file = values.id;
     let response = fault::around(app, operation, || {
         let token = token(&parts.headers, &query);
         let mut guard = lock(&app.world);
@@ -121,25 +114,22 @@ async fn reply(app: &App, parts: &Parts, body: &Bytes) -> Response {
         }
     })
     .await;
-    record(
-        app,
-        parts,
-        Some(operation),
-        file,
-        response.status().as_u16(),
-        unknown,
-    );
-    response
+    record(app, parts, Some(operation), file, unknown, response)
 }
 
+/// Marks a reply that says what `putemu` does not know.
+#[derive(Clone)]
+struct Unknown;
+
+/// Adds the request to the log and passes the reply on.
 fn record(
     app: &App,
     parts: &Parts,
     operation: Option<&'static operation::Operation>,
     file: Option<u64>,
-    status: u16,
     unknown_options: Vec<String>,
-) {
+    response: Response,
+) -> Response {
     let entry = lock(&app.log).add(Entry {
         number: 0,
         method: parts.method.to_string(),
@@ -148,10 +138,12 @@ fn record(
             .to_owned(),
         operation: operation.map(|operation| operation.name),
         file,
-        status,
+        status: response.status().as_u16(),
+        unknown: !unknown_options.is_empty() || response.extensions().get::<Unknown>().is_some(),
         unknown_options,
     });
     (app.watcher)(&entry);
+    response
 }
 
 fn base(setup: &Setup, headers: &HeaderMap) -> String {
@@ -195,11 +187,9 @@ fn form_values(headers: &HeaderMap, body: &Bytes) -> Result<(Values, Value), Api
                 "The body is not a JSON object",
             )),
         },
-        other => Err(ApiError::new(
-            501,
-            "PUTEMU_UNKNOWN_REQUEST",
-            format!("putemu does not read a body of type '{other}' yet"),
-        )),
+        other => Err(ApiError::unknown(format!(
+            "putemu does not read a body of type '{other}' yet"
+        ))),
     }
 }
 
@@ -225,7 +215,15 @@ pub fn json_reply(status: StatusCode, body: &Value) -> Response {
 
 pub fn error_reply(error: &ApiError) -> Response {
     let status = StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    json_reply(status, &error.body())
+    let mut response = json_reply(status, &error.body());
+    if error.is_unknown() {
+        response.extensions_mut().insert(Unknown);
+    }
+    response
+}
+
+fn too_large() -> Response {
+    json_reply(StatusCode::PAYLOAD_TOO_LARGE, &json!({ "status": "ERROR" }))
 }
 
 fn build(status: StatusCode, headers: &[(HeaderName, &str)], body: impl Into<Body>) -> Response {

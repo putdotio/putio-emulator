@@ -68,10 +68,10 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
         } else {
             "/v2/files/list"
         };
-        let mut root = side.plain(&side.get(path)?);
-        root["body"] = json!({ "parent": types(&root["body"]["parent"]), "keys":
-            root["body"].as_object().map(|body| body.keys().cloned().collect::<Vec<_>>()) });
-        ask.answers.push((name.to_owned(), root));
+        ask.part(name, path, |root| {
+            root["body"] = json!({ "parent": types(&root["body"]["parent"]), "keys":
+                root["body"].as_object().map(|body| body.keys().cloned().collect::<Vec<_>>()) });
+        })?;
     }
     for (name, parent) in [
         ("a folder", films),

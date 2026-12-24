@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::fmt;
 use std::path::Path;
 
@@ -44,8 +43,9 @@ pub fn live(root: &Path) -> Result<()> {
     let mut ours = Side::new(&putemu.base, &putemu.token)?;
     fixture::name_files(&mut ours, 0)?;
 
-    let (live, _) = journey(&live)?;
-    let (ours, asked) = journey(&ours)?;
+    let (live, asked_live) = journey(&live)?;
+    let (ours, mut asked) = journey(&ours)?;
+    keep_answered(&mut asked, &asked_live);
     let (known, new): (Vec<_>, Vec<_>) = differences(&live, &ours)
         .into_iter()
         .partition(|difference| reason(difference).is_some());
@@ -85,34 +85,62 @@ fn reason(difference: &Difference) -> Option<&'static str> {
         .map(|(_, _, reason)| *reason)
 }
 
+/// A question proves something only when both sides answered it.
+fn keep_answered(asked: &mut [Asked], live: &[Asked]) {
+    for ours in asked {
+        ours.answered &= live
+            .iter()
+            .any(|live| live.question == ours.question && live.answered);
+    }
+}
+
 /// What `putemu` says it can do, but the questions did not prove.
-fn unproven(putemu: &Putemu, asked: &[String]) -> Result<Vec<String>> {
+fn unproven(putemu: &Putemu, asked: &[Asked]) -> Result<Vec<String>> {
     let log = putemu.run("log")?;
     let mut found = unknown(&log);
-    let seen: BTreeSet<_> = log
-        .iter()
-        .filter_map(|entry| entry["operation"].as_str())
-        .collect();
     for operation in putemu.run("operations")? {
         if operation["evidence"] != "live" {
             continue;
         }
         let name = operation["name"].as_str().unwrap_or_default();
-        if !seen.contains(name) {
-            found.push(format!("no question covers {name}"));
-        }
         let shape = operation["path"].as_str().unwrap_or_default();
-        let options = operation["query"].as_object().into_iter().flatten();
-        for (option, _) in options.filter(|(_, kind)| *kind == "flag" || *kind == "strict_flag") {
-            for value in FLAG_VALUES {
-                let pair = format!("{option}={value}");
-                let covered = asked.iter().any(|path| {
-                    path.split_once('?').is_some_and(|(path, query)| {
-                        fits(shape, path) && query.split('&').any(|other| other == pair)
-                    })
-                });
-                if !covered {
-                    found.push(format!("no question covers {name} with {pair}"));
+        let proofs: Vec<_> = asked
+            .iter()
+            .filter(|asked| {
+                asked.answered && operation["method"] == *asked.method && fits(shape, &asked.path)
+            })
+            .collect();
+        if proofs.is_empty() {
+            found.push(format!("no question covers {name}"));
+            continue;
+        }
+        for place in ["query", "form"] {
+            let sent = |asked: &Asked| -> Vec<(String, String)> {
+                let text = if place == "query" {
+                    &asked.query
+                } else {
+                    &asked.form
+                };
+                text.split('&')
+                    .map(|pair| pair.split_once('=').unwrap_or((pair, "")))
+                    .map(|(name, value)| (name.to_owned(), value.to_owned()))
+                    .collect()
+            };
+            let sent: Vec<_> = proofs.iter().map(|asked| sent(asked)).collect();
+            let options = operation[place].as_object().into_iter().flatten();
+            for (option, _) in options.filter(|(_, kind)| *kind == "flag" || *kind == "strict_flag")
+            {
+                if !sent
+                    .iter()
+                    .any(|all| all.iter().all(|(name, _)| name != option))
+                {
+                    found.push(format!("no question covers {name} without {option}"));
+                }
+                for value in FLAG_VALUES {
+                    let pair = (option.clone(), value.to_owned());
+                    if !sent.iter().any(|all| all.contains(&pair)) {
+                        found.push(format!("no question covers {name} with {option}={value}"));
+                    }
                 }
             }
         }
@@ -202,24 +230,52 @@ pub fn types(value: &Value) -> Value {
     }
 }
 
+/// A request whose reply was compared.
+#[derive(Clone, Debug)]
+struct Asked {
+    question: String,
+    method: String,
+    path: String,
+    query: String,
+    form: String,
+    /// Whether the reply was a success. An error proves only the error.
+    answered: bool,
+}
+
 pub struct Questions<'a> {
     pub side: &'a Side,
     pub answers: Snapshots,
-    /// Every path that a question asked with `GET`.
-    asked: Vec<String>,
+    asked: Vec<Asked>,
 }
 
 impl Questions<'_> {
-    pub fn add(&mut self, question: &str, answer: &Answer) {
-        self.answers
-            .push((question.to_owned(), self.side.plain(answer)));
+    fn add(
+        &mut self,
+        question: &str,
+        (method, path, form): (&str, &str, &str),
+        answer: &Answer,
+        change: impl FnOnce(&mut Value),
+    ) {
+        let (address, query) = path.split_once('?').unwrap_or((path, ""));
+        let path = match address.split_once("://") {
+            Some((_, rest)) => rest.find('/').map_or("", |start| &rest[start..]),
+            None => address,
+        };
+        self.asked.push(Asked {
+            question: question.to_owned(),
+            method: method.to_owned(),
+            path: path.to_owned(),
+            query: query.to_owned(),
+            form: form.to_owned(),
+            answered: (200..400).contains(&answer.status),
+        });
+        let mut plain = self.side.plain(answer);
+        change(&mut plain);
+        self.answers.push((question.to_owned(), plain));
     }
 
     pub fn get(&mut self, question: &str, path: &str) -> Result<Answer> {
-        let answer = self.side.get(path)?;
-        self.asked.push(path.to_owned());
-        self.add(question, &answer);
-        Ok(answer)
+        self.send(question, "GET", path, Token::Account, &[])
     }
 
     pub fn send(
@@ -231,27 +287,37 @@ impl Questions<'_> {
         headers: &[(&str, &str)],
     ) -> Result<Answer> {
         let answer = self.side.send(method, path, token, headers, None)?;
-        self.add(question, &answer);
+        self.add(question, (method, path, ""), &answer, |_| {});
         Ok(answer)
     }
 
     pub fn post(&mut self, question: &str, path: &str, form: &str) -> Result<Answer> {
         let answer = self.side.post(path, form)?;
-        self.add(question, &answer);
+        self.add(question, ("POST", path, form), &answer, |_| {});
         Ok(answer)
+    }
+
+    /// Compares only what `change` leaves of the reply.
+    pub fn part(
+        &mut self,
+        question: &str,
+        path: &str,
+        change: impl FnOnce(&mut Value),
+    ) -> Result<()> {
+        let answer = self.side.get(path)?;
+        self.add(question, ("GET", path, ""), &answer, change);
+        Ok(())
     }
 
     /// For replies with account data: compares the shape of the body.
     pub fn shape(&mut self, question: &str, path: &str) -> Result<()> {
-        let mut plain = self.side.plain(&self.side.get(path)?);
-        plain["body"] = types(&plain["body"]);
-        self.asked.push(path.to_owned());
-        self.answers.push((question.to_owned(), plain));
-        Ok(())
+        self.part(question, path, |plain| {
+            plain["body"] = types(&plain["body"])
+        })
     }
 }
 
-fn journey(side: &Side) -> Result<(Snapshots, Vec<String>)> {
+fn journey(side: &Side) -> Result<(Snapshots, Vec<Asked>)> {
     let mut ask = Questions {
         side,
         answers: Vec::new(),
@@ -273,13 +339,34 @@ mod tests {
         fixture::name_files(&mut side, 0).unwrap();
         let (answers, asked) = journey(&side).unwrap();
         assert_eq!(unproven(&putemu, &asked).unwrap(), Vec::<String>::new());
-        let fewer: Vec<_> = asked
-            .into_iter()
-            .filter(|path| !path.ends_with("breadcrumbs=yes"))
-            .collect();
+        for (drop, problem) in [
+            (
+                (|asked| asked.query.ends_with("breadcrumbs=yes")) as fn(&Asked) -> bool,
+                "files.list with breadcrumbs=yes",
+            ),
+            (
+                |asked| asked.path == "/v2/account/info" && !asked.query.contains("pas="),
+                "account.info without pas",
+            ),
+            (|asked| asked.path == "/v2/config", "config"),
+        ] {
+            let mut fewer = asked.clone();
+            for asked in fewer.iter_mut().filter(|asked| drop(asked)) {
+                asked.answered = false;
+            }
+            let found = unproven(&putemu, &fewer).unwrap();
+            let problem = format!("no question covers {problem}");
+            assert!(found.contains(&problem), "{problem}: {found:?}");
+        }
+        let mut live = asked.clone();
+        live.insert(0, asked[0].clone());
+        live[0].question = "another page".to_owned();
+        live.retain(|live| live.question != "config");
+        let mut both = asked;
+        keep_answered(&mut both, &live);
         assert_eq!(
-            unproven(&putemu, &fewer).unwrap(),
-            ["no question covers files.list with breadcrumbs=yes"]
+            unproven(&putemu, &both).unwrap(),
+            ["no question covers config"]
         );
         answers
     }

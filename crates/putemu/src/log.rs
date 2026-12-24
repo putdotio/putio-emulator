@@ -15,12 +15,8 @@ pub struct Entry {
     pub file: Option<u64>,
     pub status: u16,
     pub unknown_options: Vec<String>,
-}
-
-impl Entry {
-    pub fn is_unknown(&self) -> bool {
-        self.operation.is_none() || !self.unknown_options.is_empty()
-    }
+    /// `putemu` could not answer the request or ignored a part of it.
+    pub unknown: bool,
 }
 
 #[derive(Debug, Default)]
@@ -65,6 +61,7 @@ mod tests {
                 file: None,
                 status: 501,
                 unknown_options: Vec::new(),
+                unknown: true,
             });
         }
         assert_eq!(log.dropped(), 3);

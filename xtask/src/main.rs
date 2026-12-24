@@ -8,7 +8,7 @@ mod web;
 
 use std::error::Error;
 use std::path::Path;
-use std::process::{Command, ExitCode};
+use std::process::ExitCode;
 
 const USAGE: &str = "Usage: cargo xtask <task>
 
@@ -73,7 +73,7 @@ fn root() -> &'static Path {
 fn verify() -> Result<(), Box<dyn Error>> {
     for gate in GATES {
         println!("cargo {}", gate.join(" "));
-        let status = Command::new(env!("CARGO")).args(gate).status()?;
+        let status = putemu::child(env!("CARGO")).args(gate).status()?;
         if !status.success() {
             return Err(format!("cargo {} failed: {status}", gate[0]).into());
         }

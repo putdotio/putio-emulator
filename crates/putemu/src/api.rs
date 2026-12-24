@@ -37,6 +37,8 @@ pub enum Reply {
     },
 }
 
+const UNKNOWN_REQUEST: &str = "PUTEMU_UNKNOWN_REQUEST";
+
 #[derive(Debug, PartialEq)]
 pub struct ApiError {
     pub status: u16,
@@ -53,6 +55,15 @@ impl ApiError {
             message: message.into(),
             extra: json!({}),
         }
+    }
+
+    /// For everything that `putemu` cannot answer yet. The log counts it.
+    pub fn unknown(message: String) -> Self {
+        Self::new(501, UNKNOWN_REQUEST, message)
+    }
+
+    pub fn is_unknown(&self) -> bool {
+        self.error_type == UNKNOWN_REQUEST
     }
 
     pub fn body(&self) -> Value {

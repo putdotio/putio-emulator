@@ -1,9 +1,10 @@
 use std::error::Error;
+use std::ffi::OsStr;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 
-use serde_json::{Value, json};
+use serde_json::Value;
 
 /// Only the comparison itself may read this variable.
 pub const LIVE_TOKEN: &str = "PUTIO_TEST_TOKEN";
@@ -72,38 +73,48 @@ pub fn target(root: &Path) -> PathBuf {
 /// The requests and options in the log that `putemu` does not know.
 pub fn unknown(log: &[Value]) -> Vec<String> {
     log.iter()
-        .filter(|entry| entry["operation"].is_null() || entry["unknown_options"] != json!([]))
+        .filter(|entry| entry["unknown"] != false)
         .map(|entry| {
             format!(
-                "{} {} is unknown or has unknown options {}",
+                "{} {} has a part that putemu does not know {}",
                 entry["method"], entry["path"], entry["unknown_options"]
             )
         })
         .collect()
 }
 
+/// Starts every other program, so none of them gets the live token.
+#[allow(clippy::disallowed_methods, reason = "this is the one place")]
+pub fn child(program: impl AsRef<OsStr>) -> Command {
+    let mut command = Command::new(program);
+    command.env_remove(LIVE_TOKEN);
+    command
+}
+
 fn build(root: &Path) -> Command {
-    let mut command = Command::new(env!("CARGO"));
+    let mut command = child(env!("CARGO"));
     command
         .args(["build", "--quiet", "--locked", "--package", "putemu"])
-        .current_dir(root)
-        .env_remove(LIVE_TOKEN);
+        .current_dir(root);
     command
 }
 
 fn command(binary: &Path, port: &str, name: &str) -> Command {
-    let mut command = Command::new(binary);
+    let mut command = child(binary);
+    command.args(["--json", "--port", port, name]);
     command
-        .args(["--json", "--port", port, name])
-        .env_remove(LIVE_TOKEN);
+}
+
+fn stop(process: u32) -> Command {
+    let mut command = child("kill");
+    command.arg(process.to_string());
     command
 }
 
 impl Drop for Putemu {
     /// Asks it to stop first, so it can remove the file with its address.
     fn drop(&mut self) {
-        let asked = Command::new("kill")
-            .arg(self.child.id().to_string())
+        let asked = stop(self.child.id())
             .status()
             .is_ok_and(|status| status.success());
         if !asked {
@@ -120,7 +131,7 @@ mod tests {
     #[test]
     fn no_child_process_gets_the_live_token() {
         let path = Path::new("putemu");
-        for command in [build(path), command(path, "0", "start")] {
+        for command in [build(path), command(path, "0", "start"), stop(1)] {
             let removed = command
                 .get_envs()
                 .any(|(name, value)| name == LIVE_TOKEN && value.is_none());
