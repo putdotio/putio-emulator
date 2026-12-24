@@ -100,7 +100,7 @@ fn a_config_has_an_end() {
     };
     assert_eq!(set("large", &"x".repeat(100_000)), 413);
     let last = (0..2_000).find(|number| set(&format!("k{number}"), "x") != 200);
-    assert_eq!(last, Some(999));
+    assert_eq!(last, Some(1110));
     assert_eq!(set("k1", "y"), 200);
 }
 

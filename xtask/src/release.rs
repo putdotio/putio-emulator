@@ -22,6 +22,8 @@ pub const USAGE: &str = "
            commit are those of the last release
   release build <version> <folder> <system>
            Build the archive for linux-arm64, linux-x64 or macos-arm64
+  release formula <version> <folder>
+           Print the formula for the three archives in the folder
   release finish <version> <folder>
            Write the formula, then check the three archives and all public text";
 
@@ -75,6 +77,11 @@ pub fn run(root: &Path, args: &[&str]) -> Result<()> {
         ["build", version, folder, system] => {
             plan::Version::parse(version)?;
             pack::build(root, version, Path::new(folder), system)
+        }
+        ["formula", version, folder] => {
+            plan::Version::parse(version)?;
+            print!("{}", formula::write(version, Path::new(folder))?);
+            Ok(())
         }
         ["finish", version, folder] => {
             plan::Version::parse(version)?;

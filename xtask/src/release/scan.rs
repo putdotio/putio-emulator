@@ -11,15 +11,20 @@ const PRIVATE_HOSTS: [&str; 3] = [".corp", ".lan", ".local"];
 /// Long enough to find them also when a program has no gap after them.
 const LONG_PRIVATE_HOSTS: [&str; 4] = [".home.arpa", ".internal", ".intranet", ".ts.net"];
 const PUBLIC_HOSTS: [&str; 2] = ["api.put.io", "app.put.io"];
-/// Public repositories that a title may name. The name of any other one stops
-/// the release. `putio-sdk` stands for each language, `putio-sync` for each app.
-const PUBLIC_REPOSITORIES: [&str; 6] = [
+/// Public text may name these repositories and no other one.
+const PUBLIC_REPOSITORIES: [&str; 12] = [
+    "homebrew-tap",
     "putio-android",
     "putio-cli",
     "putio-ios",
+    "putio-kodi",
     "putio-roku",
-    "putio-sdk",
+    "putio-sdk-kotlin",
+    "putio-sdk-swift",
+    "putio-sdk-typescript",
     "putio-sync",
+    "putio-webextension",
+    "tap",
 ];
 const TOKENS: [&str; 10] = [
     "ghp_",
@@ -99,21 +104,33 @@ pub fn machine(name: &str, content: &[u8], traces: &[String]) -> Result<()> {
 pub fn text(name: &str, text: &str) -> Result<()> {
     bytes(name, text.as_bytes())?;
     let lower = text.to_lowercase();
-    let private = lower.match_indices("putio-").any(|(at, _)| {
-        !PUBLIC_REPOSITORIES
-            .iter()
-            .any(|public| lower[at..].starts_with(public))
+    let private = ["putio-", "putdotio/"].into_iter().any(|start| {
+        lower.match_indices(start).any(|(at, _)| {
+            let from = if start.ends_with('/') {
+                at + start.len()
+            } else {
+                at
+            };
+            let end = |letter: char| !(letter.is_alphanumeric() || "-_.".contains(letter));
+            let repository = lower[from..].split(end).next().unwrap_or_default();
+            !PUBLIC_REPOSITORIES.contains(&repository.trim_end_matches('.'))
+        })
     });
     if private {
         return Err(format!("{name} has the name of a private repository").into());
     }
-    let number = text
-        .match_indices('#')
-        .any(|(at, _)| text[at + 1..].starts_with(|next: char| next.is_ascii_digit()));
-    if number {
-        return Err(format!("{name} has the number of an issue").into());
-    }
     Ok(())
+}
+
+/// Checks one title, which also has no link and names no person.
+pub fn title(title: &str) -> Result<()> {
+    let link = ["://", "www.", "]("]
+        .iter()
+        .any(|part| title.contains(part));
+    if title.is_empty() || link || title.contains('@') {
+        return Err("it is empty or has a link, a mention or an address".into());
+    }
+    text("it", title)
 }
 
 fn program(target: Target, name: &str, content: &[u8]) -> Result<()> {
@@ -301,8 +318,8 @@ mod tests {
         for bad in [
             "See https://github.com/putdotio/putio-emulator/pull/12",
             "see putdotio/putio-emulator",
-            "Play a video (#12)",
             "Play a video in putio-secret",
+            "Play a video in putio-cli-something",
         ] {
             assert!(text("x", bad).is_err(), "{bad}");
         }

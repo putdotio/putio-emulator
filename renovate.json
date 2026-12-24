@@ -1,4 +1,13 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "extends": ["github>putdotio/.github:renovate-config"]
+  "extends": ["github>putdotio/.github:renovate-config"],
+  "packageRules": [
+    {
+      "description": "The job that holds the bot key runs these actions, so a person merges each update",
+      "matchManagers": ["github-actions"],
+      "matchPackageNames": ["actions/download-artifact", "actions/create-github-app-token"],
+      "groupName": "actions of the publishing job",
+      "automerge": false
+    }
+  ]
 }
