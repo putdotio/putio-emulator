@@ -30,7 +30,7 @@ code, or use the token `putemu-token`.
 | `putemu start` | Starts put.io and shows each request |
 | `putemu world` | Makes another put.io in the running `putemu`, with its own port, token and data |
 | `putemu fault OPERATION EFFECT` | Breaks the replies of one operation |
-| `putemu reset` | Starts this put.io again. The address and the tokens stay |
+| `putemu reset` | Starts this put.io again with the same address and token. Devices sign in again |
 | `putemu approve CODE` | Signs in the device that shows this code |
 | `putemu log --unknown` | Shows requests and options that `putemu` does not know |
 | `putemu operations` | Lists what it can answer and how each answer was checked |

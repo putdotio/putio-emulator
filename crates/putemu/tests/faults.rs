@@ -175,20 +175,23 @@ fn a_held_request_waits_for_its_release() {
 
 #[test]
 fn a_new_fault_leaves_a_held_request_alone() {
-    let putemu = Putemu::start(&[]);
     let name = "files.start-from.set";
-    putemu.fault(&json!({ "operation": name, "effect": "hold", "times": 1 }));
-    thread::scope(|scope| {
-        let held = scope.spawn(|| set_position(&putemu));
-        putemu.wait_for_fault("waiting", 1);
-        putemu.fault(&json!({ "operation": name, "effect": { "status": 503 } }));
-        assert_eq!(set_position(&putemu), 503);
-        putemu.wait_for_fault("waiting", 1);
-        let release = json!({ "operation": name });
-        putemu.control("POST", "fault/release", &release);
-        assert_eq!(held.join().unwrap(), 200);
-    });
-    assert_eq!(position(&putemu), 30);
+    for times in [json!(1), Value::Null] {
+        let putemu = Putemu::start(&[]);
+        putemu.fault(&json!({ "operation": name, "effect": "hold", "times": times }));
+        thread::scope(|scope| {
+            let held = scope.spawn(|| set_position(&putemu));
+            putemu.wait_for_fault("waiting", 1);
+            putemu.fault(&json!({ "operation": name, "effect": { "status": 503 } }));
+            assert_eq!(set_position(&putemu), 503);
+            assert_eq!(position(&putemu), 0);
+            let release = json!({ "operation": name });
+            let released = putemu.control("POST", "fault/release", &release).1;
+            assert_eq!(released, json!({ "released": 1 }));
+            assert_eq!(held.join().unwrap(), 200);
+        });
+        assert_eq!(position(&putemu), 30);
+    }
 }
 
 #[test]
