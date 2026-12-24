@@ -319,7 +319,13 @@ impl Side {
         let places = match effect {
             Effect::Reads => return Ok(Vec::new()),
             Effect::Continues if self.begun.borrow().contains(url) => return Ok(Vec::new()),
-            Effect::Continues => return Err("this run did not begin the upload".into()),
+            Effect::Continues => {
+                return {
+                    return Err(
+                        format!("{method} {shape} was refused: it is not from this run").into(),
+                    );
+                };
+            }
             Effect::Changes(places) => places,
         };
         let uri: Uri = url.parse()?;
@@ -775,6 +781,27 @@ mod tests {
                 Body::Upload {
                     parent: 0,
                     name: "x",
+                    content: b"x",
+                },
+            ),
+            side.send(
+                "POST",
+                &side.tus_url(),
+                Token::Account,
+                &[],
+                Body::Begin {
+                    parent: 0,
+                    name: "x",
+                    length: 1,
+                },
+            ),
+            side.send(
+                "PATCH",
+                &(side.tus_url() + "1"),
+                Token::Account,
+                &[],
+                Body::Rest {
+                    offset: 0,
                     content: b"x",
                 },
             ),
