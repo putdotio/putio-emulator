@@ -3,9 +3,9 @@ mod common;
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use common::{DEADLINE, Putemu, VIDEO, status};
+use common::{DEADLINE, Putemu, rest, status};
 use serde_json::{Value, json};
 use tear_pbt::prelude::*;
 
@@ -170,21 +170,14 @@ impl Trial {
 
     fn reset(&mut self) {
         self.control("reset", &Value::Null);
-        for (mut stream, body) in self.begun.drain(..) {
-            let moment = Some(Duration::from_secs(1));
-            stream.set_read_timeout(moment).unwrap();
-            if stream.peek(&mut [0]).is_err() {
-                stream.write_all(body.as_bytes()).unwrap();
-            }
+        for (stream, _) in self.begun.drain(..) {
             assert_eq!(status(stream), 503, "a write that began before the reset");
         }
         for (stream, _) in self.held.drain(..) {
             assert_eq!(status(stream), 503, "a write held before the reset");
         }
-        for mut video in self.videos.drain(..) {
-            let mut rest = Vec::new();
-            let _ = video.read_to_end(&mut rest);
-            assert!(rest.len() < VIDEO.len() / 2, "an open reply goes on");
+        for video in self.videos.drain(..) {
+            assert_eq!(rest(video), b"", "a stalled video ends");
         }
         self.fault = None;
         self.positions = vec![0];

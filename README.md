@@ -31,6 +31,7 @@ code, or use the token `putemu-token`.
 | `putemu world` | Makes another put.io in the running `putemu`, with its own port, token and data |
 | `putemu fault OPERATION EFFECT` | Breaks the replies of one operation |
 | `putemu reset` | Starts this put.io again with the same address and token. Devices sign in again |
+| `putemu close --port PORT` | Ends a put.io that `putemu world` made, and frees its port |
 | `putemu approve CODE` | Signs in the device that shows this code |
 | `putemu log --unknown` | Shows requests and options that `putemu` does not know |
 | `putemu operations` | Lists what it can answer and how each answer was checked |
@@ -64,6 +65,7 @@ a secret. A test sends the secret as `Authorization: Bearer SECRET`:
 | `POST /_putemu/fault/clear` | | Removes every fault |
 | `POST /_putemu/clock` | `{"now": "2026-01-05T12:00:00Z"}` | Stops the clock at this time |
 | `POST /_putemu/reset` | | Starts this put.io again |
+| `POST /_putemu/close` | | Ends this put.io and frees its port. The first one ends only with `putemu` |
 | `GET /_putemu/log` | | Shows the requests |
 | `GET /_putemu/records` | | Shows whole requests with their fields. The world needs `{"record": true}` |
 

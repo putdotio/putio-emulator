@@ -1,5 +1,6 @@
+use std::collections::BTreeMap;
 use std::net::Ipv4Addr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::{fs, io};
@@ -40,8 +41,8 @@ pub type Watcher = Box<dyn Fn(&Setup, &Entry) + Send + Sync>;
 pub struct App {
     pub secret: String,
     pub watcher: Watcher,
-    /// The files that tell the other commands where each world is.
-    running: Mutex<Vec<PathBuf>>,
+    /// For each world, the file that tells the other commands where it is.
+    running: Mutex<BTreeMap<u64, PathBuf>>,
     /// How many worlds it made so far.
     worlds: AtomicU64,
     /// True when it stops. Every world that still answers holds a receiver.
@@ -52,6 +53,8 @@ pub struct App {
 pub struct Host {
     pub app: Arc<App>,
     pub world: Mutex<World>,
+    /// True when this world closes. Its port holds a receiver.
+    port: watch::Sender<bool>,
 }
 
 /// A panic in one request must not take the other requests down with it.
@@ -78,24 +81,34 @@ impl App {
         }
         let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
         listener.set_nonblocking(true)?;
-        let listener = TcpListener::from_std(listener)?.tap_io(|stream| {
+        let port = watch::Sender::new(false);
+        let taken = port.subscribe();
+        let listener = TcpListener::from_std(listener)?.tap_io(move |stream| {
+            // The listener owns this receiver, so it goes away with the port.
+            let _ = &taken;
             // Without it, a reply in two pieces can wait 40 ms for the client.
             let _ = stream.set_nodelay(true);
         });
         let address = listener.local_addr()?;
         let secret = self.secret.clone();
-        running.push(Running { address, secret }.save()?);
+        let file = Running { address, secret }.save()?;
         let number = self.worlds.fetch_add(1, Ordering::Relaxed) + 1;
+        running.insert(number, file);
         let host = Arc::new(Host {
             app: Arc::clone(self),
             world: Mutex::new(World::new(Setup::new(number, address, options))),
+            port,
         });
         let router = Router::new().fallback(handle).with_state(Arc::clone(&host));
         let mut stopping = self.stop.subscribe();
+        let mut closing = host.port.subscribe();
         let open = self.stop.subscribe();
         tokio::spawn(async move {
             let stopped = async move {
-                let _ = stopping.wait_for(|stop| *stop).await;
+                tokio::select! {
+                    _ = stopping.wait_for(|stop| *stop) => {}
+                    _ = closing.wait_for(|close| *close) => {}
+                }
             };
             let _ = axum::serve(listener, router)
                 .with_graceful_shutdown(stopped)
@@ -108,12 +121,8 @@ impl App {
     /// Another putemu can take a port as soon as it is free, and then owns the file.
     fn stop_worlds(&self) {
         let mut running = lock(&self.running);
-        for file in running.drain(..) {
-            if let Err(error) = fs::remove_file(&file)
-                && error.kind() != io::ErrorKind::NotFound
-            {
-                eprintln!("putemu: cannot remove {}: {error}", file.display());
-            }
+        for file in std::mem::take(&mut *running).values() {
+            remove(file);
         }
         self.stop.send_replace(true);
     }
@@ -125,7 +134,30 @@ impl App {
     }
 }
 
+fn remove(file: &Path) {
+    if let Err(error) = fs::remove_file(file)
+        && error.kind() != io::ErrorKind::NotFound
+    {
+        eprintln!("putemu: cannot remove {}: {error}", file.display());
+    }
+}
+
 impl Host {
+    /// Ends this world and everything open in it. Its port is free when this returns.
+    pub async fn close(&self) -> Result<(), &'static str> {
+        let number = lock(&self.world).setup.number;
+        if number == 1 {
+            return Err("the first put.io ends only with putemu itself");
+        }
+        if let Some(file) = lock(&self.app.running).remove(&number) {
+            remove(&file);
+        }
+        self.port.send_replace(true);
+        lock(&self.world).close();
+        self.port.closed().await;
+        Ok(())
+    }
+
     /// The world, but only for a request that came after the last reset.
     pub fn enter(&self, life: &Life) -> Option<MutexGuard<'_, World>> {
         let world = lock(&self.world);
@@ -141,7 +173,7 @@ async fn handle(State(host): State<Arc<Host>>, request: Request<Body>) -> Respon
     let (parts, body) = request.into_parts();
     if let Some(path) = parts.uri.path().strip_prefix(control::PREFIX) {
         return match to_bytes(body, BODY_LIMIT).await {
-            Ok(body) => control::handle(&host, &life, path, &parts, &body),
+            Ok(body) => control::handle(&host, &life, path, &parts, &body).await,
             Err(_) => too_large(),
         }
         .map(Body::from);
@@ -561,7 +593,8 @@ mod tests {
         };
         let setup = Setup::new(1, ([127, 0, 0, 1], 1).into(), options);
         let world = Mutex::new(World::new(setup));
-        let host = Host { app, world };
+        let port = watch::Sender::new(false);
+        let host = Host { app, world, port };
         let old = lock(&host.world).life();
         lock(&host.world).reset();
         let new = lock(&host.world).life();

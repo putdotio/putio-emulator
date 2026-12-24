@@ -1,8 +1,10 @@
 mod common;
 
 use std::collections::BTreeSet;
+use std::io::Read;
+use std::net::TcpListener;
 
-use common::Putemu;
+use common::{Putemu, rest, status};
 use serde_json::{Value, json};
 
 #[test]
@@ -86,6 +88,59 @@ fn the_command_makes_a_world() {
     let (status, error) = putemu.control("POST", "world", &json!({ "files": 1 }));
     assert_eq!(status, 400);
     assert!(error["error"].as_str().unwrap().contains("files"));
+}
+
+#[test]
+fn a_closed_world_leaves_nothing_behind() {
+    let putemu = Putemu::start(&[]);
+    let stay = putemu.world(&json!({}));
+    for by_command in [false, true] {
+        let world = putemu.world(&json!({}));
+        world.fault(&json!({ "operation": "media.content", "effect": { "stall_after": 1000 } }));
+        world.fault(&json!({ "operation": "files.list", "effect": "hold" }));
+        let mut video = world.open_video();
+        video.read_exact(&mut [0; 1000]).unwrap();
+        let begun = world.begin_write(11);
+        let idle = world.open("");
+        let list = format!("/v2/files/list?oauth_token={}", world.token);
+        let held = world.open(&format!(
+            "GET {list} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+        ));
+        while world.control("GET", "fault", &Value::Null).1["faults"][1]["waiting"] != 1 {}
+
+        if by_command {
+            assert!(world.run(&["close"]).status.success());
+        } else {
+            assert_eq!(world.control("POST", "close", &Value::Null).0, 200);
+        }
+        assert!(!world.state_file().exists());
+        let address = world.url.strip_prefix("http://").unwrap();
+        drop(TcpListener::bind(address).unwrap());
+        assert_eq!(rest(video), b"");
+        assert_eq!((status(begun), status(held)), (503, 503));
+        assert_eq!(rest(idle), b"");
+        assert!(!world.run(&["reset"]).status.success());
+    }
+
+    for world in [&putemu, &stay] {
+        assert!(world.state_file().exists());
+        assert_eq!(ureq::get(&world.video).call().unwrap().status(), 200);
+    }
+    let (status, error) = putemu.control("POST", "close", &Value::Null);
+    assert_eq!(status, 400, "{error}");
+    assert!(!putemu.run(&["close"]).status.success());
+    assert_eq!(ureq::get(&putemu.video).call().unwrap().status(), 200);
+}
+
+#[test]
+fn a_port_is_free_as_soon_as_its_world_closes() {
+    let putemu = Putemu::start(&[]);
+    for _ in 0..300 {
+        let world = putemu.world(&json!({}));
+        assert_eq!(world.control("POST", "close", &Value::Null).0, 200);
+        TcpListener::bind(world.url.strip_prefix("http://").unwrap()).unwrap();
+        assert!(!world.state_file().exists());
+    }
 }
 
 #[cfg(unix)]
