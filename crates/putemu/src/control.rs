@@ -15,15 +15,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::area::files::SAMPLE_VIDEO;
-use crate::area::{operations, playback};
-use crate::fault::Fault;
+use crate::area::playback;
 use crate::server::{App, Host, json_reply, lock};
 use crate::world::Options;
 
 pub const PREFIX: &str = "/_putemu/";
 
 /// Controls need the secret and never answer a web page.
-pub fn handle(host: &Host, path: &str, parts: &Parts, body: &Bytes) -> Response {
+pub fn handle(host: &Host, path: &str, parts: &Parts, body: &Bytes) -> Response<Bytes> {
     let expected = format!("Bearer {}", host.app.secret);
     let allowed = parts
         .headers
@@ -32,50 +31,53 @@ pub fn handle(host: &Host, path: &str, parts: &Parts, body: &Bytes) -> Response 
     if !allowed || parts.headers.contains_key(header::ORIGIN) {
         return refuse(StatusCode::FORBIDDEN, "not allowed");
     }
-    match (parts.method.as_str(), path) {
-        ("POST", "approve") => {
-            let code = serde_json::from_slice::<Value>(body)
-                .ok()
-                .and_then(|body| Some(body["code"].as_str()?.trim().to_uppercase()));
-            if code.is_some_and(|code| lock(&host.world).approve(&code)) {
-                json_reply(StatusCode::OK, &json!({ "approved": true }))
-            } else {
-                refuse(StatusCode::NOT_FOUND, "putemu did not give out this code")
-            }
-        }
-        ("POST", "world") => match serde_json::from_slice::<Options>(body) {
-            Ok(options) => match open(&host.app, 0, options) {
-                Ok(started) => json_reply(StatusCode::OK, &started),
-                Err(error) => refuse(StatusCode::INTERNAL_SERVER_ERROR, error),
-            },
-            Err(error) => refuse(StatusCode::BAD_REQUEST, error),
-        },
-        ("POST", "fault") => match serde_json::from_slice::<Fault>(body) {
-            Ok(fault)
-                if (400..600).contains(&fault.status)
-                    && operations().any(|known| known.name == fault.operation) =>
-            {
-                let faults = &mut lock(&host.world).faults;
-                faults.retain(|known| known.operation != fault.operation);
-                faults.push(fault);
-                json_reply(StatusCode::OK, &json!({ "added": true }))
-            }
-            _ => {
-                let error = "a fault needs a known operation and a status from 400 to 599";
-                refuse(StatusCode::BAD_REQUEST, error)
-            }
-        },
-        ("GET", "log") => {
-            let log = &lock(&host.world).log;
-            let requests: Vec<_> = log.entries().collect();
-            let body = json!({ "dropped": log.dropped(), "requests": requests });
-            json_reply(StatusCode::OK, &body)
-        }
-        _ => refuse(StatusCode::NOT_FOUND, "unknown control"),
+    match control(host, parts.method.as_str(), path, body) {
+        Ok(body) => json_reply(StatusCode::OK, &body),
+        Err(error) => refuse(StatusCode::BAD_REQUEST, error),
     }
 }
 
-fn refuse(status: StatusCode, error: impl Display) -> Response {
+/// The world that a control works on is the one of its port.
+fn control(host: &Host, method: &str, name: &str, body: &[u8]) -> Result<Value, Box<dyn Error>> {
+    match (method, name) {
+        ("POST", "world") => return Ok(open(&host.app, 0, serde_json::from_slice(body)?)?),
+        ("GET", "log") => {
+            let log = &lock(&host.world).log;
+            let requests: Vec<_> = log.entries().collect();
+            return Ok(json!({ "dropped": log.dropped(), "requests": requests }));
+        }
+        ("GET", "fault") => return Ok(json!({ "faults": lock(&host.world).faults.list() })),
+        ("POST", "reset") => lock(&host.world).reset(),
+        ("POST", "fault") => {
+            let fault = serde_json::from_slice(body)?;
+            lock(&host.world).faults.add(fault)?;
+        }
+        ("POST", "approve") => {
+            let code = text(body, "code")?.trim().to_uppercase();
+            if !lock(&host.world).approve(&code) {
+                return Err("putemu did not give out this code".into());
+            }
+        }
+        ("POST", "fault/clear") => lock(&host.world).faults.clear(),
+        ("POST", "fault/release") => {
+            let released = lock(&host.world).faults.release(&text(body, "operation")?);
+            return Ok(json!({ "released": released }));
+        }
+        ("POST", "clock") => lock(&host.world).clock = Some(text(body, "now")?.parse()?),
+        _ => return Err(format!("putemu has no control {method} {name}").into()),
+    }
+    Ok(json!({ "done": true }))
+}
+
+fn text(body: &[u8], name: &str) -> Result<String, Box<dyn Error>> {
+    let body: Value = serde_json::from_slice(body)?;
+    let text = body[name]
+        .as_str()
+        .ok_or_else(|| format!("{name} is missing"))?;
+    Ok(text.to_owned())
+}
+
+fn refuse(status: StatusCode, error: impl Display) -> Response<Bytes> {
     json_reply(status, &json!({ "error": error.to_string() }))
 }
 

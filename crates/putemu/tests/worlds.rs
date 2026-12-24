@@ -57,7 +57,7 @@ fn a_code_works_only_in_its_own_world() {
 fn a_fault_and_the_log_stay_in_their_world() {
     let putemu = Putemu::start(&[]);
     let (one, two) = (putemu.world(&json!({})), putemu.world(&json!({})));
-    let fault = json!({ "operation": "files.list", "status": 503 });
+    let fault = json!({ "operation": "files.list", "effect": { "status": 503 } });
     assert_eq!(one.control("POST", "fault", &fault).0, 200);
     let list = |world: &Putemu| {
         let path = format!("/v2/files/list?oauth_token={}", world.token);

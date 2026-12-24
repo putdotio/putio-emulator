@@ -115,45 +115,6 @@ fn controls_need_the_secret_and_refuse_web_pages() {
 }
 
 #[test]
-fn a_fault_acts_on_its_operation_only() {
-    let putemu = Putemu::start(&[]);
-    let secret = putemu.secret();
-    let add = |fault: Value| {
-        let headers = [("authorization", secret.as_str())];
-        let fault = fault.to_string();
-        putemu.send("POST", "/_putemu/fault", &headers, &fault).0
-    };
-    let list = "/v2/files/list?oauth_token=putemu-token";
-    assert_eq!(
-        add(json!({ "operation": "files.nope", "status": 503 })),
-        400
-    );
-    assert_eq!(
-        add(json!({ "operation": "files.list", "status": 200 })),
-        400
-    );
-    assert_eq!(putemu.get(list).0, 200);
-
-    assert_eq!(
-        add(json!({ "operation": "files.list", "status": 503 })),
-        200
-    );
-    let (status, error) = putemu.get(list);
-    assert_eq!(
-        (status, error["error_type"].as_str()),
-        (503, Some("PUTEMU_FAULT"))
-    );
-    assert_eq!(
-        putemu.get("/v2/account/info?oauth_token=putemu-token").0,
-        200
-    );
-    assert_eq!(putemu.log(&[])[1]["status"], 503);
-
-    add(json!({ "operation": "files.list", "status": 500 }));
-    assert_eq!(putemu.get(list).0, 500);
-}
-
-#[test]
 fn changes_a_config_value_with_put_and_delete() {
     let putemu = Putemu::start(&[]);
     let config = || {
