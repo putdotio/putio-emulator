@@ -69,6 +69,8 @@ a secret. A test sends the secret as `Authorization: Bearer SECRET`:
 | `GET /_putemu/log` | | Shows the requests |
 | `GET /_putemu/records` | | Shows whole requests with their fields. The world needs `{"record": true}` |
 
+- A situation can give one operation several faults. They act in their order: the
+  next one waits until the one before has used its `times`.
 - A fault that works on bytes does nothing to a reply without these bytes, such as
   the reply to a `HEAD`. It does not count in `times` or `acted` then. `lose_reply`
   works on every reply.
