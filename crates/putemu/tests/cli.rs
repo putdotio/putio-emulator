@@ -210,6 +210,7 @@ fn run_unread(cache: &str, args: &[&str]) {
 #[test]
 fn a_start_that_nobody_reads_leaves_nothing_behind() {
     let cache = format!("{CACHE}/unread");
+    let _ = std::fs::remove_dir_all(&cache);
     run_unread(&cache, &["--port", "0", "start"]);
     let left = std::fs::read_dir(format!("{cache}/putemu")).unwrap();
     assert_eq!(left.count(), 0);
