@@ -62,6 +62,11 @@ impl ApiError {
         Self::new(501, UNKNOWN_REQUEST, message)
     }
 
+    pub fn foreign() -> Self {
+        let message = "putemu answers only programs and web pages of this machine";
+        Self::new(403, "PUTEMU_FOREIGN_REQUEST", message)
+    }
+
     /// For a request that began before a reset.
     pub fn reset() -> Self {
         let message = "putemu started this world again before it could answer";

@@ -8,6 +8,7 @@ use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::State;
 use axum::http::request::Parts;
+use axum::http::uri::PathAndQuery;
 use axum::http::{
     HeaderMap, HeaderName, HeaderValue, Method as HttpMethod, Request, StatusCode, header,
 };
@@ -22,9 +23,13 @@ use crate::fault::{self, Effect};
 use crate::log::Entry;
 use crate::media::{Range, byte_range};
 use crate::operation::{self, Method, Operation, Values};
+use crate::visitor;
 use crate::world::{Life, Options, Setup, World};
 
 const BODY_LIMIT: usize = 1024 * 1024;
+/// More than any client sends. These are not limits of put.io.
+const ADDRESS_LIMIT: usize = 16 * 1024;
+const OPTION_LIMIT: usize = 200;
 const LAST_MODIFIED: &str = "Mon, 05 Jan 2026 12:00:00 GMT";
 
 /// Sees each request, with the address of its world.
@@ -125,6 +130,9 @@ impl Host {
 }
 
 async fn handle(State(host): State<Arc<Host>>, request: Request<Body>) -> Response {
+    if !visitor::is_local(request.headers()) {
+        return error_reply(&ApiError::foreign()).map(Body::from);
+    }
     let life = lock(&host.world).life();
     let (parts, body) = request.into_parts();
     if let Some(path) = parts.uri.path().strip_prefix(control::PREFIX) {
@@ -172,10 +180,17 @@ async fn reply(
     };
     let file = values.id;
     let query = pairs(parts.uri.query().unwrap_or_default().as_bytes());
+    let address = parts.uri.path_and_query().map_or("", PathAndQuery::as_str);
     let read = match &body {
         Ok(body) => form_values(&parts.headers, body).map_err(|error| error_reply(&error)),
         Err(_) => Err(too_large()),
-    };
+    }
+    .and_then(|(form, json)| {
+        if address.len() > ADDRESS_LIMIT || is_too_much(&query) || is_too_much(&form) {
+            return Err(too_large());
+        }
+        Ok((form, json))
+    });
     let (form, json) = match read {
         Ok(values) => values,
         Err(response) => {
@@ -257,6 +272,10 @@ fn base(setup: &Setup, headers: &HeaderMap) -> String {
 
 fn pairs(text: &[u8]) -> Values {
     form_urlencoded::parse(text).into_owned().collect()
+}
+
+fn is_too_much(values: &Values) -> bool {
+    values.len() > OPTION_LIMIT || values.keys().any(|name| name.len() > OPTION_LIMIT)
 }
 
 /// The fields of the body as text, and the body itself when it is JSON.
