@@ -58,7 +58,7 @@ pub enum Session {
 
 impl Auth {
     pub fn create_code(&mut self, setup: &Setup) -> String {
-        let code = code_text(self.codes.len() as u64);
+        let code = code_text(setup.number * 1_000_000 + self.codes.len() as u64);
         self.codes.insert(code.clone(), Code::Waiting);
         if setup.options.approve_codes {
             self.approve(setup, &code);

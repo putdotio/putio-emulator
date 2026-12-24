@@ -1,7 +1,7 @@
 use std::error::Error;
 use std::fmt::Display;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -80,25 +80,14 @@ fn refuse(status: StatusCode, error: impl Display) -> Response {
 }
 
 /// Starts a world and says how to use it.
-pub fn open(app: &Arc<App>, port: u16, options: Options) -> Result<Value, Box<dyn Error>> {
+pub fn open(app: &Arc<App>, port: u16, options: Options) -> Result<Value, String> {
     let host = app
         .open(port, options)
-        .map_err(|error| format!("cannot use port {port}: {error}"))?;
-    let (address, started) = {
-        let setup = &lock(&host.world).setup;
-        let url = setup.url();
-        let video = playback::content_url(&url, setup, SAMPLE_VIDEO);
-        let started = json!({
-            "url": url, "token": setup.token, "secret": app.secret, "video": video,
-        });
-        (setup.address, started)
-    };
-    let running = Running {
-        address,
-        secret: app.secret.clone(),
-    };
-    lock(&app.running).push(running.save()?);
-    Ok(started)
+        .map_err(|error| format!("cannot start on port {port}: {error}"))?;
+    let setup = &lock(&host.world).setup;
+    let url = setup.url();
+    let video = playback::content_url(&url, setup, SAMPLE_VIDEO);
+    Ok(json!({ "url": url, "token": setup.token, "secret": app.secret, "video": video }))
 }
 
 /// How the other commands find a running `putemu`.
@@ -109,7 +98,7 @@ pub struct Running {
 }
 
 impl Running {
-    pub fn save(&self) -> Result<PathBuf, Box<dyn Error>> {
+    pub fn save(&self) -> io::Result<PathBuf> {
         let file = state_file(self.address.port())?;
         if let Some(folder) = file.parent() {
             fs::create_dir_all(folder)?;
@@ -160,13 +149,15 @@ fn not_running(port: u16) -> String {
     format!("putemu is not running on port {port}. Start it with `putemu start --port {port}`.")
 }
 
-fn state_file(port: u16) -> Result<PathBuf, Box<dyn Error>> {
+fn state_file(port: u16) -> io::Result<PathBuf> {
     let folder = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .or_else(|| {
             let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
             Some(PathBuf::from(home).join(".cache"))
         });
-    let folder = folder.ok_or("there is no home folder to keep the running address in")?;
+    let folder = folder.ok_or_else(|| {
+        io::Error::other("there is no home folder to keep the running address in")
+    })?;
     Ok(folder.join("putemu").join(format!("{port}.json")))
 }

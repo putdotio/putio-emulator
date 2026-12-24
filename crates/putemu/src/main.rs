@@ -9,7 +9,6 @@ mod server;
 mod world;
 
 use std::error::Error;
-use std::fs;
 use std::io::Write;
 use std::process::ExitCode;
 use std::sync::Arc;
@@ -98,10 +97,6 @@ async fn start(cli: &Cli, options: world::Options) -> Result<(), Box<dyn Error>>
         println!();
     }
     stopped().await;
-    // Another putemu can take a port as soon as it is free, and then owns the file.
-    for file in &*server::lock(&app.running) {
-        fs::remove_file(file)?;
-    }
     let _ = tokio::time::timeout(LAST_REPLIES, app.close()).await;
     let unknown = unknown.load(Ordering::Relaxed);
     if unknown > 0 && !cli.json {

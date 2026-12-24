@@ -1,8 +1,8 @@
-use std::io;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::{fs, io};
 
 use axum::Router;
 use axum::body::{Body, Bytes, to_bytes};
@@ -18,7 +18,7 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 
 use crate::api::{self, ApiError, Call, Reply};
-use crate::control;
+use crate::control::{self, Running};
 use crate::fault;
 use crate::log::Entry;
 use crate::media::{Range, byte_range};
@@ -36,11 +36,11 @@ pub struct App {
     pub secret: String,
     pub watcher: Watcher,
     /// The files that tell the other commands where each world is.
-    pub running: Mutex<Vec<PathBuf>>,
+    running: Mutex<Vec<PathBuf>>,
     /// How many worlds it made so far.
     worlds: AtomicU64,
-    /// Every world that still answers holds a receiver.
-    stop: watch::Sender<()>,
+    /// True when it stops. Every world that still answers holds a receiver.
+    stop: watch::Sender<bool>,
 }
 
 /// One world and the program that it runs in.
@@ -61,16 +61,22 @@ impl App {
             watcher,
             running: Mutex::default(),
             worlds: AtomicU64::new(0),
-            stop: watch::Sender::new(()),
+            stop: watch::Sender::new(false),
         })
     }
 
     /// Makes a world that answers on its own port. Port 0 takes a free one.
     pub fn open(self: &Arc<Self>, port: u16, options: Options) -> io::Result<Arc<Host>> {
+        let mut running = lock(&self.running);
+        if *self.stop.borrow() {
+            return Err(io::Error::other("putemu stops"));
+        }
         let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
         listener.set_nonblocking(true)?;
         let listener = TcpListener::from_std(listener)?;
         let address = listener.local_addr()?;
+        let secret = self.secret.clone();
+        running.push(Running { address, secret }.save()?);
         let number = self.worlds.fetch_add(1, Ordering::Relaxed) + 1;
         let host = Arc::new(Host {
             app: Arc::clone(self),
@@ -81,7 +87,7 @@ impl App {
         let open = self.stop.subscribe();
         tokio::spawn(async move {
             let stopped = async move {
-                let _ = stopping.changed().await;
+                let _ = stopping.wait_for(|stop| *stop).await;
             };
             let _ = axum::serve(listener, router)
                 .with_graceful_shutdown(stopped)
@@ -91,9 +97,22 @@ impl App {
         Ok(host)
     }
 
+    /// Another putemu can take a port as soon as it is free, and then owns the file.
+    fn stop_worlds(&self) {
+        let mut running = lock(&self.running);
+        for file in running.drain(..) {
+            if let Err(error) = fs::remove_file(&file)
+                && error.kind() != io::ErrorKind::NotFound
+            {
+                eprintln!("putemu: cannot remove {}: {error}", file.display());
+            }
+        }
+        self.stop.send_replace(true);
+    }
+
     /// Takes no new requests and waits for the replies that are under way.
     pub async fn close(&self) {
-        self.stop.send_replace(());
+        self.stop_worlds();
         self.stop.closed().await;
     }
 }

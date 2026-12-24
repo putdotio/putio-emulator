@@ -45,6 +45,7 @@ fn a_code_works_only_in_its_own_world() {
         world.get(&format!("/v2/oauth2/oob/code/{code}")).1["oauth_token"].clone()
     };
     let code = sign_in(&one);
+    assert_ne!(sign_in(&putemu), code);
     assert!(!putemu.run(&["approve", &code]).status.success());
     assert_eq!(token(&one, &code), Value::Null);
     assert!(one.run(&["approve", &code]).status.success());
@@ -94,6 +95,7 @@ fn stopping_ends_every_world_and_leaves_no_file() {
     let one = putemu.world(&json!({}));
     let files = [putemu.state_file(), one.state_file()];
     assert!(files.iter().all(|file| file.exists()));
+    std::fs::remove_file(&files[0]).unwrap();
     putemu.stop();
     assert!(files.iter().all(|file| !file.exists()));
     assert!(ureq::get(&one.video).call().is_err());
