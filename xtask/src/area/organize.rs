@@ -1,5 +1,5 @@
 use super::{SUBTITLE, VIDEO};
-use crate::compare::{FLAG_VALUES, Known, OWN_WORDS, Questions};
+use crate::compare::{FLAG_VALUES, Known, LONG_TEXT, OWN_WORDS, Questions};
 use crate::fixture::{CREATE_FOLDER, SCRATCH};
 use crate::guard::{Allowed, Effect, Place};
 use crate::side::Result;
@@ -36,21 +36,6 @@ pub const KNOWN: &[Known] = &[
     ("watch status with nothing", OWN_WORDS.0, OWN_WORDS.1),
 ];
 
-const SORTS: [&str; 12] = [
-    "NAME_ASC",
-    "NAME_DESC",
-    "SIZE_ASC",
-    "SIZE_DESC",
-    "DATE_ASC",
-    "DATE_DESC",
-    "MODIFIED_ASC",
-    "MODIFIED_DESC",
-    "TYPE_ASC",
-    "TYPE_DESC",
-    "WATCH_ASC",
-    "WATCH_DESC",
-];
-
 pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
     let side = ask.side;
     let (video, subtitle) = (side.id(VIDEO)?, side.id(SUBTITLE)?);
@@ -66,7 +51,7 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
 
     let alpha = ask.create("create Alpha", scratch, "Scratch/Alpha")?;
     let beta = ask.create("create Beta", scratch, "Scratch/Beta")?;
-    let long = "x".repeat(300);
+    let long = "x".repeat(LONG_TEXT);
     for (name, value, parent) in [
         ("a name that exists", "Alpha", scratch),
         ("a name in capitals", "ALPHA", scratch),
@@ -136,7 +121,7 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
     ask.create("create a folder with a number", scratch, "Scratch/z10")?;
     ask.next_second();
     ask.create("create a folder with less", scratch, "Scratch/z9")?;
-    for sort in SORTS {
+    for sort in ask.values("files.set-sort-by", "sort_by")? {
         ask.post(
             &format!("sort by {sort}"),
             "/v2/files/set-sort-by",

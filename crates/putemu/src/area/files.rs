@@ -14,7 +14,8 @@ pub const ROOT: u64 = 0;
 const SHARED_WITH_YOU: i64 = -2;
 pub const SAMPLE_VIDEO: u64 = 1001;
 const DEFAULT_PAGE: usize = 1000;
-const MADE_UP_SEARCH_LIMIT: usize = 290;
+/// For a name and for a search.
+pub const MADE_UP_TEXT_LIMIT: usize = 222;
 const BEST_FIRST: &str = "BEST";
 const TYPES: [&str; 9] = [
     "FOLDER", "FILE", "AUDIO", "VIDEO", "IMAGE", "ARCHIVE", "PDF", "TEXT", "SWF",
@@ -74,7 +75,7 @@ pub const OPERATIONS: &[Operation] = &[
         "/v2/files/list/items-shared-with-you",
         Access::Account,
         LIST_OPTIONS,
-        Evidence::Live,
+        Evidence::Documented,
         list_shared,
     ),
     Operation {
@@ -629,7 +630,7 @@ fn list_continue(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> 
 
 fn search(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     let text = call.query.get("query").cloned().unwrap_or_default();
-    if text.len() > MADE_UP_SEARCH_LIMIT {
+    if text.len() > MADE_UP_TEXT_LIMIT {
         let message = "The search text is too long";
         return Err(ApiError::new(400, "SEARCH_TOO_LONG_QUERY", message));
     }

@@ -7,21 +7,38 @@ use crate::world::State;
 const fn read(
     name: &'static str,
     path: &'static str,
+    evidence: Evidence,
     answer: fn(&mut State, &Call<'_>) -> Result<Reply, ApiError>,
 ) -> Operation {
-    get(name, path, Access::Account, &[], Evidence::Live, answer)
+    get(name, path, Access::Account, &[], evidence, answer)
 }
 
 pub const OPERATIONS: &[Operation] = &[
-    read("friends.list", "/v2/friends/list", friends),
-    read("friends.requests", "/v2/friends/waiting-requests", requests),
+    read("friends.list", "/v2/friends/list", Evidence::Live, friends),
+    read(
+        "friends.requests",
+        "/v2/friends/waiting-requests",
+        Evidence::Live,
+        requests,
+    ),
     read(
         "friends.requests.count",
         "/v2/friends/waiting-requests-count",
+        Evidence::Live,
         count_requests,
     ),
-    read("sharing.files", "/v2/files/shared", shared_files),
-    read("sharing.links", "/v2/public_share/list", links),
+    read(
+        "sharing.files",
+        "/v2/files/shared",
+        Evidence::Documented,
+        shared_files,
+    ),
+    read(
+        "sharing.links",
+        "/v2/public_share/list",
+        Evidence::Live,
+        links,
+    ),
 ];
 
 /// The sample account has one friend and shares nothing.

@@ -25,6 +25,34 @@ pub struct Area {
     pub ask: fn(&mut Questions<'_>) -> Result<()>,
 }
 
+/// Options of answers that are `Live`, but that no question sends: the
+/// operation, the option and the reason.
+pub const NOT_SENT: &[(&str, &str, &str)] = &[
+    ("files.move", "cursor", CURSOR),
+    ("files.move", "exclude_ids", WITH_CURSOR),
+    ("files.delete", "cursor", CURSOR),
+    ("files.delete", "exclude_ids", WITH_CURSOR),
+    ("files.watch-status", "cursor", CURSOR),
+    ("files.watch-status", "exclude_ids", WITH_CURSOR),
+    ("trash.restore", "cursor", CURSOR),
+    ("trash.restore", "exclude_ids", WITH_CURSOR),
+    ("trash.delete", "cursor", CURSOR),
+    ("trash.delete", "exclude_ids", WITH_CURSOR),
+    ("files.next", "file_type=FOLDER", NEXT),
+    ("files.next", "file_type=FILE", NEXT),
+    ("files.next", "file_type=AUDIO", NEXT),
+    ("files.next", "file_type=IMAGE", NEXT),
+    ("files.next", "file_type=ARCHIVE", NEXT),
+    ("files.next", "file_type=PDF", NEXT),
+    ("files.next", "file_type=TEXT", NEXT),
+    ("files.next", "file_type=SWF", NEXT),
+];
+const CURSOR: &str =
+    "a cursor selects files that the comparison cannot check before it changes them";
+const WITH_CURSOR: &str = "it works only together with a cursor";
+const NEXT: &str =
+    "put.io can suggest a file from another folder, and putemu treats every type alike";
+
 macro_rules! area {
     ($name:ident) => {
         Area {
