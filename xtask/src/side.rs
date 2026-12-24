@@ -334,12 +334,15 @@ impl Answer {
     }
 }
 
-fn fits(shape: &str, path: &str) -> bool {
+/// `{…}` in the shape stands for any name.
+pub fn fits(shape: &str, path: &str) -> bool {
     shape.split('/').count() == path.split('/').count()
         && shape
             .split('/')
             .zip(path.split('/'))
-            .all(|(expected, part)| expected == part || (expected == "{}" && is_name(part)))
+            .all(|(expected, part)| {
+                expected == part || (expected.starts_with('{') && is_name(part))
+            })
 }
 
 /// Refuses parts that a server could read as another path.

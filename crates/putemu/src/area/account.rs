@@ -15,8 +15,9 @@ pub const OPERATIONS: &[Operation] = &[
         "/v2/account/info",
         Access::Account,
         &[
-            ("download_token", OptionKind::Flag),
-            ("features", OptionKind::Flag),
+            ("download_token", OptionKind::StrictFlag),
+            ("features", OptionKind::StrictFlag),
+            ("pas", OptionKind::StrictFlag),
         ],
         Evidence::Live,
         info,
@@ -190,6 +191,9 @@ fn info(world: &mut World, call: &Call<'_>) -> Result<Reply, ApiError> {
     }
     if call.flag("features") {
         info["features"] = json!({});
+    }
+    if call.flag("pas") {
+        info["pas"] = json!({ "user_hash": "putemu-user-hash" });
     }
     ok(json!({ "info": info }))
 }

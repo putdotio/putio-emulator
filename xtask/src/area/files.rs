@@ -1,7 +1,7 @@
 use serde_json::json;
 
 use super::{EPISODE, FILMS, SUBTITLE, VIDEO};
-use crate::compare::{Known, Questions, types};
+use crate::compare::{FLAG_VALUES, Known, Questions, types};
 use crate::side::{Result, Token};
 
 pub const ALLOWED: &[(&str, &str)] = &[
@@ -88,10 +88,17 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
             "stream_url_parent",
             "video_metadata_parent",
         ] {
-            ask.get(
-                &format!("list {name} + {option}"),
-                &format!("{path}&{option}=1"),
-            )?;
+            let values = if parent == video {
+                &FLAG_VALUES[..]
+            } else {
+                &FLAG_VALUES[..1]
+            };
+            for value in values {
+                ask.get(
+                    &format!("list {name} + {option}={value}"),
+                    &format!("{path}&{option}={value}"),
+                )?;
+            }
         }
     }
     ask.get("list a missing folder", "/v2/files/list?parent_id=1")?;

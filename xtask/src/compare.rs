@@ -7,8 +7,10 @@ use serde_json::{Value, json};
 use crate::area::AREAS;
 use crate::fixture;
 use crate::putemu::{LIVE_TOKEN, Putemu};
-use crate::side::{Answer, Result, Side, Token};
+use crate::side::{Answer, Result, Side, Token, fits};
 
+/// Every form of a flag that clients and people use.
+pub const FLAG_VALUES: [&str; 7] = ["1", "true", "True", "yes", "0", "false", ""];
 const LIVE: &str = "https://api.put.io";
 
 type Snapshots = Vec<(String, Value)>;
@@ -42,8 +44,8 @@ pub fn live(root: &Path) -> Result<()> {
     let mut ours = Side::new(&putemu.base, &putemu.token)?;
     fixture::name_files(&mut ours, 0)?;
 
-    let live = journey(&live)?;
-    let ours = journey(&ours)?;
+    let (live, _) = journey(&live)?;
+    let (ours, asked) = journey(&ours)?;
     let (known, new): (Vec<_>, Vec<_>) = differences(&live, &ours)
         .into_iter()
         .partition(|difference| reason(difference).is_some());
@@ -56,9 +58,9 @@ pub fn live(root: &Path) -> Result<()> {
     for difference in &new {
         println!("NEW    {difference}");
     }
-    let unchecked = unchecked_operations(&putemu)?;
-    for operation in &unchecked {
-        println!("NEW    {operation} says it was checked live, but no question covers it");
+    let unproven = unproven(&putemu, &asked)?;
+    for problem in &unproven {
+        println!("NEW    {problem}");
     }
     println!(
         "{} questions, {} known and {} new differences",
@@ -66,7 +68,7 @@ pub fn live(root: &Path) -> Result<()> {
         known.len(),
         new.len()
     );
-    if new.is_empty() && unchecked.is_empty() {
+    if new.is_empty() && unproven.is_empty() {
         Ok(())
     } else {
         Err("putemu differs".into())
@@ -83,19 +85,47 @@ fn reason(difference: &Difference) -> Option<&'static str> {
         .map(|(_, _, reason)| *reason)
 }
 
-fn unchecked_operations(putemu: &Putemu) -> Result<Vec<String>> {
-    let asked: BTreeSet<_> = putemu
-        .run("log")?
+/// What `putemu` says it can do, but the questions did not prove.
+fn unproven(putemu: &Putemu, asked: &[String]) -> Result<Vec<String>> {
+    let log = putemu.run("log")?;
+    let mut found = Vec::new();
+    for entry in &log {
+        if entry["operation"].is_null() || entry["unknown_options"] != json!([]) {
+            found.push(format!(
+                "{} {} has unknown options {}",
+                entry["method"], entry["path"], entry["unknown_options"]
+            ));
+        }
+    }
+    let seen: BTreeSet<_> = log
         .iter()
-        .filter_map(|entry| entry["operation"].as_str().map(str::to_owned))
+        .filter_map(|entry| entry["operation"].as_str())
         .collect();
-    Ok(putemu
-        .run("operations")?
-        .iter()
-        .filter(|operation| operation["evidence"] == "live")
-        .filter_map(|operation| operation["name"].as_str().map(str::to_owned))
-        .filter(|name| !asked.contains(name))
-        .collect())
+    for operation in putemu.run("operations")? {
+        if operation["evidence"] != "live" {
+            continue;
+        }
+        let name = operation["name"].as_str().unwrap_or_default();
+        if !seen.contains(name) {
+            found.push(format!("no question covers {name}"));
+        }
+        let shape = operation["path"].as_str().unwrap_or_default();
+        let options = operation["query"].as_object().into_iter().flatten();
+        for (option, _) in options.filter(|(_, kind)| *kind == "flag" || *kind == "strict_flag") {
+            for value in FLAG_VALUES {
+                let pair = format!("{option}={value}");
+                let covered = asked.iter().any(|path| {
+                    path.split_once('?').is_some_and(|(path, query)| {
+                        fits(shape, path) && query.split('&').any(|other| other == pair)
+                    })
+                });
+                if !covered {
+                    found.push(format!("no question covers {name} with {pair}"));
+                }
+            }
+        }
+    }
+    Ok(found)
 }
 
 fn differences(live: &Snapshots, ours: &Snapshots) -> Vec<Difference> {
@@ -183,6 +213,8 @@ pub fn types(value: &Value) -> Value {
 pub struct Questions<'a> {
     pub side: &'a Side,
     pub answers: Snapshots,
+    /// Every path that a question asked with `GET`.
+    asked: Vec<String>,
 }
 
 impl Questions<'_> {
@@ -193,6 +225,7 @@ impl Questions<'_> {
 
     pub fn get(&mut self, question: &str, path: &str) -> Result<Answer> {
         let answer = self.side.get(path)?;
+        self.asked.push(path.to_owned());
         self.add(question, &answer);
         Ok(answer)
     }
@@ -220,20 +253,22 @@ impl Questions<'_> {
     pub fn shape(&mut self, question: &str, path: &str) -> Result<()> {
         let mut plain = self.side.plain(&self.side.get(path)?);
         plain["body"] = types(&plain["body"]);
+        self.asked.push(path.to_owned());
         self.answers.push((question.to_owned(), plain));
         Ok(())
     }
 }
 
-fn journey(side: &Side) -> Result<Snapshots> {
+fn journey(side: &Side) -> Result<(Snapshots, Vec<String>)> {
     let mut ask = Questions {
         side,
         answers: Vec::new(),
+        asked: Vec::new(),
     };
     for area in AREAS {
         (area.ask)(&mut ask)?;
     }
-    Ok(ask.answers)
+    Ok((ask.answers, ask.asked))
 }
 
 #[cfg(test)]
@@ -244,8 +279,16 @@ mod tests {
         let putemu = Putemu::start(crate::root()).unwrap();
         let mut side = Side::new(&putemu.base, &putemu.token).unwrap();
         fixture::name_files(&mut side, 0).unwrap();
-        let answers = journey(&side).unwrap();
-        assert_eq!(unchecked_operations(&putemu).unwrap(), Vec::<String>::new());
+        let (answers, asked) = journey(&side).unwrap();
+        assert_eq!(unproven(&putemu, &asked).unwrap(), Vec::<String>::new());
+        let fewer: Vec<_> = asked
+            .into_iter()
+            .filter(|path| !path.ends_with("breadcrumbs=yes"))
+            .collect();
+        assert_eq!(
+            unproven(&putemu, &fewer).unwrap(),
+            ["no question covers files.list with breadcrumbs=yes"]
+        );
         answers
     }
 
@@ -285,11 +328,11 @@ mod tests {
         );
 
         let mut ignored = good.clone();
-        *answer(&mut ignored, "list a video + stream_url_parent") =
+        *answer(&mut ignored, "list a video + stream_url_parent=1") =
             answer(&mut ignored, "list a video").clone();
         assert_eq!(
             lines(&good, &ignored),
-            ["list a video + stream_url_parent: body parent stream_url is missing in putemu"]
+            ["list a video + stream_url_parent=1: body parent stream_url is missing in putemu"]
         );
 
         let mut order = good.clone();

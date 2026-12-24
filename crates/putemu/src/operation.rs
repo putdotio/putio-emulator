@@ -60,10 +60,15 @@ pub enum Evidence {
     Assumed,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum OptionKind {
     Flag,
+    /// A flag that only `1` turns on.
+    StrictFlag,
+    /// A whole number from 0.
     Number,
+    Seconds,
     Text,
     OneOf(&'static [&'static str]),
 }
@@ -71,13 +76,25 @@ pub enum OptionKind {
 impl OptionKind {
     fn accepts(self, value: &str) -> bool {
         match self {
-            Self::Flag => matches!(value, "0" | "1"),
-            Self::Number => value.parse::<f64>().is_ok_and(f64::is_finite),
+            Self::Flag | Self::StrictFlag => ON.contains(&value) || OFF.contains(&value),
+            Self::Number => value.parse::<u64>().is_ok(),
+            Self::Seconds => value.parse::<f64>().is_ok_and(f64::is_finite),
             Self::Text => true,
             Self::OneOf(values) => values.contains(&value),
         }
     }
+
+    pub fn is_on(self, value: &str) -> bool {
+        match self {
+            Self::Flag => ON.contains(&value),
+            Self::StrictFlag => value == "1",
+            _ => false,
+        }
+    }
 }
+
+const ON: [&str; 4] = ["1", "true", "True", "yes"];
+const OFF: [&str; 3] = ["0", "false", ""];
 
 type Answer = fn(&mut World, &Call<'_>) -> Result<Reply, ApiError>;
 type Options = &'static [(&'static str, OptionKind)];
@@ -214,15 +231,30 @@ mod tests {
             ("breadcrumbs", "1"),
             ("hidden", "1"),
             ("per_page", "many"),
+            ("stream_url_parent", "on"),
+            ("parent_id", "-1"),
         ]);
         assert_eq!(
             unknown_options(operation, &query, &values(&[])),
-            ["hidden", "per_page"]
+            ["hidden", "parent_id", "per_page", "stream_url_parent"]
         );
         let form = values(&[("parent_id", "0")]);
         assert_eq!(
             unknown_options(operation, &values(&[]), &form),
             ["parent_id"]
         );
+    }
+
+    #[test]
+    fn reads_flags_like_the_live_api() {
+        for on in ["1", "true", "True", "yes"] {
+            assert!(OptionKind::Flag.is_on(on), "{on}");
+            assert_eq!(OptionKind::StrictFlag.is_on(on), on == "1", "{on}");
+        }
+        for off in ["0", "false", ""] {
+            assert!(!OptionKind::Flag.is_on(off), "{off}");
+            assert!(OptionKind::Flag.accepts(off), "{off}");
+        }
+        assert!(!OptionKind::Flag.accepts("TRUE"));
     }
 }

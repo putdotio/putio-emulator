@@ -23,7 +23,13 @@ const NO_TOKEN: &str = "HLS video playlist without a token";
 
 pub const KNOWN: &[Known] = &[(
     NO_TOKEN,
-    &["headers content-type", "body"],
+    &[
+        "body",
+        "headers access-control-allow-credentials",
+        "headers access-control-allow-origin",
+        "headers access-control-expose-headers",
+        "headers content-type",
+    ],
     "put.io sends a web page here",
 )];
 
