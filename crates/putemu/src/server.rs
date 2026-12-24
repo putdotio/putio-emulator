@@ -20,7 +20,7 @@ use tokio::sync::watch;
 use crate::api::{self, ApiError, Call, Reply};
 use crate::control::{self, Running};
 use crate::fault::{self, Effect};
-use crate::log::Entry;
+use crate::log::{Entry, Record};
 use crate::media::{Range, byte_range};
 use crate::operation::{self, Method, Operation, Values};
 use crate::visitor;
@@ -169,16 +169,6 @@ async fn reply(
     if parts.method == HttpMethod::OPTIONS {
         return (preflight(&parts.headers), None);
     }
-    let path = parts.uri.path();
-    let method = Method::of_request(parts.method.as_str());
-    let Some((operation, values)) = method.and_then(|method| operation::find(method, path)) else {
-        let missing = format!("{} {path}", parts.method);
-        let error = ApiError::unknown(format!("putemu does not know {missing} yet"));
-        let response = error_reply(&error);
-        record(host, life, parts, None, None, Vec::new(), &response);
-        return (response, None);
-    };
-    let file = values.id;
     let query = pairs(parts.uri.query().unwrap_or_default().as_bytes());
     let address = parts.uri.path_and_query().map_or("", PathAndQuery::as_str);
     let read = match &body {
@@ -189,8 +179,19 @@ async fn reply(
         if address.len() > ADDRESS_LIMIT || is_too_much(&query) || is_too_much(&form) {
             return Err(too_large());
         }
+        keep(host, life, parts, &query, &form, &json);
         Ok((form, json))
     });
+    let path = parts.uri.path();
+    let method = Method::of_request(parts.method.as_str());
+    let Some((operation, values)) = method.and_then(|method| operation::find(method, path)) else {
+        let missing = format!("{} {path}", parts.method);
+        let error = ApiError::unknown(format!("putemu does not know {missing} yet"));
+        let response = error_reply(&error);
+        record(host, life, parts, None, None, Vec::new(), &response);
+        return (response, None);
+    };
+    let file = values.id;
     let (form, json) = match read {
         Ok(values) => values,
         Err(response) => {
@@ -232,6 +233,35 @@ async fn reply(
 /// Marks a reply that says what `putemu` does not know.
 #[derive(Clone)]
 struct Unknown;
+
+/// Keeps the whole request, if a test asked for it.
+fn keep(host: &Host, life: &Life, parts: &Parts, query: &Values, form: &Values, json: &Value) {
+    let Some(mut world) = host.enter(life) else {
+        return;
+    };
+    let World {
+        setup,
+        state,
+        records: Some(records),
+        ..
+    } = &mut *world
+    else {
+        return;
+    };
+    let mut record = Record {
+        method: parts.method.to_string(),
+        path: parts.uri.path().to_owned(),
+        query: query.clone(),
+        form: form.clone(),
+        json: json.clone(),
+        authorization: parts
+            .headers
+            .get(header::AUTHORIZATION)
+            .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned()),
+    };
+    record.hide_tokens(|token| state.auth.session(setup, token).is_some());
+    records.add(record);
+}
 
 /// Adds the request to the log.
 fn record(

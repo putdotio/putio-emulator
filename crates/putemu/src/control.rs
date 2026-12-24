@@ -46,6 +46,14 @@ fn control(host: &Host, method: &str, name: &str, body: &[u8]) -> Result<Value, 
             let requests: Vec<_> = log.entries().collect();
             return Ok(json!({ "dropped": log.dropped(), "requests": requests }));
         }
+        ("GET", "records") => {
+            let world = lock(&host.world);
+            let records = world
+                .records
+                .as_ref()
+                .ok_or("this world does not record. Make one with `putemu world --record`")?;
+            return Ok(json!({ "dropped": records.dropped(), "requests": records.entries() }));
+        }
         ("GET", "fault") => return Ok(json!({ "faults": lock(&host.world).faults.list() })),
         ("POST", "reset") => lock(&host.world).reset(),
         ("POST", "fault") => {
