@@ -21,6 +21,8 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 use area::auth::READY_TOKEN;
+use area::files::SAMPLE_VIDEO;
+use area::playback;
 use control::Running;
 use log::Log;
 use server::App;
@@ -101,14 +103,17 @@ async fn start(cli: &Cli, approve_codes: bool) -> Result<(), Box<dyn Error>> {
     .save()?;
 
     let json = cli.json;
+    let url = format!("http://{address}");
+    let video = playback::content_url(&url, SAMPLE_VIDEO);
     if json {
         println!(
             "{}",
-            json!({ "url": format!("http://{address}"), "token": READY_TOKEN })
+            json!({ "url": url, "token": READY_TOKEN, "video": video })
         );
     } else {
-        println!("put.io runs at http://{address}");
+        println!("put.io runs at {url}");
         println!("Signed-in token: {READY_TOKEN}");
+        println!("Play a video in your browser: {video}");
         if !approve_codes {
             println!("Sign in a device with: putemu approve CODE");
         }

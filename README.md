@@ -21,7 +21,8 @@ cargo install --git https://github.com/putdotio/putio-emulator putemu
 putemu start
 ```
 
-Then point your client at `http://127.0.0.1:7888`. You can sign in with a device
+It prints a link to a video that plays in your browser. Point your client at
+`http://127.0.0.1:7888`. You can sign in with a device
 code, or use the token `putemu-token`.
 
 | Command | What it does |

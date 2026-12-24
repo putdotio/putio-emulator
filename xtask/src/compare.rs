@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::area::AREAS;
 use crate::fixture;
-use crate::putemu::{LIVE_TOKEN, Putemu};
+use crate::putemu::{LIVE_TOKEN, Putemu, unknown};
 use crate::side::{Answer, Result, Side, Token, fits};
 
 /// Every form of a flag that clients and people use.
@@ -88,15 +88,7 @@ fn reason(difference: &Difference) -> Option<&'static str> {
 /// What `putemu` says it can do, but the questions did not prove.
 fn unproven(putemu: &Putemu, asked: &[String]) -> Result<Vec<String>> {
     let log = putemu.run("log")?;
-    let mut found = Vec::new();
-    for entry in &log {
-        if entry["operation"].is_null() || entry["unknown_options"] != json!([]) {
-            found.push(format!(
-                "{} {} has unknown options {}",
-                entry["method"], entry["path"], entry["unknown_options"]
-            ));
-        }
-    }
+    let mut found = unknown(&log);
     let seen: BTreeSet<_> = log
         .iter()
         .filter_map(|entry| entry["operation"].as_str())
