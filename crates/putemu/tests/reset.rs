@@ -10,23 +10,6 @@ fn reset(world: &Putemu) {
     assert_eq!(world.control("POST", "reset", &Value::Null).0, 200);
 }
 
-/// Everything that a client or a test can see, without what differs by design.
-fn view(world: &Putemu) -> String {
-    let read = |path: &str| world.get(&format!("{path}oauth_token={}", world.token)).1;
-    let mut parts = vec![
-        world.control("GET", "log", &Value::Null).1,
-        world.control("GET", "fault", &Value::Null).1,
-        read("/v2/account/info?download_token=1&"),
-        read("/v2/config?"),
-    ];
-    for folder in [0, 101, 102, 103] {
-        parts.push(read(&format!("/v2/files/list?parent_id={folder}&")));
-    }
-    let text = Value::from(parts).to_string();
-    let name = world.token.strip_suffix("-token").unwrap();
-    text.replace(&world.url, "URL").replace(name, "NAME")
-}
-
 fn position(world: &Putemu) -> Value {
     let path = format!("/v2/files/1001/start-from?oauth_token={}", world.token);
     world.get(&path).1["start_from"].clone()
@@ -55,13 +38,16 @@ fn a_reset_in_the_middle_of_a_video_gives_a_new_world() {
     let mut video = used.open_video();
     let mut bytes = vec![0; 1000];
     video.read_exact(&mut bytes).unwrap();
-    assert!(view(&used).contains("2030-02-03T04:05:06"));
+    assert!(used.view().contains("2030-02-03T04:05:06"));
     reset(&used);
     let _ = video.read_to_end(&mut bytes);
     assert!(bytes.len() < VIDEO.len() / 2, "{}", bytes.len());
 
     let fresh = putemu.world(&json!({}));
-    assert_eq!(view(&used), view(&fresh));
+    assert_eq!(used.view(), fresh.view());
+    let video = used.video.strip_prefix(&used.url).unwrap();
+    assert_eq!(used.get(video).0, 200);
+    assert!(!used.view().contains("2030-02-03"));
     let code = code["code"].as_str().unwrap();
     assert_eq!(used.get(&format!("/v2/oauth2/oob/code/{code}")).0, 404);
 }

@@ -45,6 +45,24 @@ fn an_error_acts_on_its_operation_as_often_as_asked() {
 }
 
 #[test]
+fn the_commands_break_and_reset() {
+    let putemu = Putemu::start(&[]);
+    for (effect, status) in [("status=503", 503), ("delay_ms=1", 200)] {
+        let output = putemu.run(&["fault", "files.list", effect, "--times", "1"]);
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!((putemu.get(LIST).0, putemu.get(LIST).0), (status, 200));
+    }
+    for effect in ["status=many", "status=200", "nothing"] {
+        let output = putemu.run(&["fault", "files.list", effect]);
+        assert!(!output.status.success(), "{effect}");
+    }
+    putemu.run(&["fault", "files.list", "lose_reply"]);
+    assert!(putemu.run(&["reset"]).status.success());
+    assert_eq!(putemu.get(LIST).0, 200);
+    assert_eq!(putemu.log(&[]).len(), 1);
+}
+
+#[test]
 fn a_wrong_fault_is_refused() {
     let putemu = Putemu::start(&[]);
     for fault in [

@@ -46,6 +46,20 @@ enum Command {
     Start(world::Options),
     /// Make another put.io in the running putemu, with its own port and token
     World(world::Options),
+    /// Break the replies of one operation, for example: fault files.list status=503
+    Fault {
+        /// A name from `putemu operations`
+        operation: String,
+        /// status=503, delay_ms=500, bytes_per_second=50000, cut_after=1000,
+        /// stall_after=1000, change_byte=1000, lose_reply or hold
+        #[arg(verbatim_doc_comment)]
+        effect: String,
+        /// How many requests it acts on. Without it, all of them
+        #[arg(long)]
+        times: Option<u32>,
+    },
+    /// End every open reply and start this put.io again
+    Reset,
     /// Sign in the device that shows this code
     Approve { code: String },
     /// Show the requests so far
@@ -63,6 +77,12 @@ fn main() -> ExitCode {
     let result = match &cli.command {
         Command::Start(options) => start(&cli, *options),
         Command::World(options) => make_world(&cli, *options),
+        Command::Fault {
+            operation,
+            effect,
+            times,
+        } => fault(&cli, operation, effect, *times),
+        Command::Reset => reset(&cli),
         Command::Approve { code } => approve(&cli, code),
         Command::Log { unknown } => show_log(&cli, *unknown),
         Command::Operations => {
@@ -154,6 +174,36 @@ async fn stopped() {
         }
     }
     let _ = interrupt.await;
+}
+
+fn fault(
+    cli: &Cli,
+    operation: &str,
+    effect: &str,
+    times: Option<u32>,
+) -> Result<(), Box<dyn Error>> {
+    let effect = match effect.split_once('=') {
+        Some((name, value)) => json!({ name: value.parse::<u64>()? }),
+        None => json!(effect),
+    };
+    let fault = json!({ "operation": operation, "effect": effect, "times": times });
+    let reply = Running::find(cli.port)?.call("POST", "fault", &fault.to_string())?;
+    if cli.json {
+        println!("{reply}");
+    } else {
+        println!("{operation} is broken now. End it with: putemu reset");
+    }
+    Ok(())
+}
+
+fn reset(cli: &Cli) -> Result<(), Box<dyn Error>> {
+    let reply = Running::find(cli.port)?.call("POST", "reset", "")?;
+    if cli.json {
+        println!("{reply}");
+    } else {
+        println!("put.io on port {} is new again", cli.port);
+    }
+    Ok(())
 }
 
 fn approve(cli: &Cli, code: &str) -> Result<(), Box<dyn Error>> {

@@ -109,6 +109,23 @@ impl Putemu {
         stream
     }
 
+    /// Everything that a client or a test can see, without what differs by design.
+    pub fn view(&self) -> String {
+        let read = |path: &str| self.get(&format!("{path}oauth_token={}", self.token)).1;
+        let mut parts = vec![
+            self.control("GET", "log", &Value::Null).1,
+            self.control("GET", "fault", &Value::Null).1,
+            read("/v2/account/info?download_token=1&"),
+            read("/v2/config?"),
+        ];
+        for folder in [0, 101, 102, 103] {
+            parts.push(read(&format!("/v2/files/list?parent_id={folder}&")));
+        }
+        let text = Value::from(parts).to_string();
+        let name = self.token.strip_suffix("-token").unwrap();
+        text.replace(&self.url, "URL").replace(name, "NAME")
+    }
+
     /// Stops it like a person does, so it can clean up.
     pub fn stop(&mut self) {
         let mut child = self.child.take().unwrap();
@@ -174,10 +191,10 @@ impl Putemu {
             }
             agent.run(request.body(body.to_owned()).unwrap()).unwrap()
         };
-        let body = response.body_mut().read_to_string().unwrap();
+        let body = response.body_mut().read_to_vec().unwrap();
         (
             response.status().as_u16(),
-            serde_json::from_str(&body).unwrap_or(Value::Null),
+            serde_json::from_slice(&body).unwrap_or(Value::Null),
         )
     }
 

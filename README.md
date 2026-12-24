@@ -29,6 +29,8 @@ code, or use the token `putemu-token`.
 | --- | --- |
 | `putemu start` | Starts put.io and shows each request |
 | `putemu world` | Makes another put.io in the running `putemu`, with its own port, token and data |
+| `putemu fault OPERATION EFFECT` | Breaks the replies of one operation |
+| `putemu reset` | Starts this put.io again. The address and the tokens stay |
 | `putemu approve CODE` | Signs in the device that shows this code |
 | `putemu log --unknown` | Shows requests and options that `putemu` does not know |
 | `putemu operations` | Lists what it can answer and how each answer was checked |
@@ -36,6 +38,22 @@ code, or use the token `putemu-token`.
 - Every command has `--json` and `--port`. The port chooses the put.io.
 - A request that it does not know gets status 501 and the name of the missing part.
 - Files, names and videos are made up. Nothing leaves your machine.
+
+## Use it in tests
+
+`putemu start --json` and `putemu world --json` print the address, the token and
+a secret. A test sends the secret as `Authorization: Bearer SECRET`:
+
+| Request | JSON body | What it does |
+| --- | --- | --- |
+| `POST /_putemu/world` | `{}` | Makes another put.io |
+| `POST /_putemu/fault` | `{"operation": "files.list", "effect": {"status": 503}, "times": 1}` | Breaks replies. `putemu fault --help` lists the effects |
+| `GET /_putemu/fault` | | Lists the faults and how many requests wait |
+| `POST /_putemu/fault/release` | `{"operation": "files.list"}` | Lets the requests go on that `"effect": "hold"` stopped |
+| `POST /_putemu/fault/clear` | | Removes every fault |
+| `POST /_putemu/clock` | `{"now": "2026-01-05T12:00:00Z"}` | Stops the clock at this time |
+| `POST /_putemu/reset` | | Starts this put.io again |
+| `GET /_putemu/log` | | Shows the requests |
 
 ## Links
 
