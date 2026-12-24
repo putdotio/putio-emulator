@@ -14,7 +14,7 @@ concurrency:
 
 jobs:
   verify:
-    runs-on: ubuntu-26.04-arm
+    runs-on: ${{ vars.CI_RUNNER_ARM64 }}
     timeout-minutes: 15
     permissions:
       contents: read
