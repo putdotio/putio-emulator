@@ -17,18 +17,29 @@ pub enum Place {
     Into(&'static str),
     /// Only something below the folder of the comparison.
     Below(&'static str),
+    /// Only something in the trash that this run deleted.
+    Trashed(&'static str),
 }
 
 /// A shape of a request that the comparison may send, and what it does.
 pub type Allowed = (&'static str, &'static str, Effect);
 
 /// Fields that never name a file.
-const HARMLESS: [&str; 4] = ["name", "skip_trash", "sort_by", "time"];
+const HARMLESS: [&str; 8] = [
+    "name",
+    "partial_delete",
+    "skip_nonexistents",
+    "skip_owner_check",
+    "skip_trash",
+    "sort_by",
+    "time",
+    "watched",
+];
 
 impl Place {
     fn field(self) -> &'static str {
         match self {
-            Self::Into(field) | Self::Below(field) => field,
+            Self::Into(field) | Self::Below(field) | Self::Trashed(field) => field,
         }
     }
 }

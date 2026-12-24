@@ -1,7 +1,9 @@
 pub mod account;
 pub mod auth;
 pub mod files;
+pub mod organize;
 pub mod playback;
+pub mod trash;
 
 use crate::compare::{Known, Questions};
 use crate::guard::Allowed;
@@ -30,4 +32,11 @@ macro_rules! area {
     };
 }
 
-pub const AREAS: &[Area] = &[area!(auth), area!(account), area!(files), area!(playback)];
+pub const AREAS: &[Area] = &[
+    area!(auth),
+    area!(account),
+    area!(files),
+    area!(playback),
+    area!(organize),
+    area!(trash),
+];
