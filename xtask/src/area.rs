@@ -4,6 +4,7 @@ pub mod files;
 pub mod playback;
 
 use crate::compare::{Known, Questions};
+use crate::guard::Allowed;
 use crate::side::Result;
 
 pub const FILMS: &str = "Films";
@@ -14,7 +15,7 @@ pub const EPISODE: &str = "Shows/Low Tide/Low Tide – Episode 1.mp4";
 /// What the comparison asks about one area.
 pub struct Area {
     /// The only requests it may send. `{}` stands for any name.
-    pub allowed: &'static [(&'static str, &'static str)],
+    pub allowed: &'static [Allowed],
     pub known: &'static [Known],
     pub ask: fn(&mut Questions<'_>) -> Result<()>,
 }

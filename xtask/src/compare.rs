@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use crate::area::AREAS;
 use crate::fixture;
 use crate::putemu::{LIVE_TOKEN, Putemu, unknown};
-use crate::side::{Answer, Result, Side, Token, fits};
+use crate::side::{Answer, Body, Result, Side, Token, fits};
 
 /// Every form of a flag that clients and people use.
 pub const FLAG_VALUES: [&str; 7] = ["1", "true", "True", "yes", "0", "false", ""];
@@ -286,7 +286,7 @@ impl Questions<'_> {
         token: Token<'_>,
         headers: &[(&str, &str)],
     ) -> Result<Answer> {
-        let answer = self.side.send(method, path, token, headers, None)?;
+        let answer = self.side.send(method, path, token, headers, Body::None)?;
         self.add(question, (method, path, ""), &answer, |_| {});
         Ok(answer)
     }

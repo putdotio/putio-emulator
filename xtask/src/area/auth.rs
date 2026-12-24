@@ -1,7 +1,8 @@
 use crate::compare::{Known, Questions};
+use crate::guard::{Allowed, Effect};
 use crate::side::{Result, Token};
 
-pub const ALLOWED: &[(&str, &str)] = &[("GET", "/v2/oauth2/validate")];
+pub const ALLOWED: &[Allowed] = &[("GET", "/v2/oauth2/validate", Effect::Reads)];
 
 pub const KNOWN: &[Known] = &[];
 
