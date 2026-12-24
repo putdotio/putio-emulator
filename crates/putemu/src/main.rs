@@ -155,20 +155,15 @@ async fn start(cli: &Cli, options: &world::Options) -> Result<(), Box<dyn Error>
         watcher(cli.json, Arc::clone(&unknown), Arc::clone(&left)),
     );
     let started = control::open(&app, cli.port, options.clone())?;
-    if cli.json {
-        say(&started)?;
-    } else {
-        show_world(&started)?;
-        if !options.approve_codes {
-            say("Sign in a device with: putemu approve CODE")?;
+    let shown = show_start(cli, options, &started);
+    if shown.is_ok() {
+        tokio::select! {
+            () = stopped() => {}
+            () = left.notified() => {}
         }
-        say("")?;
-    }
-    tokio::select! {
-        () = stopped() => {}
-        () = left.notified() => {}
     }
     let _ = tokio::time::timeout(LAST_REPLIES, app.close()).await;
+    shown?;
     let unknown = unknown.load(Ordering::Relaxed);
     if unknown > 0 && !cli.json {
         say(format_args!(
@@ -176,6 +171,17 @@ async fn start(cli: &Cli, options: &world::Options) -> Result<(), Box<dyn Error>
         ))?;
     }
     Ok(())
+}
+
+fn show_start(cli: &Cli, options: &world::Options, started: &Value) -> Result<(), Box<dyn Error>> {
+    if cli.json {
+        return say(started);
+    }
+    show_world(started)?;
+    if !options.approve_codes {
+        say("Sign in a device with: putemu approve CODE")?;
+    }
+    say("")
 }
 
 /// Prints each request, with the port of its world when it is not the first one.

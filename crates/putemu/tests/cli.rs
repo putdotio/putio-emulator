@@ -194,6 +194,27 @@ fn port_of(putemu: &Putemu) -> &str {
     putemu.url.rsplit(':').next().unwrap()
 }
 
+fn run_unread(cache: &str, args: &[&str]) {
+    let (reader, writer) = std::io::pipe().unwrap();
+    drop(reader);
+    let output = Command::new(env!("CARGO_BIN_EXE_putemu"))
+        .args(args)
+        .env("XDG_CACHE_HOME", cache)
+        .stdout(writer)
+        .output()
+        .unwrap();
+    let errors = String::from_utf8(output.stderr).unwrap();
+    assert_eq!((output.status.code(), &*errors), (Some(0), ""), "{args:?}");
+}
+
+#[test]
+fn a_start_that_nobody_reads_leaves_nothing_behind() {
+    let cache = format!("{CACHE}/unread");
+    run_unread(&cache, &["--port", "0", "start"]);
+    let left = std::fs::read_dir(format!("{cache}/putemu")).unwrap();
+    assert_eq!(left.count(), 0);
+}
+
 #[test]
 fn every_command_ends_quietly_when_nobody_reads_its_output() {
     let putemu = Putemu::start(&[]);
@@ -220,22 +241,7 @@ fn every_command_ends_quietly_when_nobody_reads_its_output() {
             } else {
                 port
             };
-            let (reader, writer) = std::io::pipe().unwrap();
-            drop(reader);
-            let output = Command::new(env!("CARGO_BIN_EXE_putemu"))
-                .args(["--port", port])
-                .args(json)
-                .args(command)
-                .env("XDG_CACHE_HOME", CACHE)
-                .stdout(writer)
-                .output()
-                .unwrap();
-            let errors = String::from_utf8(output.stderr).unwrap();
-            assert_eq!(
-                (output.status.code(), &*errors),
-                (Some(0), ""),
-                "{command:?}"
-            );
+            run_unread(CACHE, &[&["--port", port], json, command].concat());
         }
     }
 }
