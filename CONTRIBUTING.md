@@ -52,8 +52,10 @@ A sample file that you change or remove needs its old path and checksum in
 ## Check the web apps
 
 These need a checkout of the web repository with its dependencies installed.
-The first runs its web TV browser tests on `putemu` and stops every request to
-another host. The second builds two commits and compares the production files:
+The first runs its browser tests on `putemu` and stops every request to another
+host. For the web app it also builds the commits before and after a real bug fix.
+The test has to fail on the first and pass on the second. The other command
+builds two commits and compares the production files:
 
 ```sh
 cargo xtask e2e --web <checkout>
