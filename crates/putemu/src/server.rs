@@ -21,12 +21,14 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 
 use crate::api::{self, ApiError, Call, Reply};
+use crate::area::updates::Connection;
 use crate::area::uploads;
 use crate::control::{self, Running};
 use crate::fault::{self, Effect};
 use crate::log::{Entry, Record};
 use crate::media::{Range, byte_range};
 use crate::operation::{self, Method, Operation, PathValues, Values};
+use crate::updates::Source;
 use crate::upload::{self, Stopped, Unfinished};
 use crate::visitor;
 use crate::world::{Life, Options, Setup, World};
@@ -197,7 +199,12 @@ async fn handle(State(host): State<Arc<Host>>, request: Request<Body>) -> Respon
         reply = reply(&host, &life, &parts, body) => Some(reply),
     };
     let mut response = match reply {
-        Some((reply, effect)) if !life.is_over() => fault::send(reply, effect, life),
+        Some((mut reply, effect)) if !life.is_over() => {
+            let connection = reply.extensions_mut().remove::<Connection>();
+            let updates = connection
+                .map(|connection| Source::updates(Arc::clone(&host), life.clone(), connection));
+            fault::send(reply, updates, effect, life)
+        }
         _ => error_reply(&ApiError::reset()).map(Body::from),
     };
     if response.status() != StatusCode::RANGE_NOT_SATISFIABLE {
@@ -230,11 +237,14 @@ async fn reply(
     let is_upload = found
         .as_ref()
         .is_some_and(|(operation, _)| operation.is_upload());
+    let takes_text = found
+        .as_ref()
+        .is_some_and(|(operation, _)| operation.form.iter().any(|(name, _)| *name == "text"));
     let read = if is_upload {
         Err(("putemu keeps no copy of an upload".to_owned(), too_large()))
     } else {
         match small(&mut body).await {
-            Ok(Some(body)) => form_values(&parts.headers, &body)
+            Ok(Some(body)) => form_values(&parts.headers, &body, takes_text)
                 .map_err(|error| (error.message.clone(), error_reply(&error))),
             Ok(None) => Err((format!("it has more than {BODY_LIMIT} bytes"), too_large())),
             Err(Left) => return (too_large(), None),
@@ -433,7 +443,11 @@ fn is_too_much(values: &Values) -> bool {
 }
 
 /// The fields of the body as text, and the body itself when it is JSON.
-fn form_values(headers: &HeaderMap, body: &Bytes) -> Result<(Values, Value), ApiError> {
+fn form_values(
+    headers: &HeaderMap,
+    body: &Bytes,
+    takes_text: bool,
+) -> Result<(Values, Value), ApiError> {
     if body.is_empty() {
         return Ok((Values::new(), Value::Null));
     }
@@ -461,6 +475,10 @@ fn form_values(headers: &HeaderMap, body: &Bytes) -> Result<(Values, Value), Api
                 "The body is not a JSON object",
             )),
         },
+        "text/plain" if takes_text => {
+            let text = String::from_utf8_lossy(body).into_owned();
+            Ok((Values::from([("text".to_owned(), text)]), Value::Null))
+        }
         other => Err(ApiError::unknown(format!(
             "putemu does not read a body of type '{other}' yet"
         ))),
@@ -526,6 +544,18 @@ fn whole(reply: Reply, headers: &HeaderMap) -> Response<Bytes> {
             ],
             "<!doctype html>\n<title>Redirecting...</title>\n",
         ),
+        Reply::Updates(connection) => {
+            let headers = [
+                (
+                    header::CONTENT_TYPE,
+                    "application/javascript; charset=UTF-8",
+                ),
+                (header::CACHE_CONTROL, "no-store"),
+            ];
+            let mut response = build(StatusCode::OK, &headers, Bytes::new());
+            response.extensions_mut().insert(connection);
+            response
+        }
         Reply::Empty { status, headers } => {
             let mut response = Response::new(Bytes::new());
             *response.status_mut() = StatusCode::from_u16(status).unwrap_or_default();

@@ -4,6 +4,7 @@ use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use crate::area::auth::Session;
+use crate::area::updates::Connection;
 use crate::operation::{Access, Operation, Options, PathValues, Values};
 use crate::world::{Setup, State};
 
@@ -34,6 +35,8 @@ pub enum Reply {
         status: u16,
         headers: Vec<(&'static str, String)>,
     },
+    /// Stays open and says what changes.
+    Updates(Connection),
     Text {
         content_type: &'static str,
         text: String,

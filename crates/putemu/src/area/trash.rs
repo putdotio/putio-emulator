@@ -103,7 +103,7 @@ fn trashed_json(state: &State, call: &Call<'_>, entry: &Trashed) -> Option<Value
         "parent_id",
         "screenshot",
     ];
-    let mut json = file_json(state, call, entry.files.first()?);
+    let mut json = file_json(state, call.base, entry.files.first()?);
     json.retain(|name, _| FIELDS.contains(&name.as_str()));
     let kept = SignedDuration::from_hours(24 * MADE_UP_DAYS);
     let expires = entry.deleted_at.checked_add(kept);

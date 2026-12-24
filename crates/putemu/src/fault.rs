@@ -15,8 +15,10 @@ use tokio::time::sleep;
 
 use crate::api::ApiError;
 use crate::area::operations;
+use crate::area::updates::Connection;
 use crate::operation::Operation;
 use crate::server::{Host, error_reply};
+use crate::updates::Source;
 use crate::world::Life;
 
 const CHUNK: usize = 64 * 1024;
@@ -39,8 +41,8 @@ pub enum Moment {
     Before,
     /// The bytes of an upload come next. Some clients do not say how many.
     Upload(Option<usize>),
-    /// The reply is ready, with this many bytes.
-    Reply(usize),
+    /// The reply is ready. Live updates do not know how many bytes they will have.
+    Reply(Option<usize>),
 }
 
 /// Bytes count from the start of the reply, also when it is a part of a file.
@@ -70,11 +72,11 @@ impl Effect {
             (Self::StopUploadAfter(place), Moment::Upload(length)) => {
                 length.is_none_or(|length| place < length)
             }
-            (Self::BytesPerSecond(_), Moment::Reply(length)) => length > 0,
+            (Self::BytesPerSecond(_), Moment::Reply(length)) => length != Some(0),
             (
                 Self::CutAfter(place) | Self::StallAfter(place) | Self::ChangeByte(place),
                 Moment::Reply(length),
-            ) => place < length,
+            ) => length.is_none_or(|length| place < length),
             _ => false,
         }
     }
@@ -242,44 +244,82 @@ pub async fn around(
     let reply = answer.await?;
     let has_body = method != Method::HEAD
         && ![StatusCode::NO_CONTENT, StatusCode::NOT_MODIFIED].contains(&reply.status());
-    let length = if has_body { reply.body().len() } else { 0 };
+    let is_open = reply.extensions().get::<Connection>().is_some();
+    let length = (!is_open).then(|| if has_body { reply.body().len() } else { 0 });
     let effect = claim(Moment::Reply(length)).map(|(effect, _)| effect);
     Some((reply, effect))
 }
 
 /// Sends a reply piece by piece, so a fault or a reset can end it.
-pub fn send(reply: Response<Bytes>, effect: Option<Effect>, life: Life) -> Response {
+pub fn send(
+    reply: Response<Bytes>,
+    updates: Option<Source>,
+    effect: Option<Effect>,
+    life: Life,
+) -> Response {
     if matches!(effect, Some(Effect::LoseReply)) {
         end_connection();
     }
-    let (mut parts, mut bytes) = reply.into_parts();
-    let length = bytes.len();
-    parts
-        .headers
-        .insert(header::CONTENT_LENGTH, HeaderValue::from(length));
-    if let Some(Effect::ChangeByte(place)) = effect {
-        let mut changed = bytes.to_vec();
-        if let Some(byte) = changed.get_mut(place) {
-            *byte = !*byte;
-        }
-        bytes = changed.into();
+    let (mut parts, bytes) = reply.into_parts();
+    if updates.is_none() {
+        let length = HeaderValue::from(bytes.len());
+        parts.headers.insert(header::CONTENT_LENGTH, length);
     }
-    let pieces = stream::unfold(Some(0), move |sent| {
-        let (bytes, mut life) = (bytes.clone(), life.clone());
-        async move {
-            let start = sent.filter(|sent| *sent < length)?;
-            let end = tokio::select! {
-                biased;
-                () = life.over() => None,
-                end = next_piece(effect, start, length) => end,
-            };
-            Some(match end {
-                Some(end) => (Ok(bytes.slice(start..end)), Some(end)),
-                None => (Err(io::Error::other("putemu ended this reply")), None),
-            })
-        }
+    let start = Sending {
+        source: updates.unwrap_or(Source::Whole(Some(bytes))),
+        ready: Bytes::new(),
+        sent: 0,
+        effect,
+    };
+    let pieces = stream::unfold(Some((start, life)), |sending| async move {
+        let (mut sending, mut life) = sending?;
+        let piece = tokio::select! {
+            biased;
+            () = life.over() => Err(io::Error::other("putemu ended this reply")),
+            piece = sending.next() => piece.transpose()?,
+        };
+        let next = piece.is_ok().then_some((sending, life));
+        Some((piece, next))
     });
     Response::from_parts(parts, Body::from_stream(pieces))
+}
+
+/// A reply on its way.
+struct Sending {
+    source: Source,
+    /// Bytes that did not go out so far.
+    ready: Bytes,
+    sent: usize,
+    effect: Option<Effect>,
+}
+
+impl Sending {
+    /// The next bytes, nothing after the last ones, or an error when a fault ends it.
+    async fn next(&mut self) -> io::Result<Option<Bytes>> {
+        let is_stopped = matches!(
+            self.effect,
+            Some(Effect::CutAfter(limit) | Effect::StallAfter(limit)) if self.sent >= limit
+        );
+        if self.ready.is_empty() && !is_stopped {
+            match self.source.more().await {
+                Some(bytes) if !bytes.is_empty() => self.ready = bytes,
+                _ => return Ok(None),
+            }
+        }
+        let start = self.sent;
+        let end = next_piece(self.effect, start, start + self.ready.len()).await;
+        let end = end.ok_or_else(|| io::Error::other("putemu ended this reply"))?;
+        let mut piece = self.ready.split_to(end - start);
+        if let Some(Effect::ChangeByte(place)) = self.effect
+            && (start..end).contains(&place)
+        {
+            let mut changed = piece.to_vec();
+            changed[place - start] = !changed[place - start];
+            piece = changed.into();
+        }
+        self.sent = end;
+        Ok(Some(piece))
+    }
 }
 
 /// Waits for its turn and returns where the next piece ends. `None` ends the connection.
@@ -322,7 +362,7 @@ mod tests {
             let router = Router::new().fallback(move || async move {
                 let mut reply = Response::new(Bytes::new());
                 *reply.status_mut() = StatusCode::from_u16(status).unwrap();
-                send(reply, Some(Effect::LoseReply), Life::new(receiver))
+                send(reply, None, Some(Effect::LoseReply), Life::new(receiver))
             });
             let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
             let address = listener.local_addr().unwrap();

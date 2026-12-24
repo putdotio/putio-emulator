@@ -13,6 +13,7 @@ use crate::area::files::Files;
 use crate::area::history::History;
 use crate::area::sharing::Sharing;
 use crate::area::transfers::Transfers;
+use crate::area::updates::Updates;
 use crate::area::uploads::Uploads;
 use crate::fault::Faults;
 use crate::log::{Log, Records};
@@ -77,6 +78,7 @@ pub struct State {
     pub transfers: Transfers,
     pub conversions: Conversions,
     pub uploads: Uploads,
+    pub updates: Updates,
     pub lost_files: BTreeSet<u64>,
 }
 
@@ -185,6 +187,7 @@ impl State {
             transfers: Transfers::default(),
             conversions: Conversions::default(),
             uploads: Uploads::default(),
+            updates: Updates::default(),
             lost_files: situation.lost_files.clone(),
         }
     }

@@ -12,10 +12,18 @@ use crate::side::Result;
 const PLAYWRIGHT_CONFIG: &str = "playwright.putemu.config.ts";
 
 const PLAYER_TEST: &str = "e2e/players/outage.putemu.ts";
+/// These run only on the newest web app.
+const MOVING_TEST: &str = "e2e/players/moving.putemu.ts";
 
 /// A real bug of the web app: one failed stream request ended the video.
 const BROKEN: &str = "ff45fb034";
 const FIXED: &str = "22941f0f6";
+const MOVING: [&str; 4] = [
+    "plays, seeks and shows new frames",
+    "stops and records a request to another host",
+    "hears of a finished transfer while nothing asks for it, and plays it",
+    "continues an upload that lost its connection",
+];
 const REPEATS: usize = 3;
 const ANSWERS: &str = "plays a stream that answers";
 const FAILS_ONCE: &str = "plays a stream that fails once";
@@ -87,7 +95,16 @@ fn replay(
     is_broken: bool,
 ) -> Result<Vec<String>> {
     copy.checkout(commit)?;
-    copy.build("@putdotio/app", &[("PUBLIC_PUTIO_API_URL", &putemu.base)])?;
+    let address = |path: &str| putemu.base.clone() + path;
+    copy.build(
+        "@putdotio/app",
+        &[
+            ("PUBLIC_PUTIO_API_URL", &putemu.base),
+            ("PUBLIC_PUTIO_HTTP_UPLOAD_URL", &address("/v2/files/upload")),
+            ("PUBLIC_PUTIO_SOCKET_URL", &address("/socket/sockjs")),
+            ("PUBLIC_PUTIO_TUS_UPLOAD_URL", &address("/files/")),
+        ],
+    )?;
     let app = copy.0.join("apps/app");
     for file in [PLAYWRIGHT_CONFIG, PLAYER_TEST] {
         fs::copy(checkout.join("apps/app").join(file), app.join(file))?;
@@ -119,6 +136,18 @@ fn replay(
             }
             let label = |found| format!("{title}, run {run}: {found}");
             problems.extend(found.into_iter().map(label));
+        }
+    }
+    if commit == "HEAD" {
+        for title in MOVING {
+            let tests = playwright(putemu, &app)?
+                .args([MOVING_TEST, "--grep", title])
+                .status()?;
+            let mut found = log_problems(&putemu.run("log")?);
+            if !tests.success() {
+                found.push(tests.to_string());
+            }
+            problems.extend(found.into_iter().map(|found| format!("{title}: {found}")));
         }
     }
     Ok(problems)

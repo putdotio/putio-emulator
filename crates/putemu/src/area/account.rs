@@ -15,6 +15,9 @@ const CONFIG_VALUE: usize = 50_000;
 pub const USER_ID: u64 = 1;
 pub const MADE_UP_DATE: &str = "2026-01-05T12:00:00";
 
+/// Signs a client in for live updates.
+pub const PUSH_TOKEN: &str = "putemu-push-token";
+
 pub const OPERATIONS: &[Operation] = &[
     get(
         "account.info",
@@ -515,7 +518,7 @@ fn info(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
         info["paddle_user_id"] = Value::Null;
     }
     if call.flag("push_token") {
-        info["push_token"] = json!("putemu-push-token");
+        info["push_token"] = json!(PUSH_TOKEN);
     }
     if call.flag("pas") {
         info["pas"] = json!({ "user_hash": "putemu-user-hash" });
