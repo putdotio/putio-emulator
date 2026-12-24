@@ -155,6 +155,7 @@ pub fn ok(mut body: Value) -> Result<Reply, ApiError> {
 mod tests {
     use super::*;
     use crate::operation::{Evidence, Method, OptionKind};
+    use crate::world::Options;
 
     #[test]
     fn reads_a_flag_from_the_place_that_declares_it() {
@@ -168,7 +169,7 @@ mod tests {
             evidence: Evidence::Assumed,
             answer: |_, _| ok(json!({})),
         };
-        let setup = Setup::new(([127, 0, 0, 1], 1).into(), false);
+        let setup = Setup::new(1, ([127, 0, 0, 1], 1).into(), Options::default());
         let flags = |query: &[&str], form: &[&str], value: &str| {
             let values = |names: &[&str]| -> Values {
                 names

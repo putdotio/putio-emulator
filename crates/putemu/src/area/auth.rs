@@ -58,9 +58,9 @@ pub enum Session {
 
 impl Auth {
     pub fn create_code(&mut self, setup: &Setup) -> String {
-        let code = code_text(self.codes.len() as u64);
+        let code = code_text(setup.number * 1_000_000 + self.codes.len() as u64);
         self.codes.insert(code.clone(), Code::Waiting);
-        if setup.approve_codes {
+        if setup.options.approve_codes {
             self.approve(setup, &code);
         }
         code
@@ -144,6 +144,7 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
+    use crate::world::Options;
 
     #[test]
     fn codes_do_not_repeat() {
@@ -153,7 +154,7 @@ mod tests {
 
     #[test]
     fn a_code_gives_one_token_after_approval() {
-        let setup = Setup::new(([127, 0, 0, 1], 1).into(), false);
+        let setup = Setup::new(1, ([127, 0, 0, 1], 1).into(), Options::default());
         let mut auth = Auth::default();
         let code = auth.create_code(&setup);
         assert_eq!(auth.code_token(&code), Some(None));

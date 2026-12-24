@@ -1,17 +1,20 @@
 #![allow(dead_code, reason = "each test file uses only a part")]
 
 use std::io::{BufRead, BufReader};
+use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 
 use serde_json::Value;
 
 const CACHE: &str = env!("CARGO_TARGET_TMPDIR");
 
-/// A `putemu` that stops when this value goes away.
+/// One world. The first one stops its `putemu` when this value goes away.
 pub struct Putemu {
-    child: Child,
+    child: Option<Child>,
     pub url: String,
+    pub token: String,
     pub video: String,
+    secret: String,
 }
 
 impl Putemu {
@@ -27,12 +30,53 @@ impl Putemu {
         BufReader::new(child.stdout.take().unwrap())
             .read_line(&mut line)
             .unwrap();
-        let started: Value = serde_json::from_str(&line).unwrap();
+        Self::new(Some(child), &serde_json::from_str(&line).unwrap())
+    }
+
+    fn new(child: Option<Child>, started: &Value) -> Self {
+        let text = |name: &str| started[name].as_str().unwrap().to_owned();
         Self {
             child,
-            url: started["url"].as_str().unwrap().to_owned(),
-            video: started["video"].as_str().unwrap().to_owned(),
+            url: text("url"),
+            token: text("token"),
+            video: text("video"),
+            secret: text("secret"),
         }
+    }
+
+    /// Another world in the same `putemu`.
+    pub fn world(&self, options: &Value) -> Self {
+        let (status, started) = self.control("POST", "world", options);
+        assert_eq!(status, 200, "{started}");
+        Self::new(None, &started)
+    }
+
+    pub fn control(&self, method: &str, name: &str, body: &Value) -> (u16, Value) {
+        let headers = [("authorization", &*self.secret())];
+        let body = if body.is_null() {
+            String::new()
+        } else {
+            body.to_string()
+        };
+        self.send(method, &format!("/_putemu/{name}"), &headers, &body)
+    }
+
+    /// Stops it like a person does, so it can clean up.
+    pub fn stop(&mut self) {
+        let mut child = self.child.take().unwrap();
+        let process = child.id().to_string();
+        assert!(
+            Command::new("kill")
+                .arg(process)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(child.wait().unwrap().success());
+    }
+
+    pub fn state_file(&self) -> PathBuf {
+        format!("{CACHE}/putemu/{}.json", self.port()).into()
     }
 
     fn port(&self) -> &str {
@@ -89,16 +133,16 @@ impl Putemu {
     }
 
     pub fn secret(&self) -> String {
-        let state = std::fs::read(format!("{CACHE}/putemu/{}.json", self.port())).unwrap();
-        let state: Value = serde_json::from_slice(&state).unwrap();
-        format!("Bearer {}", state["secret"].as_str().unwrap())
+        format!("Bearer {}", self.secret)
     }
 }
 
 impl Drop for Putemu {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(child) = &mut self.child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 
