@@ -21,7 +21,7 @@ const KNOWN: [(&str, &str); 3] = [
 #[serde(try_from = "Source")]
 pub struct Situation {
     pub account: Plan,
-    /// These files show in lists, but their content is gone.
+    /// These videos show in lists, but their content is gone.
     pub lost_files: BTreeSet<u64>,
     pub faults: Vec<Fault>,
 }
@@ -76,9 +76,13 @@ impl TryFrom<Source> for Situation {
 impl Content {
     fn check(self) -> Result<Situation, String> {
         let files = Files::sample();
-        let has_content = |id: u64| files.get(id).is_some_and(|file| file.kind != Kind::Folder);
-        if let Some(id) = self.lost_files.iter().find(|id| !has_content(**id)) {
-            return Err(format!("no file {id} has content to lose"));
+        let is_video = |id: u64| {
+            files
+                .get(id)
+                .is_some_and(|file| matches!(file.kind, Kind::Video { .. }))
+        };
+        if let Some(id) = self.lost_files.iter().find(|id| !is_video(**id)) {
+            return Err(format!("file {id} is not a video that can get lost"));
         }
         for fault in &self.faults {
             fault.check()?;
@@ -115,8 +119,9 @@ mod tests {
             (r#"{"acount": {}}"#, "unknown field"),
             (r#"{"account": {"stattus": "active"}}"#, "unknown field"),
             (r#"{"account": {"status": "gone"}}"#, "unknown variant"),
-            (r#"{"lost_files": [7]}"#, "no file 7"),
-            (r#"{"lost_files": [101]}"#, "no file 101"),
+            (r#"{"lost_files": [7]}"#, "file 7 is not a video"),
+            (r#"{"lost_files": [101]}"#, "file 101 is not a video"),
+            (r#"{"lost_files": [1002]}"#, "file 1002 is not a video"),
             (
                 r#"{"faults": [{"operation": "x", "effect": "hold"}]}"#,
                 "putemu operations",
