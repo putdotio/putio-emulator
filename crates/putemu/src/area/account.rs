@@ -1,11 +1,9 @@
 use serde_json::{Map, Value, json};
 
-use super::auth::DOWNLOAD_TOKEN;
-use super::files::ROOT;
+use super::files::{ROOT, icon};
 use crate::api::{ApiError, Call, Reply, ok};
-use crate::media;
 use crate::operation::{Access, Evidence, Method, Operation, OptionKind, get};
-use crate::world::World;
+use crate::world::State;
 
 pub const USER_ID: u64 = 1;
 
@@ -64,7 +62,7 @@ pub const OPERATIONS: &[Operation] = &[
         Access::Public,
         &[],
         Evidence::Assumed,
-        avatar,
+        icon,
     ),
 ];
 
@@ -123,45 +121,37 @@ impl Account {
     }
 }
 
-fn settings(world: &mut World, _: &Call<'_>) -> Result<Reply, ApiError> {
-    ok(json!({ "settings": world.account.settings }))
+fn settings(state: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
+    ok(json!({ "settings": state.account.settings }))
 }
 
-fn config(world: &mut World, _: &Call<'_>) -> Result<Reply, ApiError> {
-    ok(json!({ "config": world.account.config }))
+fn config(state: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
+    ok(json!({ "config": state.account.config }))
 }
 
-fn set_config(world: &mut World, call: &Call<'_>) -> Result<Reply, ApiError> {
+fn set_config(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     let value = call
         .json
         .get("value")
         .ok_or_else(|| ApiError::invalid_value("value"))?;
-    world
+    state
         .account
         .config
         .insert(call.key().to_owned(), value.clone());
     ok(json!({}))
 }
 
-fn delete_config(world: &mut World, call: &Call<'_>) -> Result<Reply, ApiError> {
-    world.account.config.remove(call.key());
+fn delete_config(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    state.account.config.remove(call.key());
     ok(json!({}))
 }
 
-fn avatar(_: &mut World, _: &Call<'_>) -> Result<Reply, ApiError> {
-    Ok(Reply::Content {
-        content_type: "image/png",
-        bytes: media::ICON,
-        name: None,
-    })
-}
-
-fn info(world: &mut World, call: &Call<'_>) -> Result<Reply, ApiError> {
-    let account = &world.account;
-    let used = world
+fn info(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let account = &state.account;
+    let used = state
         .files
         .get(ROOT)
-        .map_or(0, |root| world.files.size(root));
+        .map_or(0, |root| state.files.size(root));
     let mut info = json!({
         "account_active": true,
         "account_status": "active",
@@ -187,7 +177,7 @@ fn info(world: &mut World, call: &Call<'_>) -> Result<Reply, ApiError> {
         "warnings": {},
     });
     if call.flag("download_token") {
-        info["download_token"] = json!(DOWNLOAD_TOKEN);
+        info["download_token"] = json!(call.setup.download_token);
     }
     if call.flag("features") {
         info["features"] = json!({});

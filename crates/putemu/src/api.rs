@@ -2,8 +2,8 @@ use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use crate::area::auth::Session;
-use crate::operation::{Access, Operation, PathValues, Values};
-use crate::world::World;
+use crate::operation::{Access, Operation, Options, PathValues, Values};
+use crate::world::{Setup, State};
 
 #[derive(Debug)]
 pub struct Call<'a> {
@@ -14,6 +14,7 @@ pub struct Call<'a> {
     /// The body when it is JSON, with the types that `form` does not keep.
     pub json: Value,
     pub session: Option<Session>,
+    pub setup: &'a Setup,
     /// The address that the client used, so links in the reply work for it.
     pub base: &'a str,
     pub now: Timestamp,
@@ -103,7 +104,7 @@ impl ApiError {
     }
 }
 
-pub fn answer(world: &mut World, call: &Call<'_>) -> Result<Reply, ApiError> {
+pub fn answer(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     match (call.operation.access, &call.session) {
         (Access::Public, _)
         | (Access::Account, Some(Session::Account { .. }))
@@ -117,7 +118,7 @@ pub fn answer(world: &mut World, call: &Call<'_>) -> Result<Reply, ApiError> {
         }
         (Access::Account | Access::Subtitle, None) => return Err(ApiError::unauthorized()),
     }
-    (call.operation.answer)(world, call)
+    (call.operation.answer)(state, call)
 }
 
 impl Call<'_> {
@@ -126,16 +127,59 @@ impl Call<'_> {
     }
 
     pub fn flag(&self, name: &str) -> bool {
-        let known = self
-            .operation
-            .query
-            .iter()
-            .find(|(known, _)| *known == name);
-        known.is_some_and(|(_, kind)| self.query.get(name).is_some_and(|value| kind.is_on(value)))
+        let is_on = |options: Options, values: &Values| {
+            let known = options.iter().find(|(known, _)| *known == name);
+            known.is_some_and(|(_, kind)| values.get(name).is_some_and(|value| kind.is_on(value)))
+        };
+        is_on(self.operation.query, &self.query) || is_on(self.operation.form, &self.form)
     }
 }
 
 pub fn ok(mut body: Value) -> Result<Reply, ApiError> {
     body["status"] = json!("OK");
     Ok(Reply::Json(body))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::operation::{Evidence, Method, OptionKind};
+
+    #[test]
+    fn reads_a_flag_from_the_place_that_declares_it() {
+        static OPERATION: Operation = Operation {
+            name: "test",
+            method: Method::Post,
+            path: "/test",
+            access: Access::Public,
+            query: &[("in_query", OptionKind::Flag)],
+            form: &[("in_form", OptionKind::Flag)],
+            evidence: Evidence::Assumed,
+            answer: |_, _| ok(json!({})),
+        };
+        let setup = Setup::new(([127, 0, 0, 1], 1).into(), false);
+        let flags = |query: &[&str], form: &[&str], value: &str| {
+            let values = |names: &[&str]| -> Values {
+                names
+                    .iter()
+                    .map(|name| ((*name).to_owned(), value.to_owned()))
+                    .collect()
+            };
+            let call = Call {
+                operation: &OPERATION,
+                path: PathValues::default(),
+                query: values(query),
+                form: values(form),
+                json: Value::Null,
+                session: None,
+                setup: &setup,
+                base: "",
+                now: Timestamp::UNIX_EPOCH,
+            };
+            (call.flag("in_query"), call.flag("in_form"))
+        };
+        assert_eq!(flags(&["in_query"], &["in_form"], "1"), (true, true));
+        assert_eq!(flags(&["in_query"], &["in_form"], "0"), (false, false));
+        assert_eq!(flags(&["in_form"], &["in_query"], "1"), (false, false));
+    }
 }

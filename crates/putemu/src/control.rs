@@ -33,7 +33,7 @@ pub fn handle(app: &App, path: &str, parts: &Parts, body: &Bytes) -> Response {
             let code = serde_json::from_slice::<Value>(body)
                 .ok()
                 .and_then(|body| Some(body["code"].as_str()?.trim().to_uppercase()));
-            if code.is_some_and(|code| lock(&app.world).auth.approve(&code)) {
+            if code.is_some_and(|code| lock(&app.world).approve(&code)) {
                 json_reply(StatusCode::OK, &json!({ "approved": true }))
             } else {
                 let error = "putemu did not give out this code";

@@ -1,4 +1,3 @@
-use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use axum::Router;
@@ -19,7 +18,7 @@ use crate::fault::{self, Fault};
 use crate::log::{Entry, Log};
 use crate::media::{Range, byte_range};
 use crate::operation::{self, Method, Values};
-use crate::world::World;
+use crate::world::{Setup, World};
 
 const BODY_LIMIT: usize = 1024 * 1024;
 const LAST_MODIFIED: &str = "Mon, 05 Jan 2026 12:00:00 GMT";
@@ -30,7 +29,6 @@ pub struct App {
     pub world: Mutex<World>,
     pub log: Mutex<Log>,
     pub faults: Mutex<Vec<Fault>>,
-    pub address: SocketAddr,
     pub secret: String,
     pub watcher: Watcher,
 }
@@ -102,19 +100,21 @@ async fn reply(app: &App, parts: &Parts, body: &Bytes) -> Response {
     let file = values.id;
     let response = fault::around(app, operation, || {
         let token = token(&parts.headers, &query);
-        let mut world = lock(&app.world);
+        let mut guard = lock(&app.world);
+        let world = &mut *guard;
         let call = Call {
             operation,
             path: values,
-            session: token.and_then(|token| world.auth.session(&token)),
+            session: token.and_then(|token| world.session(&token)),
             query,
             form,
             json,
-            base: &base(app, &parts.headers),
+            setup: &world.setup,
+            base: &base(&world.setup, &parts.headers),
             now: Timestamp::now(),
         };
-        let result = api::answer(&mut world, &call);
-        drop(world);
+        let result = api::answer(&mut world.state, &call);
+        drop(guard);
         match result {
             Ok(reply) => send(reply, &parts.headers),
             Err(error) => error_reply(&error),
@@ -154,11 +154,11 @@ fn record(
     (app.watcher)(&entry);
 }
 
-fn base(app: &App, headers: &HeaderMap) -> String {
+fn base(setup: &Setup, headers: &HeaderMap) -> String {
     let host = headers
         .get(header::HOST)
         .and_then(|host| host.to_str().ok())
-        .map_or_else(|| app.address.to_string(), str::to_owned);
+        .map_or_else(|| setup.address.to_string(), str::to_owned);
     format!("http://{host}")
 }
 

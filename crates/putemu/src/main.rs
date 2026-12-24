@@ -20,13 +20,13 @@ use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
-use area::auth::READY_TOKEN;
 use area::files::SAMPLE_VIDEO;
 use area::playback;
 use control::Running;
 use log::Log;
+use operation::Options;
 use server::App;
-use world::World;
+use world::{Setup, World};
 
 const DEFAULT_PORT: u16 = 7888;
 /// A video that still streams must not keep a stopped putemu alive.
@@ -103,16 +103,17 @@ async fn start(cli: &Cli, approve_codes: bool) -> Result<(), Box<dyn Error>> {
     .save()?;
 
     let json = cli.json;
+    let setup = Setup::new(address, approve_codes);
     let url = format!("http://{address}");
-    let video = playback::content_url(&url, SAMPLE_VIDEO);
+    let video = playback::content_url(&url, &setup, SAMPLE_VIDEO);
     if json {
         println!(
             "{}",
-            json!({ "url": url, "token": READY_TOKEN, "video": video })
+            json!({ "url": url, "token": setup.token, "video": video })
         );
     } else {
         println!("put.io runs at {url}");
-        println!("Signed-in token: {READY_TOKEN}");
+        println!("Signed-in token: {}", setup.token);
         println!("Play a video in your browser: {video}");
         if !approve_codes {
             println!("Sign in a device with: putemu approve CODE");
@@ -120,10 +121,9 @@ async fn start(cli: &Cli, approve_codes: bool) -> Result<(), Box<dyn Error>> {
         println!();
     }
     let app = Arc::new(App {
-        world: Mutex::new(World::new(approve_codes)),
+        world: Mutex::new(World::new(setup)),
         log: Mutex::new(Log::default()),
         faults: Mutex::new(Vec::new()),
-        address,
         secret,
         watcher: Box::new(move |entry| {
             let entry = json!(entry);
@@ -236,14 +236,16 @@ fn show_operations(json: bool) {
     for operation in area::operations() {
         let method = operation.method.name();
         if json {
-            let options: serde_json::Map<_, _> = operation
-                .query
-                .iter()
-                .map(|(name, kind)| ((*name).to_owned(), json!(kind)))
-                .collect();
+            let options = |options: Options| -> serde_json::Map<_, _> {
+                options
+                    .iter()
+                    .map(|(name, kind)| ((*name).to_owned(), json!(kind)))
+                    .collect()
+            };
             let entry = json!({
                 "name": operation.name,
-                "query": options,
+                "query": options(operation.query),
+                "form": options(operation.form),
                 "method": method,
                 "path": operation.path,
                 "evidence": operation.evidence,
