@@ -2,6 +2,10 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
+use crate::api::{ApiError, Call, Reply};
+use crate::area::operations;
+use crate::world::World;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Method {
     Get,
@@ -28,14 +32,14 @@ pub enum Evidence {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub enum Kind {
+pub enum OptionKind {
     Flag,
     Number,
     Text,
     OneOf(&'static [&'static str]),
 }
 
-impl Kind {
+impl OptionKind {
     fn accepts(self, value: &str) -> bool {
         match self {
             Self::Flag => matches!(value, "0" | "1"),
@@ -46,43 +50,11 @@ impl Kind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Op {
-    CodeCreate,
-    CodeCheck,
-    TokenValidate,
-    AccountInfo,
-    AccountSettings,
-    Config,
-    FilesList,
-    FilesListContinue,
-    Subtitles,
-    SubtitleDownload,
-    NextFile,
-    StartFromGet,
-    StartFromSet,
-    StartFromDelete,
-    Mp4Status,
-    Mp4Stream,
-    Stream,
-    HlsMaster,
-    HlsVideo,
-    HlsKeyframes,
-    HlsSubtitles,
-    HlsSegment,
-    HlsSubtitleSegment,
-    Content,
-    Screenshot,
-    Thumbnail,
-    FileIcon,
-    Avatar,
-}
-
-type Options = &'static [(&'static str, Kind)];
+type Answer = fn(&mut World, &Call<'_>) -> Result<Reply, ApiError>;
+type Options = &'static [(&'static str, OptionKind)];
 
 #[derive(Debug)]
 pub struct Operation {
-    pub op: Op,
     pub name: &'static str,
     pub method: Method,
     pub path: &'static str,
@@ -90,22 +62,18 @@ pub struct Operation {
     pub query: Options,
     pub form: Options,
     pub evidence: Evidence,
+    pub answer: Answer,
 }
 
-const FILE_TYPES: Kind = Kind::OneOf(&[
-    "FOLDER", "FILE", "AUDIO", "VIDEO", "IMAGE", "ARCHIVE", "PDF", "TEXT", "SWF",
-]);
-
-const fn get(
-    op: Op,
+pub const fn get(
     name: &'static str,
     path: &'static str,
     access: Access,
     query: Options,
     evidence: Evidence,
+    answer: Answer,
 ) -> Operation {
     Operation {
-        op,
         name,
         method: Method::Get,
         path,
@@ -113,248 +81,9 @@ const fn get(
         query,
         form: &[],
         evidence,
+        answer,
     }
 }
-
-pub static OPERATIONS: &[Operation] = &[
-    get(
-        Op::CodeCreate,
-        "auth.code.create",
-        "/v2/oauth2/oob/code",
-        Access::Public,
-        &[("app_id", Kind::Number), ("client_name", Kind::Text)],
-        Evidence::Documented,
-    ),
-    get(
-        Op::CodeCheck,
-        "auth.code.check",
-        "/v2/oauth2/oob/code/{code}",
-        Access::Public,
-        &[],
-        Evidence::Documented,
-    ),
-    get(
-        Op::TokenValidate,
-        "auth.token.validate",
-        "/v2/oauth2/validate",
-        Access::Public,
-        &[],
-        Evidence::Live,
-    ),
-    get(
-        Op::AccountInfo,
-        "account.info",
-        "/v2/account/info",
-        Access::Account,
-        &[("download_token", Kind::Flag), ("features", Kind::Flag)],
-        Evidence::Live,
-    ),
-    get(
-        Op::AccountSettings,
-        "account.settings",
-        "/v2/account/settings",
-        Access::Account,
-        &[],
-        Evidence::Live,
-    ),
-    get(
-        Op::Config,
-        "config",
-        "/v2/config",
-        Access::Account,
-        &[],
-        Evidence::Live,
-    ),
-    get(
-        Op::FilesList,
-        "files.list",
-        "/v2/files/list",
-        Access::Account,
-        &[
-            ("parent_id", Kind::Number),
-            ("per_page", Kind::Number),
-            ("breadcrumbs", Kind::Flag),
-            ("media_info_parent", Kind::Flag),
-            ("mp4_status_parent", Kind::Flag),
-            ("mp4_stream_url_parent", Kind::Flag),
-            ("stream_url_parent", Kind::Flag),
-            ("video_metadata_parent", Kind::Flag),
-        ],
-        Evidence::Live,
-    ),
-    Operation {
-        op: Op::FilesListContinue,
-        name: "files.list.continue",
-        method: Method::Post,
-        path: "/v2/files/list/continue",
-        access: Access::Account,
-        query: &[("per_page", Kind::Number)],
-        form: &[("cursor", Kind::Text), ("per_page", Kind::Number)],
-        evidence: Evidence::Live,
-    },
-    get(
-        Op::Subtitles,
-        "files.subtitles",
-        "/v2/files/{id}/subtitles",
-        Access::Account,
-        &[],
-        Evidence::Live,
-    ),
-    get(
-        Op::SubtitleDownload,
-        "files.subtitles.download",
-        "/v2/files/{id}/subtitles/{key}",
-        Access::Subtitle,
-        &[("format", Kind::OneOf(&["webvtt"]))],
-        Evidence::Live,
-    ),
-    get(
-        Op::NextFile,
-        "files.next",
-        "/v2/files/{id}/next-file",
-        Access::Account,
-        &[("file_type", FILE_TYPES)],
-        Evidence::Live,
-    ),
-    get(
-        Op::StartFromGet,
-        "files.start-from",
-        "/v2/files/{id}/start-from",
-        Access::Account,
-        &[],
-        Evidence::Live,
-    ),
-    Operation {
-        op: Op::StartFromSet,
-        name: "files.start-from.set",
-        method: Method::Post,
-        path: "/v2/files/{id}/start-from/set",
-        access: Access::Account,
-        query: &[],
-        form: &[("time", Kind::Number)],
-        evidence: Evidence::Live,
-    },
-    get(
-        Op::StartFromDelete,
-        "files.start-from.delete",
-        "/v2/files/{id}/start-from/delete",
-        Access::Account,
-        &[],
-        Evidence::Live,
-    ),
-    get(
-        Op::Mp4Status,
-        "files.mp4",
-        "/v2/files/{id}/mp4",
-        Access::Account,
-        &[],
-        Evidence::Live,
-    ),
-    get(
-        Op::Mp4Stream,
-        "files.mp4.stream",
-        "/v2/files/{id}/mp4/stream",
-        Access::Media,
-        &[],
-        Evidence::Live,
-    ),
-    get(
-        Op::Stream,
-        "files.stream",
-        "/v2/files/{id}/stream",
-        Access::Media,
-        &[],
-        Evidence::Live,
-    ),
-    get(
-        Op::HlsMaster,
-        "files.hls",
-        "/v2/files/{id}/hls/media.m3u8",
-        Access::Media,
-        &[("max_subtitle_count", Kind::Number)],
-        Evidence::Live,
-    ),
-    get(
-        Op::HlsVideo,
-        "media.hls.video",
-        "/hls/playlist/{key}/index-v1-a1.m3u8",
-        Access::Media,
-        &[],
-        Evidence::Live,
-    ),
-    get(
-        Op::HlsKeyframes,
-        "media.hls.keyframes",
-        "/hls/playlist/{key}/iframes-v1-a1.m3u8",
-        Access::Media,
-        &[],
-        Evidence::Live,
-    ),
-    get(
-        Op::HlsSubtitles,
-        "media.hls.subtitles",
-        "/hls/playlist/{key}/index.m3u8",
-        Access::Media,
-        &[],
-        Evidence::Live,
-    ),
-    get(
-        Op::HlsSegment,
-        "media.hls.segment",
-        "/hls/stream-new/{key}/{segment}",
-        Access::Media,
-        &[],
-        Evidence::Live,
-    ),
-    get(
-        Op::HlsSubtitleSegment,
-        "media.hls.subtitle-segment",
-        "/hls/stream/{key}/{segment}",
-        Access::Media,
-        &[],
-        Evidence::Live,
-    ),
-    get(
-        Op::Content,
-        "media.content",
-        "/stream/{id}",
-        Access::Media,
-        &[("u", Kind::Text), ("stream", Kind::Flag)],
-        Evidence::Live,
-    ),
-    get(
-        Op::Screenshot,
-        "media.screenshot",
-        "/screenshots/{key}",
-        Access::Public,
-        &[],
-        Evidence::Assumed,
-    ),
-    get(
-        Op::Thumbnail,
-        "media.thumbnail",
-        "/thumbnails/{key}",
-        Access::Public,
-        &[],
-        Evidence::Assumed,
-    ),
-    get(
-        Op::FileIcon,
-        "media.icon",
-        "/images/file_types/{key}",
-        Access::Public,
-        &[],
-        Evidence::Assumed,
-    ),
-    get(
-        Op::Avatar,
-        "media.avatar",
-        "/avatars/{key}",
-        Access::Public,
-        &[],
-        Evidence::Assumed,
-    ),
-];
 
 #[derive(Debug, Default)]
 pub struct PathValues {
@@ -363,8 +92,7 @@ pub struct PathValues {
 }
 
 pub fn find(method: Method, path: &str) -> Option<(&'static Operation, PathValues)> {
-    OPERATIONS
-        .iter()
+    operations()
         .filter(|operation| operation.method == method)
         .find_map(|operation| Some((operation, match_path(operation.path, path)?)))
 }
@@ -423,7 +151,7 @@ mod tests {
     #[test]
     fn finds_an_operation_by_method_and_path() {
         let (operation, values) = find(Method::Get, "/v2/files/12/subtitles").unwrap();
-        assert_eq!((operation.op, values.id), (Op::Subtitles, Some(12)));
+        assert_eq!((operation.name, values.id), ("files.subtitles", Some(12)));
         assert!(find(Method::Post, "/v2/files/12/subtitles").is_none());
         assert!(find(Method::Get, "/v2/files/abc/subtitles").is_none());
         assert!(find(Method::Get, "/v2/files/12/subtitles/").is_none());
@@ -431,13 +159,11 @@ mod tests {
 
     #[test]
     fn every_operation_is_reachable_and_has_its_own_name() {
-        for operation in OPERATIONS {
+        for operation in operations() {
             let path = operation.path.replace("{id}", "1").replace(['{', '}'], "");
             let (found, _) = find(operation.method, &path).unwrap();
             assert_eq!(found.name, operation.name);
-            let same_name = OPERATIONS
-                .iter()
-                .filter(|other| other.name == operation.name);
+            let same_name = operations().filter(|other| other.name == operation.name);
             assert_eq!(same_name.count(), 1, "{}", operation.name);
         }
     }

@@ -5,6 +5,9 @@ use serde_json::{Map, Value, json};
 use ureq::http::{Request, Uri};
 use ureq::{Agent, SendBody};
 
+use crate::area::AREAS;
+use crate::fixture;
+
 pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const ORIGIN: &str = "http://127.0.0.1:4330";
@@ -19,36 +22,6 @@ const HEADERS: [&str; 9] = [
     "content-type",
     "location",
     "accept-ranges",
-];
-
-/// The only requests that the comparison may send. `{}` stands for any name.
-const ALLOWED: &[(&str, &str)] = &[
-    ("GET", "/v2/oauth2/validate"),
-    ("GET", "/v2/account/info"),
-    ("GET", "/v2/account/settings"),
-    ("GET", "/v2/config"),
-    ("GET", "/v2/files/list"),
-    ("OPTIONS", "/v2/files/list"),
-    ("POST", "/v2/files/list/continue"),
-    ("GET", "/v2/files/{}/subtitles"),
-    ("GET", "/v2/files/{}/subtitles/{}"),
-    ("GET", "/v2/files/{}/next-file"),
-    ("GET", "/v2/files/{}/start-from"),
-    ("POST", "/v2/files/{}/start-from/set"),
-    ("GET", "/v2/files/{}/start-from/delete"),
-    ("GET", "/v2/files/{}/mp4"),
-    ("GET", "/v2/files/{}/mp4/stream"),
-    ("GET", "/v2/files/{}/stream"),
-    ("GET", "/v2/files/{}/hls/media.m3u8"),
-    ("GET", "/hls/playlist/{}/{}"),
-    ("GET", "/hls/stream-new/{}/{}"),
-    ("GET", "/hls/stream/{}/{}"),
-    ("GET", "/stream/{}"),
-    ("HEAD", "/stream/{}"),
-    ("POST", "/v2/files/set-sort-by"),
-    ("POST", "/v2/files/create-folder"),
-    ("POST", "/v2/files/upload"),
-    ("POST", "/v2/files/delete"),
 ];
 
 /// One put.io: the live one or `putemu`. Both answer the same questions.
@@ -189,8 +162,10 @@ impl Side {
         if !same && !live {
             return Err(format!("{method} goes to a host that is not put.io").into());
         }
-        let allowed = ALLOWED
+        let allowed = AREAS
             .iter()
+            .flat_map(|area| area.allowed)
+            .chain(fixture::ALLOWED)
             .any(|(known, shape)| *known == method && fits(shape, uri.path()));
         if allowed {
             Ok(())

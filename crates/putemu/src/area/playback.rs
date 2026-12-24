@@ -1,0 +1,398 @@
+use serde_json::{Value, json};
+
+use super::auth::DOWNLOAD_TOKEN;
+use super::files::{File, Kind, any_file, content_file, content_type};
+use crate::api::{ApiError, Call, Reply, ok};
+use crate::media::{self, SubtitleLink};
+use crate::operation::{Access, Evidence, Method, Operation, OptionKind, get};
+use crate::world::World;
+
+const PLAYLIST: &str = "application/vnd.apple.mpegurl";
+
+pub const OPERATIONS: &[Operation] = &[
+    get(
+        "files.subtitles",
+        "/v2/files/{id}/subtitles",
+        Access::Account,
+        &[],
+        Evidence::Live,
+        subtitles,
+    ),
+    get(
+        "files.subtitles.download",
+        "/v2/files/{id}/subtitles/{key}",
+        Access::Subtitle,
+        &[("format", OptionKind::OneOf(&["webvtt"]))],
+        Evidence::Live,
+        subtitle_download,
+    ),
+    get(
+        "files.start-from",
+        "/v2/files/{id}/start-from",
+        Access::Account,
+        &[],
+        Evidence::Live,
+        start_from,
+    ),
+    Operation {
+        name: "files.start-from.set",
+        method: Method::Post,
+        path: "/v2/files/{id}/start-from/set",
+        access: Access::Account,
+        query: &[],
+        form: &[("time", OptionKind::Number)],
+        evidence: Evidence::Live,
+        answer: set_start_from,
+    },
+    get(
+        "files.start-from.delete",
+        "/v2/files/{id}/start-from/delete",
+        Access::Account,
+        &[],
+        Evidence::Live,
+        clear_start_from,
+    ),
+    get(
+        "files.mp4",
+        "/v2/files/{id}/mp4",
+        Access::Account,
+        &[],
+        Evidence::Live,
+        mp4_status,
+    ),
+    get(
+        "files.mp4.stream",
+        "/v2/files/{id}/mp4/stream",
+        Access::Media,
+        &[],
+        Evidence::Live,
+        mp4_stream,
+    ),
+    get(
+        "files.stream",
+        "/v2/files/{id}/stream",
+        Access::Media,
+        &[],
+        Evidence::Live,
+        stream,
+    ),
+    get(
+        "files.hls",
+        "/v2/files/{id}/hls/media.m3u8",
+        Access::Media,
+        &[("max_subtitle_count", OptionKind::Number)],
+        Evidence::Live,
+        hls_master,
+    ),
+    get(
+        "media.hls.video",
+        "/hls/playlist/{key}/index-v1-a1.m3u8",
+        Access::Media,
+        &[],
+        Evidence::Live,
+        hls_video,
+    ),
+    get(
+        "media.hls.keyframes",
+        "/hls/playlist/{key}/iframes-v1-a1.m3u8",
+        Access::Media,
+        &[],
+        Evidence::Live,
+        hls_keyframes,
+    ),
+    get(
+        "media.hls.subtitles",
+        "/hls/playlist/{key}/index.m3u8",
+        Access::Media,
+        &[],
+        Evidence::Live,
+        hls_subtitles,
+    ),
+    get(
+        "media.hls.segment",
+        "/hls/stream-new/{key}/{segment}",
+        Access::Media,
+        &[],
+        Evidence::Live,
+        hls_segment,
+    ),
+    get(
+        "media.hls.subtitle-segment",
+        "/hls/stream/{key}/{segment}",
+        Access::Media,
+        &[],
+        Evidence::Live,
+        hls_subtitle_segment,
+    ),
+    get(
+        "media.content",
+        "/stream/{id}",
+        Access::Media,
+        &[("u", OptionKind::Text), ("stream", OptionKind::Flag)],
+        Evidence::Live,
+        content,
+    ),
+];
+
+fn subtitles(world: &mut World, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let file = any_file(world, call)?;
+    let tracks: Vec<_> = world
+        .files
+        .subtitles(file)
+        .iter()
+        .map(|track| subtitle(call, file, track))
+        .collect();
+    let default = tracks
+        .first()
+        .map_or(Value::Null, |track| track["key"].clone());
+    ok(json!({ "default": default, "subtitles": tracks }))
+}
+
+fn subtitle_download(world: &mut World, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let file = any_file(world, call)?;
+    let track = world
+        .files
+        .subtitles(file)
+        .into_iter()
+        .find(|track| format!("download-{}", track.id) == call.key())
+        .ok_or_else(|| ApiError::new(404, "SUBTITLE_NOT_FOUND", "Subtitle could not be found."))?;
+    subtitle_text(track, call.query.contains_key("format"))
+}
+
+fn start_from(world: &mut World, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let start_from = match content_file(world, call)?.kind {
+        Kind::Video { start_from } => start_from,
+        _ => 0,
+    };
+    ok(json!({ "start_from": start_from }))
+}
+
+fn set_start_from(world: &mut World, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let id = content_file(world, call)?.id;
+    let seconds = call
+        .form
+        .get("time")
+        .and_then(|value| value.parse::<f64>().ok())
+        .filter(|seconds| seconds.is_finite())
+        .ok_or_else(|| ApiError::invalid_value("time"))?;
+    if seconds < 0.0 {
+        return Err(ApiError::new(400, "BadRequest", "time can't be negative"));
+    }
+    world.files.set_start_from(id, seconds as u64);
+    ok(json!({}))
+}
+
+fn clear_start_from(world: &mut World, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let id = content_file(world, call)?.id;
+    world.files.set_start_from(id, 0);
+    ok(json!({}))
+}
+
+fn mp4_status(world: &mut World, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let id = any_file(world, call)?.id;
+    ok(json!({ "mp4": { "id": id, "status": "NOT_AVAILABLE" } }))
+}
+
+fn mp4_stream(world: &mut World, call: &Call<'_>) -> Result<Reply, ApiError> {
+    any_file(world, call)?;
+    Err(ApiError::new(404, "MP4_NOT_FOUND", "mp4 not found"))
+}
+
+fn stream(world: &mut World, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let id = content_file(world, call)?.id;
+    Ok(Reply::Redirect(content_url(call.base, id)))
+}
+
+fn hls_master(world: &mut World, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let file = content_file(world, call)?;
+    let id = file.id;
+    if !matches!(file.kind, Kind::Video { .. }) {
+        return Err(ApiError::new(
+            400,
+            "INVALID_MEDIA",
+            "No media info available",
+        ));
+    }
+    let limit = call
+        .query
+        .get("max_subtitle_count")
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(usize::MAX);
+    let tracks: Vec<_> = world
+        .files
+        .subtitles(file)
+        .into_iter()
+        .take(limit)
+        .map(|track| SubtitleLink {
+            name: track.stem().to_owned(),
+            url: signed(
+                call.base,
+                &format!("/hls/playlist/{}/index.m3u8", subtitle_key(track)),
+            ),
+        })
+        .collect();
+    let video = signed(
+        call.base,
+        &format!("/hls/playlist/video-{id}/index-v1-a1.m3u8"),
+    );
+    let keyframes = signed(
+        call.base,
+        &format!("/hls/playlist/video-{id}/iframes-v1-a1.m3u8"),
+    );
+    world.files.mark_accessed(id, call.now);
+    Ok(playlist(media::master_playlist(
+        &video, &keyframes, &tracks,
+    )))
+}
+
+fn hls_video(world: &mut World, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let id = keyed_video(world, call.key())?;
+    Ok(playlist(media::video_playlist(|number| {
+        segment_url(call.base, id, number)
+    })))
+}
+
+fn hls_keyframes(world: &mut World, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let id = keyed_video(world, call.key())?;
+    Ok(playlist(media::keyframe_playlist(|number| {
+        segment_url(call.base, id, number)
+    })))
+}
+
+fn hls_subtitles(world: &mut World, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let (track, text) = keyed_subtitle(world, call.key())?;
+    let url = signed(
+        call.base,
+        &format!("/hls/stream/{}/seg-1.vtt", subtitle_key(track)),
+    );
+    Ok(playlist(media::subtitle_playlist(text, &url)))
+}
+
+fn hls_segment(world: &mut World, call: &Call<'_>) -> Result<Reply, ApiError> {
+    keyed_video(world, call.key())?;
+    let bytes = call
+        .path
+        .text
+        .get(1)
+        .and_then(|name| media::segment(name))
+        .ok_or_else(ApiError::not_found)?;
+    Ok(Reply::Content {
+        content_type: "video/MP2T",
+        bytes,
+        name: None,
+    })
+}
+
+fn hls_subtitle_segment(world: &mut World, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let (_, text) = keyed_subtitle(world, call.key())?;
+    if call.path.text.get(1).is_none_or(|name| name != "seg-1.vtt") {
+        return Err(ApiError::not_found());
+    }
+    Ok(Reply::Text {
+        content_type: "text/vtt; charset=utf-8",
+        text: media::webvtt(text),
+        download_name: None,
+        cache_control: Some("no-cache"),
+    })
+}
+
+fn content(world: &mut World, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let file = content_file(world, call)?;
+    let reply = Reply::Content {
+        content_type: content_type(file),
+        bytes: file.bytes(),
+        name: Some(file.name.clone()),
+    };
+    let id = file.id;
+    world.files.mark_accessed(id, call.now);
+    Ok(reply)
+}
+
+fn subtitle(call: &Call<'_>, file: &File, track: &File) -> Value {
+    let key = subtitle_key(track);
+    json!({
+        "format": "srt",
+        "key": key,
+        "language": "Undetermined",
+        "language_code": "und",
+        "name": track.name,
+        "source": "folder",
+        "url": signed(call.base, &format!("/v2/files/{}/subtitles/download-{}", file.id, track.id)),
+    })
+}
+
+fn subtitle_text(track: &File, as_webvtt: bool) -> Result<Reply, ApiError> {
+    let Kind::Text { text } = track.kind else {
+        return Err(ApiError::not_found());
+    };
+    let (content_type, text, name) = if as_webvtt {
+        (
+            "text/vtt; charset=utf-8",
+            media::webvtt(text),
+            format!("{}.vtt", track.stem()),
+        )
+    } else {
+        (
+            "application/x-subrip; charset=utf-8",
+            text.to_owned(),
+            track.name.clone(),
+        )
+    };
+    Ok(Reply::Text {
+        content_type,
+        text,
+        download_name: Some(name),
+        cache_control: None,
+    })
+}
+
+fn playlist(text: String) -> Reply {
+    Reply::Text {
+        content_type: PLAYLIST,
+        text,
+        download_name: None,
+        cache_control: None,
+    }
+}
+
+fn keyed_video(world: &World, key: &str) -> Result<u64, ApiError> {
+    key.strip_prefix("video-")
+        .and_then(|id| id.parse().ok())
+        .filter(|id| {
+            world
+                .files
+                .get(*id)
+                .is_some_and(|file| matches!(file.kind, Kind::Video { .. }))
+        })
+        .ok_or_else(ApiError::not_found)
+}
+
+fn keyed_subtitle<'a>(world: &'a World, key: &str) -> Result<(&'a File, &'static str), ApiError> {
+    key.strip_prefix("subtitle-")
+        .and_then(|id| id.parse().ok())
+        .and_then(|id| world.files.get(id))
+        .and_then(|file| match file.kind {
+            Kind::Text { text } => Some((file, text)),
+            _ => None,
+        })
+        .ok_or_else(ApiError::not_found)
+}
+
+fn subtitle_key(track: &File) -> String {
+    format!("subtitle-{}", track.id)
+}
+
+fn signed(base: &str, path: &str) -> String {
+    format!("{base}{path}?oauth_token={DOWNLOAD_TOKEN}")
+}
+
+pub fn content_url(base: &str, id: u64) -> String {
+    format!("{base}/stream/{id}?u=file-{id}&stream=1&oauth_token={DOWNLOAD_TOKEN}")
+}
+
+fn segment_url(base: &str, id: u64, number: usize) -> String {
+    signed(
+        base,
+        &format!("/hls/stream-new/video-{id}/seg-{number}-v1-a1.ts"),
+    )
+}

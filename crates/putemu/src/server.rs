@@ -102,16 +102,19 @@ fn reply(app: &App, parts: &Parts, body: &Bytes) -> Response {
     };
     let unknown = operation::unknown_options(operation, &query, &form);
     let file = values.id;
+    let token = token(&parts.headers, &query);
+    let mut world = lock(&app.world);
     let call = Call {
         operation,
         path: values,
-        token: token(&parts.headers, &query),
+        session: token.and_then(|token| world.auth.session(&token)),
         query,
         form,
         base: &base(app, &parts.headers),
         now: Timestamp::now(),
     };
-    let result = api::answer(&mut lock(&app.world), &call);
+    let result = api::answer(&mut world, &call);
+    drop(world);
     let response = match result {
         Ok(reply) => send(reply, &parts.headers),
         Err(error) => error_reply(&error),

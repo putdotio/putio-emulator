@@ -26,8 +26,8 @@ cargo xtask verify
 
 ## Compare with put.io
 
-A new or changed answer needs a question in
-[`compare.rs`](xtask/src/compare.rs). This asks the live API and `putemu` the
+A new or changed answer needs a question in its
+[comparison area](xtask/src/area.rs). This asks the live API and `putemu` the
 same questions and lists every field that differs:
 
 ```sh
@@ -39,7 +39,7 @@ folder named `putemu-fixture`, and changes nothing else. It stops when that
 folder holds a file that it did not make. It never prints or stores a live
 value.
 
-A new question needs its request in `ALLOWED` in [`side.rs`](xtask/src/side.rs).
+A new question needs its request in `ALLOWED` of its area.
 A sample file that you change or remove needs its old path and checksum in
 `LEFTOVERS` in [`fixture.rs`](xtask/src/fixture.rs).
 

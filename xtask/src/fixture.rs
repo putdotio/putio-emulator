@@ -8,6 +8,16 @@ const FOLDER: &str = "putemu-fixture";
 const UPLOAD: &str = "https://upload.put.io/v2/files/upload";
 const BOUNDARY: &str = "putemu-fixture-boundary";
 
+pub const ALLOWED: &[(&str, &str)] = &[
+    ("GET", "/v2/files/list"),
+    ("GET", "/v2/files/{}/stream"),
+    ("GET", "/stream/{}"),
+    ("POST", "/v2/files/set-sort-by"),
+    ("POST", "/v2/files/create-folder"),
+    ("POST", "/v2/files/upload"),
+    ("POST", "/v2/files/delete"),
+];
+
 /// Files that an earlier version of this command made: the path in the folder
 /// and the checksum, or `None` for a folder. The next run deletes them.
 const LEFTOVERS: &[(&str, Option<&str>)] = &[];

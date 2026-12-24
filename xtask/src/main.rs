@@ -1,3 +1,4 @@
+mod area;
 mod clips;
 mod compare;
 mod fixture;
