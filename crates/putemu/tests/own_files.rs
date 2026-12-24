@@ -72,6 +72,26 @@ fn a_shared_file_is_in_the_shared_list() {
 }
 
 #[test]
+fn the_shared_list_takes_the_options_of_a_folder() {
+    let putemu = Putemu::start(&[]);
+    let world = putemu.world(&json!({ "situation": { "files": [
+        { "id": 1, "name": "Alpha.srt", "shared_by": "kim" },
+        { "id": 2, "name": "Tide.mp4", "shared_by": "kim" },
+    ] } }));
+    let list = |options: &str| {
+        let path = "/v2/files/list/items-shared-with-you";
+        world.read(&format!("{path}?{options}")).1
+    };
+    assert_eq!(names(&list("sort_by=NAME_DESC")), ["Tide.mp4", "Alpha.srt"]);
+    assert_eq!(names(&list("content_type=video/mp4")), ["Tide.mp4"]);
+    assert_eq!(names(&list("file_type=TEXT")), ["Alpha.srt"]);
+    assert_eq!(list("per_page=1&no_cursor=1")["cursor"], Value::Null);
+    let cursor = json!({ "cursor": list("per_page=1")["cursor"] });
+    let rest = world.post("/v2/files/list/continue", &cursor).1;
+    assert_eq!(names(&rest), ["Tide.mp4"]);
+}
+
+#[test]
 fn a_world_can_have_no_files() {
     let putemu = Putemu::start(&[]);
     let world = putemu.world(&json!({ "situation": { "files": [] } }));

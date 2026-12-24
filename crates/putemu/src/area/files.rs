@@ -819,12 +819,13 @@ fn list(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
 /// Only a situation has files that a friend shared.
 fn list_shared(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     let root = state.files.get(ROOT).ok_or_else(ApiError::not_found)?;
+    let sort_by = call.query.get("sort_by");
     let listing = Listing {
         start: 0,
         size: page_size(call).unwrap_or(DEFAULT_PAGE),
-        sort_by: "NAME_ASC".to_owned(),
+        sort_by: sort_by.map_or_else(|| "NAME_ASC".to_owned(), Clone::clone),
         types: file_types(call)?,
-        content_type: String::new(),
+        content_type: call.query.get("content_type").cloned().unwrap_or_default(),
         source: Source::Shared,
     };
     let mut parent = file_json(state, call.base, root);
@@ -833,6 +834,9 @@ fn list_shared(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     parent.insert("parent_id".to_owned(), json!(ROOT));
     parent.insert("folder_type".to_owned(), json!("SHARED_ROOT"));
     let mut body = page(state, call, &listing);
+    if call.flag("no_cursor") {
+        body["cursor"] = Value::Null;
+    }
     body["parent"] = json!(parent);
     body["total"] = json!(listing.files(state).len());
     if call.flag("breadcrumbs") {
