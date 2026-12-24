@@ -107,7 +107,10 @@ fn passes(suite: &Value) -> Passes {
     let mut passes = Passes::new();
     for spec in list("specs") {
         let title = spec["title"].as_str().unwrap_or_default();
-        passes.entry(title.to_owned()).or_default()[usize::from(spec["ok"] != true)] += 1;
+        let count = passes.entry(title.to_owned()).or_default();
+        for test in spec["tests"].as_array().map_or(&[][..], Vec::as_slice) {
+            count[usize::from(test["status"] != "expected")] += 1;
+        }
     }
     for suite in list("suites") {
         for (title, [passed, failed]) in self::passes(suite) {
@@ -358,13 +361,14 @@ mod tests {
     #[test]
     fn a_replay_needs_the_bug_and_nothing_else() {
         let report = |answers: &[bool], fails_once: &[bool]| {
-            let specs = |title: &str, all: &[bool]| -> Vec<Value> {
-                let spec = |ok: &bool| json!({ "title": title, "ok": ok });
-                all.iter().map(spec).collect()
+            let spec = |title: &str, all: &[bool]| {
+                let status = |passed: &bool| if *passed { "expected" } else { "unexpected" };
+                let test = |passed| json!({ "status": status(passed) });
+                json!({ "title": title, "tests": all.iter().map(test).collect::<Vec<_>>() })
             };
-            let answers = specs("plays a stream that answers", answers);
-            let fails_once = specs("plays a stream that fails once", fails_once);
-            passes(&json!({ "suites": [{ "specs": answers }, { "specs": fails_once }] }))
+            let answers = spec("plays a stream that answers", answers);
+            let fails_once = spec("plays a stream that fails once", fails_once);
+            passes(&json!({ "suites": [{ "specs": [answers] }, { "specs": [fails_once] }] }))
         };
         let (good, bad) = ([true; 3], [false; 3]);
         assert!(replay_problems(&report(&good, &good), false).is_empty());
