@@ -52,6 +52,20 @@ code, use the token `putemu-token`, or type these made-up values:
 | `one-503` | The first request for an HLS stream fails |
 
 You can also write your own [JSON file](crates/putemu/situations) and use its path.
+`files` in it replaces the sample files. One with `files` of its own is a folder:
+
+```json
+{
+  "files": [
+    { "id": 10, "name": "Films", "files": [{ "id": 11, "name": "Dunes.mp4", "start_from": 30 }] },
+    { "id": 12, "name": "Tide.mp4", "shared_by": "kim", "created_at": "2026-01-02T12:00:00" }
+  ]
+}
+```
+
+A folder can have `sort_by`. A `.srt` file can have its own `text` and a `language`,
+such as `{ "code": "en", "name": "English", "default": true }`.
+
 Situations follow the put.io clients. Nobody compared their answers with put.io.
 
 - Every command has `--json` and `--port`. The port chooses the put.io.

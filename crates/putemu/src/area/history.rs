@@ -1,6 +1,7 @@
 use serde_json::{Value, json};
 
 use super::account::{MADE_UP_DATE, USER_ID};
+use super::files::{Files, Kind};
 use super::organize::post;
 use crate::api::{ApiError, Call, Reply, ok};
 use crate::media;
@@ -47,18 +48,25 @@ pub struct History(Vec<Event>);
 struct Event {
     id: u64,
     file: u64,
-    name: &'static str,
+    name: String,
+    shared_by: Option<String>,
 }
 
 impl History {
-    pub fn sample() -> Self {
-        let event = |(id, file, name)| Event { id, file, name };
-        let events = [
-            (3, 1004, "Low Tide – Episode 2.mp4"),
-            (2, 1003, "Low Tide – Episode 1.mp4"),
-            (1, 1001, "Northbound (2019).mp4"),
-        ];
-        Self(events.map(event).into())
+    /// Every video came from a transfer or from a friend.
+    pub fn of(files: &Files) -> Self {
+        let videos = files
+            .all()
+            .filter(|file| matches!(file.kind, Kind::Video { .. }));
+        let events = (1..).zip(videos).map(|(id, file)| Event {
+            id,
+            file: file.id,
+            name: file.name.clone(),
+            shared_by: file.shared_by.clone(),
+        });
+        let mut events: Vec<_> = events.collect();
+        events.reverse();
+        Self(events)
     }
 
     pub fn clear(&mut self) {
@@ -68,6 +76,18 @@ impl History {
 
 impl Event {
     fn json(&self) -> Value {
+        if let Some(friend) = &self.shared_by {
+            return json!({
+                "created_at": MADE_UP_DATE,
+                "file_id": self.file,
+                "file_name": self.name,
+                "file_size": media::VIDEO.len(),
+                "id": self.id,
+                "sharing_user_name": friend,
+                "type": "file_shared",
+                "user_id": USER_ID,
+            });
+        }
         json!({
             "created_at": MADE_UP_DATE,
             "file_id": self.file,
