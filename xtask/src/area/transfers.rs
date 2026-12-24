@@ -17,7 +17,9 @@ pub const KNOWN: &[Known] = &[];
 fn frame(plain: &mut Value) {
     let body = &mut plain["body"];
     body["transfers"] = types(&body["transfers"].is_array().into());
-    body["total"] = types(&body["total"]);
+    if !body["total"].is_null() {
+        body["total"] = types(&body["total"]);
+    }
 }
 
 pub fn ask(ask: &mut Questions<'_>) -> Result<()> {

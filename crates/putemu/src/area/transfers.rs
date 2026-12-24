@@ -8,7 +8,6 @@ use crate::media;
 use crate::operation::{Access, Evidence, Operation, OptionKind, Options, get};
 use crate::world::State;
 
-const DEFAULT_PAGE: usize = 1000;
 /// These keep a test short. They say nothing about put.io.
 const DOWNLOADS_AFTER: i64 = 2;
 const DOWNLOAD_SECONDS: i64 = 10;
@@ -29,10 +28,7 @@ pub const OPERATIONS: &[Operation] = &[
         "transfers.list",
         "/v2/transfers/list",
         Access::Account,
-        &[
-            ("per_page", OptionKind::Number),
-            ("total", OptionKind::Flag),
-        ],
+        &[("per_page", OptionKind::Number)],
         Evidence::Documented,
         list,
     ),
@@ -341,8 +337,13 @@ impl State {
 }
 
 fn list(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
-    let mut body = page(state, call, 0, page_size(call).unwrap_or(DEFAULT_PAGE));
-    body["total"] = json!(state.transfers.transfers.len());
+    let total = state.transfers.transfers.len();
+    let Some(size) = page_size(call) else {
+        let mut body = page(state, call, 0, total);
+        return ok(json!({ "transfers": body["transfers"].take() }));
+    };
+    let mut body = page(state, call, 0, size);
+    body["total"] = json!(total);
     ok(body)
 }
 

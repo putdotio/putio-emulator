@@ -450,7 +450,7 @@ impl Files {
     pub fn create_video(&mut self, parent: u64, name: &str, now: Timestamp) -> u64 {
         let id = self.create(parent, name, Vec::new(), now);
         if let Some(file) = self.files.get_mut(&id) {
-            file.content = Content::sample(media::VIDEO);
+            file.content = Content::sample(name, media::VIDEO);
         }
         id
     }

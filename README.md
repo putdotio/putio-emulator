@@ -9,7 +9,7 @@
 </div>
 
 > [!NOTE]
-> In development. You can sign in, manage and upload files, and play a video. Transfers are missing. There is no release yet.
+> In development. You can sign in, manage and upload files, add transfers and play a video. There is no release yet.
 
 `putemu` is one program that behaves like the put.io API, so you can build and
 test a put.io client without an account or a network connection.
@@ -85,6 +85,8 @@ a secret. A test sends the secret as `Authorization: Bearer SECRET`:
   there. It works on uploads only.
 - An upload keeps its own bytes in memory, up to 64 MB for each put.io. Only the
   sample video has an HLS stream, also when you upload it.
+- A transfer ends after 14 seconds of the clock with a copy of the sample video.
+  A link to `fail.example` fails after 7 seconds. Move the clock to skip the wait.
 - A request whose client left before the reply is in the log without a status.
 - A record hides a token from elsewhere in `oauth_token`, `access_token` and the
   `Authorization` header. All other fields show as sent, also passwords.

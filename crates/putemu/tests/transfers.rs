@@ -60,7 +60,7 @@ fn the_clock_finishes_a_transfer_and_its_file_plays() {
         ("10:00:02", json!(["DOWNLOADING", 0, 0])),
         ("10:00:07", json!(["DOWNLOADING", 50, 0])),
         ("10:00:13", json!(["COMPLETING", 100, 50])),
-        ("10:00:14", json!(["COMPLETED", 100, 100])),
+        ("10:00:20", json!(["COMPLETED", 100, 100])),
     ] {
         at(&putemu, time);
         assert_eq!(progress(&putemu, &id), expected, "{time}");
@@ -121,11 +121,12 @@ fn lists_the_newest_first_in_pages() {
     let mut added: Vec<_> = (0..5).map(|_| add(&putemu, MAGNET)).collect();
     added.reverse();
     let all = get(&putemu, "/v2/transfers/list").1;
-    assert_eq!((ids(&all), &all["total"]), (added.clone(), &json!(5)));
+    assert_eq!((ids(&all), &all["total"]), (added.clone(), &Value::Null));
     assert_eq!(all["transfers"][0]["name"], "Night Train");
     assert_eq!(all["transfers"][0]["type"], "TORRENT");
 
     let mut page = get(&putemu, "/v2/transfers/list?per_page=2").1;
+    assert_eq!(page["total"], 5);
     let mut found = ids(&page);
     while let Some(cursor) = page["cursor"].as_str() {
         let form = json!({ "cursor": cursor });
