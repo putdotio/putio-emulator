@@ -70,10 +70,7 @@ fn create(putemu: &Putemu, name: &str, parent: &str, length: usize) -> Answer {
 
 fn begin(putemu: &Putemu, length: usize) -> String {
     let created = create(putemu, NAME, FILMS, length);
-    assert_eq!(
-        (created.status, created.header("upload-offset")),
-        (201, "0")
-    );
+    assert_eq!(created.status, 201);
     created.header("location").to_owned()
 }
 

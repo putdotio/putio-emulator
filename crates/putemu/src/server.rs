@@ -201,6 +201,10 @@ async fn handle(State(host): State<Arc<Host>>, request: Request<Body>) -> Respon
         _ => error_reply(&ApiError::reset()).map(Body::from),
     };
     if response.status() != StatusCode::RANGE_NOT_SATISFIABLE {
+        if parts.uri.path().starts_with(uploads::TUS.0) && parts.method != HttpMethod::OPTIONS {
+            let version = HeaderValue::from_static(uploads::TUS_VERSION);
+            response.headers_mut().insert(uploads::TUS.1, version);
+        }
         allow_origin(&parts.headers, response.headers_mut());
     }
     response
@@ -649,7 +653,7 @@ fn allow_origin(request: &HeaderMap, response: &mut HeaderMap) {
         );
         let is_content = response.contains_key(header::ACCEPT_RANGES)
             || response.contains_key(header::CONTENT_RANGE);
-        let exposed = if response.contains_key("tus-resumable") {
+        let exposed = if response.contains_key(uploads::TUS.1) {
             uploads::EXPOSED
         } else if is_content {
             "Content-Length,Content-Range,Accept-Ranges"

@@ -83,6 +83,8 @@ a secret. A test sends the secret as `Authorization: Bearer SECRET`:
   works on every reply.
 - `stop_upload_after` counts the bytes of the whole request and ends the connection
   there. It works on uploads only.
+- A web app uploads with `tus` to `/files/`. A client that lost its connection asks
+  how many bytes arrived and goes on from there.
 - An upload keeps its own bytes in memory, up to 64 MB for each put.io. Only the
   sample video has an HLS stream, also when you upload it.
 - A transfer ends after 14 seconds of the clock with a copy of the sample video.

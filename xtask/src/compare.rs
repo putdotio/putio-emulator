@@ -446,6 +446,56 @@ impl Questions<'_> {
         Ok(())
     }
 
+    /// Uploads a copy of a sample in two pieces, and asks in between how far it came.
+    pub fn tus(&mut self, parent: u64, name: &str) -> Result<()> {
+        let content = include_bytes!("../../crates/putemu/assets/counter.srt");
+        let length = content.len();
+        let (start, end) = content.split_at(length / 2);
+        let begun = self.tus_part(
+            "begin a tus upload",
+            ("POST", &self.side.tus_url()),
+            Body::Begin {
+                parent,
+                name,
+                length,
+            },
+        )?;
+        let address = begun.headers.get("location").ok_or("no upload began")?;
+        let rest = |offset, content| Body::Rest { offset, content };
+        for (question, method, body) in [
+            ("send half of a tus upload", "PATCH", rest(0, start)),
+            ("ask how far a tus upload came", "HEAD", Body::None),
+            ("send a wrong part of a tus upload", "PATCH", rest(1, b"x")),
+            (
+                "send the rest of a tus upload",
+                "PATCH",
+                rest(start.len(), end),
+            ),
+        ] {
+            let answer = self.tus_part(question, (method, address), body)?;
+            if let Some(id) = answer.headers.get("putio-file-id") {
+                self.side.name(id.parse()?, name);
+            }
+        }
+        Ok(())
+    }
+
+    fn tus_part(
+        &mut self,
+        question: &str,
+        (method, url): (&str, &str),
+        body: Body<'_>,
+    ) -> Result<Answer> {
+        let answer = self.side.send(method, url, Token::Account, &[], body)?;
+        let form = if method == "PATCH" { "file=x" } else { "" };
+        self.add(question, (method, url, form), &answer, |plain| {
+            let has = |name| answer.headers.contains_key(name);
+            plain["headers"]["location"] = json!(has("location"));
+            plain["body"] = json!({ "makes_a_file": has("putio-file-id") });
+        });
+        Ok(answer)
+    }
+
     /// Makes a folder, and calls it by its path on both sides.
     pub fn create(&mut self, question: &str, parent: u64, path: &str) -> Result<u64> {
         let name = path.rsplit('/').next().unwrap_or(path);

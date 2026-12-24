@@ -14,8 +14,9 @@ use crate::world::State;
 /// limit of put.io.
 const STORED_BYTES: usize = 64 * 1024 * 1024;
 
-const VERSION: (&str, &str) = ("tus-resumable", "1.0.0");
-const OFFSET: &str = "upload-offset";
+/// The protocol of these requests. Each reply names its version.
+pub const TUS: (&str, &str) = ("/files/", "tus-resumable");
+pub const TUS_VERSION: &str = "1.0.0";
 /// What a web page may read of a `tus` reply.
 pub const EXPOSED: &str = "Location, Putio-File-Id, Putio-Transfer-Id, Tus-Resumable, \
                            Upload-Length, Upload-Offset";
@@ -33,14 +34,7 @@ pub const OPERATIONS: &[Operation] = &[
         Evidence::Live,
         upload,
     ),
-    post(
-        "uploads.create",
-        "/files/",
-        &[],
-        &[],
-        Evidence::Documented,
-        create,
-    ),
+    post("uploads.create", TUS.0, &[], &[], Evidence::Live, create),
     Operation {
         name: "uploads.offset",
         method: Method::Head,
@@ -48,7 +42,7 @@ pub const OPERATIONS: &[Operation] = &[
         access: Access::Account,
         query: &[],
         form: &[],
-        evidence: Evidence::Documented,
+        evidence: Evidence::Live,
         answer: offset,
     },
     Operation {
@@ -58,7 +52,7 @@ pub const OPERATIONS: &[Operation] = &[
         access: Access::Account,
         query: &[],
         form: &[("file", OptionKind::File)],
-        evidence: Evidence::Documented,
+        evidence: Evidence::Live,
         answer: append,
     },
 ];
@@ -146,11 +140,7 @@ impl Resumable {
         }
     }
 
-    fn reply(&self, status: u16) -> Reply {
-        let mut headers = vec![
-            (VERSION.0, VERSION.1.to_owned()),
-            (OFFSET, self.offset().to_string()),
-        ];
+    fn reply(&self, status: u16, mut headers: Vec<(&'static str, String)>) -> Reply {
         match self.made {
             Some(Made::File(id)) => headers.push(("putio-file-id", id.to_string())),
             Some(Made::Transfer(id)) => headers.push(("putio-transfer-id", id.to_string())),
@@ -287,26 +277,25 @@ fn create(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     state.uploads.count += 1;
     let id = state.uploads.count;
     state.uploads.resumable.insert(id, upload);
-    let mut reply = state.finish(id, call.now)?.reply(201);
-    if let Reply::Empty { headers, .. } = &mut reply {
-        headers.push(("location", format!("{}/files/{id}", call.base)));
-    }
-    Ok(reply)
+    let location = vec![("location", format!("{}{}{id}", call.base, TUS.0))];
+    Ok(state.finish(id, call.now)?.reply(201, location))
 }
 
 fn offset(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     let upload = state
         .uploads
         .take_turn(call.key().parse().unwrap_or_default())?;
-    let mut reply = upload.reply(200);
-    if let Reply::Empty { headers, .. } = &mut reply {
-        headers.push(("upload-length", upload.length.to_string()));
-        headers.push(("cache-control", "no-store".to_owned()));
-    }
-    Ok(reply)
+    let headers = vec![
+        ("upload-offset", upload.offset().to_string()),
+        ("upload-length", upload.length.to_string()),
+        ("cache-control", "no-store".to_owned()),
+    ];
+    Ok(upload.reply(200, headers))
 }
 
 fn append(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     let id = call.upload.unwrap_or_default();
-    Ok(state.finish(id, call.now)?.reply(204))
+    let upload = state.finish(id, call.now)?;
+    let offset = vec![("upload-offset", upload.offset().to_string())];
+    Ok(upload.reply(204, offset))
 }
