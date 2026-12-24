@@ -12,6 +12,8 @@ use axum::response::Response;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::area::operations;
+use crate::fault::Fault;
 use crate::server::{App, json_reply, lock};
 
 pub const PREFIX: &str = "/_putemu/";
@@ -38,6 +40,19 @@ pub fn handle(app: &App, path: &str, parts: &Parts, body: &Bytes) -> Response {
                 json_reply(StatusCode::NOT_FOUND, &json!({ "error": error }))
             }
         }
+        ("POST", "fault") => match serde_json::from_slice::<Fault>(body) {
+            Ok(fault)
+                if (400..600).contains(&fault.status)
+                    && operations().any(|known| known.name == fault.operation) =>
+            {
+                lock(&app.faults).push(fault);
+                json_reply(StatusCode::OK, &json!({ "added": true }))
+            }
+            _ => {
+                let error = "a fault needs a known operation and a status from 400 to 599";
+                json_reply(StatusCode::BAD_REQUEST, &json!({ "error": error }))
+            }
+        },
         ("GET", "log") => {
             let log = lock(&app.log);
             let requests: Vec<_> = log.entries().collect();
