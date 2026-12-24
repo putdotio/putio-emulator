@@ -21,6 +21,8 @@ brew install putdotio/tap/putemu
 putemu start
 ```
 
+It runs on Linux and on Macs with Apple silicon.
+
 It prints a link to a video that plays in your browser. Point your client at
 `http://127.0.0.1:7888`. You can sign in with a device
 code, use the token `putemu-token`, or type these made-up values:
