@@ -1,8 +1,10 @@
 use std::error::Error;
+use std::fmt::Display;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Bytes;
@@ -12,60 +14,82 @@ use axum::response::Response;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::area::operations;
-use crate::fault::Fault;
-use crate::server::{App, json_reply, lock};
+use crate::area::files::SAMPLE_VIDEO;
+use crate::area::playback;
+use crate::server::{App, Host, json_reply, lock};
+use crate::world::Options;
 
 pub const PREFIX: &str = "/_putemu/";
 
 /// Controls need the secret and never answer a web page.
-pub fn handle(app: &App, path: &str, parts: &Parts, body: &Bytes) -> Response {
-    let expected = format!("Bearer {}", app.secret);
+pub fn handle(host: &Host, path: &str, parts: &Parts, body: &Bytes) -> Response<Bytes> {
+    let expected = format!("Bearer {}", host.app.secret);
     let allowed = parts
         .headers
         .get(header::AUTHORIZATION)
         .is_some_and(|value| value.as_bytes() == expected.as_bytes());
     if !allowed || parts.headers.contains_key(header::ORIGIN) {
-        return json_reply(StatusCode::FORBIDDEN, &json!({ "error": "not allowed" }));
+        return refuse(StatusCode::FORBIDDEN, "not allowed");
     }
-    match (parts.method.as_str(), path) {
-        ("POST", "approve") => {
-            let code = serde_json::from_slice::<Value>(body)
-                .ok()
-                .and_then(|body| Some(body["code"].as_str()?.trim().to_uppercase()));
-            if code.is_some_and(|code| lock(&app.world).approve(&code)) {
-                json_reply(StatusCode::OK, &json!({ "approved": true }))
-            } else {
-                let error = "putemu did not give out this code";
-                json_reply(StatusCode::NOT_FOUND, &json!({ "error": error }))
-            }
-        }
-        ("POST", "fault") => match serde_json::from_slice::<Fault>(body) {
-            Ok(fault)
-                if (400..600).contains(&fault.status)
-                    && operations().any(|known| known.name == fault.operation) =>
-            {
-                let mut faults = lock(&app.faults);
-                faults.retain(|known| known.operation != fault.operation);
-                faults.push(fault);
-                json_reply(StatusCode::OK, &json!({ "added": true }))
-            }
-            _ => {
-                let error = "a fault needs a known operation and a status from 400 to 599";
-                json_reply(StatusCode::BAD_REQUEST, &json!({ "error": error }))
-            }
-        },
+    match control(host, parts.method.as_str(), path, body) {
+        Ok(body) => json_reply(StatusCode::OK, &body),
+        Err(error) => refuse(StatusCode::BAD_REQUEST, error),
+    }
+}
+
+/// The world that a control works on is the one of its port.
+fn control(host: &Host, method: &str, name: &str, body: &[u8]) -> Result<Value, Box<dyn Error>> {
+    match (method, name) {
+        ("POST", "world") => return Ok(open(&host.app, 0, serde_json::from_slice(body)?)?),
         ("GET", "log") => {
-            let log = lock(&app.log);
+            let log = &lock(&host.world).log;
             let requests: Vec<_> = log.entries().collect();
-            let body = json!({ "dropped": log.dropped(), "requests": requests });
-            json_reply(StatusCode::OK, &body)
+            return Ok(json!({ "dropped": log.dropped(), "requests": requests }));
         }
-        _ => json_reply(
-            StatusCode::NOT_FOUND,
-            &json!({ "error": "unknown control" }),
-        ),
+        ("GET", "fault") => return Ok(json!({ "faults": lock(&host.world).faults.list() })),
+        ("POST", "reset") => lock(&host.world).reset(),
+        ("POST", "fault") => {
+            let fault = serde_json::from_slice(body)?;
+            lock(&host.world).faults.add(fault)?;
+        }
+        ("POST", "approve") => {
+            let code = text(body, "code")?.trim().to_uppercase();
+            if !lock(&host.world).approve(&code) {
+                return Err("putemu did not give out this code".into());
+            }
+        }
+        ("POST", "fault/clear") => lock(&host.world).faults.clear(),
+        ("POST", "fault/release") => {
+            let released = lock(&host.world).faults.release(&text(body, "operation")?);
+            return Ok(json!({ "released": released }));
+        }
+        ("POST", "clock") => lock(&host.world).clock = Some(text(body, "now")?.parse()?),
+        _ => return Err(format!("putemu has no control {method} {name}").into()),
     }
+    Ok(json!({ "done": true }))
+}
+
+fn text(body: &[u8], name: &str) -> Result<String, Box<dyn Error>> {
+    let body: Value = serde_json::from_slice(body)?;
+    let text = body[name]
+        .as_str()
+        .ok_or_else(|| format!("{name} is missing"))?;
+    Ok(text.to_owned())
+}
+
+fn refuse(status: StatusCode, error: impl Display) -> Response<Bytes> {
+    json_reply(status, &json!({ "error": error.to_string() }))
+}
+
+/// Starts a world and says how to use it.
+pub fn open(app: &Arc<App>, port: u16, options: Options) -> Result<Value, String> {
+    let host = app
+        .open(port, options)
+        .map_err(|error| format!("cannot start on port {port}: {error}"))?;
+    let setup = &lock(&host.world).setup;
+    let url = setup.url();
+    let video = playback::content_url(&url, setup, SAMPLE_VIDEO);
+    Ok(json!({ "url": url, "token": setup.token, "secret": app.secret, "video": video }))
 }
 
 /// How the other commands find a running `putemu`.
@@ -76,7 +100,7 @@ pub struct Running {
 }
 
 impl Running {
-    pub fn save(&self) -> Result<PathBuf, Box<dyn Error>> {
+    pub fn save(&self) -> io::Result<PathBuf> {
         let file = state_file(self.address.port())?;
         if let Some(folder) = file.parent() {
             fs::create_dir_all(folder)?;
@@ -127,13 +151,15 @@ fn not_running(port: u16) -> String {
     format!("putemu is not running on port {port}. Start it with `putemu start --port {port}`.")
 }
 
-fn state_file(port: u16) -> Result<PathBuf, Box<dyn Error>> {
+fn state_file(port: u16) -> io::Result<PathBuf> {
     let folder = std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .or_else(|| {
             let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?;
             Some(PathBuf::from(home).join(".cache"))
         });
-    let folder = folder.ok_or("there is no home folder to keep the running address in")?;
+    let folder = folder.ok_or_else(|| {
+        io::Error::other("there is no home folder to keep the running address in")
+    })?;
     Ok(folder.join("putemu").join(format!("{port}.json")))
 }

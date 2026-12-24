@@ -1,17 +1,26 @@
 #![allow(dead_code, reason = "each test file uses only a part")]
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
+use std::thread::sleep;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+pub const VIDEO: &[u8] = include_bytes!("../../assets/counter.mp4");
+/// Long enough for a slow machine. Only a broken putemu needs all of it.
+pub const DEADLINE: Duration = Duration::from_secs(10);
 const CACHE: &str = env!("CARGO_TARGET_TMPDIR");
 
-/// A `putemu` that stops when this value goes away.
+/// One world. The first one stops its `putemu` when this value goes away.
 pub struct Putemu {
-    child: Child,
+    child: Option<Child>,
     pub url: String,
+    pub token: String,
     pub video: String,
+    secret: String,
 }
 
 impl Putemu {
@@ -27,12 +36,112 @@ impl Putemu {
         BufReader::new(child.stdout.take().unwrap())
             .read_line(&mut line)
             .unwrap();
-        let started: Value = serde_json::from_str(&line).unwrap();
+        Self::new(Some(child), &serde_json::from_str(&line).unwrap())
+    }
+
+    fn new(child: Option<Child>, started: &Value) -> Self {
+        let text = |name: &str| started[name].as_str().unwrap().to_owned();
         Self {
             child,
-            url: started["url"].as_str().unwrap().to_owned(),
-            video: started["video"].as_str().unwrap().to_owned(),
+            url: text("url"),
+            token: text("token"),
+            video: text("video"),
+            secret: text("secret"),
         }
+    }
+
+    /// Another world in the same `putemu`.
+    pub fn world(&self, options: &Value) -> Self {
+        let (status, started) = self.control("POST", "world", options);
+        assert_eq!(status, 200, "{started}");
+        Self::new(None, &started)
+    }
+
+    pub fn control(&self, method: &str, name: &str, body: &Value) -> (u16, Value) {
+        let headers = [("authorization", &*self.secret())];
+        let body = if body.is_null() {
+            String::new()
+        } else {
+            body.to_string()
+        };
+        self.send(method, &format!("/_putemu/{name}"), &headers, &body)
+    }
+
+    pub fn fault(&self, fault: &Value) {
+        let (status, reply) = self.control("POST", "fault", fault);
+        assert_eq!(status, 200, "{reply}");
+    }
+
+    /// Returns when the first fault has this value: how many wait, or how often it still acts.
+    pub fn wait_for_fault(&self, name: &str, value: u64) {
+        let deadline = Instant::now() + DEADLINE;
+        loop {
+            let faults = self.control("GET", "fault", &Value::Null).1;
+            if faults["faults"][0][name] == value {
+                return;
+            }
+            assert!(Instant::now() < deadline, "{faults}");
+            sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Sends the first part of a request and leaves the connection open.
+    pub fn open(&self, request: &str) -> TcpStream {
+        let mut stream = TcpStream::connect(self.url.strip_prefix("http://").unwrap()).unwrap();
+        stream.set_read_timeout(Some(DEADLINE)).unwrap();
+        stream.write_all(request.as_bytes()).unwrap();
+        stream
+    }
+
+    /// Opens the video and reads the head of the reply.
+    pub fn open_video(&self) -> TcpStream {
+        let path = self.video.strip_prefix(&self.url).unwrap();
+        let mut stream = self.open(&format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"));
+        let mut head = Vec::new();
+        while !head.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            stream.read_exact(&mut byte).unwrap();
+            head.push(byte[0]);
+        }
+        let head = String::from_utf8(head).unwrap().to_lowercase();
+        let length = format!("content-length: {}\r\n", VIDEO.len());
+        assert!(head.contains(&length), "{head}");
+        stream
+    }
+
+    /// Everything that a client or a test can see, without what differs by design.
+    pub fn view(&self) -> String {
+        let read = |path: &str| self.get(&format!("{path}oauth_token={}", self.token)).1;
+        let mut parts = vec![
+            self.control("GET", "log", &Value::Null).1,
+            self.control("GET", "fault", &Value::Null).1,
+            read("/v2/account/info?download_token=1&"),
+            read("/v2/config?"),
+        ];
+        for folder in [0, 101, 102, 103] {
+            parts.push(read(&format!("/v2/files/list?parent_id={folder}&")));
+        }
+        let text = Value::from(parts).to_string();
+        let name = self.token.strip_suffix("-token").unwrap();
+        text.replace(&self.url, "URL").replace(name, "NAME")
+    }
+
+    /// Stops it like a person does, so it can clean up.
+    pub fn stop(&mut self) {
+        let mut child = self.child.take().unwrap();
+        let process = child.id().to_string();
+        assert!(
+            Command::new("kill")
+                .arg(process)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(child.wait().unwrap().success());
+    }
+
+    pub fn state_file(&self) -> PathBuf {
+        format!("{CACHE}/putemu/{}.json", self.port()).into()
     }
 
     fn port(&self) -> &str {
@@ -65,6 +174,7 @@ impl Putemu {
     ) -> (u16, Value) {
         let agent: ureq::Agent = ureq::Agent::config_builder()
             .http_status_as_error(false)
+            .timeout_global(Some(DEADLINE * 2))
             .build()
             .into();
         let mut request = ureq::http::Request::builder()
@@ -81,24 +191,24 @@ impl Putemu {
             }
             agent.run(request.body(body.to_owned()).unwrap()).unwrap()
         };
-        let body = response.body_mut().read_to_string().unwrap();
+        let body = response.body_mut().read_to_vec().unwrap();
         (
             response.status().as_u16(),
-            serde_json::from_str(&body).unwrap_or(Value::Null),
+            serde_json::from_slice(&body).unwrap_or(Value::Null),
         )
     }
 
     pub fn secret(&self) -> String {
-        let state = std::fs::read(format!("{CACHE}/putemu/{}.json", self.port())).unwrap();
-        let state: Value = serde_json::from_slice(&state).unwrap();
-        format!("Bearer {}", state["secret"].as_str().unwrap())
+        format!("Bearer {}", self.secret)
     }
 }
 
 impl Drop for Putemu {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(child) = &mut self.child {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
     }
 }
 

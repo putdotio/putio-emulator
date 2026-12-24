@@ -1,25 +1,52 @@
 use std::net::SocketAddr;
 
+use clap::Args;
+use jiff::Timestamp;
+use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
+
 use crate::area::account::Account;
 use crate::area::auth::{Auth, Session};
 use crate::area::files::Files;
+use crate::fault::Faults;
+use crate::log::Log;
 
 /// One private put.io.
 #[derive(Debug)]
 pub struct World {
     pub setup: Setup,
     pub state: State,
+    pub log: Log,
+    pub faults: Faults,
+    /// The date that a test chose. Without it, the date of this machine.
+    pub clock: Option<Timestamp>,
+    life: watch::Sender<()>,
+}
+
+/// The time from the start of a world to its next reset.
+#[derive(Clone, Debug)]
+pub struct Life(watch::Receiver<()>);
+
+/// What a test can choose when it makes a world.
+#[derive(Clone, Copy, Debug, Default, Args, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Options {
+    /// Sign in every device without `putemu approve`
+    #[arg(long)]
+    pub approve_codes: bool,
 }
 
 /// What stays the same for as long as a world exists.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Setup {
+    /// The world that `putemu start` makes is number 1.
+    pub number: u64,
     pub address: SocketAddr,
     /// Signed in from the start, so a test can skip the device code.
     pub token: String,
     /// Signs the links to files.
     pub download_token: String,
-    pub approve_codes: bool,
+    pub options: Options,
 }
 
 /// What requests change, and what a reset starts again.
@@ -35,7 +62,24 @@ impl World {
         Self {
             setup,
             state: State::sample(),
+            log: Log::default(),
+            faults: Faults::default(),
+            clock: None,
+            life: watch::Sender::new(()),
         }
+    }
+
+    /// Keeps the address and the tokens. Everything of the old life ends with its sender.
+    pub fn reset(&mut self) {
+        *self = Self::new(self.setup.clone());
+    }
+
+    pub fn life(&self) -> Life {
+        Life(self.life.subscribe())
+    }
+
+    pub fn now(&self) -> Timestamp {
+        self.clock.unwrap_or_else(Timestamp::now)
     }
 
     /// Does what the link page does. Returns false for a code it never gave out.
@@ -48,14 +92,34 @@ impl World {
     }
 }
 
+impl Life {
+    pub fn is_over(&self) -> bool {
+        self.0.has_changed().is_err()
+    }
+
+    pub async fn over(&mut self) {
+        while self.0.changed().await.is_ok() {}
+    }
+}
+
 impl Setup {
-    pub fn new(address: SocketAddr, approve_codes: bool) -> Self {
+    /// The first world keeps the token that people type.
+    pub fn new(number: u64, address: SocketAddr, options: Options) -> Self {
+        let name = match number {
+            1 => "putemu".to_owned(),
+            _ => format!("putemu-world-{number}"),
+        };
         Self {
+            number,
             address,
-            token: "putemu-token".to_owned(),
-            download_token: "putemu-download-token".to_owned(),
-            approve_codes,
+            token: format!("{name}-token"),
+            download_token: format!("{name}-download-token"),
+            options,
         }
+    }
+
+    pub fn url(&self) -> String {
+        format!("http://{}", self.address)
     }
 }
 
@@ -71,7 +135,6 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    use jiff::Timestamp;
     use serde_json::Value;
 
     use super::*;
@@ -82,7 +145,13 @@ mod tests {
         World::new(Setup {
             token: name.to_owned(),
             download_token: format!("{name}-download"),
-            ..Setup::new(([127, 0, 0, 1], 1).into(), true)
+            ..Setup::new(
+                1,
+                ([127, 0, 0, 1], 1).into(),
+                Options {
+                    approve_codes: true,
+                },
+            )
         })
     }
 
@@ -143,7 +212,10 @@ mod tests {
         assert_eq!(device, "one-2");
         assert!(one.session(&device).is_some());
 
-        one.state = State::sample();
+        let life = one.life();
+        assert!(!life.is_over());
+        one.reset();
+        assert!(life.is_over());
         assert_eq!(one.session(&device), None);
         assert_eq!(one.state.auth.code_token(&code), None);
         assert_eq!(one.session("one"), Some(Session::Account { token_id: 1 }));

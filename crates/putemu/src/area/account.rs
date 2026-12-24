@@ -5,6 +5,9 @@ use crate::api::{ApiError, Call, Reply, ok};
 use crate::operation::{Access, Evidence, Method, Operation, OptionKind, Options, get};
 use crate::world::State;
 
+/// These keep the memory small. They are not limits of put.io.
+const CONFIG_KEYS: usize = 1000;
+const CONFIG_VALUE: usize = 50_000;
 pub const USER_ID: u64 = 1;
 
 pub const OPERATIONS: &[Operation] = &[
@@ -208,10 +211,13 @@ fn set_config(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
         .json
         .get("value")
         .ok_or_else(|| ApiError::invalid_value("value"))?;
-    state
-        .account
-        .config
-        .insert(call.key().to_owned(), value.clone());
+    let config = &mut state.account.config;
+    let is_full = config.len() >= CONFIG_KEYS && !config.contains_key(call.key());
+    if is_full || value.to_string().len() > CONFIG_VALUE {
+        let message = "putemu keeps no config of this size";
+        return Err(ApiError::new(413, "PUTEMU_TOO_LARGE", message));
+    }
+    config.insert(call.key().to_owned(), value.clone());
     ok(json!({}))
 }
 

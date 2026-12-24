@@ -62,6 +62,17 @@ impl ApiError {
         Self::new(501, UNKNOWN_REQUEST, message)
     }
 
+    pub fn foreign() -> Self {
+        let message = "putemu answers only programs and web pages of this machine";
+        Self::new(403, "PUTEMU_FOREIGN_REQUEST", message)
+    }
+
+    /// For a request that began before a reset.
+    pub fn reset() -> Self {
+        let message = "putemu started this world again before it could answer";
+        Self::new(503, "PUTEMU_RESET", message)
+    }
+
     pub fn is_unknown(&self) -> bool {
         self.error_type == UNKNOWN_REQUEST
     }
@@ -155,6 +166,7 @@ pub fn ok(mut body: Value) -> Result<Reply, ApiError> {
 mod tests {
     use super::*;
     use crate::operation::{Evidence, Method, OptionKind};
+    use crate::world::Options;
 
     #[test]
     fn reads_a_flag_from_the_place_that_declares_it() {
@@ -168,7 +180,7 @@ mod tests {
             evidence: Evidence::Assumed,
             answer: |_, _| ok(json!({})),
         };
-        let setup = Setup::new(([127, 0, 0, 1], 1).into(), false);
+        let setup = Setup::new(1, ([127, 0, 0, 1], 1).into(), Options::default());
         let flags = |query: &[&str], form: &[&str], value: &str| {
             let values = |names: &[&str]| -> Values {
                 names
