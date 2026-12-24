@@ -43,6 +43,20 @@ fn asks_for_a_code_after_two_factor_is_on() {
         let body = json!({ "two_factor_enabled": { "enable": enable, "code": code } });
         post(&putemu, "/v2/account/settings", "putemu-token", &body).0
     };
+    let plain = |enabled: bool| {
+        let body = json!({ "two_factor_enabled": enabled, "dark_theme": true });
+        post(&putemu, "/v2/account/settings", "putemu-token", &body).0
+    };
+    assert_eq!((plain(false), plain(true)), (200, 501));
+    let form = [
+        ("authorization", "Bearer putemu-token"),
+        ("content-type", "application/x-www-form-urlencoded"),
+    ];
+    let path = "/v2/account/settings";
+    let sent = putemu.send("POST", path, &form, "two_factor_enabled=1");
+    assert_eq!(sent.0, 501);
+    let saved = putemu.get(&format!("{path}?oauth_token=putemu-token")).1;
+    assert_eq!(saved["settings"]["dark_theme"], true);
     assert_eq!(settings(true, "000000"), 400);
     assert_eq!(settings(true, "123456"), 200);
 

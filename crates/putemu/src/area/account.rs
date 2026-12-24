@@ -292,13 +292,8 @@ fn settings(state: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
 /// Reads each setting with the type that it has now, as JSON or as a form.
 fn save_settings(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     let mut changed = Map::new();
-    if let Some(wanted) = call.json.get("two_factor_enabled") {
-        let code = wanted["code"].as_str().unwrap_or_default();
-        check_two_factor(code, "INVALID_CODE")?;
-        changed.insert(
-            "two_factor_enabled".to_owned(),
-            json!(wanted["enable"] == true),
-        );
+    if let Some(is_on) = new_two_factor(state, call)? {
+        changed.insert("two_factor_enabled".to_owned(), json!(is_on));
     }
     for (name, kind) in SETTINGS {
         let Some(text) = call
@@ -326,6 +321,23 @@ fn save_settings(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> 
     }
     state.account.settings.extend(changed);
     ok(json!({}))
+}
+
+/// Changes only with a code. A client can also send the value back as it is.
+fn new_two_factor(state: &State, call: &Call<'_>) -> Result<Option<bool>, ApiError> {
+    let Some(text) = call.form.get("two_factor_enabled") else {
+        return Ok(None);
+    };
+    if let Some(Value::Object(wanted)) = call.json.get("two_factor_enabled") {
+        let code = wanted.get("code").and_then(Value::as_str);
+        check_two_factor(code.unwrap_or_default(), "INVALID_CODE")?;
+        return Ok(Some(wanted.get("enable") == Some(&json!(true))));
+    }
+    if OptionKind::Flag.is_on(text) == state.account.is_on("two_factor_enabled") {
+        return Ok(None);
+    }
+    let message = "putemu changes two-factor only with a code, as JSON";
+    Err(ApiError::unknown(message.to_owned()))
 }
 
 fn confirmations(_: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
