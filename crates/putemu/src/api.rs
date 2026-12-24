@@ -1,3 +1,5 @@
+use axum::body::Bytes;
+use axum::http::HeaderMap;
 use jiff::Timestamp;
 use serde_json::{Value, json};
 
@@ -13,8 +15,10 @@ pub struct Call<'a> {
     pub form: Values,
     /// The body when it is JSON, with the types that `form` does not keep.
     pub json: Value,
+    /// The unfinished upload that has the bytes of the request.
+    pub upload: Option<u64>,
     pub session: Option<Session>,
-    pub authorization: Option<&'a str>,
+    pub headers: &'a HeaderMap,
     pub setup: &'a Setup,
     /// The address that the client used, so links in the reply work for it.
     pub base: &'a str,
@@ -25,6 +29,11 @@ pub struct Call<'a> {
 pub enum Reply {
     Json(Value),
     Redirect(String),
+    /// Everything that it says is in its headers.
+    Empty {
+        status: u16,
+        headers: Vec<(&'static str, String)>,
+    },
     Text {
         content_type: &'static str,
         text: String,
@@ -33,7 +42,7 @@ pub enum Reply {
     },
     Content {
         content_type: &'static str,
-        bytes: &'static [u8],
+        bytes: Bytes,
         name: Option<String>,
     },
 }
@@ -127,21 +136,25 @@ impl ApiError {
     }
 }
 
-pub fn answer(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
-    match (call.operation.access, &call.session) {
+/// Whether this session may use the operation.
+pub fn check_access(operation: &Operation, session: Option<&Session>) -> Result<(), ApiError> {
+    match (operation.access, session) {
         (Access::Public, _)
         | (Access::Account, Some(Session::Account { .. }))
         | (Access::Media | Access::Subtitle, Some(Session::Account { .. } | Session::Download)) => {
+            Ok(())
         }
-        (_, Some(_)) => {
-            return Err(ApiError::not_understood(401, "invalid_scope"));
-        }
+        (_, Some(_)) => Err(ApiError::not_understood(401, "invalid_scope")),
         (Access::Media, None) => {
             let message = "You have to login with proper credentials";
-            return Err(ApiError::new(401, "Unauthorized", message));
+            Err(ApiError::new(401, "Unauthorized", message))
         }
-        (Access::Account | Access::Subtitle, None) => return Err(ApiError::unauthorized()),
+        (Access::Account | Access::Subtitle, None) => Err(ApiError::unauthorized()),
     }
+}
+
+pub fn answer(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    check_access(call.operation, call.session.as_ref())?;
     if let Some(session) = &call.session {
         state.auth.mark_used(session, call.now);
     }
@@ -163,6 +176,10 @@ impl Call<'_> {
 
     pub fn key(&self) -> &str {
         self.path.text.first().map_or("", String::as_str)
+    }
+
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name)?.to_str().ok()
     }
 
     pub fn flag(&self, name: &str) -> bool {
@@ -211,8 +228,9 @@ mod tests {
                 query: values(query),
                 form: values(form),
                 json: Value::Null,
+                upload: None,
                 session: None,
-                authorization: None,
+                headers: &HeaderMap::new(),
                 setup: &setup,
                 base: "",
                 now: Timestamp::UNIX_EPOCH,

@@ -8,6 +8,8 @@ pub enum Effect {
     Reads,
     /// Changes the files that these places name. Every place must be there.
     Changes(&'static [Place]),
+    /// Goes on with a `tus` upload that this run began.
+    Continues,
 }
 
 /// A field with file ids. `{}` stands for the id in the path.
