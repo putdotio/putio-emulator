@@ -145,7 +145,7 @@ fn remove(file: &Path) {
     if let Err(error) = fs::remove_file(file)
         && error.kind() != io::ErrorKind::NotFound
     {
-        eprintln!("putemu: cannot remove {}: {error}", file.display());
+        crate::warn(format_args!("cannot remove {}: {error}", file.display()));
     }
 }
 
