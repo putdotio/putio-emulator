@@ -43,7 +43,9 @@ folder named `putemu-fixture`, and changes nothing else. It stops when that
 folder holds a file that it did not make. It never prints or stores a live
 value.
 
-A new question needs its request in `ALLOWED` of its area.
+A new question needs its request in `ALLOWED` of its area, with the files that
+the request changes. The command refuses to change a file that is not below its
+own folder.
 A sample file that you change or remove needs its old path and checksum in
 `LEFTOVERS` in [`fixture.rs`](xtask/src/fixture.rs).
 

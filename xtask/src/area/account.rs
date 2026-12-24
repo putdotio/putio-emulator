@@ -1,12 +1,13 @@
 use serde_json::json;
 
 use crate::compare::{FLAG_VALUES, Known, Questions, types};
+use crate::guard::{Allowed, Effect};
 use crate::side::{Result, Token};
 
-pub const ALLOWED: &[(&str, &str)] = &[
-    ("GET", "/v2/account/info"),
-    ("GET", "/v2/account/settings"),
-    ("GET", "/v2/config"),
+pub const ALLOWED: &[Allowed] = &[
+    ("GET", "/v2/account/info", Effect::Reads),
+    ("GET", "/v2/account/settings", Effect::Reads),
+    ("GET", "/v2/config", Effect::Reads),
 ];
 
 pub const KNOWN: &[Known] = &[];

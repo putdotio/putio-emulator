@@ -2,13 +2,14 @@ use serde_json::json;
 
 use super::{EPISODE, FILMS, SUBTITLE, VIDEO};
 use crate::compare::{FLAG_VALUES, Known, Questions, types};
-use crate::side::{Result, Token};
+use crate::guard::{Allowed, Effect};
+use crate::side::{Body, Result, Token};
 
-pub const ALLOWED: &[(&str, &str)] = &[
-    ("GET", "/v2/files/list"),
-    ("OPTIONS", "/v2/files/list"),
-    ("POST", "/v2/files/list/continue"),
-    ("GET", "/v2/files/{}/next-file"),
+pub const ALLOWED: &[Allowed] = &[
+    ("GET", "/v2/files/list", Effect::Reads),
+    ("OPTIONS", "/v2/files/list", Effect::Reads),
+    ("POST", "/v2/files/list/continue", Effect::Reads),
+    ("GET", "/v2/files/{}/next-file", Effect::Reads),
 ];
 
 const LAST_VIDEO: &str = "next video after the last one";
@@ -45,13 +46,13 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
         &format!("/v2/files/{video}/stream"),
         Token::Download,
         &[],
-        None,
+        Body::None,
     )?;
     let link = content
         .headers
         .get("location")
         .ok_or("stream did not redirect")?;
-    side.send("GET", link, Token::None, &[], None)?;
+    side.send("GET", link, Token::None, &[], Body::None)?;
     side.get(&format!("/v2/files/{episode}/hls/media.m3u8"))?;
 
     ask.send(
@@ -132,7 +133,13 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
         ("access-control-request-method", "POST"),
         ("access-control-request-headers", "content-type"),
     ];
-    let preflight = side.send("OPTIONS", "/v2/files/list", Token::None, &headers, None)?;
+    let preflight = side.send(
+        "OPTIONS",
+        "/v2/files/list",
+        Token::None,
+        &headers,
+        Body::None,
+    )?;
     let allowed: Vec<_> = [
         "allow-origin",
         "allow-credentials",
