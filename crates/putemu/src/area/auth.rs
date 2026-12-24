@@ -1,11 +1,18 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::json;
+use jiff::Timestamp;
+use serde_json::{Value, json};
 
-use super::account::USER_ID;
+use super::account::{MADE_UP_DATE, USER_ID};
+use super::files::{icon, time_text};
+use super::organize::post;
 use crate::api::{ApiError, Call, Reply, ok};
-use crate::operation::{Access, Evidence, Operation, OptionKind, get};
+use crate::operation::{Access, Evidence, Method, Operation, OptionKind, get};
 use crate::world::{Setup, State};
+
+pub const PASSWORD: &str = "putemu-password";
+pub const TWO_FACTOR_CODE: &str = "123456";
+pub const RESET_KEY: &str = "putemu-reset-key";
 
 pub const OPERATIONS: &[Operation] = &[
     get(
@@ -27,6 +34,14 @@ pub const OPERATIONS: &[Operation] = &[
         Evidence::Documented,
         check_code,
     ),
+    post(
+        "auth.code.link",
+        "/v2/oauth2/oob/code",
+        &[],
+        &[("code", OptionKind::Text)],
+        Evidence::Assumed,
+        link_device,
+    ),
     get(
         "auth.token.validate",
         "/v2/oauth2/validate",
@@ -35,74 +50,339 @@ pub const OPERATIONS: &[Operation] = &[
         Evidence::Live,
         validate,
     ),
+    Operation {
+        name: "auth.login",
+        method: Method::Put,
+        path: "/v2/oauth2/authorizations/clients/{client}",
+        access: Access::Public,
+        query: &[
+            ("callback_url", OptionKind::Text),
+            ("client_name", OptionKind::Text),
+            ("client_secret", OptionKind::Text),
+        ],
+        form: &[],
+        evidence: Evidence::Assumed,
+        answer: login,
+    },
+    Operation {
+        access: Access::Public,
+        ..post(
+            "auth.two-factor.verify",
+            "/v2/two_factor/verify/totp",
+            &[],
+            &[("code", OptionKind::Text)],
+            Evidence::Assumed,
+            verify_code,
+        )
+    },
+    post(
+        "auth.two-factor.generate",
+        "/v2/two_factor/generate/totp",
+        &[],
+        &[],
+        Evidence::Assumed,
+        generate_codes,
+    ),
+    get(
+        "auth.two-factor.recovery-codes",
+        "/v2/two_factor/recovery_codes",
+        Access::Account,
+        &[],
+        Evidence::Assumed,
+        recovery_codes,
+    ),
+    post(
+        "auth.two-factor.recovery-codes.refresh",
+        "/v2/two_factor/recovery_codes/refresh",
+        &[],
+        &[],
+        Evidence::Assumed,
+        recovery_codes,
+    ),
+    Operation {
+        access: Access::Public,
+        ..post(
+            "auth.password.forgot",
+            "/v2/registration/password/forgot",
+            &[],
+            &[("mail", OptionKind::Text)],
+            Evidence::Assumed,
+            forgot_password,
+        )
+    },
+    Operation {
+        access: Access::Public,
+        ..post(
+            "auth.password.reset",
+            "/v2/registration/password/reset",
+            &[],
+            &[("key", OptionKind::Text), ("password", OptionKind::Text)],
+            Evidence::Assumed,
+            reset_password,
+        )
+    },
+    post(
+        "auth.logout",
+        "/v2/oauth/grants/logout",
+        &[],
+        &[],
+        Evidence::Assumed,
+        logout,
+    ),
+    get(
+        "auth.apps",
+        "/v2/oauth/grants/",
+        Access::Account,
+        &[],
+        Evidence::Live,
+        apps,
+    ),
+    get(
+        "auth.apps.short-path",
+        "/v2/oauth/grants",
+        Access::Account,
+        &[],
+        Evidence::Live,
+        apps,
+    ),
+    post(
+        "auth.apps.revoke",
+        "/v2/oauth/grants/{id}/delete",
+        &[],
+        &[],
+        Evidence::Assumed,
+        revoke_app,
+    ),
+    get(
+        "auth.apps.icon",
+        "/v2/oauth/apps/{id}/icon",
+        Access::Account,
+        &[],
+        Evidence::Assumed,
+        icon,
+    ),
+    get(
+        "auth.apps.popular",
+        "/v2/oauth/apps/popular",
+        Access::Account,
+        &[],
+        Evidence::Live,
+        popular_apps,
+    ),
+    get(
+        "auth.sessions",
+        "/v2/oauth/clients/",
+        Access::Account,
+        &[],
+        Evidence::Live,
+        sessions,
+    ),
+    get(
+        "auth.sessions.short-path",
+        "/v2/oauth/clients",
+        Access::Account,
+        &[],
+        Evidence::Live,
+        sessions,
+    ),
+    post(
+        "auth.sessions.revoke",
+        "/v2/oauth/clients/{id}/delete",
+        &[],
+        &[],
+        Evidence::Assumed,
+        revoke_session,
+    ),
+    post(
+        "auth.sessions.revoke-all",
+        "/v2/oauth/clients/delete-all",
+        &[],
+        &[],
+        Evidence::Assumed,
+        revoke_other_sessions,
+    ),
 ];
 
-/// The device codes and who signed in with them.
-#[derive(Debug, Default)]
+/// Who is signed in, and the device codes that wait.
+#[derive(Debug)]
 pub struct Auth {
-    tokens: Vec<String>,
+    password: String,
+    /// The id of a login is its place in this list, from 1. The first one is
+    /// the token that the world starts with.
+    logins: Vec<Login>,
     codes: BTreeMap<String, Code>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
-enum Code {
-    Waiting,
-    Approved { token: String },
+#[derive(Debug)]
+struct Login {
+    token: String,
+    app_id: u64,
+    client_name: String,
+    created_at: String,
+    state: LoginState,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LoginState {
+    NeedsCode,
+    Active,
+    SignedOut,
+}
+
+#[derive(Debug)]
+struct Code {
+    app_id: u64,
+    client_name: String,
+    token: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Session {
-    Account { token_id: u64 },
+    Account {
+        token_id: u64,
+    },
+    /// Signed in with a password. Only a two-factor code helps from here.
+    TwoFactor {
+        token_id: u64,
+    },
     Download,
 }
 
+impl Default for Auth {
+    fn default() -> Self {
+        Self {
+            password: PASSWORD.to_owned(),
+            logins: vec![Login {
+                token: String::new(),
+                app_id: 1,
+                client_name: "putemu".to_owned(),
+                created_at: MADE_UP_DATE.to_owned(),
+                state: LoginState::Active,
+            }],
+            codes: BTreeMap::new(),
+        }
+    }
+}
+
 impl Auth {
-    pub fn create_code(&mut self, setup: &Setup) -> String {
+    pub fn create_code(
+        &mut self,
+        setup: &Setup,
+        now: Timestamp,
+        app_id: u64,
+        client_name: &str,
+    ) -> String {
         let code = code_text(setup.number * 1_000_000 + self.codes.len() as u64);
-        self.codes.insert(code.clone(), Code::Waiting);
+        let waiting = Code {
+            app_id,
+            client_name: client_name.to_owned(),
+            token: None,
+        };
+        self.codes.insert(code.clone(), waiting);
         if setup.options.approve_codes {
-            self.approve(setup, &code);
+            self.approve(setup, now, &code);
         }
         code
     }
 
     /// Does what the link page does. Returns false for a code it never gave out.
-    pub fn approve(&mut self, setup: &Setup, code: &str) -> bool {
-        let Some(state) = self.codes.get_mut(code) else {
+    pub fn approve(&mut self, setup: &Setup, now: Timestamp, code: &str) -> bool {
+        let Some(waiting) = self.codes.get(code) else {
             return false;
         };
-        if *state == Code::Waiting {
-            let token = format!("{}-{}", setup.token, self.tokens.len() + 2);
-            self.tokens.push(token.clone());
-            *state = Code::Approved { token };
+        if waiting.token.is_none() {
+            let (app_id, name) = (waiting.app_id, waiting.client_name.clone());
+            let token = self.sign_in(setup, now, app_id, &name, LoginState::Active);
+            if let Some(code) = self.codes.get_mut(code) {
+                code.token = Some(token);
+            }
         }
         true
     }
 
+    fn sign_in(
+        &mut self,
+        setup: &Setup,
+        now: Timestamp,
+        app_id: u64,
+        name: &str,
+        state: LoginState,
+    ) -> String {
+        let token = format!("{}-{}", setup.token, self.logins.len() + 1);
+        self.logins.push(Login {
+            token: token.clone(),
+            app_id,
+            client_name: name.to_owned(),
+            created_at: time_text(now),
+            state,
+        });
+        token
+    }
+
     /// `None` for an unknown code, `Some(None)` while nobody approved it.
     pub fn code_token(&self, code: &str) -> Option<Option<&str>> {
-        self.codes.get(code).map(|state| match state {
-            Code::Waiting => None,
-            Code::Approved { token } => Some(token.as_str()),
-        })
+        self.codes.get(code).map(|code| code.token.as_deref())
     }
 
     pub fn session(&self, setup: &Setup, token: &str) -> Option<Session> {
         if token == setup.download_token {
             return Some(Session::Download);
         }
-        if token == setup.token {
-            return Some(Session::Account { token_id: 1 });
+        let index = if token == setup.token {
+            0
+        } else {
+            let mut others = self.logins.iter().skip(1);
+            others.position(|login| login.token == token)? + 1
+        };
+        let token_id = index as u64 + 1;
+        match self.logins.get(index)?.state {
+            LoginState::Active => Some(Session::Account { token_id }),
+            LoginState::NeedsCode => Some(Session::TwoFactor { token_id }),
+            LoginState::SignedOut => None,
         }
-        let index = self.tokens.iter().position(|known| known == token)?;
-        Some(Session::Account {
-            token_id: index as u64 + 2,
-        })
+    }
+
+    fn active(&self) -> impl Iterator<Item = (u64, &Login)> {
+        (1..)
+            .zip(&self.logins)
+            .filter(|(_, login)| login.state == LoginState::Active)
+    }
+
+    fn sign_out(&mut self, is_chosen: impl Fn(u64, &Login) -> bool) {
+        for (id, login) in (1..).zip(&mut self.logins) {
+            if is_chosen(id, login) {
+                login.state = LoginState::SignedOut;
+            }
+        }
     }
 }
 
+fn app_id(call: &Call<'_>, text: Option<&str>) -> u64 {
+    let number = text.or(call.query.get("app_id").map(String::as_str));
+    number.and_then(|id| id.parse().ok()).unwrap_or(1)
+}
+
+fn client_name<'a>(call: &'a Call<'_>) -> &'a str {
+    call.query
+        .get("client_name")
+        .map_or("Made-up app", String::as_str)
+}
+
+fn token_id(call: &Call<'_>) -> u64 {
+    match call.session {
+        Some(Session::Account { token_id } | Session::TwoFactor { token_id }) => token_id,
+        _ => 0,
+    }
+}
+
+fn field<'a>(call: &'a Call<'_>, name: &str) -> &'a str {
+    call.form.get(name).map_or("", String::as_str)
+}
+
 fn create_code(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
-    let code = state.auth.create_code(call.setup);
+    let code = state
+        .auth
+        .create_code(call.setup, call.now, app_id(call, None), client_name(call));
     let qr_code_url = format!("{}/v2/oauth2/oob/qr/{code}", call.base);
     ok(json!({ "code": code, "qr_code_url": qr_code_url }))
 }
@@ -115,15 +395,219 @@ fn check_code(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     ok(json!({ "oauth_token": token }))
 }
 
+fn link_device(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let code = field(call, "code").to_uppercase();
+    let waiting = state.auth.codes.get(&code);
+    let waiting = waiting.ok_or_else(ApiError::not_found)?;
+    let app = app_json(waiting.app_id, &waiting.client_name);
+    state.auth.approve(call.setup, call.now, &code);
+    ok(json!({ "app": app }))
+}
+
 fn validate(_: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
-    Ok(Reply::Json(match call.session {
-        Some(Session::Account { token_id }) => json!({
-            "result": true, "token_id": token_id, "token_scope": "default", "user_id": USER_ID,
-        }),
-        _ => json!({
-            "result": false, "token_id": null, "token_scope": null, "user_id": null,
-        }),
+    let scope = match call.session {
+        Some(Session::Account { .. }) => "default",
+        Some(Session::TwoFactor { .. }) => "two_factor",
+        _ => {
+            return Ok(Reply::Json(json!({
+                "result": false, "token_id": null, "token_scope": null, "user_id": null,
+            })));
+        }
+    };
+    Ok(Reply::Json(json!({
+        "result": true, "token_id": token_id(call), "token_scope": scope, "user_id": USER_ID,
+    })))
+}
+
+/// Knows one user, by name or mail address.
+fn login(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let given = call.authorization.and_then(basic);
+    let (user, password) = given.ok_or_else(ApiError::unauthorized)?;
+    let account = &state.account;
+    if ![&account.username, &account.mail].contains(&&user) || password != state.auth.password {
+        return Err(ApiError::unauthorized());
+    }
+    let next = if account.is_on("two_factor_enabled") {
+        LoginState::NeedsCode
+    } else {
+        LoginState::Active
+    };
+    let app = app_id(call, Some(call.key()));
+    let token = state
+        .auth
+        .sign_in(call.setup, call.now, app, client_name(call), next);
+    ok(json!({ "access_token": token, "user_id": USER_ID }))
+}
+
+/// The name and the password of a `Basic` header.
+fn basic(header: &str) -> Option<(String, String)> {
+    let (scheme, text) = header.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("basic") {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    let (mut value, mut bits) = (0_u32, 0);
+    for sign in text.trim_end_matches('=').bytes() {
+        let digit = match sign {
+            b'A'..=b'Z' => sign - b'A',
+            b'a'..=b'z' => sign - b'a' + 26,
+            b'0'..=b'9' => sign - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        value = (value << 6) | u32::from(digit);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            bytes.push((value >> bits) as u8);
+            value &= (1 << bits) - 1;
+        }
+    }
+    let text = String::from_utf8(bytes).ok()?;
+    let (user, password) = text.split_once(':')?;
+    Some((user.to_owned(), password.to_owned()))
+}
+
+pub fn check_two_factor(code: &str, error_type: &'static str) -> Result<(), ApiError> {
+    if code == TWO_FACTOR_CODE {
+        return Ok(());
+    }
+    Err(ApiError::new(400, error_type, "The code is not valid"))
+}
+
+fn verify_code(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let Some(Session::TwoFactor { token_id }) = call.session else {
+        return Err(ApiError::not_understood(401, "invalid_scope"));
+    };
+    check_two_factor(field(call, "code"), "invalid_code")?;
+    let index = token_id as usize - 1;
+    let old = state.auth.logins.get(index);
+    let (app, name) = old.map_or((1, String::new()), |old| {
+        (old.app_id, old.client_name.clone())
+    });
+    state.auth.sign_out(|id, _| id == token_id);
+    let token = state
+        .auth
+        .sign_in(call.setup, call.now, app, &name, LoginState::Active);
+    ok(json!({ "token": token, "user_id": USER_ID }))
+}
+
+fn made_up_codes(call: &Call<'_>) -> Value {
+    let codes: Vec<_> = (1..=4)
+        .map(|number| json!({ "code": format!("putemu-{number}"), "used_at": null }))
+        .collect();
+    json!({ "codes": codes, "created_at": time_text(call.now) })
+}
+
+fn generate_codes(_: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    ok(json!({
+        "recovery_codes": made_up_codes(call),
+        "secret": "PUTEMU",
+        "uri": "otpauth://totp/putemu:robin?secret=PUTEMU&issuer=putemu",
     }))
+}
+
+fn recovery_codes(_: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    ok(json!({ "recovery_codes": made_up_codes(call) }))
+}
+
+/// `putemu` sends no mail. The key of the link is always `RESET_KEY`.
+fn forgot_password(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    if field(call, "mail") != state.account.mail {
+        return Err(ApiError::not_found());
+    }
+    ok(json!({}))
+}
+
+fn reset_password(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let password = field(call, "password");
+    if field(call, "key") != RESET_KEY {
+        let message = "The key is not valid";
+        return Err(ApiError::new(400, "INVALID_PASSWORD_RESET_KEY", message));
+    }
+    if password.is_empty() {
+        return Err(ApiError::invalid_value("password"));
+    }
+    state.auth.password = password.to_owned();
+    let token = state
+        .auth
+        .sign_in(call.setup, call.now, 1, "putemu", LoginState::Active);
+    ok(json!({ "access_token": token }))
+}
+
+fn logout(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let own = token_id(call);
+    state.auth.sign_out(|id, _| id == own);
+    ok(json!({}))
+}
+
+fn app_json(id: u64, name: &str) -> Value {
+    json!({
+        "description": "A made-up app",
+        "has_icon": true,
+        "id": id,
+        "name": name,
+        "website": "https://example.com",
+    })
+}
+
+fn apps(state: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
+    let mut seen = BTreeSet::new();
+    let apps: Vec<_> = state
+        .auth
+        .active()
+        .filter(|(_, login)| seen.insert(login.app_id))
+        .map(|(_, login)| app_json(login.app_id, &login.client_name))
+        .collect();
+    ok(json!({ "apps": apps }))
+}
+
+fn popular_apps(_: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
+    let mut app = app_json(2, "Made-up player");
+    app["maker"] = json!("putemu");
+    ok(json!({ "apps": [app] }))
+}
+
+fn revoke_app(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let app = call.path.id;
+    state.auth.sign_out(|_, login| Some(login.app_id) == app);
+    ok(json!({}))
+}
+
+fn sessions(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let own = token_id(call);
+    let clients: Vec<_> = state
+        .auth
+        .active()
+        .map(|(id, login)| {
+            json!({
+                "active": id == own,
+                "app_id": login.app_id,
+                "app_name": login.client_name,
+                "client_name": login.client_name,
+                "created_at": login.created_at,
+                "id": id,
+                "ip_address": "192.0.2.1",
+                "last_used_at": time_text(call.now),
+                "note": null,
+                "user_agent": "putemu",
+            })
+        })
+        .collect();
+    ok(json!({ "clients": clients }))
+}
+
+fn revoke_session(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let chosen = call.path.id;
+    state.auth.sign_out(|id, _| Some(id) == chosen);
+    ok(json!({}))
+}
+
+fn revoke_other_sessions(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let own = token_id(call);
+    state.auth.sign_out(|id, _| id != own);
+    ok(json!({}))
 }
 
 /// Six letters that differ for every code and stay the same on every run.
@@ -156,17 +640,17 @@ mod tests {
     fn a_code_gives_one_token_after_approval() {
         let setup = Setup::new(1, ([127, 0, 0, 1], 1).into(), Options::default());
         let mut auth = Auth::default();
-        let code = auth.create_code(&setup);
+        let code = auth.create_code(&setup, Timestamp::UNIX_EPOCH, 1, "TV");
         assert_eq!(auth.code_token(&code), Some(None));
-        assert!(auth.approve(&setup, &code));
+        assert!(auth.approve(&setup, Timestamp::UNIX_EPOCH, &code));
         let token = auth.code_token(&code).flatten().map(str::to_owned).unwrap();
-        assert!(auth.approve(&setup, &code));
+        assert!(auth.approve(&setup, Timestamp::UNIX_EPOCH, &code));
         assert_eq!(auth.code_token(&code).flatten(), Some(token.as_str()));
         assert_eq!(
             auth.session(&setup, &token),
             Some(Session::Account { token_id: 2 })
         );
-        assert!(!auth.approve(&setup, "NOPE"));
+        assert!(!auth.approve(&setup, Timestamp::UNIX_EPOCH, "NOPE"));
         assert_eq!(auth.code_token("NOPE"), None);
     }
 }

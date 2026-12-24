@@ -154,9 +154,6 @@ fn delete(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
 }
 
 fn empty(state: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
-    let ids: Vec<_> = state.files.trash().iter().filter_map(Trashed::id).collect();
-    for id in ids {
-        state.files.take_trashed(id);
-    }
+    state.files.empty_trash();
     ok(json!({}))
 }

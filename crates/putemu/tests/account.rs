@@ -1,0 +1,174 @@
+mod common;
+
+use common::Putemu;
+use serde_json::{Value, json};
+
+const LOGIN: &str = "/v2/oauth2/authorizations/clients/7?client_secret=x&client_name=Web";
+/// `robin:putemu-password`
+const GOOD: &str = "Basic cm9iaW46cHV0ZW11LXBhc3N3b3Jk";
+/// `robin@example.com:new-password`
+const CHANGED: &str = "Basic cm9iaW5AZXhhbXBsZS5jb206bmV3LXBhc3N3b3Jk";
+
+fn login(putemu: &Putemu, header: &str) -> (u16, String) {
+    let (status, body) = putemu.send("PUT", LOGIN, &[("authorization", header)], "");
+    let token = body["access_token"].as_str().unwrap_or_default();
+    (status, token.to_owned())
+}
+
+fn scope(putemu: &Putemu, token: &str) -> Value {
+    let (_, body) = putemu.get(&format!("/v2/oauth2/validate?oauth_token={token}"));
+    body["token_scope"].clone()
+}
+
+fn post(putemu: &Putemu, path: &str, token: &str, body: &Value) -> (u16, Value) {
+    let header = format!("Bearer {token}");
+    let headers = [("authorization", header.as_str())];
+    putemu.send("POST", path, &headers, &body.to_string())
+}
+
+#[test]
+fn signs_in_with_the_one_password() {
+    let putemu = Putemu::start(&[]);
+    let (status, token) = login(&putemu, GOOD);
+    assert_eq!((status, scope(&putemu, &token)), (200, json!("default")));
+    for wrong in [CHANGED, "Basic !", "Basic cm9iaW4=", "Bearer putemu-token"] {
+        assert_eq!(login(&putemu, wrong).0, 401, "{wrong}");
+    }
+}
+
+#[test]
+fn asks_for_a_code_after_two_factor_is_on() {
+    let putemu = Putemu::start(&[]);
+    let settings = |enable: bool, code: &str| {
+        let body = json!({ "two_factor_enabled": { "enable": enable, "code": code } });
+        post(&putemu, "/v2/account/settings", "putemu-token", &body).0
+    };
+    assert_eq!(settings(true, "000000"), 400);
+    assert_eq!(settings(true, "123456"), 200);
+
+    let (_, half) = login(&putemu, GOOD);
+    assert_eq!(scope(&putemu, &half), json!("two_factor"));
+    let list = format!("/v2/files/list?oauth_token={half}");
+    assert_eq!(putemu.get(&list).1["error_type"], "invalid_scope");
+    assert_eq!(
+        putemu
+            .get(&format!("/v2/files/1001/stream?oauth_token={half}"))
+            .0,
+        401
+    );
+
+    let verify = |token: &str, code: &str| {
+        let path = "/v2/two_factor/verify/totp";
+        post(&putemu, path, token, &json!({ "code": code }))
+    };
+    assert_eq!(verify(&half, "000000").1["error_type"], "invalid_code");
+    let (status, body) = verify(&half, "123456");
+    assert_eq!(status, 200);
+    assert_eq!(
+        scope(&putemu, body["token"].as_str().unwrap()),
+        json!("default")
+    );
+    assert_eq!(scope(&putemu, &half), Value::Null);
+}
+
+#[test]
+fn a_new_password_signs_in_and_signs_others_out() {
+    let putemu = Putemu::start(&[]);
+    let forgot = |mail: &str| {
+        let path = "/v2/registration/password/forgot";
+        putemu
+            .send("POST", path, &[], &json!({ "mail": mail }).to_string())
+            .0
+    };
+    assert_eq!(
+        (forgot("kim@example.com"), forgot("robin@example.com")),
+        (404, 200)
+    );
+    let reset = |key: &str| {
+        let body = json!({ "key": key, "password": "new-password" });
+        putemu.send(
+            "POST",
+            "/v2/registration/password/reset",
+            &[],
+            &body.to_string(),
+        )
+    };
+    assert_eq!(reset("nope").1["error_type"], "INVALID_PASSWORD_RESET_KEY");
+    let (_, body) = reset("putemu-reset-key");
+    let token = body["access_token"].as_str().unwrap();
+    assert_eq!(
+        (login(&putemu, GOOD).0, login(&putemu, CHANGED).0),
+        (401, 200)
+    );
+
+    let all = "/v2/oauth/clients/delete-all";
+    assert_eq!(post(&putemu, all, token, &json!({})).0, 200);
+    assert_eq!(scope(&putemu, token), json!("default"));
+    assert_eq!(scope(&putemu, "putemu-token"), Value::Null);
+}
+
+#[test]
+fn lists_and_ends_sessions() {
+    let putemu = Putemu::start(&[]);
+    let (_, code) = putemu.get("/v2/oauth2/oob/code?app_id=9&client_name=TV");
+    let code = json!({ "code": code["code"] });
+    let (_, linked) = post(&putemu, "/v2/oauth2/oob/code", "putemu-token", &code);
+    assert_eq!(
+        (&linked["app"]["id"], &linked["app"]["name"]),
+        (&json!(9), &json!("TV"))
+    );
+
+    let ids = |path: &str, list: &str| -> Vec<Value> {
+        let (_, body) = putemu.get(&format!("{path}?oauth_token=putemu-token"));
+        let items = body[list].as_array().unwrap().iter();
+        items.map(|item| item["id"].clone()).collect()
+    };
+    let clients = || ids("/v2/oauth/clients/", "clients");
+    let apps = || ids("/v2/oauth/grants/", "apps");
+    assert_eq!(
+        (clients(), apps()),
+        (vec![json!(1), json!(2)], vec![json!(1), json!(9)])
+    );
+    putemu.control("POST", "clock", &json!({ "now": "2030-03-04T05:06:07Z" }));
+    let (_, other) = login(&putemu, GOOD);
+    let revoke = |path: &str| post(&putemu, path, "putemu-token", &json!({})).0;
+    let (_, sessions) = putemu.get("/v2/oauth/clients/?oauth_token=putemu-token");
+    let created = &sessions["clients"][2]["created_at"];
+    assert_eq!(created, "2030-03-04T05:06:07");
+    assert_eq!(revoke("/v2/oauth/clients/3/delete"), 200);
+    assert_eq!(scope(&putemu, &other), Value::Null);
+    assert_eq!(revoke("/v2/oauth/grants/9/delete"), 200);
+    assert_eq!((clients(), apps()), (vec![json!(1)], vec![json!(1)]));
+    assert_eq!(revoke("/v2/oauth/grants/logout"), 200);
+    assert_eq!(scope(&putemu, "putemu-token"), Value::Null);
+}
+
+#[test]
+fn clears_only_what_the_client_names() {
+    let putemu = Putemu::start(&[]);
+    let count = |path: &str, list: &str| {
+        let (_, body) = putemu.get(&format!("{path}?oauth_token=putemu-token"));
+        body[list].as_array().unwrap().len()
+    };
+    let counts = || {
+        (
+            count("/v2/events/list", "events"),
+            count("/v2/files/list", "files"),
+            count("/v2/friends/list", "friends"),
+        )
+    };
+    assert_eq!(counts(), (3, 2, 1));
+    let send = |path: &str, body: Value| post(&putemu, path, "putemu-token", &body);
+    assert_eq!(send("/v2/events/delete/2", json!({})).1["success"], "OK");
+    assert_eq!(counts(), (2, 2, 1));
+    send(
+        "/v2/account/clear",
+        json!({ "history": true, "files": false }),
+    );
+    assert_eq!(counts(), (0, 2, 1));
+    send(
+        "/v2/account/clear",
+        json!({ "files": true, "friends": true, "trash": true }),
+    );
+    assert_eq!(counts(), (0, 0, 0));
+}

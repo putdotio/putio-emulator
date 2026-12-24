@@ -7,6 +7,10 @@ use crate::side::{Result, Token};
 pub const ALLOWED: &[Allowed] = &[
     ("GET", "/v2/account/info", Effect::Reads),
     ("GET", "/v2/account/settings", Effect::Reads),
+    ("GET", "/v2/account/confirmation/list", Effect::Reads),
+    ("GET", "/v2/tunnel/routes", Effect::Reads),
+    ("GET", "/v2/transfers/count", Effect::Reads),
+    ("GET", "/v2/rss/list", Effect::Reads),
     ("GET", "/v2/config", Effect::Reads),
     ("GET", "/v2/config/{}", Effect::Reads),
 ];
@@ -40,6 +44,10 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
         }
     }
     ask.shape("account + platform", "/v2/account/info?platform=web")?;
+    ask.shape("confirmations", "/v2/account/confirmation/list")?;
+    ask.shape("routes", "/v2/tunnel/routes")?;
+    ask.shape("number of transfers", "/v2/transfers/count")?;
+    ask.shape("RSS feeds", "/v2/rss/list")?;
     ask.shape("a config value", "/v2/config/autoplay_next_video")?;
     ask.get("a missing config value", "/v2/config/putemu-missing")?;
     ask.shape("settings", "/v2/account/settings")?;

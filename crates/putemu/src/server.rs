@@ -214,6 +214,10 @@ async fn reply(
         let call = Call {
             operation,
             path: values,
+            authorization: parts
+                .headers
+                .get(header::AUTHORIZATION)
+                .and_then(|value| value.to_str().ok()),
             session: token.and_then(|token| world.session(&token)),
             query,
             form,

@@ -18,14 +18,6 @@ const BROKEN: &str = "ff45fb034";
 const FIXED: &str = "22941f0f6";
 const REPEATS: usize = 3;
 
-/// The web app asks for these on every page. No player needs them.
-const NOT_ANSWERED: [(&str, &str); 4] = [
-    ("/v2/friends/waiting-requests-count", "comes with sharing"),
-    ("/v2/ifttt-client/status", "is not on a main screen"),
-    ("/v2/payment/info", "is about payments"),
-    ("/v2/transfers/count", "comes with transfers"),
-];
-
 /// Runs browser tests on a fresh `putemu`.
 pub fn e2e(root: &Path, checkout: &Path, names: &[&str]) -> Result<()> {
     if names.iter().any(|name| !["tv", "app"].contains(name)) {
@@ -103,15 +95,8 @@ fn replay(
         .status()?;
     let passes = passes(&serde_json::from_slice(&fs::read(&report)?)?);
     let mut problems = replay_problems(&passes, is_broken);
-    let mut log = putemu.run("log")?;
-    log.retain(|entry| !is_left_out(entry));
-    problems.extend(log_problems(&log));
+    problems.extend(log_problems(&putemu.run("log")?));
     Ok(problems)
-}
-
-fn is_left_out(entry: &Value) -> bool {
-    let path = NOT_ANSWERED.iter().any(|(path, _)| entry["path"] == *path);
-    path && entry["method"] == "GET" && entry["operation"].is_null()
 }
 
 /// How often each test passed and failed.
@@ -371,17 +356,6 @@ mod tests {
             assert_eq!(log_problems(&[bad]).len(), 1);
         }
         assert_eq!(log_problems(&[]).len(), 1);
-    }
-
-    #[test]
-    fn leaves_out_only_the_listed_requests() {
-        let entry = |method: &str, path: &str, operation: Value| {
-            is_left_out(&json!({ "method": method, "path": path, "operation": operation }))
-        };
-        assert!(entry("GET", "/v2/payment/info", Value::Null));
-        assert!(!entry("POST", "/v2/payment/info", Value::Null));
-        assert!(!entry("GET", "/v2/payment/plans", Value::Null));
-        assert!(!entry("GET", "/v2/payment/info", json!("payment.info")));
     }
 
     #[test]

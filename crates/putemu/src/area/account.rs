@@ -2,7 +2,9 @@ use jiff::SignedDuration;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use super::auth::check_two_factor;
 use super::files::{ROOT, SORTS, Trashed, icon};
+use super::organize::post;
 use crate::api::{ApiError, Call, Reply, ok};
 use crate::operation::{Access, Evidence, Method, Operation, OptionKind, Options, get};
 use crate::world::State;
@@ -11,6 +13,7 @@ use crate::world::State;
 const CONFIG_KEYS: usize = 1000;
 const CONFIG_VALUE: usize = 50_000;
 pub const USER_ID: u64 = 1;
+pub const MADE_UP_DATE: &str = "2026-01-05T12:00:00";
 
 pub const OPERATIONS: &[Operation] = &[
     get(
@@ -48,6 +51,62 @@ pub const OPERATIONS: &[Operation] = &[
         evidence: Evidence::Assumed,
         answer: save_settings,
     },
+    get(
+        "account.confirmations",
+        "/v2/account/confirmation/list",
+        Access::Account,
+        &[("type", OptionKind::Text)],
+        Evidence::Live,
+        confirmations,
+    ),
+    get(
+        "account.routes",
+        "/v2/tunnel/routes",
+        Access::Account,
+        &[],
+        Evidence::Live,
+        routes,
+    ),
+    get(
+        "account.plan",
+        "/v2/payment/info",
+        Access::Account,
+        &[],
+        Evidence::Assumed,
+        plan,
+    ),
+    get(
+        "account.ifttt",
+        "/v2/ifttt-client/status",
+        Access::Account,
+        &[],
+        Evidence::Assumed,
+        ifttt,
+    ),
+    get(
+        "transfers.count",
+        "/v2/transfers/count",
+        Access::Account,
+        &[],
+        Evidence::Live,
+        count_transfers,
+    ),
+    get(
+        "rss.list",
+        "/v2/rss/list",
+        Access::Account,
+        &[],
+        Evidence::Live,
+        feeds,
+    ),
+    post(
+        "account.clear",
+        "/v2/account/clear",
+        &[],
+        CLEARED,
+        Evidence::Assumed,
+        clear,
+    ),
     get(
         "config",
         "/v2/config",
@@ -104,6 +163,17 @@ pub const OPERATIONS: &[Operation] = &[
     ),
 ];
 
+const CLEARED: Options = &[
+    ("active_transfers", OptionKind::Flag),
+    ("files", OptionKind::Flag),
+    ("finished_transfers", OptionKind::Flag),
+    ("friends", OptionKind::Flag),
+    ("history", OptionKind::Flag),
+    ("rss_feeds", OptionKind::Flag),
+    ("rss_logs", OptionKind::Flag),
+    ("trash", OptionKind::Flag),
+];
+
 /// What the user pays for.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -146,6 +216,7 @@ const SETTINGS: Options = &[
     ("transfer_sort_by", OptionKind::Text),
     ("trash_enabled", OptionKind::Flag),
     ("tunnel_route_name", OptionKind::Text),
+    ("two_factor_enabled", OptionKind::Text),
     ("use_private_download_ip", OptionKind::Flag),
     ("use_start_from", OptionKind::Flag),
     ("video_player", OptionKind::Text),
@@ -221,8 +292,20 @@ fn settings(state: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
 /// Reads each setting with the type that it has now, as JSON or as a form.
 fn save_settings(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     let mut changed = Map::new();
+    if let Some(wanted) = call.json.get("two_factor_enabled") {
+        let code = wanted["code"].as_str().unwrap_or_default();
+        check_two_factor(code, "INVALID_CODE")?;
+        changed.insert(
+            "two_factor_enabled".to_owned(),
+            json!(wanted["enable"] == true),
+        );
+    }
     for (name, kind) in SETTINGS {
-        let Some(text) = call.form.get(*name) else {
+        let Some(text) = call
+            .form
+            .get(*name)
+            .filter(|_| *name != "two_factor_enabled")
+        else {
             continue;
         };
         let invalid = || ApiError::new(400, "INVALID_VALUE", format!("Invalid value for {name}"));
@@ -242,6 +325,62 @@ fn save_settings(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> 
         changed.insert((*name).to_owned(), value);
     }
     state.account.settings.extend(changed);
+    ok(json!({}))
+}
+
+fn confirmations(_: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
+    ok(json!({ "confirmations": [] }))
+}
+
+fn routes(_: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let host = call.base.trim_start_matches("http://");
+    let route = json!({ "description": "Default", "hosts": [host], "name": "default" });
+    ok(json!({ "routes": [route] }))
+}
+
+/// The web app asks on every screen. The sample account has no plan, and
+/// `putemu` knows nothing else about payments.
+fn plan(_: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
+    ok(json!({
+        "expiration_date": null,
+        "extend_30": false,
+        "extend_365": false,
+        "has_pending_payment": false,
+        "last_payment": null,
+        "pending_bitpay": false,
+        "plan": null,
+    }))
+}
+
+fn count_transfers(_: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
+    ok(json!({ "count": 0 }))
+}
+
+fn feeds(_: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
+    ok(json!({ "feeds": [] }))
+}
+
+fn ifttt(_: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
+    ok(json!({ "enabled": false }))
+}
+
+fn clear(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    if call.flag("files") {
+        let files = state.files.children(ROOT);
+        let ids: Vec<_> = files.into_iter().map(|file| file.id).collect();
+        for id in ids {
+            state.files.remove(id);
+        }
+    }
+    if call.flag("trash") {
+        state.files.empty_trash();
+    }
+    if call.flag("history") {
+        state.history.clear();
+    }
+    if call.flag("friends") {
+        state.sharing.friends.clear();
+    }
     ok(json!({}))
 }
 
