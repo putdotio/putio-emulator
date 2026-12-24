@@ -24,7 +24,7 @@ pub const OPERATIONS: &[Operation] = &[
         "/v2/files/{id}/mp4",
         Access::Account,
         &[],
-        Evidence::Live,
+        Evidence::Documented,
         status,
     ),
     post(
@@ -192,7 +192,9 @@ fn start(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
         let message = "Only a video can become an MP4";
         return Err(ApiError::new(400, "INVALID_MEDIA", message));
     }
-    state.conversions.start(&file, call.now);
+    if file.needs_convert() {
+        state.conversions.start(&file, call.now);
+    }
     ok(json!({ "mp4": state.conversions.json(file.id, call.now) }))
 }
 

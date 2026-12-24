@@ -123,6 +123,11 @@ fn converts_the_videos_of_chosen_folders() {
     assert_eq!(convert("102"), 1);
     assert_eq!(convert(&format!("102,{id}")), 0);
     assert_eq!(queue(&putemu)[0]["id"], id);
+    let none = json!({ "id": 1001, "status": "NOT_AVAILABLE" });
+    assert_eq!(
+        post(&putemu, "/v2/files/1001/mp4", &json!({})).1["mp4"],
+        none
+    );
     let text = post(&putemu, "/v2/files/1002/mp4", &json!({}));
     assert_eq!(
         (text.0, &text.1["error_type"]),
