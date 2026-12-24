@@ -87,6 +87,10 @@ impl Content {
         for fault in &self.faults {
             fault.check()?;
         }
+        let operations: BTreeSet<_> = self.faults.iter().map(|fault| &fault.operation).collect();
+        if operations.len() < self.faults.len() {
+            return Err("an operation can have only one fault".to_owned());
+        }
         Ok(Situation {
             account: self.account,
             lost_files: self.lost_files,
@@ -125,6 +129,11 @@ mod tests {
             (
                 r#"{"faults": [{"operation": "x", "effect": "hold"}]}"#,
                 "putemu operations",
+            ),
+            (
+                r#"{"faults": [{"operation": "files.list", "effect": "hold"},
+                    {"operation": "files.list", "effect": "lose_reply"}]}"#,
+                "only one fault",
             ),
         ] {
             let error = Situation::read(text).unwrap_err();
