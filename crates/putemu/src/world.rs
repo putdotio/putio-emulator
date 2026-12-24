@@ -1,21 +1,152 @@
+use std::net::SocketAddr;
+
 use crate::area::account::Account;
-use crate::area::auth::Auth;
+use crate::area::auth::{Auth, Session};
 use crate::area::files::Files;
 
-/// One private put.io: an account, its files and who is signed in.
+/// One private put.io.
 #[derive(Debug)]
 pub struct World {
+    pub setup: Setup,
+    pub state: State,
+}
+
+/// What stays the same for as long as a world exists.
+#[derive(Debug)]
+pub struct Setup {
+    pub address: SocketAddr,
+    /// Signed in from the start, so a test can skip the device code.
+    pub token: String,
+    /// Signs the links to files.
+    pub download_token: String,
+    pub approve_codes: bool,
+}
+
+/// What requests change, and what a reset starts again.
+#[derive(Debug)]
+pub struct State {
     pub auth: Auth,
     pub account: Account,
     pub files: Files,
 }
 
 impl World {
-    pub fn new(approve_codes: bool) -> Self {
+    pub fn new(setup: Setup) -> Self {
         Self {
-            auth: Auth::new(approve_codes),
+            setup,
+            state: State::sample(),
+        }
+    }
+
+    /// Does what the link page does. Returns false for a code it never gave out.
+    pub fn approve(&mut self, code: &str) -> bool {
+        self.state.auth.approve(&self.setup, code)
+    }
+
+    pub fn session(&self, token: &str) -> Option<Session> {
+        self.state.auth.session(&self.setup, token)
+    }
+}
+
+impl Setup {
+    pub fn new(address: SocketAddr, approve_codes: bool) -> Self {
+        Self {
+            address,
+            token: "putemu-token".to_owned(),
+            download_token: "putemu-download-token".to_owned(),
+            approve_codes,
+        }
+    }
+}
+
+impl State {
+    fn sample() -> Self {
+        Self {
+            auth: Auth::default(),
             account: Account::sample(),
             files: Files::sample(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use jiff::Timestamp;
+    use serde_json::Value;
+
+    use super::*;
+    use crate::api::{ApiError, Call, Reply, answer};
+    use crate::operation::{Method, find};
+
+    fn world(name: &str) -> World {
+        World::new(Setup {
+            token: name.to_owned(),
+            download_token: format!("{name}-download"),
+            ..Setup::new(([127, 0, 0, 1], 1).into(), true)
+        })
+    }
+
+    fn get(world: &mut World, token: &str, path: &str, option: &str) -> Result<Reply, ApiError> {
+        let (operation, path) = find(Method::Get, path).unwrap();
+        let session = world.session(token);
+        let call = Call {
+            operation,
+            path,
+            query: [(option.to_owned(), "1".to_owned())].into(),
+            form: [].into(),
+            json: Value::Null,
+            session,
+            setup: &world.setup,
+            base: "http://putemu",
+            now: Timestamp::UNIX_EPOCH,
+        };
+        answer(&mut world.state, &call)
+    }
+
+    #[test]
+    fn a_world_signs_with_its_own_tokens() {
+        let mut one = world("one");
+        for (path, option) in [
+            ("/v2/account/info", "download_token"),
+            ("/v2/files/1001/stream", ""),
+            ("/v2/files/1001/subtitles", ""),
+            ("/v2/files/1001/hls/media.m3u8", ""),
+            ("/hls/playlist/video-1001/index-v1-a1.m3u8", ""),
+            ("/hls/playlist/video-1001/iframes-v1-a1.m3u8", ""),
+            ("/hls/playlist/subtitle-1002/index.m3u8", ""),
+        ] {
+            let reply = format!("{:?}", get(&mut one, "one", path, option).unwrap());
+            assert!(reply.contains("one-download"), "{path}: {reply}");
+            assert!(!reply.contains("putemu-download-token"), "{path}: {reply}");
+        }
+        for stranger in [
+            "two",
+            "two-download",
+            "putemu-token",
+            "putemu-download-token",
+        ] {
+            assert_eq!(one.session(stranger), None, "{stranger}");
+        }
+    }
+
+    #[test]
+    fn only_the_state_starts_again() {
+        let mut one = world("one");
+        let code = one.state.auth.create_code(&one.setup);
+        let device = one
+            .state
+            .auth
+            .code_token(&code)
+            .flatten()
+            .unwrap()
+            .to_owned();
+        assert_eq!(device, "one-2");
+        assert!(one.session(&device).is_some());
+
+        one.state = State::sample();
+        assert_eq!(one.session(&device), None);
+        assert_eq!(one.state.auth.code_token(&code), None);
+        assert_eq!(one.session("one"), Some(Session::Account { token_id: 1 }));
+        assert_eq!(one.session("one-download"), Some(Session::Download));
     }
 }

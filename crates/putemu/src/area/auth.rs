@@ -5,11 +5,7 @@ use serde_json::json;
 use super::account::USER_ID;
 use crate::api::{ApiError, Call, Reply, ok};
 use crate::operation::{Access, Evidence, Operation, OptionKind, get};
-use crate::world::World;
-
-/// Signed in from the start, so a test can skip the device code.
-pub const READY_TOKEN: &str = "putemu-token";
-pub const DOWNLOAD_TOKEN: &str = "putemu-download-token";
+use crate::world::{Setup, State};
 
 pub const OPERATIONS: &[Operation] = &[
     get(
@@ -41,12 +37,11 @@ pub const OPERATIONS: &[Operation] = &[
     ),
 ];
 
-/// Who is signed in.
-#[derive(Debug)]
+/// The device codes and who signed in with them.
+#[derive(Debug, Default)]
 pub struct Auth {
     tokens: Vec<String>,
     codes: BTreeMap<String, Code>,
-    approve_codes: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -62,30 +57,22 @@ pub enum Session {
 }
 
 impl Auth {
-    pub fn new(approve_codes: bool) -> Self {
-        Self {
-            tokens: vec![READY_TOKEN.to_owned()],
-            codes: BTreeMap::new(),
-            approve_codes,
-        }
-    }
-
-    pub fn create_code(&mut self) -> String {
+    pub fn create_code(&mut self, setup: &Setup) -> String {
         let code = code_text(self.codes.len() as u64);
         self.codes.insert(code.clone(), Code::Waiting);
-        if self.approve_codes {
-            self.approve(&code);
+        if setup.approve_codes {
+            self.approve(setup, &code);
         }
         code
     }
 
     /// Does what the link page does. Returns false for a code it never gave out.
-    pub fn approve(&mut self, code: &str) -> bool {
+    pub fn approve(&mut self, setup: &Setup, code: &str) -> bool {
         let Some(state) = self.codes.get_mut(code) else {
             return false;
         };
         if *state == Code::Waiting {
-            let token = format!("{READY_TOKEN}-{}", self.tokens.len() + 1);
+            let token = format!("{}-{}", setup.token, self.tokens.len() + 2);
             self.tokens.push(token.clone());
             *state = Code::Approved { token };
         }
@@ -100,32 +87,35 @@ impl Auth {
         })
     }
 
-    pub fn session(&self, token: &str) -> Option<Session> {
-        if token == DOWNLOAD_TOKEN {
+    pub fn session(&self, setup: &Setup, token: &str) -> Option<Session> {
+        if token == setup.download_token {
             return Some(Session::Download);
+        }
+        if token == setup.token {
+            return Some(Session::Account { token_id: 1 });
         }
         let index = self.tokens.iter().position(|known| known == token)?;
         Some(Session::Account {
-            token_id: index as u64 + 1,
+            token_id: index as u64 + 2,
         })
     }
 }
 
-fn create_code(world: &mut World, call: &Call<'_>) -> Result<Reply, ApiError> {
-    let code = world.auth.create_code();
+fn create_code(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let code = state.auth.create_code(call.setup);
     let qr_code_url = format!("{}/v2/oauth2/oob/qr/{code}", call.base);
     ok(json!({ "code": code, "qr_code_url": qr_code_url }))
 }
 
-fn check_code(world: &mut World, call: &Call<'_>) -> Result<Reply, ApiError> {
-    let token = world
+fn check_code(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let token = state
         .auth
         .code_token(call.key())
         .ok_or_else(ApiError::not_found)?;
     ok(json!({ "oauth_token": token }))
 }
 
-fn validate(_: &mut World, call: &Call<'_>) -> Result<Reply, ApiError> {
+fn validate(_: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     Ok(Reply::Json(match call.session {
         Some(Session::Account { token_id }) => json!({
             "result": true, "token_id": token_id, "token_scope": "default", "user_id": USER_ID,
@@ -163,15 +153,19 @@ mod tests {
 
     #[test]
     fn a_code_gives_one_token_after_approval() {
-        let mut auth = Auth::new(false);
-        let code = auth.create_code();
+        let setup = Setup::new(([127, 0, 0, 1], 1).into(), false);
+        let mut auth = Auth::default();
+        let code = auth.create_code(&setup);
         assert_eq!(auth.code_token(&code), Some(None));
-        assert!(auth.approve(&code));
+        assert!(auth.approve(&setup, &code));
         let token = auth.code_token(&code).flatten().map(str::to_owned).unwrap();
-        assert!(auth.approve(&code));
+        assert!(auth.approve(&setup, &code));
         assert_eq!(auth.code_token(&code).flatten(), Some(token.as_str()));
-        assert_eq!(auth.session(&token), Some(Session::Account { token_id: 2 }));
-        assert!(!auth.approve("NOPE"));
+        assert_eq!(
+            auth.session(&setup, &token),
+            Some(Session::Account { token_id: 2 })
+        );
+        assert!(!auth.approve(&setup, "NOPE"));
         assert_eq!(auth.code_token("NOPE"), None);
     }
 }

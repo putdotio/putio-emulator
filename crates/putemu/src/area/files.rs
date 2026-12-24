@@ -7,7 +7,7 @@ use super::playback::content_url;
 use crate::api::{ApiError, Call, Reply, ok};
 use crate::media::{self, CLIP};
 use crate::operation::{Access, Evidence, Method, Operation, OptionKind, get};
-use crate::world::World;
+use crate::world::State;
 
 pub const ROOT: u64 = 0;
 pub const SAMPLE_VIDEO: u64 = 1001;
@@ -245,16 +245,16 @@ impl Files {
     }
 }
 
-pub fn any_file<'a>(world: &'a World, call: &Call<'_>) -> Result<&'a File, ApiError> {
+pub fn any_file<'a>(state: &'a State, call: &Call<'_>) -> Result<&'a File, ApiError> {
     let id = call.path.id.unwrap_or(ROOT);
-    world
+    state
         .files
         .get(id)
         .ok_or_else(|| ApiError::about_file(404, "FileNotFound", "File not found.", id))
 }
 
-pub fn content_file<'a>(world: &'a World, call: &Call<'_>) -> Result<&'a File, ApiError> {
-    let file = any_file(world, call)?;
+pub fn content_file<'a>(state: &'a State, call: &Call<'_>) -> Result<&'a File, ApiError> {
+    let file = any_file(state, call)?;
     if file.kind == Kind::Folder {
         let message = "The ID does not belong to a file.";
         return Err(ApiError::about_file(400, "NotFile", message, file.id));
@@ -262,20 +262,20 @@ pub fn content_file<'a>(world: &'a World, call: &Call<'_>) -> Result<&'a File, A
     Ok(file)
 }
 
-fn list(world: &mut World, call: &Call<'_>) -> Result<Reply, ApiError> {
+fn list(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     let parent = call
         .query
         .get("parent_id")
         .and_then(|value| value.parse().ok())
-        .map_or(world.files.get(ROOT), |id| world.files.get(id))
+        .map_or(state.files.get(ROOT), |id| state.files.get(id))
         .ok_or_else(ApiError::not_found)?;
-    let mut body = page(world, call, parent.id, 0);
-    body["parent"] = parent_json(world, call, parent);
+    let mut body = page(state, call, parent.id, 0);
+    body["parent"] = parent_json(state, call, parent);
     if parent.kind == Kind::Folder {
-        body["total"] = json!(world.files.children(parent.id).len());
+        body["total"] = json!(state.files.children(parent.id).len());
     }
     if call.flag("breadcrumbs") {
-        body["breadcrumbs"] = world
+        body["breadcrumbs"] = state
             .files
             .ancestors(parent)
             .into_iter()
@@ -285,7 +285,7 @@ fn list(world: &mut World, call: &Call<'_>) -> Result<Reply, ApiError> {
     ok(body)
 }
 
-fn list_continue(world: &mut World, call: &Call<'_>) -> Result<Reply, ApiError> {
+fn list_continue(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     let (folder, start) = call
         .form
         .get("cursor")
@@ -293,16 +293,16 @@ fn list_continue(world: &mut World, call: &Call<'_>) -> Result<Reply, ApiError> 
         .and_then(|cursor| cursor.split_once('-'))
         .and_then(|(folder, start)| Some((folder.parse().ok()?, start.parse().ok()?)))
         .ok_or_else(|| ApiError::not_understood(400, "BadRequest"))?;
-    ok(page(world, call, folder, start))
+    ok(page(state, call, folder, start))
 }
 
-fn next(world: &mut World, call: &Call<'_>) -> Result<Reply, ApiError> {
-    let file = any_file(world, call)?;
+fn next(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let file = any_file(state, call)?;
     let file_type = call
         .query
         .get("file_type")
         .ok_or_else(|| ApiError::invalid_value("file_type"))?;
-    let next = world
+    let next = state
         .files
         .next_file(file, file_type)
         .ok_or_else(ApiError::not_found)?;
@@ -310,7 +310,7 @@ fn next(world: &mut World, call: &Call<'_>) -> Result<Reply, ApiError> {
     ok(json!({ "next_file": next }))
 }
 
-fn frame(_: &mut World, _: &Call<'_>) -> Result<Reply, ApiError> {
+fn frame(_: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
     Ok(Reply::Content {
         content_type: "image/jpeg",
         bytes: media::FRAME,
@@ -318,7 +318,7 @@ fn frame(_: &mut World, _: &Call<'_>) -> Result<Reply, ApiError> {
     })
 }
 
-fn icon(_: &mut World, _: &Call<'_>) -> Result<Reply, ApiError> {
+pub fn icon(_: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
     Ok(Reply::Content {
         content_type: "image/png",
         bytes: media::ICON,
@@ -335,20 +335,20 @@ fn page_size(call: &Call<'_>) -> usize {
         .unwrap_or(DEFAULT_PAGE)
 }
 
-fn page(world: &World, call: &Call<'_>, folder: u64, start: usize) -> Value {
-    let children = world.files.children(folder);
+fn page(state: &State, call: &Call<'_>, folder: u64, start: usize) -> Value {
+    let children = state.files.children(folder);
     let end = start.saturating_add(page_size(call));
     let cursor = (end < children.len()).then(|| format!("putemu-{folder}-{end}"));
     let files: Vec<_> = children
         .into_iter()
         .skip(start)
         .take(end - start)
-        .map(|file| Value::Object(file_json(world, call, file)))
+        .map(|file| Value::Object(file_json(state, call, file)))
         .collect();
     json!({ "cursor": cursor, "files": files })
 }
 
-fn file_json(world: &World, call: &Call<'_>, file: &File) -> Map<String, Value> {
+fn file_json(state: &State, call: &Call<'_>, file: &File) -> Map<String, Value> {
     let base = call.base;
     let (icon, screenshot) = match file.kind {
         Kind::Folder => (format!("{base}/images/file_types/folder.png"), None),
@@ -379,7 +379,7 @@ fn file_json(world: &World, call: &Call<'_>, file: &File) -> Map<String, Value> 
     put("parent_id", json!(file.parent));
     put("screenshot", json!(screenshot));
     put("sha1", json!(""));
-    put("size", json!(world.files.size(file)));
+    put("size", json!(state.files.size(file)));
     put("updated_at", json!(file.updated_at));
     match file.kind {
         Kind::Folder => put("sort_by", json!("NAME_ASC")),
@@ -389,8 +389,8 @@ fn file_json(world: &World, call: &Call<'_>, file: &File) -> Map<String, Value> 
     json
 }
 
-fn parent_json(world: &World, call: &Call<'_>, file: &File) -> Value {
-    let mut json = file_json(world, call, file);
+fn parent_json(state: &State, call: &Call<'_>, file: &File) -> Value {
+    let mut json = file_json(state, call, file);
     if !matches!(file.kind, Kind::Video { .. }) {
         return Value::Object(json);
     }
@@ -400,7 +400,10 @@ fn parent_json(world: &World, call: &Call<'_>, file: &File) -> Value {
         put("need_convert", json!(false));
     }
     if call.flag("stream_url_parent") {
-        put("stream_url", json!(content_url(call.base, file.id)));
+        put(
+            "stream_url",
+            json!(content_url(call.base, call.setup, file.id)),
+        );
     }
     if call.flag("video_metadata_parent") {
         put(

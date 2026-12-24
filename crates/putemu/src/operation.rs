@@ -4,7 +4,7 @@ use serde::Serialize;
 
 use crate::api::{ApiError, Call, Reply};
 use crate::area::operations;
-use crate::world::World;
+use crate::world::State;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Method {
@@ -96,8 +96,8 @@ impl OptionKind {
 const ON: [&str; 4] = ["1", "true", "True", "yes"];
 const OFF: [&str; 3] = ["0", "false", ""];
 
-type Answer = fn(&mut World, &Call<'_>) -> Result<Reply, ApiError>;
-type Options = &'static [(&'static str, OptionKind)];
+type Answer = fn(&mut State, &Call<'_>) -> Result<Reply, ApiError>;
+pub type Options = &'static [(&'static str, OptionKind)];
 
 #[derive(Debug)]
 pub struct Operation {
