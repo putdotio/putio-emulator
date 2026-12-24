@@ -4,17 +4,19 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use axum::body::Bytes;
 use jiff::Timestamp;
+use jiff::civil::DateTime;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use super::account::MADE_UP_DATE;
 use super::playback::{content_url, signed};
 use crate::api::{ApiError, Call, Reply, ok};
-use crate::media::{self, CLIP};
+use crate::media::{self, CLIP, Language};
 use crate::operation::{Access, Evidence, Method, Operation, OptionKind, Options, get};
 use crate::world::State;
 
 pub const ROOT: u64 = 0;
 const SHARED_WITH_YOU: i64 = -2;
-pub const SAMPLE_VIDEO: u64 = 1001;
 const DEFAULT_PAGE: usize = 777;
 /// For a name and for a search.
 pub const MADE_UP_TEXT_LIMIT: usize = 222;
@@ -197,6 +199,10 @@ pub struct File {
     pub sort_by: Option<&'static str>,
     pub kind: Kind,
     pub content: Content,
+    /// The friend that it belongs to.
+    pub shared_by: Option<String>,
+    /// What a subtitle file says about itself.
+    pub language: Option<Language>,
 }
 
 #[derive(Clone, Debug)]
@@ -356,6 +362,85 @@ impl File {
     }
 }
 
+/// A file that a situation describes. One with `files` is a folder.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnFile {
+    id: u64,
+    name: String,
+    files: Option<Vec<OwnFile>>,
+    created_at: Option<String>,
+    updated_at: Option<String>,
+    sort_by: Option<String>,
+    start_from: Option<u64>,
+    shared_by: Option<String>,
+    text: Option<String>,
+    language: Option<Language>,
+}
+
+impl OwnFile {
+    fn file(&self, parent: u64) -> Result<File, String> {
+        let name = &self.name;
+        let mut kind = match self.files {
+            Some(_) => Kind::Folder,
+            None => Kind::of_name(name),
+        };
+        if let Kind::Video { start_from } = &mut kind {
+            *start_from = self.start_from.unwrap_or(0);
+        }
+        let is_video = matches!(kind, Kind::Video { .. });
+        for (field, is_there, fits) in [
+            ("start_from", self.start_from.is_some(), is_video),
+            ("sort_by", self.sort_by.is_some(), kind == Kind::Folder),
+            ("text", self.text.is_some(), kind == Kind::Text),
+            ("language", self.language.is_some(), kind == Kind::Text),
+        ] {
+            if is_there && !fits {
+                return Err(format!("{name} cannot have {field}"));
+            }
+        }
+        let sort_by = match self.sort_by.as_deref() {
+            None => None,
+            Some(wanted) => Some(
+                SORTS
+                    .into_iter()
+                    .find(|known| *known == wanted)
+                    .ok_or_else(|| format!("{name} cannot sort by {wanted}"))?,
+            ),
+        };
+        let time = |time: &Option<String>| match time {
+            None => Ok(MADE_UP_DATE.to_owned()),
+            Some(time) => time
+                .parse::<DateTime>()
+                .map(|time| time.strftime("%Y-%m-%dT%H:%M:%S").to_string())
+                .map_err(|_| format!("{name} has a wrong date: {time}")),
+        };
+        let content = match (&self.text, &kind) {
+            (Some(text), _) => Content::uploaded(name, text.clone().into_bytes()),
+            (None, Kind::Text) => Content::sample(name, media::SUBTITLE.as_bytes()),
+            (None, Kind::Video { .. }) => Content::sample(name, media::VIDEO),
+            (None, _) => Content::sample(name, &[]),
+        };
+        let created_at = time(&self.created_at)?;
+        Ok(File {
+            id: self.id,
+            parent: Some(parent),
+            name: name.clone(),
+            updated_at: match self.updated_at {
+                None => created_at.clone(),
+                Some(_) => time(&self.updated_at)?,
+            },
+            created_at,
+            first_accessed_at: None,
+            sort_by,
+            kind,
+            content,
+            shared_by: self.shared_by.clone(),
+            language: self.language.clone(),
+        })
+    }
+}
+
 impl Files {
     pub fn sample() -> Self {
         let video = Kind::Video { start_from: 0 };
@@ -364,12 +449,7 @@ impl Files {
             (101, Some(ROOT), "Films", Kind::Folder),
             (102, Some(ROOT), "Shows", Kind::Folder),
             (103, Some(102), "Low Tide", Kind::Folder),
-            (
-                SAMPLE_VIDEO,
-                Some(101),
-                "Northbound (2019).mp4",
-                video.clone(),
-            ),
+            (1001, Some(101), "Northbound (2019).mp4", video.clone()),
             (1002, Some(101), "Northbound (2019).en.srt", Kind::Text),
             (1003, Some(103), "Low Tide – Episode 1.mp4", video.clone()),
             (1004, Some(103), "Low Tide – Episode 2.mp4", video),
@@ -393,6 +473,8 @@ impl Files {
                     },
                 ),
                 kind,
+                shared_by: None,
+                language: None,
             };
             (id, file)
         })
@@ -402,6 +484,27 @@ impl Files {
             trash: Vec::new(),
             next_id: 2001,
         }
+    }
+
+    /// The files of a situation in place of the sample.
+    pub fn own(files: &[OwnFile]) -> Result<Self, String> {
+        let mut own = Self::sample();
+        own.files.retain(|id, _| *id == ROOT);
+        own.add(ROOT, files)?;
+        let last = own.files.keys().next_back().copied().unwrap_or(ROOT);
+        own.next_id = own.next_id.max(last.saturating_add(1));
+        Ok(own)
+    }
+
+    fn add(&mut self, parent: u64, files: &[OwnFile]) -> Result<(), String> {
+        for own in files {
+            let file = own.file(parent)?;
+            if self.files.insert(own.id, file).is_some() {
+                return Err(format!("two files have the ID {}", own.id));
+            }
+            self.add(own.id, own.files.as_deref().unwrap_or_default())?;
+        }
+        Ok(())
     }
 
     pub fn get(&self, id: u64) -> Option<&File> {
@@ -435,6 +538,8 @@ impl Files {
             sort_by,
             kind: Kind::Folder,
             content: Content::sample(name, &[]),
+            shared_by: None,
+            language: None,
         };
         self.files.insert(id, file);
         id
@@ -951,7 +1056,7 @@ pub fn file_json(state: &State, base: &str, file: &File) -> Map<String, Value> {
         "is_mp4_available",
         json!(state.conversions.is_completed(file.id)),
     );
-    put("is_shared", json!(false));
+    put("is_shared", json!(file.shared_by.is_some()));
     put("name", json!(file.name));
     put("opensubtitles_hash", Value::Null);
     put("parent_id", json!(file.parent));

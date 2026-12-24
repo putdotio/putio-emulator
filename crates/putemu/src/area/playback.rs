@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 use super::files::{File, Kind, ROOT, any_file, content_file};
 use crate::api::{ApiError, Call, Reply, ok};
-use crate::media::{self, SubtitleLink};
+use crate::media::{self, Language, SubtitleLink};
 use crate::operation::{Access, Evidence, Method, Operation, OptionKind, get};
 use crate::world::{Setup, State};
 
@@ -180,14 +180,15 @@ pub const OPERATIONS: &[Operation] = &[
 
 fn subtitles(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     let file = any_file(state, call)?;
-    let tracks: Vec<_> = state
-        .files
-        .subtitles(file)
+    let found = state.files.subtitles(file);
+    let tracks: Vec<_> = found
         .iter()
         .map(|track| subtitle(call, file, track))
         .collect();
+    let is_default = |track: &&File| track.language.as_ref().is_some_and(|known| known.default);
+    let place = found.iter().position(is_default).unwrap_or(0);
     let default = tracks
-        .first()
+        .get(place)
         .map_or(Value::Null, |track| track["key"].clone());
     ok(json!({ "default": default, "subtitles": tracks }))
 }
@@ -305,6 +306,11 @@ fn hls_master(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
         .into_iter()
         .take(limit)
         .map(|track| SubtitleLink {
+            language: track.language.clone().unwrap_or_else(|| Language {
+                code: "Unknown".to_owned(),
+                name: "Unknown".to_owned(),
+                default: false,
+            }),
             name: track.stem().to_owned(),
             url: signed(
                 call,
@@ -388,11 +394,15 @@ fn content(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
 
 fn subtitle(call: &Call<'_>, file: &File, track: &File) -> Value {
     let key = subtitle_key(track);
+    let (language, code) = track
+        .language
+        .as_ref()
+        .map_or(("Undetermined", "und"), |known| (&known.name, &known.code));
     json!({
         "format": "srt",
         "key": key,
-        "language": "Undetermined",
-        "language_code": "und",
+        "language": language,
+        "language_code": code,
         "name": track.name,
         "source": "folder",
         "url": signed(call, &format!("/v2/files/{}/subtitles/download-{}", file.id, track.id)),

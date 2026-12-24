@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 pub static VIDEO: &[u8] = include_bytes!("../assets/counter.mp4");
 pub static SEGMENTS: &[u8] = include_bytes!("../assets/counter.ts");
@@ -42,8 +42,19 @@ const VOD_HEADER: &str = "#EXT-X-ALLOW-CACHE:YES\n#EXT-X-PLAYLIST-TYPE:VOD\n\
                           #EXT-X-VERSION:3\n#EXT-X-MEDIA-SEQUENCE:1\n";
 
 pub struct SubtitleLink {
+    pub language: Language,
     pub name: String,
     pub url: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Language {
+    pub code: String,
+    pub name: String,
+    /// Whether a player shows it without a choice.
+    #[serde(default)]
+    pub default: bool,
 }
 
 pub fn master_playlist(video: &str, keyframes: &str, subtitles: &[SubtitleLink]) -> String {
@@ -67,10 +78,17 @@ pub fn master_playlist(video: &str, keyframes: &str, subtitles: &[SubtitleLink])
         clip.video_bit_rate + clip.audio_bit_rate,
         largest * 8 / 2,
     );
-    for SubtitleLink { name, url } in subtitles {
+    for link in subtitles {
+        let SubtitleLink {
+            language,
+            name,
+            url,
+        } = link;
+        let is_default = if language.default { "YES" } else { "NO" };
         text += &format!(
-            "\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs0\",LANGUAGE=\"Unknown\",\
-             NAME=\"Unknown - {name}\",AUTOSELECT=NO,DEFAULT=NO,URI=\"{url}\"\n"
+            "\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs0\",LANGUAGE=\"{}\",\
+             NAME=\"{} - {name}\",AUTOSELECT={is_default},DEFAULT={is_default},URI=\"{url}\"\n",
+            language.code, language.name,
         );
     }
     text

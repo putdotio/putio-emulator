@@ -175,14 +175,15 @@ impl Setup {
 
 impl State {
     fn sample(situation: &Situation) -> Self {
+        let files = situation.files().unwrap_or_else(|_| Files::sample());
         Self {
             auth: Auth::default(),
             account: Account {
                 plan: situation.account.clone(),
                 ..Account::sample()
             },
-            files: Files::sample(),
-            history: History::sample(),
+            history: History::of(&files),
+            files,
             sharing: Sharing::sample(),
             transfers: Transfers::default(),
             conversions: Conversions::default(),

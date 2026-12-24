@@ -6,7 +6,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::area::account::Plan;
-use crate::area::files::{Files, Kind};
+use crate::area::files::{Files, Kind, OwnFile};
 use crate::fault::Fault;
 
 const KNOWN: [(&str, &str); 3] = [
@@ -23,6 +23,8 @@ const KNOWN: [(&str, &str); 3] = [
 #[serde(default, deny_unknown_fields)]
 pub struct Situation {
     pub account: Plan,
+    /// They replace the sample files.
+    pub files: Option<Vec<OwnFile>>,
     /// These videos show in lists, but their content is gone.
     pub lost_files: BTreeSet<u64>,
     pub faults: Vec<Fault>,
@@ -35,9 +37,15 @@ impl Situation {
             .unwrap_or_else(|| Self::read(&fs::read_to_string(name).map_err(|_| unknown(name))?))
     }
 
+    pub fn files(&self) -> Result<Files, String> {
+        self.files
+            .as_deref()
+            .map_or_else(|| Ok(Files::sample()), Files::own)
+    }
+
     fn read(text: &str) -> Result<Self, String> {
         let situation: Self = serde_json::from_str(text).map_err(|error| error.to_string())?;
-        let files = Files::sample();
+        let files = situation.files()?;
         let is_video = |id: u64| {
             files
                 .get(id)
@@ -95,6 +103,30 @@ mod tests {
             (r#"{"lost_files": [7]}"#, "file 7 is not a video"),
             (r#"{"lost_files": [101]}"#, "file 101 is not a video"),
             (r#"{"lost_files": [1002]}"#, "file 1002 is not a video"),
+            (
+                r#"{"files": [], "lost_files": [1001]}"#,
+                "file 1001 is not a video",
+            ),
+            (
+                r#"{"files": [{"id": 0, "name": "a"}]}"#,
+                "two files have the ID 0",
+            ),
+            (
+                r#"{"files": [{"id": 1, "name": "a", "files": [{"id": 1, "name": "b"}]}]}"#,
+                "two files have the ID 1",
+            ),
+            (
+                r#"{"files": [{"id": 1, "name": "a", "files": [], "start_from": 1}]}"#,
+                "a cannot have start_from",
+            ),
+            (
+                r#"{"files": [{"id": 1, "name": "a", "files": [], "sort_by": "AGE"}]}"#,
+                "a cannot sort by AGE",
+            ),
+            (
+                r#"{"files": [{"id": 1, "name": "a.mp4", "created_at": "today"}]}"#,
+                "a.mp4 has a wrong date: today",
+            ),
             (
                 r#"{"faults": [{"operation": "x", "effect": "hold"}]}"#,
                 "putemu operations",

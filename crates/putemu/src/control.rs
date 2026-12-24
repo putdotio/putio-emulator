@@ -14,7 +14,7 @@ use axum::response::Response;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::area::files::SAMPLE_VIDEO;
+use crate::area::files::Kind;
 use crate::area::playback;
 use crate::server::{App, Host, STARTED_AGAIN, json_reply, lock};
 use crate::world::{Life, Options};
@@ -113,9 +113,12 @@ pub fn open(app: &Arc<App>, port: u16, options: Options) -> Result<Value, String
     let host = app
         .open(port, options)
         .map_err(|error| format!("cannot start on port {port}: {error}"))?;
-    let setup = &lock(&host.world).setup;
+    let world = lock(&host.world);
+    let setup = &world.setup;
     let url = setup.url();
-    let video = playback::content_url(&url, setup, SAMPLE_VIDEO);
+    let mut files = world.state.files.all();
+    let video = files.find(|file| matches!(file.kind, Kind::Video { .. }));
+    let video = video.map(|file| playback::content_url(&url, setup, file.id));
     Ok(json!({ "url": url, "token": setup.token, "secret": app.secret, "video": video }))
 }
 
