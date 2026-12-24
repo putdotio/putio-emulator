@@ -120,14 +120,19 @@ impl Record {
     }
 }
 
-/// Text can hold JSON. It stays exactly as sent when nothing in it has to go.
+/// Text can hold JSON. It stays exactly as sent when it cannot name a token.
 fn hide_in_text(text: &mut String, is_known: &impl Fn(&str) -> bool) {
-    if let Ok(sent @ (Value::Array(_) | Value::Object(_))) = serde_json::from_str(text) {
-        let mut safe = sent.clone();
-        hide_in(&mut safe, is_known);
-        if safe != sent {
-            *text = safe.to_string();
+    let names_token = TOKENS.iter().any(|name| text.contains(name));
+    if !names_token && !text.contains("\\u") {
+        return;
+    }
+    match serde_json::from_str(text) {
+        Ok(mut sent @ (Value::Array(_) | Value::Object(_))) => {
+            hide_in(&mut sent, is_known);
+            *text = sent.to_string();
         }
+        _ if names_token => UNKNOWN.clone_into(text),
+        _ => {}
     }
 }
 
@@ -195,6 +200,32 @@ mod tests {
         assert_eq!(shown(&long), long);
         assert_eq!(shown(&format!("{long}é")), format!("{long}…"));
         assert_eq!(shown(&"\u{1}".repeat(200)), "\\u{1}".repeat(40) + "…");
+    }
+
+    #[test]
+    fn hides_tokens_in_text() {
+        for (text, expected) in [
+            (r#"{ "a": 1.0 }"#, r#"{ "a": 1.0 }"#),
+            (r"C:\users", r"C:\users"),
+            (
+                r#"{ "oauth_token": "known" }"#,
+                r#"{"oauth_token":"known"}"#,
+            ),
+            (
+                r#"{"oauth_token":"real","oauth_token":"known"}"#,
+                r#"{"oauth_token":"known"}"#,
+            ),
+            (r#"{"a":{"oauth_token":"real"},"a":1}"#, r#"{"a":1}"#),
+            (
+                r#"{"\u006fauth_token":"real"}"#,
+                r#"{"oauth_token":"unknown"}"#,
+            ),
+            ("https://example.com/?oauth_token=real", "unknown"),
+        ] {
+            let mut shown = text.to_owned();
+            hide_in_text(&mut shown, &|token: &str| token == "known");
+            assert_eq!(shown, expected, "{text}");
+        }
     }
 
     #[test]
