@@ -5,12 +5,13 @@ use std::path::Path;
 
 use super::{Result, output};
 
-/// Only a commit that changes one of these changes the program.
-const PROGRAM: [&str; 4] = [
+/// Only a commit that changes one of these changes what users install.
+const PROGRAM: [&str; 5] = [
     "crates/putemu/Cargo.toml",
     "crates/putemu/assets",
     "crates/putemu/situations",
     "crates/putemu/src",
+    "xtask/src/release/putemu.rb",
 ];
 const FIRST: Version = Version([0, 1, 0]);
 const FIRST_NOTES: &str = include_str!("first.md");

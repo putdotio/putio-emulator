@@ -153,7 +153,7 @@ impl Host {
         let number = {
             let mut world = self.enter(life).ok_or(STARTED_AGAIN)?;
             if world.setup.number == 1 {
-                return Err("the first put.io ends only with putemu itself");
+                return Err("the first emulator ends only with putemu itself");
             }
             world.close();
             world.setup.number

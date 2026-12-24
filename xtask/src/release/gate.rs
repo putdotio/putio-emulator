@@ -8,8 +8,11 @@ use crate::putemu::child;
 
 const RELEASE: &str = "workflows/release.yml";
 const KEY: &str = "private-key: ${{ secrets.PUTIO_CI_APP_PRIVATE_KEY }}\n";
-const CONDITION: &str = "!cancelled() && github.ref == 'refs/heads/main' && \
-    vars.PUTEMU_RELEASES == 'on' &&\n";
+const CONDITION: &str = "    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' && vars.PUTEMU_RELEASES == 'on' &&
+      needs.plan.result == 'success' &&
+      (needs.install.result == 'success' || needs.plan.outputs.version == '' && needs.plan.outputs.formula == 'missing')
+    runs-on: ";
 const ACTIONS: [&str; 2] = [
     "actions/download-artifact@",
     "actions/create-github-app-token@",
@@ -57,7 +60,7 @@ fn publish_job(files: &Files) -> Result<&str> {
     let end = job
         .match_indices("\n  ")
         .skip(1)
-        .find(|(at, _)| !job[at + 3..].starts_with([' ', '\n']))
+        .find(|(at, _)| !job[at + 3..].starts_with([' ', '\n', '#']))
         .map_or(job.len(), |(at, _)| at + 1);
     Ok(&job[..end])
 }
@@ -113,7 +116,7 @@ fn the_rule_for_the_bot_key_finds_each_fault() {
     let new = |text: &'static str| {
         move |files: &mut Files| files.push(("workflows/new.yml".to_owned(), text.to_owned()))
     };
-    let faults: [Fault<'_>; 10] = [
+    let faults: [Fault<'_>; 12] = [
         (
             "another place",
             &release(
@@ -160,6 +163,20 @@ fn the_rule_for_the_bot_key_finds_each_fault() {
             &release(
                 "permission-contents: write\n",
                 "permission-contents: write\n          permission-issues: write\n",
+            ),
+        ),
+        (
+            "only on main",
+            &release(
+                "      !cancelled() && github.ref",
+                "      always() || !cancelled() && github.ref",
+            ),
+        ),
+        (
+            "another action",
+            &release(
+                "      - name: Clone the tap\n",
+                "  # A comment\n      - uses: actions/checkout@v7\n      - name: Clone the tap\n",
             ),
         ),
         ("no publish job", &release("  publish:\n", "  other:\n")),

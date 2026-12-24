@@ -1,5 +1,5 @@
 class Putemu < Formula
-  desc "Local put.io for building and testing clients"
+  desc "Offline put.io API emulator for building and testing clients"
   homepage "https://github.com/putdotio/homebrew-tap"
   url "<url macos-arm64>"
   version "<version>"

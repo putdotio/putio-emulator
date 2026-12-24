@@ -74,11 +74,12 @@ notes, so write it for a stranger:
 | --- | --- |
 | `feat: ...` | A new second number |
 | `fix: ...` | A new third number |
-| `feat!: ...` | Breaking: a new second number before 1.0.0, a new first number after it |
+| A `!` after any type, such as `feat!: ...` | Breaking: a new second number before 1.0.0, a new first number after it |
 | Every other type, or the scope `deps` | None |
 
-Work on `xtask`, tests and CI uses another type. A title that names a private
-repository, a link into this one or a number of an issue stops the release.
+Work on `xtask`, tests and CI uses another type. Give a revert of a released
+change a `fix:` title. A title that names this repository or an issue stops the
+release.
 
 To rehearse a release without publishing, run the
 [workflow](.github/workflows/release.yml) on your branch:

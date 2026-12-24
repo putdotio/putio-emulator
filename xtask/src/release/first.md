@@ -1,5 +1,5 @@
-`putemu` is a put.io that runs on your own machine. Use it to build and test a
-put.io client without an account or a network connection.
+`putemu` is an offline put.io API emulator. Use it to build and test put.io
+clients.
 
 ```sh
 brew install putdotio/tap/putemu
@@ -7,6 +7,7 @@ putemu start
 ```
 
 - It runs on Linux and on Macs with Apple silicon.
+- It needs no account and no network connection. Nothing leaves your machine.
 - You can sign in, manage and upload files, add transfers and play a video.
-- Files, names and videos are made up. Nothing leaves your machine.
+- Files, names and videos are made up.
 - A request that it does not know gets status 501 and the name of the missing part.

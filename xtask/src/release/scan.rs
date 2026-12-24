@@ -7,24 +7,10 @@ use super::pack::{LIBRARIES, LICENSE, PROGRAM, RUST};
 use super::{Result, Target, licenses, output};
 
 const HOMES: [&str; 5] = ["/Users/", "/home/", "/root/", "/_work/", "/var/folders/"];
-const PRIVATE_HOSTS: [&str; 7] = [
-    ".corp",
-    ".home.arpa",
-    ".internal",
-    ".intranet",
-    ".lan",
-    ".local",
-    ".ts.net",
-];
+const PRIVATE_HOSTS: [&str; 3] = [".corp", ".lan", ".local"];
+/// Long enough to find them also when a program has no gap after them.
+const LONG_PRIVATE_HOSTS: [&str; 4] = [".home.arpa", ".internal", ".intranet", ".ts.net"];
 const PUBLIC_HOSTS: [&str; 2] = ["api.put.io", "app.put.io"];
-/// Repositories that anyone can read. All others stay out of public text.
-const PUBLIC_REPOSITORIES: [&str; 5] = [
-    "homebrew-tap",
-    "putio-android",
-    "putio-cli",
-    "putio-ios",
-    "putio-sync",
-];
 const TOKENS: [&str; 10] = [
     "ghp_",
     "gho_",
@@ -38,7 +24,7 @@ const TOKENS: [&str; 10] = [
     "xoxp-",
 ];
 const TOKEN_LENGTH: usize = 20;
-const SYMBOLS: [&[u8]; 4] = [b".symtab\0", b".debug_info\0", b"__ZN4core", b"_ZN4core"];
+const SYMBOLS: [&[u8]; 4] = [b".symtab\0", b".debug_info\0", b"_ZN4core", b"_RNv"];
 const SYSTEM_LIBRARIES: [&[u8]; 3] = [b"/ld-linux", b"/ld-musl", b"libc.so."];
 
 pub fn archive(root: &Path, target: Target, version: &str, folder: &Path) -> Result<()> {
@@ -144,20 +130,18 @@ fn words(text: &str) -> impl Iterator<Item = &str> {
 fn private(word: &str) -> Option<String> {
     let lower = word.to_lowercase();
     let host = lower.trim_matches('.');
-    if PRIVATE_HOSTS
+    let long = LONG_PRIVATE_HOSTS
         .iter()
-        .any(|end| host.strip_suffix(end).is_some_and(|name| !name.is_empty()))
+        .any(|end| host.find(end).is_some_and(|at| at > 0));
+    if long
+        || PRIVATE_HOSTS.iter().any(|end| host.ends_with(end))
         || private_address(host)
         || host.ends_with(".put.io") && !PUBLIC_HOSTS.contains(&host)
     {
         return Some(format!("a private host: {word}"));
     }
-    if word.match_indices("putio-").any(|(at, _)| {
-        !PUBLIC_REPOSITORIES
-            .iter()
-            .any(|name| word[at..].starts_with(name))
-    }) {
-        return Some(format!("the name of a private repository: {word}"));
+    if lower.contains("putio-emulator") {
+        return Some("the name of this repository".to_owned());
     }
     let prefixed = TOKENS.iter().any(|start| {
         word.match_indices(start).any(|(at, _)| {
@@ -168,13 +152,16 @@ fn private(word: &str) -> Option<String> {
                     .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
         })
     });
-    let web_token = word.starts_with("eyJ") && word.matches('.').count() == 2;
-    let capitals = word.len() == TOKEN_LENGTH
-        && word
-            .bytes()
-            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
-        && word.bytes().any(|byte| byte.is_ascii_digit())
-        && word.bytes().any(|byte| byte.is_ascii_uppercase());
+    let web_token = word
+        .find("eyJ")
+        .is_some_and(|at| word[at..].matches('.').count() == 2);
+    let capitals = word
+        .split(|letter: char| !(letter.is_ascii_uppercase() || letter.is_ascii_digit()))
+        .any(|run| {
+            run.len() == TOKEN_LENGTH
+                && run.contains(|letter: char| letter.is_ascii_digit())
+                && run.contains(|letter: char| letter.is_ascii_uppercase())
+        });
     // The message never shows it.
     (prefixed || web_token || capitals).then(|| "a token".to_owned())
 }
@@ -235,7 +222,7 @@ mod tests {
 
     #[test]
     fn stops_an_archive_that_shows_or_misses_something() {
-        let fine = "Putio-Client-IP on the router.internal error http://127.0.0.1:7888 http://api.put.io/v2/docs";
+        let fine = "Putio-Client-IP putio-file-id on the router.internal error http://127.0.0.1:7888 http://api.put.io/v2/docs";
         assert_eq!(refused(LINUX_X64, fine, |_| {}), None);
         assert_eq!(refused(MAC, fine, |_| {}), None);
         for (program, expected) in [
@@ -247,17 +234,16 @@ mod tests {
             ("https://staging.put.io", "a private host"),
             ("ghp_abcdefghijklmnopqrstuvwxyz0123456789", "a token"),
             ("token=ABCDEFGHIJ0123456789&x", "a token"),
-            (
-                "https://github.com/putdotio/putio-emulator",
-                "a private repo",
-            ),
+            ("see putdotio/putio-emulator", "this repository"),
+            ("build.example.internalfailed", "a private host"),
+            ("closedABCDEFGHIJ0123456789failed", "a token"),
+            ("xeyJhbGciOi.eyJzdWIi.c2lnbmF0dXJl", "a token"),
+            ("\0__RNvCs1234_4core\0", "symbols"),
             ("\0.symtab\0.strtab\0", "symbols"),
             ("/lib64/ld-linux-x86-64.so.2", "a system library"),
         ] {
             let error = refused(LINUX_X64, program, |_| {}).unwrap_or_default();
-            let found = error.contains(expected)
-                || error.contains("name of a private repository") && expected == "a private repo";
-            assert!(found, "{program}: {error}");
+            assert!(error.contains(expected), "{program}: {error}");
         }
         for (part, expected) in [
             ("- tokio 1", "the license of a library"),
