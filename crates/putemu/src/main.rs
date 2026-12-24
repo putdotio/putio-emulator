@@ -11,22 +11,17 @@ mod world;
 use std::error::Error;
 use std::fs;
 use std::io::Write;
-use std::net::{Ipv4Addr, SocketAddr};
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
 
-use area::files::SAMPLE_VIDEO;
-use area::playback;
 use control::Running;
-use log::Log;
 use operation::Options;
-use server::App;
-use world::{Setup, World};
+use server::{App, Watcher};
 
 const DEFAULT_PORT: u16 = 7888;
 /// A video that still streams must not keep a stopped putemu alive.
@@ -49,11 +44,9 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     /// Start put.io on this machine and show its requests
-    Start {
-        /// Sign in every device without `putemu approve`
-        #[arg(long)]
-        approve_codes: bool,
-    },
+    Start(world::Options),
+    /// Make another put.io in the running putemu, with its own port and token
+    World(world::Options),
     /// Sign in the device that shows this code
     Approve { code: String },
     /// Show the requests so far
@@ -69,7 +62,8 @@ enum Command {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match &cli.command {
-        Command::Start { approve_codes } => start(&cli, *approve_codes),
+        Command::Start(options) => start(&cli, *options),
+        Command::World(options) => make_world(&cli, *options),
         Command::Approve { code } => approve(&cli, code),
         Command::Log { unknown } => show_log(&cli, *unknown),
         Command::Operations => {
@@ -87,75 +81,65 @@ fn main() -> ExitCode {
 }
 
 #[tokio::main]
-async fn start(cli: &Cli, approve_codes: bool) -> Result<(), Box<dyn Error>> {
-    let wanted = SocketAddr::from((Ipv4Addr::LOCALHOST, cli.port));
-    let listener = TcpListener::bind(wanted)
-        .await
-        .map_err(|error| format!("cannot use port {}: {error}", cli.port))?;
-    let address = listener.local_addr()?;
+async fn start(cli: &Cli, options: world::Options) -> Result<(), Box<dyn Error>> {
     let mut secret = [0; 32];
     getrandom::fill(&mut secret)?;
     let secret: String = secret.iter().map(|byte| format!("{byte:02x}")).collect();
-    let state = Running {
-        address,
-        secret: secret.clone(),
-    }
-    .save()?;
-
-    let json = cli.json;
-    let setup = Setup::new(address, approve_codes);
-    let url = format!("http://{address}");
-    let video = playback::content_url(&url, &setup, SAMPLE_VIDEO);
-    if json {
-        println!(
-            "{}",
-            json!({ "url": url, "token": setup.token, "video": video })
-        );
+    let unknown = Arc::new(AtomicU64::new(0));
+    let app = App::new(secret, watcher(cli.json, Arc::clone(&unknown)));
+    let started = control::open(&app, cli.port, options)?;
+    if cli.json {
+        println!("{started}");
     } else {
-        println!("put.io runs at {url}");
-        println!("Signed-in token: {}", setup.token);
-        println!("Play a video in your browser: {video}");
-        if !approve_codes {
+        show_world(&started);
+        if !options.approve_codes {
             println!("Sign in a device with: putemu approve CODE");
         }
         println!();
     }
-    let app = Arc::new(App {
-        world: Mutex::new(World::new(setup)),
-        log: Mutex::new(Log::default()),
-        faults: Mutex::new(Vec::new()),
-        secret,
-        watcher: Box::new(move |entry| {
-            let entry = json!(entry);
-            let text = if json {
-                entry.to_string()
-            } else {
-                line(&entry)
-            };
-            // Nobody has to read the output. A closed pipe must not break a request.
-            let _ = writeln!(std::io::stdout(), "{text}");
-        }),
-    });
-    let (stop, stopping) = tokio::sync::oneshot::channel::<()>();
-    let serving = server::serve(listener, Arc::clone(&app), async {
-        let _ = stopping.await;
-    });
-    let served = tokio::select! {
-        served = serving => served,
-        () = async {
-            stopped().await;
-            let _ = stop.send(());
-            tokio::time::sleep(LAST_REPLIES).await;
-        } => Ok(()),
-    };
-    fs::remove_file(state)?;
-    served?;
-    let unknown = server::lock(&app.log)
-        .entries()
-        .filter(|entry| entry.unknown)
-        .count();
-    if unknown > 0 && !json {
+    stopped().await;
+    let _ = tokio::time::timeout(LAST_REPLIES, app.close()).await;
+    for file in &*server::lock(&app.running) {
+        fs::remove_file(file)?;
+    }
+    let unknown = unknown.load(Ordering::Relaxed);
+    if unknown > 0 && !cli.json {
         println!("\n{unknown} requests had a part that putemu does not know.");
+    }
+    Ok(())
+}
+
+/// Prints each request, with the port of its world when it is not the first one.
+fn watcher(json: bool, unknown: Arc<AtomicU64>) -> Watcher {
+    Box::new(move |setup, entry| {
+        unknown.fetch_add(u64::from(entry.unknown), Ordering::Relaxed);
+        let mut entry = json!(entry);
+        let text = if json {
+            entry["url"] = json!(setup.url());
+            entry.to_string()
+        } else if setup.number == 1 {
+            line(&entry)
+        } else {
+            format!("[{}] {}", setup.address.port(), line(&entry))
+        };
+        // Nobody has to read the output. A closed pipe must not break a request.
+        let _ = writeln!(std::io::stdout(), "{text}");
+    })
+}
+
+fn show_world(started: &Value) {
+    let text = |name: &str| started[name].as_str().unwrap_or_default().to_owned();
+    println!("put.io runs at {}", text("url"));
+    println!("Signed-in token: {}", text("token"));
+    println!("Play a video in your browser: {}", text("video"));
+}
+
+fn make_world(cli: &Cli, options: world::Options) -> Result<(), Box<dyn Error>> {
+    let started = Running::find(cli.port)?.call("POST", "world", &json!(options).to_string())?;
+    if cli.json {
+        println!("{started}");
+    } else {
+        show_world(&started);
     }
     Ok(())
 }

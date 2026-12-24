@@ -28,11 +28,12 @@ code, or use the token `putemu-token`.
 | Command | What it does |
 | --- | --- |
 | `putemu start` | Starts put.io and shows each request |
+| `putemu world` | Makes another put.io in the running `putemu`, with its own port, token and data |
 | `putemu approve CODE` | Signs in the device that shows this code |
 | `putemu log --unknown` | Shows requests and options that `putemu` does not know |
 | `putemu operations` | Lists what it can answer and how each answer was checked |
 
-- Every command has `--json` and `--port`.
+- Every command has `--json` and `--port`. The port chooses the put.io.
 - A request that it does not know gets status 501 and the name of the missing part.
 - Files, names and videos are made up. Nothing leaves your machine.
 
