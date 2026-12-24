@@ -1,6 +1,6 @@
 #![allow(dead_code, reason = "each test file uses only a part")]
 
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
@@ -17,6 +17,15 @@ pub fn status(mut stream: TcpStream) -> u16 {
     stream.read_to_string(&mut reply).unwrap();
     let status = reply.split(' ').nth(1).unwrap_or_default();
     status.parse().unwrap()
+}
+
+/// Reads until `putemu` ends the connection. A silent connection is a failure.
+pub fn rest(mut stream: TcpStream) -> Vec<u8> {
+    let mut rest = Vec::new();
+    if let Err(error) = stream.read_to_end(&mut rest) {
+        assert_eq!(error.kind(), ErrorKind::ConnectionReset);
+    }
+    rest
 }
 
 /// Long enough for a slow machine. Only a broken putemu needs all of it.

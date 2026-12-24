@@ -62,6 +62,8 @@ enum Command {
     },
     /// End every open reply and start this put.io again
     Reset,
+    /// End a put.io that `putemu world` made, and free its port
+    Close,
     /// Sign in the device that shows this code
     Approve { code: String },
     /// Show the requests so far
@@ -85,6 +87,7 @@ fn main() -> ExitCode {
             times,
         } => fault(&cli, operation, effect, *times),
         Command::Reset => reset(&cli),
+        Command::Close => close(&cli),
         Command::Approve { code } => approve(&cli, code),
         Command::Log { unknown } => show_log(&cli, *unknown),
         Command::Operations => {
@@ -204,6 +207,16 @@ fn reset(cli: &Cli) -> Result<(), Box<dyn Error>> {
         println!("{reply}");
     } else {
         println!("put.io on port {} is new again", cli.port);
+    }
+    Ok(())
+}
+
+fn close(cli: &Cli) -> Result<(), Box<dyn Error>> {
+    let reply = Running::find(cli.port)?.call("POST", "close", "")?;
+    if cli.json {
+        println!("{reply}");
+    } else {
+        println!("put.io on port {} is closed", cli.port);
     }
     Ok(())
 }

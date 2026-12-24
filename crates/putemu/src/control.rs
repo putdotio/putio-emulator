@@ -16,13 +16,13 @@ use serde_json::{Value, json};
 
 use crate::area::files::SAMPLE_VIDEO;
 use crate::area::playback;
-use crate::server::{App, Host, json_reply, lock};
+use crate::server::{App, Host, STARTED_AGAIN, json_reply, lock};
 use crate::world::{Life, Options};
 
 pub const PREFIX: &str = "/_putemu/";
 
 /// Controls need the secret and never answer a web page.
-pub fn handle(
+pub async fn handle(
     host: &Host,
     life: &Life,
     path: &str,
@@ -37,7 +37,7 @@ pub fn handle(
     if !allowed || parts.headers.contains_key(header::ORIGIN) {
         return refuse(StatusCode::FORBIDDEN, "not allowed");
     }
-    match control(host, life, parts.method.as_str(), path, body) {
+    match control(host, life, parts.method.as_str(), path, body).await {
         Ok(body) => json_reply(StatusCode::OK, &body),
         Err(error) => refuse(StatusCode::BAD_REQUEST, error),
     }
@@ -45,17 +45,14 @@ pub fn handle(
 
 /// The world that a control works on is the one of its port. A control from before a reset
 /// changes nothing.
-fn control(
+async fn control(
     host: &Host,
     life: &Life,
     method: &str,
     name: &str,
     body: &[u8],
 ) -> Result<Value, Box<dyn Error>> {
-    let enter = || {
-        host.enter(life)
-            .ok_or("putemu started this world again first")
-    };
+    let enter = || host.enter(life).ok_or(STARTED_AGAIN);
     match (method, name) {
         ("POST", "world") => return Ok(open(&host.app, 0, serde_json::from_slice(body)?)?),
         ("GET", "log") => {
@@ -72,6 +69,7 @@ fn control(
             return Ok(json!({ "dropped": records.dropped(), "requests": records.entries() }));
         }
         ("GET", "fault") => return Ok(json!({ "faults": lock(&host.world).faults.list() })),
+        ("POST", "close") => host.close(life).await?,
         ("POST", "reset") => enter()?.reset(),
         ("POST", "fault") => {
             let fault = serde_json::from_slice(body)?;
