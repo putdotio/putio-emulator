@@ -226,6 +226,7 @@ fn open(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
 fn send(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     let name = session_name(call);
     let session = state.updates.sessions.get(&name);
+    let session = session.filter(|session| !session.is_refused);
     let session = session.ok_or_else(ApiError::not_found)?;
     let text = call.form.get("text").map_or("", String::as_str);
     let messages: Vec<String> = serde_json::from_str(text)

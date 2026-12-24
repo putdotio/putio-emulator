@@ -169,6 +169,7 @@ fn refuses_a_wrong_token_and_other_messages() {
     let mut wrong = Client::open(&putemu, "one");
     assert_eq!(wrong.line(), "o");
     assert_eq!(wrong.send(&json!(["nope"])), 204);
+    assert_eq!(wrong.send(&json!(["putemu-push-token"])), 404);
     assert_eq!(wrong.line(), "c[4001,\"Unauthorized\"]");
     assert_eq!(wrong.next(), None);
     assert_eq!(wrong.send(&json!(["putemu-push-token"])), 404);
