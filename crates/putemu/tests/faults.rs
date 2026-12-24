@@ -194,6 +194,35 @@ fn a_reply_without_a_body_gets_lost_but_not_cut() {
 }
 
 #[test]
+fn faults_of_a_situation_act_in_their_order() {
+    let putemu = Putemu::start(&[]);
+    let fault =
+        |effect: Value| json!({ "operation": "media.content", "effect": effect, "times": 1 });
+    let faults = [
+        fault(json!({ "cut_after": 9 })),
+        fault(json!({ "status": 503 })),
+        fault(json!("lose_reply")),
+    ];
+    let world = putemu.world(&json!({ "situation": { "faults": faults } }));
+    let left = || {
+        let faults = world.control("GET", "fault", &Value::Null).1["faults"].clone();
+        faults.as_array().unwrap().len()
+    };
+    assert!(head(&world).starts_with("HTTP/1.1 200"));
+    assert_eq!(
+        left(),
+        3,
+        "a HEAD has no bytes to cut, so the cut still waits"
+    );
+    let mut bytes = Vec::new();
+    let _ = world.open_video().read_to_end(&mut bytes);
+    assert_eq!(bytes, VIDEO[..9]);
+    assert!(head(&world).starts_with("HTTP/1.1 503"));
+    assert_eq!(head(&world), "");
+    assert!(head(&world).starts_with("HTTP/1.1 200"));
+}
+
+#[test]
 fn a_held_request_waits_for_its_release() {
     let putemu = Putemu::start(&[]);
     let hold = json!({ "operation": "files.start-from.set", "effect": "hold", "times": 1 });
