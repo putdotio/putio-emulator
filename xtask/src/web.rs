@@ -21,7 +21,7 @@ const FIXED: &str = "22941f0f6";
 const MOVING: [&str; 4] = [
     "plays, seeks and shows new frames",
     "stops and records a request to another host",
-    "hears of a finished transfer while nothing asks for it",
+    "hears of a finished transfer while nothing asks for it, and plays it",
     "continues an upload that lost its connection",
 ];
 const REPEATS: usize = 3;
