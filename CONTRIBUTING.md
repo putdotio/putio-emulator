@@ -13,7 +13,7 @@ rustup toolchain install --no-self-update
 ## Run locally
 
 ```sh
-cargo run -p putemu -- --version
+cargo run -p putemu -- start
 ```
 
 ## Checks
@@ -23,6 +23,22 @@ Run the gate before you open or update a pull request. CI runs the same command:
 ```sh
 cargo xtask verify
 ```
+
+## Compare with put.io
+
+A new or changed answer needs a question in
+[`compare.rs`](xtask/src/compare.rs). This asks the live API and `putemu` the
+same questions and lists every field that differs:
+
+```sh
+PUTIO_TEST_TOKEN=... cargo xtask compare
+```
+
+Use a test account. The command keeps copies of the sample files there, in a
+folder named `putemu-fixture`, and changes nothing else. It never prints or
+stores a live value.
+
+`cargo xtask clips` makes the sample files again. It needs `ffmpeg`.
 
 ## Pull requests
 

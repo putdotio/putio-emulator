@@ -1,0 +1,220 @@
+{
+  "audio_bit_rate": 31953,
+  "bit_rate": 70126,
+  "keyframes": [
+    {
+      "length": 3948,
+      "offset": 564,
+      "seconds": 2.0,
+      "segment": 0
+    },
+    {
+      "length": 3572,
+      "offset": 24816,
+      "seconds": 2.0,
+      "segment": 0
+    },
+    {
+      "length": 3572,
+      "offset": 49068,
+      "seconds": 2.0,
+      "segment": 0
+    },
+    {
+      "length": 3572,
+      "offset": 74824,
+      "seconds": 2.0,
+      "segment": 0
+    },
+    {
+      "length": 3572,
+      "offset": 99452,
+      "seconds": 2.0,
+      "segment": 0
+    },
+    {
+      "length": 3760,
+      "offset": 564,
+      "seconds": 2.0,
+      "segment": 1
+    },
+    {
+      "length": 3760,
+      "offset": 25004,
+      "seconds": 2.0,
+      "segment": 1
+    },
+    {
+      "length": 3572,
+      "offset": 51136,
+      "seconds": 2.0,
+      "segment": 1
+    },
+    {
+      "length": 3760,
+      "offset": 75012,
+      "seconds": 2.0,
+      "segment": 1
+    },
+    {
+      "length": 3760,
+      "offset": 101144,
+      "seconds": 2.0,
+      "segment": 1
+    },
+    {
+      "length": 3572,
+      "offset": 564,
+      "seconds": 2.0,
+      "segment": 2
+    },
+    {
+      "length": 3760,
+      "offset": 24440,
+      "seconds": 2.0,
+      "segment": 2
+    },
+    {
+      "length": 3760,
+      "offset": 50948,
+      "seconds": 2.0,
+      "segment": 2
+    },
+    {
+      "length": 3572,
+      "offset": 75388,
+      "seconds": 2.0,
+      "segment": 2
+    },
+    {
+      "length": 3572,
+      "offset": 101144,
+      "seconds": 2.0,
+      "segment": 2
+    },
+    {
+      "length": 3760,
+      "offset": 564,
+      "seconds": 2.0,
+      "segment": 3
+    },
+    {
+      "length": 3760,
+      "offset": 24816,
+      "seconds": 2.0,
+      "segment": 3
+    },
+    {
+      "length": 3572,
+      "offset": 49068,
+      "seconds": 2.0,
+      "segment": 3
+    },
+    {
+      "length": 3760,
+      "offset": 74448,
+      "seconds": 2.0,
+      "segment": 3
+    },
+    {
+      "length": 3760,
+      "offset": 100392,
+      "seconds": 2.0,
+      "segment": 3
+    },
+    {
+      "length": 3760,
+      "offset": 564,
+      "seconds": 2.0,
+      "segment": 4
+    },
+    {
+      "length": 3760,
+      "offset": 25004,
+      "seconds": 2.0,
+      "segment": 4
+    },
+    {
+      "length": 3572,
+      "offset": 49256,
+      "seconds": 2.0,
+      "segment": 4
+    },
+    {
+      "length": 3760,
+      "offset": 75012,
+      "seconds": 2.0,
+      "segment": 4
+    },
+    {
+      "length": 3760,
+      "offset": 100956,
+      "seconds": 2.0,
+      "segment": 4
+    },
+    {
+      "length": 3572,
+      "offset": 564,
+      "seconds": 2.0,
+      "segment": 5
+    },
+    {
+      "length": 3572,
+      "offset": 24440,
+      "seconds": 2.0,
+      "segment": 5
+    },
+    {
+      "length": 3760,
+      "offset": 50384,
+      "seconds": 2.0,
+      "segment": 5
+    },
+    {
+      "length": 3572,
+      "offset": 74824,
+      "seconds": 2.0,
+      "segment": 5
+    },
+    {
+      "length": 3572,
+      "offset": 100204,
+      "seconds": 2.0,
+      "segment": 5
+    }
+  ],
+  "seconds": 60,
+  "segments": [
+    {
+      "length": 125208,
+      "offset": 0,
+      "seconds": 10.0
+    },
+    {
+      "length": 126336,
+      "offset": 125208,
+      "seconds": 10.0
+    },
+    {
+      "length": 125960,
+      "offset": 251544,
+      "seconds": 10.0
+    },
+    {
+      "length": 125208,
+      "offset": 377504,
+      "seconds": 10.0
+    },
+    {
+      "length": 126336,
+      "offset": 502712,
+      "seconds": 10.0
+    },
+    {
+      "length": 125584,
+      "offset": 629048,
+      "seconds": 10.0
+    }
+  ],
+  "video_bit_rate": 33057
+}

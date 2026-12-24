@@ -1,0 +1,373 @@
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use axum::Router;
+use axum::body::{Body, Bytes, to_bytes};
+use axum::extract::State;
+use axum::http::request::Parts;
+use axum::http::{
+    HeaderMap, HeaderName, HeaderValue, Method as HttpMethod, Request, StatusCode, header,
+};
+use axum::response::Response;
+use jiff::Timestamp;
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+
+use crate::api::{self, ApiError, Call, Reply};
+use crate::control;
+use crate::log::{Entry, Log};
+use crate::media::{Range, byte_range};
+use crate::operation::{self, Method, Values};
+use crate::world::World;
+
+const BODY_LIMIT: usize = 1024 * 1024;
+const LAST_MODIFIED: &str = "Mon, 05 Jan 2026 12:00:00 GMT";
+
+pub type Watcher = Box<dyn Fn(&Entry) + Send + Sync>;
+
+pub struct App {
+    pub world: Mutex<World>,
+    pub log: Mutex<Log>,
+    pub address: SocketAddr,
+    pub secret: String,
+    pub watcher: Watcher,
+}
+
+/// A panic in one request must not take the other requests down with it.
+pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub async fn serve(
+    listener: TcpListener,
+    app: Arc<App>,
+    stop: impl Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    let router = Router::new().fallback(handle).with_state(app);
+    axum::serve(listener, router)
+        .with_graceful_shutdown(stop)
+        .await
+}
+
+async fn handle(State(app): State<Arc<App>>, request: Request<Body>) -> Response {
+    let (parts, body) = request.into_parts();
+    let Ok(body) = to_bytes(body, BODY_LIMIT).await else {
+        return json_reply(StatusCode::PAYLOAD_TOO_LARGE, &json!({ "status": "ERROR" }));
+    };
+    if let Some(path) = parts.uri.path().strip_prefix(control::PREFIX) {
+        return control::handle(&app, path, &parts, &body);
+    }
+    let mut response = if parts.method == HttpMethod::OPTIONS {
+        preflight(&parts.headers)
+    } else {
+        reply(&app, &parts, &body)
+    };
+    if response.status() != StatusCode::RANGE_NOT_SATISFIABLE {
+        allow_origin(&parts.headers, response.headers_mut());
+    }
+    response
+}
+
+fn reply(app: &App, parts: &Parts, body: &Bytes) -> Response {
+    let path = parts.uri.path();
+    let method = match parts.method {
+        HttpMethod::GET | HttpMethod::HEAD => Some(Method::Get),
+        HttpMethod::POST => Some(Method::Post),
+        _ => None,
+    };
+    let Some((operation, values)) = method.and_then(|method| operation::find(method, path)) else {
+        let missing = format!("{} {path}", parts.method);
+        record(app, parts, None, None, 501, Vec::new());
+        return error_reply(&ApiError::new(
+            501,
+            "PUTEMU_UNKNOWN_REQUEST",
+            format!("putemu does not know {missing} yet"),
+        ));
+    };
+
+    let query = pairs(parts.uri.query().unwrap_or_default().as_bytes());
+    let form = match form_values(&parts.headers, body) {
+        Ok(form) => form,
+        Err(error) => {
+            record(
+                app,
+                parts,
+                Some(operation),
+                values.id,
+                error.status,
+                Vec::new(),
+            );
+            return error_reply(&error);
+        }
+    };
+    let unknown = operation::unknown_options(operation, &query, &form);
+    let file = values.id;
+    let call = Call {
+        operation,
+        path: values,
+        token: token(&parts.headers, &query),
+        query,
+        form,
+        base: &base(app, &parts.headers),
+        now: Timestamp::now(),
+    };
+    let result = api::answer(&mut lock(&app.world), &call);
+    let response = match result {
+        Ok(reply) => send(reply, &parts.headers),
+        Err(error) => error_reply(&error),
+    };
+    record(
+        app,
+        parts,
+        Some(operation),
+        file,
+        response.status().as_u16(),
+        unknown,
+    );
+    response
+}
+
+fn record(
+    app: &App,
+    parts: &Parts,
+    operation: Option<&'static operation::Operation>,
+    file: Option<u64>,
+    status: u16,
+    unknown_options: Vec<String>,
+) {
+    let entry = lock(&app.log).add(Entry {
+        number: 0,
+        method: parts.method.to_string(),
+        path: operation
+            .map_or(parts.uri.path(), |operation| operation.path)
+            .to_owned(),
+        operation: operation.map(|operation| operation.name),
+        file,
+        status,
+        unknown_options,
+    });
+    (app.watcher)(&entry);
+}
+
+fn base(app: &App, headers: &HeaderMap) -> String {
+    let host = headers
+        .get(header::HOST)
+        .and_then(|host| host.to_str().ok())
+        .map_or_else(|| app.address.to_string(), str::to_owned);
+    format!("http://{host}")
+}
+
+fn pairs(text: &[u8]) -> Values {
+    form_urlencoded::parse(text).into_owned().collect()
+}
+
+fn form_values(headers: &HeaderMap, body: &Bytes) -> Result<Values, ApiError> {
+    if body.is_empty() {
+        return Ok(Values::new());
+    }
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .unwrap_or_default();
+    match content_type {
+        "application/x-www-form-urlencoded" => Ok(pairs(body)),
+        "application/json" => match serde_json::from_slice(body) {
+            Ok(Value::Object(object)) => Ok(object
+                .into_iter()
+                .map(|(name, value)| match value {
+                    Value::String(text) => (name, text),
+                    other => (name, other.to_string()),
+                })
+                .collect()),
+            _ => Err(ApiError::new(
+                400,
+                "BadRequest",
+                "The body is not a JSON object",
+            )),
+        },
+        other => Err(ApiError::new(
+            501,
+            "PUTEMU_UNKNOWN_REQUEST",
+            format!("putemu does not read a body of type '{other}' yet"),
+        )),
+    }
+}
+
+fn token(headers: &HeaderMap, query: &Values) -> Option<String> {
+    let from_header = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split_once(' '))
+        .filter(|(scheme, _)| {
+            scheme.eq_ignore_ascii_case("bearer") || scheme.eq_ignore_ascii_case("token")
+        })
+        .map(|(_, token)| token.to_owned());
+    from_header.or_else(|| query.get("oauth_token").cloned())
+}
+
+pub fn json_reply(status: StatusCode, body: &Value) -> Response {
+    build(
+        status,
+        &[(header::CONTENT_TYPE, "application/json")],
+        body.to_string(),
+    )
+}
+
+fn error_reply(error: &ApiError) -> Response {
+    let status = StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+    json_reply(status, &error.body())
+}
+
+fn build(status: StatusCode, headers: &[(HeaderName, &str)], body: impl Into<Body>) -> Response {
+    let mut response = Response::new(body.into());
+    *response.status_mut() = status;
+    for (name, value) in headers {
+        if let Ok(value) = HeaderValue::from_bytes(value.as_bytes()) {
+            response.headers_mut().insert(name, value);
+        }
+    }
+    response
+}
+
+fn send(reply: Reply, headers: &HeaderMap) -> Response {
+    match reply {
+        Reply::Json(body) => json_reply(StatusCode::OK, &body),
+        Reply::Redirect(location) => build(
+            StatusCode::FOUND,
+            &[
+                (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+                (header::LOCATION, &location),
+            ],
+            "<!doctype html>\n<title>Redirecting...</title>\n",
+        ),
+        Reply::Text {
+            content_type,
+            text,
+            download_name,
+            cache_control,
+        } => {
+            let mut response = build(
+                StatusCode::OK,
+                &[(header::CONTENT_TYPE, content_type)],
+                text,
+            );
+            if let Some(value) = cache_control {
+                set(&mut response, header::CACHE_CONTROL, value);
+            }
+            if let Some(name) = download_name {
+                set(
+                    &mut response,
+                    header::CONTENT_DISPOSITION,
+                    &disposition("attachment", &name),
+                );
+            }
+            response
+        }
+        Reply::Content {
+            content_type,
+            bytes,
+            name,
+        } => {
+            let range = headers
+                .get(header::RANGE)
+                .and_then(|value| value.to_str().ok());
+            content(content_type, bytes, name.as_deref(), range)
+        }
+    }
+}
+
+fn content(
+    content_type: &str,
+    bytes: &'static [u8],
+    name: Option<&str>,
+    range: Option<&str>,
+) -> Response {
+    let length = bytes.len();
+    let (status, body, content_range) = match byte_range(range, length) {
+        Range::Whole => (StatusCode::OK, bytes, None),
+        Range::Part { start, end } => (
+            StatusCode::PARTIAL_CONTENT,
+            bytes.get(start..end).unwrap_or_default(),
+            Some(format!("bytes {start}-{}/{length}", end.saturating_sub(1))),
+        ),
+        Range::Impossible => (
+            StatusCode::RANGE_NOT_SATISFIABLE,
+            "invalid range: failed to overlap\n".as_bytes(),
+            Some(format!("bytes */{length}")),
+        ),
+    };
+    let mut response = build(
+        status,
+        &[
+            (header::CONTENT_TYPE, content_type),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        Bytes::from_static(body),
+    );
+    match content_range {
+        Some(content_range) => set(&mut response, header::CONTENT_RANGE, &content_range),
+        None => set(&mut response, header::ACCEPT_RANGES, "bytes"),
+    }
+    if let Some(name) = name {
+        set(
+            &mut response,
+            header::CONTENT_DISPOSITION,
+            &disposition("inline", name),
+        );
+        set(&mut response, header::LAST_MODIFIED, LAST_MODIFIED);
+    }
+    response
+}
+
+fn set(response: &mut Response, name: HeaderName, value: &str) {
+    if let Ok(value) = HeaderValue::from_bytes(value.as_bytes()) {
+        response.headers_mut().insert(name, value);
+    }
+}
+
+fn disposition(kind: &str, name: &str) -> String {
+    format!("{kind}; filename=\"{}\"", name.replace('"', "'"))
+}
+
+fn preflight(headers: &HeaderMap) -> Response {
+    let mut response = build(
+        StatusCode::OK,
+        &[
+            (
+                header::ACCESS_CONTROL_ALLOW_METHODS,
+                "DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT",
+            ),
+            (header::ACCESS_CONTROL_MAX_AGE, "86400"),
+        ],
+        Body::empty(),
+    );
+    if let Some(names) = headers.get(header::ACCESS_CONTROL_REQUEST_HEADERS) {
+        response
+            .headers_mut()
+            .insert(header::ACCESS_CONTROL_ALLOW_HEADERS, names.clone());
+    }
+    response
+}
+
+fn allow_origin(request: &HeaderMap, response: &mut HeaderMap) {
+    response.insert(header::VARY, HeaderValue::from_static("Origin"));
+    if let Some(origin) = request.get(header::ORIGIN) {
+        response.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin.clone());
+        response.insert(
+            header::ACCESS_CONTROL_ALLOW_CREDENTIALS,
+            HeaderValue::from_static("true"),
+        );
+        let is_content = response.contains_key(header::ACCEPT_RANGES)
+            || response.contains_key(header::CONTENT_RANGE);
+        let exposed = if is_content {
+            "Content-Length,Content-Range,Accept-Ranges"
+        } else {
+            "Putio-Client-IP, Putio-Version"
+        };
+        response.insert(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            HeaderValue::from_static(exposed),
+        );
+    }
+}
