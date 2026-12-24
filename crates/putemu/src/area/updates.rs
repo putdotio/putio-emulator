@@ -232,10 +232,10 @@ fn send(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     let messages: Vec<String> = serde_json::from_str(text)
         .map_err(|_| ApiError::new(400, "BadRequest", "The body is not a list of messages"))?;
     let [token] = messages.as_slice() else {
-        return Err(not_passed_on());
+        return Err(unknown_message());
     };
     if session.seen.is_some() {
-        return Err(not_passed_on());
+        return Err(unknown_message());
     }
     let is_valid = token == PUSH_TOKEN;
     let seen = is_valid.then(|| Seen::new(state, &session.base, call.now));
@@ -249,7 +249,7 @@ fn send(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     })
 }
 
-fn not_passed_on() -> ApiError {
-    let message = "putemu does not pass messages from one client to another yet";
+fn unknown_message() -> ApiError {
+    let message = "putemu does not know this message yet";
     ApiError::unknown(message.to_owned())
 }

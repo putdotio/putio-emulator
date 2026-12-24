@@ -13,7 +13,7 @@ const EXPOSED: &str = "headers access-control-expose-headers";
 const EXPOSED_REASON: &str = "put.io names other headers there, and no web page sends this form";
 const TUS_REASON: &str = "putemu names only the headers that the web app reads";
 const LATER: &str = "body file content_type";
-const LATER_REASON: &str = "put.io learns the type of a subtitle after its reply";
+const LATER_REASON: &str = "the reply of put.io can have another type than the file has later";
 
 pub const KNOWN: &[Known] = &[
     ("upload a subtitle", &[EXPOSED], EXPOSED_REASON),

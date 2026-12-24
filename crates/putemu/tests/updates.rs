@@ -12,18 +12,6 @@ struct Client {
     lines: std::io::Lines<BufReader<ureq::BodyReader<'static>>>,
 }
 
-fn at(putemu: &Putemu, time: &str) {
-    let now = json!({ "now": format!("2030-01-01T{time}Z") });
-    assert_eq!(putemu.control("POST", "clock", &now).0, 200);
-}
-
-fn post(putemu: &Putemu, path: &str, body: &Value) -> Value {
-    let path = format!("{path}?oauth_token={}", putemu.token);
-    let (status, body) = putemu.send("POST", &path, &[], &body.to_string());
-    assert_eq!(status, 200, "{body}");
-    body
-}
-
 impl Client {
     fn open(putemu: &Putemu, session: &str) -> Self {
         let session = format!("{}/socket/sockjs/000/{session}", putemu.url);
@@ -95,36 +83,35 @@ fn says_that_there_is_no_web_socket() {
 #[test]
 fn hears_how_the_clock_moves_a_transfer() {
     let putemu = Putemu::start(&[]);
-    at(&putemu, "10:00:00");
+    putemu.at("10:00:00");
     let mut client = Client::signed_in(&putemu, "one");
     let url = "https://example.com/Tide.mkv";
-    let added = post(&putemu, "/v2/transfers/add", &json!({ "url": url }));
+    let added = putemu.post("/v2/transfers/add", &json!({ "url": url })).1;
     let created = client.wait_for("transfer_create");
     assert_eq!(created, added["transfer"]);
     let id = &added["transfer"]["id"];
-    post(
-        &putemu,
+    putemu.post(
         "/v2/transfers/cancel",
         &json!({ "transfer_ids": id.to_string() }),
     );
     assert_eq!(client.wait_for("transfers_count"), 0);
-    post(&putemu, "/v2/transfers/add", &json!({ "url": url }));
+    putemu.post("/v2/transfers/add", &json!({ "url": url }));
     let created = client.wait_for("transfer_create");
-    at(&putemu, "10:00:07");
+    putemu.at("10:00:07");
     assert_eq!(client.wait_for("transfer_update")["percent_done"], 50);
-    at(&putemu, "10:01:00");
+    putemu.at("10:01:00");
     let file = client.wait_for("file_create");
     assert_eq!(file["name"], "Tide.mkv");
     let icon = file["icon"].as_str().unwrap();
     assert!(icon.starts_with(&putemu.url), "{icon}");
 
     let id = &file["id"];
-    post(&putemu, &format!("/v2/files/{id}/mp4"), &json!({}));
+    putemu.post(&format!("/v2/files/{id}/mp4"), &json!({}));
     let queued = json!({ "id": id, "status": "IN_QUEUE" });
     assert_eq!(client.wait_for("mp4_update"), queued);
-    at(&putemu, "10:02:00");
+    putemu.at("10:02:00");
     assert_eq!(client.wait_for("mp4_update")["status"], "COMPLETED");
-    post(&putemu, "/v2/transfers/clean", &json!({}));
+    putemu.post("/v2/transfers/clean", &json!({}));
     assert_eq!(client.wait_for("transfer_delete")["id"], created["id"]);
 }
 
@@ -133,20 +120,20 @@ fn hears_what_other_clients_do_to_files() {
     let putemu = Putemu::start(&[]);
     let mut client = Client::signed_in(&putemu, "one");
     let name = json!({ "file_id": 1001, "name": "New.mp4" });
-    post(&putemu, "/v2/files/rename", &name);
+    putemu.post("/v2/files/rename", &name);
     let updated = client.wait_for("file_update");
     assert_eq!(
         (&updated["id"], &updated["name"]),
         (&json!(1001), &json!("New.mp4"))
     );
     let place = json!({ "file_ids": "1001", "parent_id": 102 });
-    post(&putemu, "/v2/files/move", &place);
+    putemu.post("/v2/files/move", &place);
     let moved = client.wait_for("file_move");
     assert_eq!(
         json!([moved["id"], moved["old_parent_id"], moved["parent_id"]]),
         json!([1001, 101, 102])
     );
-    post(&putemu, "/v2/files/delete", &json!({ "file_ids": "1001" }));
+    putemu.post("/v2/files/delete", &json!({ "file_ids": "1001" }));
     assert_eq!(client.wait_for("file_delete")["id"], 1001);
 }
 
@@ -158,7 +145,7 @@ fn a_client_that_comes_back_hears_what_it_missed() {
     assert!(old.line().starts_with("c[2010,"));
     assert_eq!(old.next(), None);
     drop(new);
-    post(&putemu, "/v2/files/delete", &json!({ "file_ids": "1001" }));
+    putemu.post("/v2/files/delete", &json!({ "file_ids": "1001" }));
     new = Client::open(&putemu, "one");
     assert_eq!(new.wait_for("file_delete")["id"], 1001);
 }
@@ -194,7 +181,7 @@ fn a_reset_and_faults_end_updates() {
     let fault = json!({ "operation": "updates.open", "effect": { "stall_after": 2051 } });
     putemu.fault(&fault);
     let mut stalled = Client::signed_in(&putemu, "three");
-    post(&putemu, "/v2/files/delete", &json!({ "file_ids": "1001" }));
+    putemu.post("/v2/files/delete", &json!({ "file_ids": "1001" }));
     let start = Instant::now();
     assert_eq!(stalled.next(), None);
     assert!(start.elapsed() > Duration::from_secs(2));

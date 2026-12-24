@@ -1,35 +1,23 @@
 mod common;
 
+use std::io::ErrorKind;
+use std::net::TcpListener;
+
 use common::{Putemu, VIDEO};
 use serde_json::{Value, json};
 
 const LINK: &str = "https://example.com/films/Tide%20Pools.mp4";
 const MAGNET: &str = "magnet:?xt=urn:btih:0000&dn=Night+Train";
 
-fn at(putemu: &Putemu, time: &str) {
-    let now = json!({ "now": format!("2030-01-01T{time}Z") });
-    assert_eq!(putemu.control("POST", "clock", &now).0, 200);
-}
-
-fn get(putemu: &Putemu, path: &str) -> (u16, Value) {
-    let sign = if path.contains('?') { '&' } else { '?' };
-    putemu.get(&format!("{path}{sign}oauth_token={}", putemu.token))
-}
-
-fn post(putemu: &Putemu, path: &str, body: &Value) -> (u16, Value) {
-    let path = format!("{path}?oauth_token={}", putemu.token);
-    putemu.send("POST", &path, &[], &body.to_string())
-}
-
 fn add(putemu: &Putemu, url: &str) -> Value {
     let body = json!({ "url": url, "save_parent_id": 101 });
-    let (status, sent) = post(putemu, "/v2/transfers/add", &body);
+    let (status, sent) = putemu.post("/v2/transfers/add", &body);
     assert_eq!(status, 200, "{sent}");
     sent["transfer"]["id"].clone()
 }
 
 fn transfer(putemu: &Putemu, id: &Value) -> Value {
-    get(putemu, &format!("/v2/transfers/{id}")).1["transfer"].clone()
+    putemu.read(&format!("/v2/transfers/{id}")).1["transfer"].clone()
 }
 
 fn progress(putemu: &Putemu, id: &Value) -> Value {
@@ -42,7 +30,7 @@ fn progress(putemu: &Putemu, id: &Value) -> Value {
 }
 
 fn count(putemu: &Putemu) -> Value {
-    get(putemu, "/v2/transfers/count").1["count"].clone()
+    putemu.read("/v2/transfers/count").1["count"].clone()
 }
 
 fn ids(body: &Value) -> Vec<Value> {
@@ -53,7 +41,7 @@ fn ids(body: &Value) -> Vec<Value> {
 #[test]
 fn the_clock_finishes_a_transfer_and_its_file_plays() {
     let putemu = Putemu::start(&[]);
-    at(&putemu, "10:00:00");
+    putemu.at("10:00:00");
     let id = add(&putemu, LINK);
     for (time, expected) in [
         ("10:00:00", json!(["IN_QUEUE", 0, 0])),
@@ -62,47 +50,43 @@ fn the_clock_finishes_a_transfer_and_its_file_plays() {
         ("10:00:13", json!(["COMPLETING", 100, 50])),
         ("10:00:20", json!(["COMPLETED", 100, 100])),
     ] {
-        at(&putemu, time);
+        putemu.at(time);
         assert_eq!(progress(&putemu, &id), expected, "{time}");
     }
-    at(&putemu, "12:00:00");
+    putemu.at("12:00:00");
     let done = transfer(&putemu, &id);
     assert_eq!(done["finished_at"], "2030-01-01T10:00:14");
     assert_eq!(done["userfile_exists"], true);
 
     let file = &done["file_id"];
-    let details = get(&putemu, &format!("/v2/files/{file}")).1["file"].clone();
+    let details = putemu.read(&format!("/v2/files/{file}")).1["file"].clone();
     assert_eq!(
         json!([details["name"], details["parent_id"], details["size"]]),
         json!(["Tide Pools.mp4", 101, VIDEO.len()])
     );
     let playlist = format!("/v2/files/{file}/hls/media.m3u8");
-    assert_eq!(get(&putemu, &playlist).0, 200);
+    assert_eq!(putemu.read(&playlist).0, 200);
 
-    at(&putemu, "09:00:00");
+    putemu.at("09:00:00");
     assert_eq!(progress(&putemu, &id), json!(["COMPLETED", 100, 100]));
-    post(
-        &putemu,
-        "/v2/files/delete",
-        &json!({ "file_ids": file.to_string() }),
-    );
+    putemu.post("/v2/files/delete", &json!({ "file_ids": file.to_string() }));
     assert_eq!(transfer(&putemu, &id)["userfile_exists"], false);
 }
 
 #[test]
 fn a_failed_transfer_can_start_again() {
     let putemu = Putemu::start(&[]);
-    at(&putemu, "10:00:00");
+    putemu.at("10:00:00");
     let good = add(&putemu, LINK);
     let bad = add(&putemu, "https://fail.example/film.mp4");
-    at(&putemu, "10:01:00");
+    putemu.at("10:01:00");
     let failed = transfer(&putemu, &bad);
     assert_eq!(
         (&failed["status"], &failed["file_id"]),
         (&json!("ERROR"), &Value::Null)
     );
     assert!(failed["error_message"].is_string());
-    let retry = |id: &Value| post(&putemu, "/v2/transfers/retry", &json!({ "id": id }));
+    let retry = |id: &Value| putemu.post("/v2/transfers/retry", &json!({ "id": id }));
     assert_eq!(retry(&good).0, 403);
     assert_eq!(retry(&json!(1)).0, 404);
     let (status, again) = retry(&bad);
@@ -111,7 +95,7 @@ fn a_failed_transfer_can_start_again() {
         (200, &json!("IN_QUEUE"))
     );
     assert_eq!(again["transfer"]["error_message"], Value::Null);
-    at(&putemu, "10:01:03");
+    putemu.at("10:01:03");
     assert_eq!(progress(&putemu, &bad)[0], "DOWNLOADING");
 }
 
@@ -120,63 +104,57 @@ fn lists_the_newest_first_in_pages() {
     let putemu = Putemu::start(&[]);
     let mut added: Vec<_> = (0..5).map(|_| add(&putemu, MAGNET)).collect();
     added.reverse();
-    let all = get(&putemu, "/v2/transfers/list").1;
+    let all = putemu.read("/v2/transfers/list").1;
     assert_eq!((ids(&all), &all["total"]), (added.clone(), &Value::Null));
     assert_eq!(all["transfers"][0]["name"], "Night Train");
     assert_eq!(all["transfers"][0]["type"], "TORRENT");
 
-    let mut page = get(&putemu, "/v2/transfers/list?per_page=2").1;
+    let mut page = putemu.read("/v2/transfers/list?per_page=2").1;
     assert_eq!(page["total"], 5);
     let mut found = ids(&page);
     while let Some(cursor) = page["cursor"].as_str() {
         let form = json!({ "cursor": cursor });
-        page = post(&putemu, "/v2/transfers/list/continue", &form).1;
+        page = putemu.post("/v2/transfers/list/continue", &form).1;
         assert!(ids(&page).len() <= 2, "{page}");
         found.extend(ids(&page));
     }
     assert_eq!(found, added);
     let wrong = json!({ "cursor": "nope" });
-    assert_eq!(post(&putemu, "/v2/transfers/list/continue", &wrong).0, 400);
+    assert_eq!(putemu.post("/v2/transfers/list/continue", &wrong).0, 400);
 }
 
 #[test]
 fn cancels_and_cleans() {
     let putemu = Putemu::start(&[]);
-    at(&putemu, "10:00:00");
+    putemu.at("10:00:00");
     let (first, second) = (add(&putemu, LINK), add(&putemu, LINK));
     let failed = add(&putemu, "https://fail.example/");
-    at(&putemu, "11:00:00");
+    putemu.at("11:00:00");
     let active = add(&putemu, LINK);
-    let clean = |body: &Value| post(&putemu, "/v2/transfers/clean", body).1["deleted_ids"].clone();
+    let clean = |body: &Value| putemu.post("/v2/transfers/clean", body).1["deleted_ids"].clone();
     let both = json!({ "transfer_ids": format!("{first},{active}") });
     assert_eq!(clean(&both), json!([first]));
     assert_eq!(clean(&json!({})), json!([second]));
     assert_eq!(count(&putemu), 2);
     let cancel = json!({ "transfer_ids": active.to_string() });
-    assert_eq!(post(&putemu, "/v2/transfers/cancel", &cancel).0, 200);
-    at(&putemu, "12:00:00");
-    assert_eq!(ids(&get(&putemu, "/v2/transfers/list").1), [failed]);
-    let films = get(&putemu, "/v2/files/list?parent_id=101").1["files"].clone();
-    let names: Vec<_> = films
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|file| &file["name"])
-        .collect();
-    let is_new = |name: &&&Value| name.as_str().unwrap().starts_with("Tide Pools");
+    assert_eq!(putemu.post("/v2/transfers/cancel", &cancel).0, 200);
+    putemu.at("12:00:00");
+    assert_eq!(ids(&putemu.read("/v2/transfers/list").1), [failed]);
+    let names = putemu.names(101);
+    let is_new = |name: &&String| name.starts_with("Tide Pools");
     assert_eq!(names.iter().filter(is_new).count(), 2, "{names:?}");
 }
 
 #[test]
 fn clears_transfers_with_the_account() {
     let putemu = Putemu::start(&[]);
-    at(&putemu, "10:00:00");
+    putemu.at("10:00:00");
     add(&putemu, LINK);
-    at(&putemu, "11:00:00");
+    putemu.at("11:00:00");
     let active = add(&putemu, LINK);
-    let clear = |name: &str| post(&putemu, "/v2/account/clear", &json!({ name: true })).0;
+    let clear = |name: &str| putemu.post("/v2/account/clear", &json!({ name: true })).0;
     assert_eq!(clear("finished_transfers"), 200);
-    assert_eq!(ids(&get(&putemu, "/v2/transfers/list").1), [active]);
+    assert_eq!(ids(&putemu.read("/v2/transfers/list").1), [active]);
     assert_eq!(clear("active_transfers"), 200);
     assert_eq!(count(&putemu), 0);
 }
@@ -192,7 +170,7 @@ fn says_which_links_are_wrong() {
         { "url": MAGNET, "save_parent_id": 999_999 },
     ]);
     let body = json!({ "urls": urls.to_string() });
-    let (status, sent) = post(&putemu, "/v2/transfers/add-multi", &body);
+    let (status, sent) = putemu.post("/v2/transfers/add-multi", &body);
     assert_eq!((status, ids(&sent).len()), (200, 1));
     let errors = sent["errors"].as_array().unwrap().iter();
     let errors: Vec<_> = errors
@@ -216,7 +194,7 @@ fn says_which_links_are_wrong() {
         (json!(vec![json!({ "url": LINK }); 101]).to_string(), 403),
     ] {
         let body = json!({ "urls": urls });
-        assert_eq!(post(&putemu, "/v2/transfers/add-multi", &body).0, status);
+        assert_eq!(putemu.post("/v2/transfers/add-multi", &body).0, status);
     }
     assert_eq!(count(&putemu), 1);
 }
@@ -224,14 +202,50 @@ fn says_which_links_are_wrong() {
 #[test]
 fn only_an_active_torrent_asks_its_trackers_again() {
     let putemu = Putemu::start(&[]);
-    at(&putemu, "10:00:00");
+    putemu.at("10:00:00");
     let (link, magnet) = (add(&putemu, LINK), add(&putemu, MAGNET));
     let ask = |id: &Value| {
-        let (status, body) = post(&putemu, "/v2/transfers/reannounce", &json!({ "id": id }));
+        let (status, body) = putemu.post("/v2/transfers/reannounce", &json!({ "id": id }));
         (status, body["error_type"].clone())
     };
     assert_eq!(ask(&link), (400, json!("NOT_TORRENT")));
     assert_eq!(ask(&magnet), (200, Value::Null));
-    at(&putemu, "11:00:00");
+    putemu.at("11:00:00");
     assert_eq!(ask(&magnet), (400, json!("TORRENT_NOT_ACTIVE")));
+}
+
+#[test]
+fn keeps_a_callback_address_and_never_calls_it() {
+    let mut putemu = Putemu::start(&[]);
+    putemu.at("10:00:00");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let callback = format!("http://{}/done", listener.local_addr().unwrap());
+    let one = json!({ "url": LINK, "callback_url": callback });
+    let failing = json!({ "url": "https://fail.example/", "callback_url": callback });
+    let plain = json!({ "url": LINK, "callback_url": null });
+    putemu.post("/v2/transfers/add", &one);
+    let many = json!({ "urls": json!([one, failing, plain]).to_string() });
+    assert_eq!(putemu.post("/v2/transfers/add-multi", &many).0, 200);
+    putemu.at("11:00:00");
+    let list = putemu.read("/v2/transfers/list").1["transfers"].clone();
+    let found = [0, 1, 2, 3].map(|place| {
+        let transfer = &list[place];
+        json!([transfer["status"], transfer["callback_url"]])
+    });
+    let expected = [
+        json!(["COMPLETED", null]),
+        json!(["ERROR", callback]),
+        json!(["COMPLETED", callback]),
+        json!(["COMPLETED", callback]),
+    ];
+    assert_eq!(found, expected);
+    let wrong = json!({ "urls": json!([{ "url": LINK, "callback_url": 1 }]).to_string() });
+    assert_eq!(putemu.post("/v2/transfers/add-multi", &wrong).0, 400);
+    assert_eq!(putemu.log(&["--unknown"]), Vec::<Value>::new());
+
+    // After its end, every connection that it ever opened waits here.
+    putemu.stop();
+    listener.set_nonblocking(true).unwrap();
+    let error = listener.accept().unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::WouldBlock);
 }

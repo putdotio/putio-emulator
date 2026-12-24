@@ -1,4 +1,4 @@
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::compare::{Known, Questions, types};
 use crate::guard::{Allowed, Effect};
@@ -14,10 +14,14 @@ pub const ALLOWED: &[Allowed] = &[
 
 pub const KNOWN: &[Known] = &[];
 
-/// The account can have transfers, so only the frame of a list is compared.
+/// The account can have items of its own, so only this is compared.
+fn is_list(value: &mut Value) {
+    *value = json!(value.is_array());
+}
+
 fn frame(plain: &mut Value) {
     let body = &mut plain["body"];
-    body["transfers"] = types(&body["transfers"].is_array().into());
+    is_list(&mut body["transfers"]);
     if !body["total"].is_null() {
         body["total"] = types(&body["total"]);
     }
@@ -33,8 +37,23 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
     )?;
     ask.get("a missing transfer", "/v2/transfers/1")?;
     ask.part("videos on their way to MP4", "/v2/mp4/queue", |plain| {
-        let mp4s = &mut plain["body"]["mp4s"];
-        *mp4s = types(&mp4s.is_array().into());
+        is_list(&mut plain["body"]["mp4s"]);
     })?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sees_when_a_list_is_missing() {
+        let framed = |transfers: Value| {
+            let mut plain = json!({ "body": { "transfers": transfers } });
+            frame(&mut plain);
+            plain
+        };
+        assert_eq!(framed(json!([])), framed(json!([{ "id": 1 }])));
+        assert_ne!(framed(json!([])), framed(Value::Null));
+    }
 }

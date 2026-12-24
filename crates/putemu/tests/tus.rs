@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::net::TcpStream;
 
-use common::{Putemu, rest};
+use common::{Putemu, rest, wait_for};
 use serde_json::{Value, json};
 
 const MB: usize = 1024 * 1024;
@@ -104,15 +104,12 @@ fn offset(putemu: &Putemu, upload: &str) -> usize {
 }
 
 fn has_content(putemu: &Putemu, id: &str, content: &[u8]) -> bool {
-    let token = &putemu.token;
-    let file = putemu.get(&format!("/v2/files/{id}?oauth_token={token}")).1["file"].clone();
+    let file = putemu.read(&format!("/v2/files/{id}")).1["file"].clone();
     assert_eq!(
         (&file["name"], &file["parent_id"]),
         (&json!("Tide.bin"), &json!(101))
     );
-    let url = format!("{}/v2/files/{id}/download?oauth_token={token}", putemu.url);
-    let bytes = ureq::get(url).call().unwrap().body_mut().read_to_vec();
-    bytes.unwrap() == content
+    putemu.download(&file["id"]) == content
 }
 
 fn content() -> Vec<u8> {
@@ -147,14 +144,12 @@ fn only_the_last_connection_can_add_bytes() {
     let putemu = Putemu::start(&[]);
     let content = content();
     let upload = begin(&putemu, content.len());
-    let (mut old, mut place) = loop {
+    // The question can overtake the first bytes.
+    let (mut old, mut place) = wait_for(|| {
         let old = patch_some(&putemu, &upload, &content, MB);
         let place = offset(&putemu, &upload);
-        // The question can overtake the first bytes.
-        if place > 0 {
-            break (old, place);
-        }
-    };
+        (place > 0).then_some((old, place))
+    });
     assert!(place <= MB);
     let wrong = patch(&putemu, &upload, place + 1, b"x");
     assert_eq!(wrong.status, 409);
@@ -222,7 +217,7 @@ fn a_torrent_file_starts_a_transfer() {
     let created = create(&putemu, "VGlkZS50b3JyZW50", FILMS, 3);
     let done = patch(&putemu, created.header("location"), 0, b"abc");
     let id = done.header("putio-transfer-id");
-    let transfer = putemu.get(&format!("/v2/transfers/{id}?oauth_token={}", putemu.token));
+    let transfer = putemu.read(&format!("/v2/transfers/{id}"));
     let transfer = &transfer.1["transfer"];
     assert_eq!(
         json!([
@@ -256,23 +251,78 @@ fn a_wrong_offset_does_not_disturb_an_upload() {
     assert!(reply.starts_with("HTTP/1.1 204"), "{reply}");
 }
 
+/// Sends all bytes from the start of an upload, but not the end of the request.
+fn patch_without_end(putemu: &Putemu, upload: &str, bytes: &str) -> TcpStream {
+    let path = upload.strip_prefix(&putemu.url).unwrap();
+    putemu.open(&format!(
+        "PATCH {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\
+         Authorization: token {}\r\nUpload-Offset: 0\r\nConnection: close\r\n\
+         Content-Type: application/offset+octet-stream\r\n\r\n{:x}\r\n{bytes}\r\n",
+        putemu.token,
+        bytes.len()
+    ))
+}
+
 #[test]
 fn an_upload_without_an_end_still_becomes_a_file() {
     let putemu = Putemu::start(&[]);
     let upload = begin(&putemu, 3);
-    let path = upload.strip_prefix(&putemu.url).unwrap();
-    let head = loop {
-        // It has all bytes, but not the last chunk.
-        let _stream = putemu.open(&format!(
-            "PATCH {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\
-             Authorization: token {}\r\nUpload-Offset: 0\r\n\
-             Content-Type: application/offset+octet-stream\r\n\r\n3\r\nabc\r\n",
-            putemu.token
-        ));
+    let head = wait_for(|| {
+        let _stream = patch_without_end(&putemu, &upload, "abc");
         let head = send(&putemu, "HEAD", &upload, &[], b"");
-        if head.header("upload-offset") == "3" {
-            break head;
-        }
-    };
+        (head.header("upload-offset") == "3").then_some(head)
+    });
     assert!(has_content(&putemu, head.header("putio-file-id"), b"abc"));
+}
+
+#[test]
+fn a_request_never_gets_the_result_of_the_one_that_replaced_it() {
+    let putemu = Putemu::start(&[]);
+    let upload = begin(&putemu, 5);
+    let mut old = patch_without_end(&putemu, &upload, "abc");
+    // The offset is wrong until the first bytes are there.
+    let new = wait_for(|| {
+        let new = patch(&putemu, &upload, 3, b"de");
+        (new.status != 409).then_some(new)
+    });
+    assert_eq!((new.status, new.header("upload-offset")), (204, "5"));
+    old.write_all(b"0\r\n\r\n").unwrap();
+    let reply = String::from_utf8(rest(old)).unwrap();
+    assert!(reply.starts_with("HTTP/1.1 409"), "{reply}");
+    assert!(!reply.contains("putio-file-id"), "{reply}");
+    assert!(has_content(&putemu, new.header("putio-file-id"), b"abcde"));
+}
+
+#[test]
+fn an_old_address_never_leads_to_a_new_upload() {
+    let putemu = Putemu::start(&[]);
+    let other = Putemu::start(&[]);
+    let old = begin(&putemu, 3);
+    assert_eq!(patch(&putemu, &old, 0, b"a").status, 204);
+    putemu.control("POST", "reset", &Value::Null);
+    for world in [&putemu, &other] {
+        let new = begin(world, 3);
+        let old = old.replace(&putemu.url, &world.url);
+        assert_eq!(send(world, "HEAD", &old, &[], b"").status, 404);
+        for place in [0, 1] {
+            assert_eq!(patch(world, &old, place, b"b").status, 404);
+        }
+        assert_eq!(offset(world, &new), 0);
+    }
+}
+
+#[test]
+fn an_upload_that_does_not_fit_blocks_no_other() {
+    let putemu = Putemu::start(&[]);
+    assert_eq!(create(&putemu, NAME, FILMS, 64 * MB + 1).status, 413);
+    let content = vec![7; 40 * MB];
+    let uploads = [0, 1].map(|_| begin(&putemu, content.len()));
+    for (upload, status) in uploads.iter().zip([204, 413]) {
+        assert_eq!(patch(&putemu, upload, 0, &content).status, status);
+    }
+    assert_eq!(create(&putemu, NAME, FILMS, 40 * MB).status, 413);
+    assert_eq!(send(&putemu, "HEAD", &uploads[1], &[], b"").status, 404);
+    let small = begin(&putemu, 20 * MB);
+    let sent = patch(&putemu, &small, 0, &content[..20 * MB]);
+    assert_eq!(sent.status, 204);
 }

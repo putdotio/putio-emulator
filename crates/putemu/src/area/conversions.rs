@@ -8,7 +8,7 @@ use super::files::{File, Kind, any_file, content_file};
 use super::organize::{post, selected};
 use crate::api::{ApiError, Call, Reply, ok};
 use crate::media;
-use crate::operation::{Access, Evidence, Operation, OptionKind, get};
+use crate::operation::{Access, Evidence, Method, Operation, OptionKind, get};
 use crate::world::State;
 
 /// These keep a test short. They say nothing about put.io.
@@ -35,6 +35,16 @@ pub const OPERATIONS: &[Operation] = &[
         Evidence::Documented,
         start,
     ),
+    Operation {
+        name: "files.mp4.delete",
+        method: Method::Delete,
+        path: "/v2/files/{id}/mp4",
+        access: Access::Account,
+        query: &[],
+        form: &[],
+        evidence: Evidence::Documented,
+        answer: delete,
+    },
     post(
         "files.convert-mp4",
         "/v2/files/convert_mp4",
@@ -182,8 +192,12 @@ impl State {
         if self.conversions.is_completed(file.id) {
             return Ok(file);
         }
-        Err(ApiError::new(status, "MP4_NOT_FOUND", "mp4 not found"))
+        Err(not_found(status))
     }
+}
+
+fn not_found(status: u16) -> ApiError {
+    ApiError::new(status, "MP4_NOT_FOUND", "mp4 not found")
 }
 
 fn status(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
@@ -201,6 +215,14 @@ fn start(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
         state.conversions.start(&file, call.now);
     }
     ok(json!({ "mp4": state.conversions.json(file.id, call.now) }))
+}
+
+/// Ends a conversion on its way, or deletes the copy that it made.
+fn delete(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let id = any_file(state, call)?.id;
+    let deleted = state.conversions.0.remove(&id);
+    deleted.ok_or_else(|| not_found(400))?;
+    ok(json!({}))
 }
 
 /// Takes the chosen videos and the ones in chosen folders, if they need a copy.

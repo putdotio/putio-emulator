@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::hash::{BuildHasher, RandomState};
 
 use jiff::Timestamp;
 use serde_json::json;
@@ -58,8 +59,11 @@ pub const OPERATIONS: &[Operation] = &[
 ];
 
 /// The bytes that no file has so far.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Uploads {
+    /// A part of each address, new after a reset and a restart. The web app remembers
+    /// addresses, and an old one must never lead to another upload.
+    life: u64,
     forms: BTreeMap<u64, Vec<u8>>,
     resumable: BTreeMap<u64, Resumable>,
     count: u64,
@@ -91,7 +95,29 @@ pub struct Turn {
     number: u64,
 }
 
+impl Default for Uploads {
+    fn default() -> Self {
+        Self {
+            life: RandomState::new().hash_one(()),
+            forms: BTreeMap::new(),
+            resumable: BTreeMap::new(),
+            count: 0,
+        }
+    }
+}
+
 impl Uploads {
+    /// The name in the address of an upload.
+    fn name(&self, id: u64) -> String {
+        format!("{:016x}-{id}", self.life)
+    }
+
+    fn id(&self, name: &str) -> Result<u64, ApiError> {
+        let id = name.rsplit('-').next().and_then(|id| id.parse().ok());
+        id.filter(|id| self.name(*id) == name)
+            .ok_or_else(ApiError::not_found)
+    }
+
     pub fn begin(&mut self) -> Turn {
         self.count += 1;
         self.forms.insert(self.count, Vec::new());
@@ -107,8 +133,8 @@ impl Uploads {
     }
 
     /// A request with a wrong offset takes no turn from the one that is on its way.
-    pub fn resume(&mut self, id: Option<u64>, offset: Option<usize>) -> Result<Turn, ApiError> {
-        let id = id.unwrap_or_default();
+    pub fn resume(&mut self, name: &str, offset: Option<usize>) -> Result<Turn, ApiError> {
+        let id = self.id(name)?;
         let upload = self.resumable.get_mut(&id);
         let upload = upload.ok_or_else(ApiError::not_found)?;
         if offset != Some(upload.offset()) {
@@ -118,6 +144,17 @@ impl Uploads {
         upload.turn += 1;
         let number = upload.turn;
         Ok(Turn { id, number })
+    }
+
+    /// The upload, but only for the request that has the last turn.
+    fn current(&mut self, turn: Turn) -> Result<&mut Resumable, ApiError> {
+        let upload = self.resumable.get_mut(&turn.id);
+        let upload = upload.ok_or_else(ApiError::not_found)?;
+        if upload.turn != turn.number {
+            let message = "The client goes on with this upload in another request";
+            return Err(ApiError::new(409, "Conflict", message));
+        }
+        Ok(upload)
     }
 
     fn stored(&self) -> usize {
@@ -145,28 +182,36 @@ impl Resumable {
 }
 
 impl State {
-    /// Keeps the next bytes of an upload, if there is room for them.
-    pub fn store(&mut self, turn: Turn, piece: &[u8]) -> Result<(), ApiError> {
+    /// Whether the memory has room for more bytes.
+    fn has_room(&self, length: usize) -> Result<(), ApiError> {
         let stored = self.uploads.stored() + self.files.stored();
-        if stored + piece.len() > STORED_BYTES {
-            let limit = STORED_BYTES / 1024 / 1024;
-            let message = format!("putemu keeps at most {limit} MB of uploads until a reset");
+        if length <= STORED_BYTES.saturating_sub(stored) {
+            return Ok(());
+        }
+        let limit = STORED_BYTES / 1024 / 1024;
+        let message = format!("putemu keeps at most {limit} MB of uploads until a reset");
+        Err(ApiError::new(413, "PUTEMU_TOO_LARGE", message))
+    }
+
+    /// Keeps the next bytes of an upload. A `tus` upload that finds no room goes away, because
+    /// it can never end.
+    pub fn store(&mut self, turn: Turn, piece: &[u8]) -> Result<(), ApiError> {
+        let has_room = self.has_room(piece.len());
+        if let Some(bytes) = self.uploads.forms.get_mut(&turn.id) {
+            has_room?;
+            bytes.extend_from_slice(piece);
+            return Ok(());
+        }
+        let upload = self.uploads.current(turn)?;
+        if upload.offset() + piece.len() > upload.length {
+            let message = "The upload is longer than its client said";
             return Err(ApiError::new(413, "PUTEMU_TOO_LARGE", message));
         }
-        if let Some(bytes) = self.uploads.forms.get_mut(&turn.id) {
-            bytes.extend_from_slice(piece);
+        if let Err(error) = has_room {
+            self.uploads.resumable.remove(&turn.id);
+            return Err(error);
         }
-        if let Some(upload) = self.uploads.resumable.get_mut(&turn.id) {
-            if upload.turn != turn.number {
-                let message = "The client goes on with this upload in another request";
-                return Err(ApiError::new(409, "Conflict", message));
-            }
-            if upload.offset() + piece.len() > upload.length {
-                let message = "The upload is longer than its client said";
-                return Err(ApiError::new(413, "PUTEMU_TOO_LARGE", message));
-            }
-            upload.bytes.extend_from_slice(piece);
-        }
+        upload.bytes.extend_from_slice(piece);
         Ok(())
     }
 
@@ -211,7 +256,7 @@ fn checked_name(name: Option<&String>) -> Result<&str, ApiError> {
 fn upload(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     let has_file = call.form.contains_key("file");
     let upload = call.upload.filter(|_| has_file);
-    let bytes = upload.and_then(|id| state.uploads.forms.remove(&id));
+    let bytes = upload.and_then(|turn| state.uploads.forms.remove(&turn.id));
     let bytes = bytes.ok_or_else(|| ApiError::invalid_value("file"))?;
     let parent = match call.form.get("parent_id") {
         Some(_) => folder(state, number(call, "parent_id")?)?.id,
@@ -246,7 +291,7 @@ fn create(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     let mut fields = metadata(call.header("upload-metadata").unwrap_or_default())
         .ok_or_else(|| ApiError::invalid_value("Upload-Metadata"))?;
     fields.retain(|_, value| !value.is_empty());
-    // The web app sends a type too. put.io takes the type from the name.
+    // The web app sends a type too. The file gets its type from its name.
     let known = ["name", "parent_id", "type"];
     if let Some(name) = fields.keys().find(|name| !known.contains(&name.as_str())) {
         let message = format!("putemu does not know {name} of an upload yet");
@@ -261,6 +306,7 @@ fn create(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
         }
         None => ROOT,
     };
+    state.has_room(length)?;
     let upload = Resumable {
         name: checked_name(fields.get("name"))?.to_owned(),
         parent,
@@ -272,14 +318,17 @@ fn create(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     state.uploads.count += 1;
     let id = state.uploads.count;
     state.uploads.resumable.insert(id, upload);
-    let location = vec![("location", format!("{}{}{id}", call.base, TUS.0))];
+    let location = vec![(
+        "location",
+        format!("{}{}{}", call.base, TUS.0, state.uploads.name(id)),
+    )];
     Ok(state.finish(id, call.now)?.reply(201, location))
 }
 
 /// The client goes on from here, so its old connection adds nothing more. All bytes can be
 /// there without a file, when that connection broke before its end.
 fn offset(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
-    let id = call.key().parse().unwrap_or_default();
+    let id = state.uploads.id(call.key())?;
     if let Some(upload) = state.uploads.resumable.get_mut(&id) {
         upload.turn += 1;
     }
@@ -293,8 +342,9 @@ fn offset(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
 }
 
 fn append(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
-    let id = call.upload.unwrap_or_default();
-    let upload = state.finish(id, call.now)?;
+    let turn = call.upload.ok_or_else(ApiError::not_found)?;
+    state.uploads.current(turn)?;
+    let upload = state.finish(turn.id, call.now)?;
     let offset = vec![("upload-offset", upload.offset().to_string())];
     Ok(upload.reply(204, offset))
 }

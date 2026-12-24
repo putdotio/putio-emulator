@@ -20,6 +20,7 @@ const FAILS_AT_PERCENT: i64 = 50;
 const URL_OPTIONS: Options = &[
     ("url", OptionKind::Text),
     ("save_parent_id", OptionKind::Number),
+    ("callback_url", OptionKind::Text),
 ];
 const ID: Options = &[("id", OptionKind::Number)];
 
@@ -123,10 +124,19 @@ struct Transfer {
     name: String,
     is_torrent: bool,
     parent: u64,
+    /// Only for the reply. `putemu` never calls it.
+    callback_url: Option<String>,
     created_at: Timestamp,
     /// The time of the last retry, or of the start.
     begins_at: Timestamp,
     end: Option<End>,
+}
+
+/// A new transfer, like a client asks for it.
+struct Wanted<'a> {
+    url: &'a str,
+    parent: Option<u64>,
+    callback_url: Option<&'a str>,
 }
 
 /// An end stays, also when a test turns the clock back.
@@ -221,7 +231,7 @@ impl Transfer {
         let of_torrent = |value: i64| self.is_torrent.then_some(value);
         json!({
             "availability": of_torrent(100),
-            "callback_url": null,
+            "callback_url": self.callback_url,
             "client_ip": null,
             "completion_percent": completed,
             "created_at": time_text(self.created_at),
@@ -263,7 +273,14 @@ impl Transfer {
 }
 
 impl Transfers {
-    fn add(&mut self, source: &str, name: &str, parent: u64, now: Timestamp) -> u64 {
+    fn add(
+        &mut self,
+        source: &str,
+        name: &str,
+        parent: u64,
+        callback_url: Option<&str>,
+        now: Timestamp,
+    ) -> u64 {
         self.count += 1;
         let id = 3000 + self.count;
         self.transfers.push(Transfer {
@@ -272,6 +289,7 @@ impl Transfers {
             name: name.to_owned(),
             is_torrent: !source.contains("://"),
             parent,
+            callback_url: callback_url.map(str::to_owned),
             created_at: now,
             begins_at: now,
             end: None,
@@ -307,7 +325,7 @@ impl Transfers {
 impl State {
     /// Starts a transfer from an uploaded torrent file.
     pub fn add_torrent(&mut self, name: &str, parent: u64, now: Timestamp) -> u64 {
-        self.transfers.add("", name, parent, now)
+        self.transfers.add("", name, parent, None, now)
     }
 
     pub fn transfers_json(&self, now: Timestamp) -> impl Iterator<Item = (u64, Value)> {
@@ -385,7 +403,13 @@ fn add(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     let url = call.form.get("url").map_or("", String::as_str);
     let parent = call.form.get("save_parent_id");
     let parent = parent.map(|_| number(call, "save_parent_id")).transpose()?;
-    let id = start(state, url, parent, call.now)?;
+    let callback_url = call.form.get("callback_url").map(String::as_str);
+    let wanted = Wanted {
+        url,
+        parent,
+        callback_url,
+    };
+    let id = start(state, &wanted, call.now)?;
     ok(json!({ "transfer": state.transfer_json(id, call.now) }))
 }
 
@@ -397,7 +421,7 @@ fn add_multi(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
         let message = "These are too many addresses at once";
         return Err(ApiError::new(403, "TOO_MANY_URLS", message));
     }
-    let known = ["url", "save_parent_id"];
+    let known = ["url", "save_parent_id", "callback_url"];
     let names = urls.iter().filter_map(Value::as_object).flatten();
     if let Some((name, _)) = names
         .into_iter()
@@ -410,32 +434,33 @@ fn add_multi(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
         .iter()
         .map(|wanted| {
             let parent = &wanted["save_parent_id"];
-            let is_valid = parent.is_null() || parent.is_u64();
-            is_valid.then(|| (wanted["url"].as_str().unwrap_or_default(), parent.as_u64()))
+            let callback_url = &wanted["callback_url"];
+            let is_valid = (parent.is_null() || parent.is_u64())
+                && (callback_url.is_null() || callback_url.is_string());
+            is_valid.then(|| Wanted {
+                url: wanted["url"].as_str().unwrap_or_default(),
+                parent: parent.as_u64(),
+                callback_url: callback_url.as_str(),
+            })
         })
         .collect::<Option<_>>()
         .ok_or_else(|| ApiError::invalid_value("urls"))?;
     let (mut transfers, mut errors) = (Vec::new(), Vec::new());
-    for (url, parent) in wanted {
-        match start(state, url, parent, call.now) {
+    for wanted in wanted {
+        match start(state, &wanted, call.now) {
             Ok(id) => transfers.push(state.transfer_json(id, call.now)),
             Err(error) => errors.push(json!({
                 "error_type": error.error_type,
                 "status_code": error.status,
-                "url": url,
+                "url": wanted.url,
             })),
         }
     }
     ok(json!({ "errors": errors, "transfers": transfers }))
 }
 
-fn start(
-    state: &mut State,
-    url: &str,
-    parent: Option<u64>,
-    now: Timestamp,
-) -> Result<u64, ApiError> {
-    let url = url.trim();
+fn start(state: &mut State, wanted: &Wanted<'_>, now: Timestamp) -> Result<u64, ApiError> {
+    let url = wanted.url.trim();
     if url.is_empty() {
         return Err(ApiError::new(400, "EMPTY_URL", "The address is empty"));
     }
@@ -444,7 +469,7 @@ fn start(
         ApiError::new(400, "UNSUPPORTED_URI_SCHEME", message)
     })?;
     let setting = &state.account.settings["default_download_folder"];
-    let parent = parent.or_else(|| setting.as_u64()).unwrap_or(ROOT);
+    let parent = wanted.parent.or_else(|| setting.as_u64()).unwrap_or(ROOT);
     let parent = folder(state, parent).map_err(|error| {
         let error_type = match error.error_type {
             "NotFolder" => "PARENT_NOT_A_FOLDER",
@@ -456,7 +481,8 @@ fn start(
         }
     })?;
     let parent = parent.id;
-    Ok(state.transfers.add(url, &name, parent, now))
+    let callback_url = wanted.callback_url.filter(|url| !url.is_empty());
+    Ok(state.transfers.add(url, &name, parent, callback_url, now))
 }
 
 /// The last part of the path, or the name in a magnet link.

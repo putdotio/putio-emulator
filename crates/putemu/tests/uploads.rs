@@ -3,9 +3,9 @@ mod common;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::thread::sleep;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use common::{DEADLINE, Putemu, VIDEO, rest};
+use common::{Putemu, VIDEO, rest, wait_for};
 use serde_json::{Value, json};
 
 const MB: usize = 1024 * 1024;
@@ -48,39 +48,15 @@ fn upload(putemu: &Putemu, name: &str, content: &[u8]) -> (u16, Value) {
     reply(stream)
 }
 
-fn download(putemu: &Putemu, id: &Value) -> Vec<u8> {
-    let token = &putemu.token;
-    let url = format!("{}/v2/files/{id}/download?oauth_token={token}", putemu.url);
-    let mut reply = ureq::get(url).call().unwrap();
-    reply.body_mut().read_to_vec().unwrap()
-}
-
-fn films(putemu: &Putemu) -> Vec<String> {
-    let path = format!(
-        "/v2/files/list?parent_id={FILMS}&oauth_token={}",
-        putemu.token
-    );
-    let files = putemu.get(&path).1["files"].take();
-    let files = files.as_array().unwrap().iter();
-    files
-        .map(|file| file["name"].as_str().unwrap().to_owned())
-        .collect()
-}
-
 /// Waits for the entry of a request that got no reply.
 fn wait_for_left(putemu: &Putemu, operation: &str) -> Value {
-    let start = Instant::now();
-    loop {
+    let entry = wait_for(|| {
         let log = putemu.control("GET", "log", &Value::Null).1;
-        let requests = log["requests"].as_array().unwrap();
-        let left = requests.iter().find(|entry| entry["status"].is_null());
-        if let Some(entry) = left {
-            assert_eq!(entry["operation"], operation);
-            return entry.clone();
-        }
-        assert!(start.elapsed() < DEADLINE, "{log}");
-        sleep(Duration::from_millis(5));
-    }
+        let mut requests = log["requests"].as_array().unwrap().iter();
+        requests.find(|entry| entry["status"].is_null()).cloned()
+    });
+    assert_eq!(entry["operation"], operation);
+    entry
 }
 
 fn bytes(length: usize) -> Vec<u8> {
@@ -104,7 +80,7 @@ fn a_large_file_comes_back_unchanged() {
         json!(["Tide.bin", FILMS, content.len(), "FILE"])
     );
     assert_eq!(file["crc32"], format!("{:08x}", crc32fast::hash(&content)));
-    assert!(download(&putemu, &file["id"]) == content);
+    assert!(putemu.download(&file["id"]) == content);
     let entry = &putemu.log(&[])[0];
     assert_eq!(entry["operation"], "files.upload");
     assert_eq!(
@@ -118,12 +94,11 @@ fn only_the_sample_video_has_a_stream() {
     let putemu = Putemu::start(&[]);
     for (content, status) in [(VIDEO, 200), (&*bytes(1000), 501)] {
         let id = upload(&putemu, "New.mp4", content).1["file"]["id"].clone();
-        assert!(download(&putemu, &id) == content);
-        let token = &putemu.token;
-        let path = format!("/v2/files/{id}/hls/media.m3u8?oauth_token={token}");
-        assert_eq!(putemu.get(&path).0, status);
-        let path = format!("/v2/files/{id}?video_metadata=1&oauth_token={token}");
-        let metadata = &putemu.get(&path).1["file"]["video_metadata"];
+        assert!(putemu.download(&id) == content);
+        let path = format!("/v2/files/{id}/hls/media.m3u8");
+        assert_eq!(putemu.read(&path).0, status);
+        let path = format!("/v2/files/{id}?video_metadata=1");
+        let metadata = &putemu.read(&path).1["file"]["video_metadata"];
         assert_eq!(metadata.is_null(), status == 501);
     }
 }
@@ -131,7 +106,7 @@ fn only_the_sample_video_has_a_stream() {
 #[test]
 fn an_upload_that_the_client_leaves_keeps_nothing() {
     let putemu = Putemu::start(&[]);
-    let before = films(&putemu);
+    let before = putemu.names(FILMS);
     // Two of them together would be too large.
     for _ in 0..2 {
         putemu.control("POST", "reset", &Value::Null);
@@ -140,7 +115,7 @@ fn an_upload_that_the_client_leaves_keeps_nothing() {
         stream.write_all(&body[..39 * MB]).unwrap();
         drop(stream);
         wait_for_left(&putemu, "files.upload");
-        assert_eq!(films(&putemu), before);
+        assert_eq!(putemu.names(FILMS), before);
         let (status, sent) = upload(&putemu, "Kept.bin", &body[..40 * MB]);
         assert_eq!(status, 200, "{sent}");
     }
@@ -174,17 +149,13 @@ fn uploads_have_a_limit_until_a_file_or_the_world_goes() {
             (status, &error["error_type"]),
             (413, &json!("PUTEMU_TOO_LARGE"))
         );
-        assert!(!films(&putemu).contains(&"More.bin".to_owned()));
+        assert!(!putemu.names(FILMS).contains(&"More.bin".to_owned()));
     };
     is_full();
-    let ids = json!({ "file_ids": id.to_string() }).to_string();
-    let send = |path: &str| {
-        let path = format!("{path}?oauth_token={}", putemu.token);
-        assert_eq!(putemu.send("POST", &path, &[], &ids).0, 200);
-    };
-    send("/v2/files/delete");
+    let ids = json!({ "file_ids": id.to_string() });
+    assert_eq!(putemu.post("/v2/files/delete", &ids).0, 200);
     is_full();
-    send("/v2/trash/delete");
+    assert_eq!(putemu.post("/v2/trash/delete", &ids).0, 200);
     assert_eq!(upload(&putemu, "Two.bin", &content).0, 200);
     is_full();
     putemu.control("POST", "reset", &Value::Null);
@@ -227,7 +198,7 @@ fn a_fault_stops_an_upload_after_some_bytes() {
         let _ = stream.write_all(&body[whole - 2..]);
         assert_eq!(rest(stream), b"", "{place}");
         wait_for_left(&putemu, "files.upload");
-        assert!(!films(&putemu).contains(&"Cut.bin".to_owned()));
+        assert!(!putemu.names(FILMS).contains(&"Cut.bin".to_owned()));
     }
     stop(4 * MB);
     assert_eq!(upload(&putemu, "Cut.bin", &content).0, 200);
@@ -256,7 +227,7 @@ fn a_refused_upload_hears_why() {
     let mut stream = begin(&putemu, &putemu.token, body.len());
     stream.write_all(&body).unwrap();
     assert_eq!(reply(stream).1["error_type"], "NotFolder");
-    assert!(!films(&putemu).contains(&"No.bin".to_owned()));
+    assert!(!putemu.names(FILMS).contains(&"No.bin".to_owned()));
 
     let records = putemu.control("GET", "records", &Value::Null).1;
     for record in records["requests"].as_array().unwrap() {
@@ -270,39 +241,29 @@ fn a_refused_upload_hears_why() {
 #[test]
 fn a_new_name_does_not_change_the_type() {
     let putemu = Putemu::start(&[]);
-    let token = &putemu.token;
     let rename = |id: &Value, name: &str| {
-        let body = json!({ "file_id": id, "name": name }).to_string();
-        let path = format!("/v2/files/rename?oauth_token={token}");
-        assert_eq!(putemu.send("POST", &path, &[], &body).0, 200);
+        let body = json!({ "file_id": id, "name": name });
+        assert_eq!(putemu.post("/v2/files/rename", &body).0, 200);
     };
     rename(&json!(1001), "Northbound.txt");
-    let video = putemu.get(&format!("/v2/files/1001?oauth_token={token}")).1;
+    let video = putemu.read("/v2/files/1001").1;
     assert_eq!(video["file"]["content_type"], "video/mp4");
 
-    upload(&putemu, "Notes.mp4", VIDEO);
+    let video = upload(&putemu, "Notes.mp4", VIDEO).1["file"]["id"].clone();
     let notes = upload(&putemu, "Notes.bin", b"notes").1["file"]["id"].clone();
     rename(&notes, "Notes.srt");
-    let video = putemu.get(&format!(
-        "/v2/files/list?parent_id={FILMS}&oauth_token={token}"
-    ));
-    let files = video.1["files"].as_array().unwrap().clone();
-    let video = files
-        .iter()
-        .find(|file| file["name"] == "Notes.mp4")
-        .unwrap();
-    let path = format!("/v2/files/{}/subtitles?oauth_token={token}", video["id"]);
-    assert_eq!(putemu.get(&path).1["subtitles"], json!([]));
+    let path = format!("/v2/files/{video}/subtitles");
+    assert_eq!(putemu.read(&path).1["subtitles"], json!([]));
 }
 
 #[test]
 fn a_form_without_a_file_makes_none() {
     let putemu = Putemu::start(&[]);
-    let before = films(&putemu);
+    let before = putemu.names(FILMS);
     let body =
         "--x\r\ncontent-disposition: form-data; name=\"filename\"\r\n\r\nNo.bin\r\n--x--\r\n";
     let mut stream = begin(&putemu, &putemu.token, body.len());
     stream.write_all(body.as_bytes()).unwrap();
     assert_eq!(reply(stream).0, 400);
-    assert_eq!(films(&putemu), before);
+    assert_eq!(putemu.names(FILMS), before);
 }

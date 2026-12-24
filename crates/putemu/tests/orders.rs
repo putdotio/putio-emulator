@@ -3,9 +3,8 @@ mod common;
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::time::Instant;
 
-use common::{DEADLINE, Putemu, rest, status};
+use common::{Putemu, rest, status, wait_for};
 use serde_json::{Value, json};
 use tear_pbt::prelude::*;
 
@@ -154,31 +153,20 @@ impl Trial {
 
     /// `putemu` hears a moment later that a client left.
     fn wait_for_log(&self) {
-        let start = Instant::now();
-        loop {
+        wait_for(|| {
             let log = self.world.control("GET", "log", &Value::Null).1;
-            if log["requests"].as_array().unwrap().len() == self.requests {
-                return;
-            }
-            assert!(start.elapsed() < DEADLINE, "{log}");
-        }
+            let requests = log["requests"].as_array().unwrap().len();
+            (requests == self.requests).then_some(())
+        });
     }
 
     fn wait_for_held(&self) {
-        let start = Instant::now();
-        loop {
+        wait_for(|| {
             let faults = self.world.control("GET", "fault", &Value::Null).1;
-            let waiting: u64 = faults["faults"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter_map(|fault| fault["waiting"].as_u64())
-                .sum();
-            if waiting == self.held.len() as u64 {
-                return;
-            }
-            assert!(start.elapsed() < DEADLINE, "{faults}");
-        }
+            let faults = faults["faults"].as_array().unwrap().iter();
+            let waiting: u64 = faults.filter_map(|fault| fault["waiting"].as_u64()).sum();
+            (waiting == self.held.len() as u64).then_some(())
+        });
     }
 
     fn expect_held_writes_to_land(&mut self) {
@@ -209,9 +197,7 @@ impl Trial {
     }
 
     fn position(&self) -> u64 {
-        let path = "/v2/files/1001/start-from";
-        let token = &self.world.token;
-        let (_, reply) = self.world.get(&format!("{path}?oauth_token={token}"));
+        let (_, reply) = self.world.read("/v2/files/1001/start-from");
         reply["start_from"].as_u64().unwrap()
     }
 

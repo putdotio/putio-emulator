@@ -5,10 +5,9 @@ use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
 use std::sync::LazyLock;
-use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 pub const VIDEO: &[u8] = include_bytes!("../../assets/counter.mp4");
 /// Reads a reply to its end and returns its status.
@@ -26,6 +25,23 @@ pub fn rest(mut stream: TcpStream) -> Vec<u8> {
         assert_eq!(error.kind(), ErrorKind::ConnectionReset);
     }
     rest
+}
+
+/// Asks again until there is an answer.
+pub fn wait_for<T>(mut ask: impl FnMut() -> Option<T>) -> T {
+    let start = Instant::now();
+    loop {
+        if let Some(answer) = ask() {
+            return answer;
+        }
+        assert!(start.elapsed() < DEADLINE, "nothing came");
+    }
+}
+
+pub fn names(list: &Value) -> Vec<String> {
+    let files = list["files"].as_array().unwrap().iter();
+    let names = files.map(|file| file["name"].as_str().unwrap().to_owned());
+    names.collect()
 }
 
 /// Long enough for a slow machine. Only a broken putemu needs all of it.
@@ -101,15 +117,44 @@ impl Putemu {
 
     /// Returns when the first fault has this value: how many wait, or how often it still acts.
     pub fn wait_for_fault(&self, name: &str, value: u64) {
-        let deadline = Instant::now() + DEADLINE;
-        loop {
+        wait_for(|| {
             let faults = self.control("GET", "fault", &Value::Null).1;
-            if faults["faults"][0][name] == value {
-                return;
-            }
-            assert!(Instant::now() < deadline, "{faults}");
-            sleep(Duration::from_millis(5));
-        }
+            (faults["faults"][0][name] == value).then_some(())
+        });
+    }
+
+    /// Moves the clock to this time of one day.
+    pub fn at(&self, time: &str) {
+        let now = json!({ "now": format!("2030-01-01T{time}Z") });
+        assert_eq!(self.control("POST", "clock", &now).0, 200);
+    }
+
+    /// Asks as the account that is signed in from the start.
+    pub fn read(&self, path: &str) -> (u16, Value) {
+        let sign = if path.contains('?') { '&' } else { '?' };
+        self.get(&format!("{path}{sign}oauth_token={}", self.token))
+    }
+
+    pub fn post(&self, path: &str, body: &Value) -> (u16, Value) {
+        let token = format!("Bearer {}", self.token);
+        self.send(
+            "POST",
+            path,
+            &[("authorization", &token)],
+            &body.to_string(),
+        )
+    }
+
+    /// The names in a folder.
+    pub fn names(&self, folder: u64) -> Vec<String> {
+        names(&self.read(&format!("/v2/files/list?parent_id={folder}")).1)
+    }
+
+    pub fn download(&self, id: &Value) -> Vec<u8> {
+        let token = &self.token;
+        let url = format!("{}/v2/files/{id}/download?oauth_token={token}", self.url);
+        let mut reply = ureq::get(url).call().unwrap();
+        reply.body_mut().read_to_vec().unwrap()
     }
 
     /// Sends the first part of a request and leaves the connection open.
@@ -161,16 +206,16 @@ impl Putemu {
 
     /// Everything that a client or a test can see, without what differs by design.
     pub fn view(&self) -> String {
-        let read = |path: &str| self.get(&format!("{path}oauth_token={}", self.token)).1;
+        let read = |path: &str| self.read(path).1;
         let mut parts = vec![
             self.control("GET", "log", &Value::Null).1,
             self.control("GET", "fault", &Value::Null).1,
-            read("/v2/account/info?download_token=1&"),
-            read("/v2/config?"),
-            read("/v2/trash/list?"),
+            read("/v2/account/info?download_token=1"),
+            read("/v2/config"),
+            read("/v2/trash/list"),
         ];
         for folder in [0, 101, 102, 103] {
-            parts.push(read(&format!("/v2/files/list?parent_id={folder}&")));
+            parts.push(read(&format!("/v2/files/list?parent_id={folder}")));
         }
         let text = Value::from(parts).to_string();
         let name = self.token.strip_suffix("-token").unwrap();

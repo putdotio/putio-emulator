@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use crate::area::auth::Session;
 use crate::area::updates::Connection;
+use crate::area::uploads::Turn;
 use crate::operation::{Access, Operation, Options, PathValues, Values};
 use crate::world::{Setup, State};
 
@@ -17,7 +18,7 @@ pub struct Call<'a> {
     /// The body when it is JSON, with the types that `form` does not keep.
     pub json: Value,
     /// The unfinished upload that has the bytes of the request.
-    pub upload: Option<u64>,
+    pub upload: Option<Turn>,
     pub session: Option<Session>,
     pub headers: &'a HeaderMap,
     pub setup: &'a Setup,

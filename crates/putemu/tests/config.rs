@@ -12,12 +12,12 @@ fn saves_the_whole_config() {
     assert_eq!(send(r#"{"config":"dark"}"#), 400);
     let large = json!({ "config": { "theme": "x".repeat(100_000) } });
     assert_eq!(send(&large.to_string()), 413);
-    let get = |path: &str| putemu.get(&format!("{path}?oauth_token=putemu-token")).1;
+    let get = |path: &str| putemu.read(path).1;
     assert_eq!(get("/v2/config")["config"], json!({ "theme": "dark" }));
     assert_eq!(get("/v2/config/theme")["value"], "dark");
     let list = get("/v2/config/list");
     assert_eq!(list["configs"][0]["config"], json!({ "theme": "dark" }));
-    putemu.get("/v2/config/list?ids=99&oauth_token=putemu-token");
+    putemu.read("/v2/config/list?ids=99");
     let log = putemu.log(&[]);
     assert_eq!(log.last().unwrap()["unknown_options"], json!(["ids"]));
 }
