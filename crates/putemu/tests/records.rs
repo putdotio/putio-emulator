@@ -74,7 +74,12 @@ fn a_token_from_elsewhere_stays_secret() {
     ] {
         putemu.send("GET", &query, &[("authorization", header)], "");
     }
-    let field = json!({ "oauth_token": secret, "access_token": [secret] }).to_string();
+    let field = json!({
+        "oauth_token": secret,
+        "access_token": [secret],
+        "value": [{ "oauth_token": secret, "access_token": "putemu-token" }],
+    })
+    .to_string();
     putemu.send("POST", "/v2/files/list", &[], &field);
     let form = ("content-type", "application/x-www-form-urlencoded");
     let body = format!("oauth_token={secret}&access_token=putemu-token");
@@ -99,6 +104,8 @@ fn a_token_from_elsewhere_stays_secret() {
     assert_eq!(records[0]["query"]["oauth_token"], "unknown");
     let known = json!({ "oauth_token": "unknown", "access_token": "putemu-token" });
     assert_eq!(records[7]["form"], known);
+    assert_eq!(records[6]["json"]["value"], json!([known]));
+    assert_eq!(records[6]["form"]["value"], json!([known]).to_string());
 }
 
 #[test]
