@@ -1,7 +1,9 @@
 pub mod account;
 pub mod auth;
 pub mod files;
+pub mod organize;
 pub mod playback;
+pub mod trash;
 
 use crate::operation::Operation;
 
@@ -11,6 +13,8 @@ const AREAS: &[&[Operation]] = &[
     account::OPERATIONS,
     files::OPERATIONS,
     playback::OPERATIONS,
+    organize::OPERATIONS,
+    trash::OPERATIONS,
 ];
 
 pub fn operations() -> impl Iterator<Item = &'static Operation> {
