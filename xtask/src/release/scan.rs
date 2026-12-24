@@ -142,10 +142,10 @@ fn private(word: &str) -> Option<&'static str> {
     {
         return Some("a private host");
     }
-    if lower.match_indices("putio-").any(|(at, _)| {
+    if word.match_indices("putio-").any(|(at, _)| {
         !PUBLIC_REPOSITORIES
             .iter()
-            .any(|name| lower[at..].starts_with(name))
+            .any(|name| word[at..].starts_with(name))
     }) {
         return Some("the name of a private repository");
     }
@@ -224,7 +224,7 @@ mod tests {
 
     #[test]
     fn stops_an_archive_that_shows_or_misses_something() {
-        let fine = "putemu 0.0.1 http://127.0.0.1:7888 http://api.put.io/v2/docs";
+        let fine = "Putio-Client-IP http://127.0.0.1:7888 http://api.put.io/v2/docs";
         assert_eq!(refused(LINUX_X64, fine, |_| {}), None);
         assert_eq!(refused(MAC, fine, |_| {}), None);
         for (program, expected) in [
