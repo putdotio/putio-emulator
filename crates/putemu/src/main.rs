@@ -231,8 +231,14 @@ fn show_operations(json: bool) {
     for operation in area::operations() {
         let method = operation.method.name();
         if json {
+            let options: serde_json::Map<_, _> = operation
+                .query
+                .iter()
+                .map(|(name, kind)| ((*name).to_owned(), json!(kind)))
+                .collect();
             let entry = json!({
                 "name": operation.name,
+                "query": options,
                 "method": method,
                 "path": operation.path,
                 "evidence": operation.evidence,

@@ -126,7 +126,12 @@ impl Call<'_> {
     }
 
     pub fn flag(&self, name: &str) -> bool {
-        self.query.get(name).is_some_and(|value| value == "1")
+        let known = self
+            .operation
+            .query
+            .iter()
+            .find(|(known, _)| *known == name);
+        known.is_some_and(|(_, kind)| self.query.get(name).is_some_and(|value| kind.is_on(value)))
     }
 }
 
