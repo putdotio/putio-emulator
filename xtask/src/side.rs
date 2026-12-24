@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
+use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 use ureq::http::{Request, Uri};
@@ -74,6 +75,7 @@ impl Side {
         let agent = Agent::config_builder()
             .http_status_as_error(false)
             .max_redirects(0)
+            .timeout_global(Some(Duration::from_secs(60)))
             .user_agent("putemu-compare")
             .build()
             .into();

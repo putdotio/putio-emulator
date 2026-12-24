@@ -167,8 +167,12 @@ impl Host {
 
     /// The world, but only for a request that came after the last reset.
     pub fn enter(&self, life: &Life) -> Option<MutexGuard<'_, World>> {
-        let world = lock(&self.world);
-        (!life.is_over()).then_some(world)
+        let mut world = lock(&self.world);
+        if life.is_over() {
+            return None;
+        }
+        world.settle();
+        Some(world)
     }
 }
 
