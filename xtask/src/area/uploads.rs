@@ -61,7 +61,7 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
             *name = json!("new <code>.srt");
         }
     })?;
-    ask.tus(scratch, "new.tus")?;
+    ask.tus(scratch, "tus.txt")?;
     ask.post(
         "delete the uploads",
         "/v2/files/delete?skip_trash=true",
