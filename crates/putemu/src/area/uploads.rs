@@ -66,7 +66,9 @@ impl State {
 }
 
 fn upload(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
-    let bytes = call.upload.and_then(|id| state.uploads.take(id));
+    let has_file = call.form.contains_key("file");
+    let upload = call.upload.filter(|_| has_file);
+    let bytes = upload.and_then(|id| state.uploads.take(id));
     let bytes = bytes.ok_or_else(|| ApiError::invalid_value("file"))?;
     let parent = match call.form.get("parent_id") {
         Some(_) => folder(state, number(call, "parent_id")?)?.id,
