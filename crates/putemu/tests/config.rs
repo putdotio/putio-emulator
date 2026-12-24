@@ -15,4 +15,6 @@ fn saves_the_whole_config() {
     let get = |path: &str| putemu.get(&format!("{path}?oauth_token=putemu-token")).1;
     assert_eq!(get("/v2/config")["config"], json!({ "theme": "dark" }));
     assert_eq!(get("/v2/config/theme")["value"], "dark");
+    let list = get("/v2/config/list");
+    assert_eq!(list["configs"][0]["config"], json!({ "theme": "dark" }));
 }

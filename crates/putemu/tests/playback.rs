@@ -95,3 +95,50 @@ fn a_list_keeps_its_content_type_on_the_next_page() {
     let (_, plain) = putemu.get(&format!("{list}&no_cursor=1&oauth_token=putemu-token"));
     assert_eq!(plain["cursor"], Value::Null);
 }
+
+#[test]
+fn a_watched_video_keeps_its_position() {
+    let putemu = Putemu::start(&[]);
+    let headers = [("authorization", "Bearer putemu-token")];
+    let send = |path: &str, body: Value| {
+        let (status, body) = putemu.send("POST", path, &headers, &body.to_string());
+        (status, body["error_type"].clone())
+    };
+    let start_from = format!("{VIDEO_PATH}/start-from");
+    let position = || {
+        let (_, body) = putemu.get(&format!("{start_from}?oauth_token=putemu-token"));
+        body["start_from"].clone()
+    };
+    let save = || send(&start_from, json!({ "time": 42 }));
+    let mark = |watched: bool| {
+        let body = json!({ "file_ids": "1001", "watched": watched });
+        send("/v2/files/watch-status", body)
+    };
+    let set = |name: &str, value: bool| send("/v2/account/settings", json!({ name: value })).0;
+    let fine = (200, Value::Null);
+    assert_eq!((mark(true), position()), (fine.clone(), json!(1)));
+    assert_eq!(
+        (save(), mark(true), position()),
+        (fine.clone(), fine.clone(), json!(42))
+    );
+    assert_eq!((mark(false), position()), (fine.clone(), json!(0)));
+
+    save();
+    assert_eq!(set("use_start_from", false), 200);
+    let disabled = (400, json!("FEATURE_DISABLED"));
+    for refused in [save(), mark(true), mark(false)] {
+        assert_eq!(refused, disabled);
+    }
+    assert_eq!(position(), json!(42));
+    assert_eq!(send(&format!("{start_from}/delete"), json!({})), fine);
+    assert_eq!(position(), json!(0));
+
+    assert_eq!(set("use_start_from", true), 200);
+    save();
+    assert_eq!((set("start_from", false), position()), (200, json!(0)));
+
+    assert_eq!(set("hide_subtitles", true), 200);
+    let master = format!("{VIDEO_PATH}/hls/media.m3u8?oauth_token=putemu-token");
+    let (_, _, playlist) = read(&format!("{}{master}", putemu.url));
+    assert!(playlist.contains("DEFAULT=NO") && !playlist.contains("DEFAULT=YES"));
+}

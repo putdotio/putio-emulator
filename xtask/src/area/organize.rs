@@ -180,6 +180,22 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
             &format!("/v2/files/{video}/start-from"),
         )?;
     }
+    ask.post(
+        "save a position to keep",
+        &format!("/v2/files/{video}/start-from/set"),
+        "time=42",
+    )?;
+    for (name, watched) in [("watched", "true"), ("unwatched", "")] {
+        ask.post(
+            &format!("mark a video with a position as {name}"),
+            "/v2/files/watch-status",
+            &format!("file_ids={video}&watched={watched}"),
+        )?;
+        ask.get(
+            &format!("position of a video that is {name}"),
+            &format!("/v2/files/{video}/start-from"),
+        )?;
+    }
     for (name, id) in [
         ("a folder", films),
         ("a text file", subtitle),

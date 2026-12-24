@@ -97,7 +97,7 @@ pub const OPERATIONS: &[Operation] = &[
         &[],
         &[],
         Evidence::Assumed,
-        recovery_codes,
+        refresh_recovery_codes,
     ),
     Operation {
         access: Access::Public,
@@ -211,6 +211,55 @@ pub struct Auth {
     /// the token that the world starts with.
     logins: Vec<Login>,
     codes: BTreeMap<String, Code>,
+    recovery: RecoveryCodes,
+}
+
+/// Each code signs in once.
+#[derive(Debug)]
+struct RecoveryCodes {
+    set: u64,
+    created_at: String,
+    used_at: [Option<String>; 4],
+}
+
+impl RecoveryCodes {
+    fn new(set: u64, created_at: String) -> Self {
+        Self {
+            set,
+            created_at,
+            used_at: Default::default(),
+        }
+    }
+
+    fn texts(&self) -> impl Iterator<Item = String> + use<> {
+        let first = self.set * 4 + 1;
+        (first..first + 4).map(|number| format!("code-{:04}", number % 10_000))
+    }
+
+    fn replace(&mut self, now: Timestamp) {
+        *self = Self::new(self.set + 1, time_text(now));
+    }
+
+    fn spend(&mut self, code: &str, now: Timestamp) -> bool {
+        let place = self.texts().position(|text| text == code);
+        let used_at = place.and_then(|place| self.used_at.get_mut(place));
+        match used_at {
+            Some(used_at @ None) => {
+                *used_at = Some(time_text(now));
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn json(&self) -> Value {
+        let codes: Vec<_> = self
+            .texts()
+            .zip(&self.used_at)
+            .map(|(code, used_at)| json!({ "code": code, "used_at": used_at }))
+            .collect();
+        json!({ "codes": codes, "created_at": self.created_at })
+    }
 }
 
 #[derive(Debug)]
@@ -219,6 +268,7 @@ struct Login {
     app_id: u64,
     client_name: String,
     created_at: String,
+    last_used_at: Option<String>,
     state: LoginState,
 }
 
@@ -257,9 +307,11 @@ impl Default for Auth {
                 app_id: 1,
                 client_name: "putemu".to_owned(),
                 created_at: MADE_UP_DATE.to_owned(),
+                last_used_at: None,
                 state: LoginState::Active,
             }],
             codes: BTreeMap::new(),
+            recovery: RecoveryCodes::new(0, MADE_UP_DATE.to_owned()),
         }
     }
 }
@@ -314,6 +366,7 @@ impl Auth {
             app_id,
             client_name: name.to_owned(),
             created_at: time_text(now),
+            last_used_at: None,
             state,
         });
         token
@@ -339,6 +392,16 @@ impl Auth {
             LoginState::Active => Some(Session::Account { token_id }),
             LoginState::NeedsCode => Some(Session::TwoFactor { token_id }),
             LoginState::SignedOut => None,
+        }
+    }
+
+    /// Remembers when a login was used. The download token is not a login.
+    pub fn mark_used(&mut self, session: &Session, now: Timestamp) {
+        let (Session::Account { token_id } | Session::TwoFactor { token_id }) = session else {
+            return;
+        };
+        if let Some(login) = self.logins.get_mut(*token_id as usize - 1) {
+            login.last_used_at = Some(time_text(now));
         }
     }
 
@@ -469,18 +532,25 @@ fn basic(header: &str) -> Option<(String, String)> {
     Some((user.to_owned(), password.to_owned()))
 }
 
-pub fn check_two_factor(code: &str, error_type: &'static str) -> Result<(), ApiError> {
+pub fn check_two_factor(code: &str) -> Result<(), ApiError> {
     if code == TWO_FACTOR_CODE {
         return Ok(());
     }
-    Err(ApiError::new(400, error_type, "The code is not valid"))
+    let message = "The code is not valid";
+    Err(ApiError::new(400, "invalid_code", message))
 }
 
 fn verify_code(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     let Some(Session::TwoFactor { token_id }) = call.session else {
         return Err(ApiError::not_understood(401, "invalid_scope"));
     };
-    check_two_factor(field(call, "code"), "invalid_code")?;
+    let code = field(call, "code");
+    if !code.contains('-') {
+        check_two_factor(code)?;
+    } else if !state.auth.recovery.spend(code, call.now) {
+        let message = "There is no such recovery code";
+        return Err(ApiError::new(400, "code_not_found", message));
+    }
     let index = token_id as usize - 1;
     let old = state.auth.logins.get(index);
     let (app, name) = old.map_or((1, String::new()), |old| {
@@ -493,23 +563,22 @@ fn verify_code(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     ok(json!({ "token": token, "user_id": USER_ID }))
 }
 
-fn made_up_codes(call: &Call<'_>) -> Value {
-    let codes: Vec<_> = (1..=4)
-        .map(|number| json!({ "code": format!("putemu-{number}"), "used_at": null }))
-        .collect();
-    json!({ "codes": codes, "created_at": time_text(call.now) })
-}
-
-fn generate_codes(_: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+fn generate_codes(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    state.auth.recovery.replace(call.now);
     ok(json!({
-        "recovery_codes": made_up_codes(call),
+        "recovery_codes": state.auth.recovery.json(),
         "secret": "PUTEMU",
         "uri": "otpauth://totp/putemu:robin?secret=PUTEMU&issuer=putemu",
     }))
 }
 
-fn recovery_codes(_: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
-    ok(json!({ "recovery_codes": made_up_codes(call) }))
+fn recovery_codes(state: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
+    ok(json!({ "recovery_codes": state.auth.recovery.json() }))
+}
+
+fn refresh_recovery_codes(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    state.auth.recovery.replace(call.now);
+    recovery_codes(state, call)
 }
 
 /// `putemu` sends no mail. The key of the link is always `RESET_KEY`.
@@ -589,7 +658,7 @@ fn sessions(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
                 "created_at": login.created_at,
                 "id": id,
                 "ip_address": "192.0.2.1",
-                "last_used_at": time_text(call.now),
+                "last_used_at": login.last_used_at,
                 "note": null,
                 "user_agent": "putemu",
             })

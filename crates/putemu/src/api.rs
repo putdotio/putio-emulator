@@ -142,6 +142,9 @@ pub fn answer(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
         }
         (Access::Account | Access::Subtitle, None) => return Err(ApiError::unauthorized()),
     }
+    if let Some(session) = &call.session {
+        state.auth.mark_used(session, call.now);
+    }
     if let (Access::Media, Some(id)) = (call.operation.access, call.file())
         && state.lost_files.contains(&id)
     {
