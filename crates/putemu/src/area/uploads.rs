@@ -106,24 +106,18 @@ impl Uploads {
         self.forms.remove(&id);
     }
 
+    /// A request with a wrong offset takes no turn from the one that is on its way.
     pub fn resume(&mut self, id: Option<u64>, offset: Option<usize>) -> Result<Turn, ApiError> {
         let id = id.unwrap_or_default();
-        let upload = self.take_turn(id)?;
+        let upload = self.resumable.get_mut(&id);
+        let upload = upload.ok_or_else(ApiError::not_found)?;
         if offset != Some(upload.offset()) {
             let message = "The upload does not go on at this offset";
             return Err(ApiError::new(409, "Conflict", message));
         }
+        upload.turn += 1;
         let number = upload.turn;
         Ok(Turn { id, number })
-    }
-
-    fn take_turn(&mut self, id: u64) -> Result<&mut Resumable, ApiError> {
-        let upload = self
-            .resumable
-            .get_mut(&id)
-            .ok_or_else(ApiError::not_found)?;
-        upload.turn += 1;
-        Ok(upload)
     }
 
     fn stored(&self) -> usize {
@@ -156,7 +150,7 @@ impl State {
         let stored = self.uploads.stored() + self.files.stored();
         if stored + piece.len() > STORED_BYTES {
             let limit = STORED_BYTES / 1024 / 1024;
-            let message = format!("putemu keeps at most {limit} MB of uploads");
+            let message = format!("putemu keeps at most {limit} MB of uploads until a reset");
             return Err(ApiError::new(413, "PUTEMU_TOO_LARGE", message));
         }
         if let Some(bytes) = self.uploads.forms.get_mut(&turn.id) {
@@ -281,10 +275,14 @@ fn create(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     Ok(state.finish(id, call.now)?.reply(201, location))
 }
 
+/// The client goes on from here, so its old connection adds nothing more. All bytes can be
+/// there without a file, when that connection broke before its end.
 fn offset(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
-    let upload = state
-        .uploads
-        .take_turn(call.key().parse().unwrap_or_default())?;
+    let id = call.key().parse().unwrap_or_default();
+    if let Some(upload) = state.uploads.resumable.get_mut(&id) {
+        upload.turn += 1;
+    }
+    let upload = state.finish(id, call.now)?;
     let headers = vec![
         ("upload-offset", upload.offset().to_string()),
         ("upload-length", upload.length.to_string()),
