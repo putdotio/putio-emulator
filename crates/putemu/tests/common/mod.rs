@@ -150,6 +150,7 @@ impl Putemu {
             self.control("GET", "fault", &Value::Null).1,
             read("/v2/account/info?download_token=1&"),
             read("/v2/config?"),
+            read("/v2/trash/list?"),
         ];
         for folder in [0, 101, 102, 103] {
             parts.push(read(&format!("/v2/files/list?parent_id={folder}&")));
