@@ -21,6 +21,7 @@ use tokio::net::TcpListener;
 use tokio::sync::watch;
 
 use crate::api::{self, ApiError, Call, Reply};
+use crate::area::uploads;
 use crate::control::{self, Running};
 use crate::fault::{self, Effect};
 use crate::log::{Entry, Record};
@@ -200,6 +201,10 @@ async fn handle(State(host): State<Arc<Host>>, request: Request<Body>) -> Respon
         _ => error_reply(&ApiError::reset()).map(Body::from),
     };
     if response.status() != StatusCode::RANGE_NOT_SATISFIABLE {
+        if parts.uri.path().starts_with(uploads::TUS.0) && parts.method != HttpMethod::OPTIONS {
+            let version = HeaderValue::from_static(uploads::TUS_VERSION);
+            response.headers_mut().insert(uploads::TUS.1, version);
+        }
         allow_origin(&parts.headers, response.headers_mut());
     }
     response
@@ -263,8 +268,8 @@ async fn reply(
         let mut upload = None;
         if is_upload {
             let headers = &parts.headers;
-            match upload::receive(host, life, operation, token.as_deref(), headers, &mut body).await
-            {
+            let found = (operation, &values);
+            match upload::receive(host, life, found, token.as_deref(), headers, &mut body).await {
                 Ok((fields, unfinished)) => (form, upload) = (fields, Some(unfinished)),
                 Err(Stopped::Refused(error)) => return Some(error_reply(&error)),
                 Err(Stopped::Left) => return None,
@@ -278,10 +283,7 @@ async fn reply(
         let call = Call {
             operation,
             path: values,
-            authorization: parts
-                .headers
-                .get(header::AUTHORIZATION)
-                .and_then(|value| value.to_str().ok()),
+            headers: &parts.headers,
             session: token.as_deref().and_then(|token| world.session(token)),
             query,
             form,
@@ -524,6 +526,14 @@ fn whole(reply: Reply, headers: &HeaderMap) -> Response<Bytes> {
             ],
             "<!doctype html>\n<title>Redirecting...</title>\n",
         ),
+        Reply::Empty { status, headers } => {
+            let mut response = Response::new(Bytes::new());
+            *response.status_mut() = StatusCode::from_u16(status).unwrap_or_default();
+            for (name, value) in headers {
+                set(&mut response, HeaderName::from_static(name), &value);
+            }
+            response
+        }
         Reply::Text {
             content_type,
             text,
@@ -643,7 +653,9 @@ fn allow_origin(request: &HeaderMap, response: &mut HeaderMap) {
         );
         let is_content = response.contains_key(header::ACCEPT_RANGES)
             || response.contains_key(header::CONTENT_RANGE);
-        let exposed = if is_content {
+        let exposed = if response.contains_key(uploads::TUS.1) {
+            uploads::EXPOSED
+        } else if is_content {
             "Content-Length,Content-Range,Accept-Ranges"
         } else {
             "Putio-Client-IP, Putio-Version"

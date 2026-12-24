@@ -1,4 +1,5 @@
 use axum::body::Bytes;
+use axum::http::HeaderMap;
 use jiff::Timestamp;
 use serde_json::{Value, json};
 
@@ -17,7 +18,7 @@ pub struct Call<'a> {
     /// The unfinished upload that has the bytes of the request.
     pub upload: Option<u64>,
     pub session: Option<Session>,
-    pub authorization: Option<&'a str>,
+    pub headers: &'a HeaderMap,
     pub setup: &'a Setup,
     /// The address that the client used, so links in the reply work for it.
     pub base: &'a str,
@@ -28,6 +29,11 @@ pub struct Call<'a> {
 pub enum Reply {
     Json(Value),
     Redirect(String),
+    /// Everything that it says is in its headers.
+    Empty {
+        status: u16,
+        headers: Vec<(&'static str, String)>,
+    },
     Text {
         content_type: &'static str,
         text: String,
@@ -172,6 +178,10 @@ impl Call<'_> {
         self.path.text.first().map_or("", String::as_str)
     }
 
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name)?.to_str().ok()
+    }
+
     pub fn flag(&self, name: &str) -> bool {
         let is_on = |options: Options, values: &Values| {
             let known = options.iter().find(|(known, _)| *known == name);
@@ -220,7 +230,7 @@ mod tests {
                 json: Value::Null,
                 upload: None,
                 session: None,
-                authorization: None,
+                headers: &HeaderMap::new(),
                 setup: &setup,
                 base: "",
                 now: Timestamp::UNIX_EPOCH,

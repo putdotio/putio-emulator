@@ -1,0 +1,278 @@
+mod common;
+
+use std::collections::BTreeMap;
+use std::io::Write;
+use std::net::TcpStream;
+
+use common::{Putemu, rest};
+use serde_json::{Value, json};
+
+const MB: usize = 1024 * 1024;
+/// `Tide.bin`
+const NAME: &str = "VGlkZS5iaW4=";
+/// 101
+const FILMS: &str = "MTAx";
+
+struct Answer {
+    status: u16,
+    headers: BTreeMap<String, String>,
+}
+
+impl Answer {
+    fn header(&self, name: &str) -> &str {
+        self.headers.get(name).map_or("", String::as_str)
+    }
+}
+
+fn send(putemu: &Putemu, method: &str, url: &str, headers: &[(&str, &str)], body: &[u8]) -> Answer {
+    let mut request = ureq::http::Request::builder()
+        .method(method)
+        .uri(url)
+        .header("authorization", format!("token {}", putemu.token))
+        .header("origin", "http://localhost:3000")
+        .header("tus-resumable", "1.0.0");
+    for (name, value) in headers {
+        request = request.header(*name, *value);
+    }
+    let agent = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .build()
+        .new_agent();
+    let reply = if body.is_empty() {
+        agent.run(request.body(()).unwrap()).unwrap()
+    } else {
+        agent.run(request.body(body).unwrap()).unwrap()
+    };
+    let headers = reply.headers().iter();
+    Answer {
+        status: reply.status().as_u16(),
+        headers: headers
+            .map(|(name, value)| (name.to_string(), value.to_str().unwrap().to_owned()))
+            .collect(),
+    }
+}
+
+fn create(putemu: &Putemu, name: &str, parent: &str, length: usize) -> Answer {
+    let length = length.to_string();
+    let metadata = format!("callback_url ,name {name},parent_id {parent},type ");
+    let headers = [
+        ("upload-length", length.as_str()),
+        ("upload-metadata", &metadata),
+    ];
+    send(
+        putemu,
+        "POST",
+        &format!("{}/files/", putemu.url),
+        &headers,
+        b"",
+    )
+}
+
+fn begin(putemu: &Putemu, length: usize) -> String {
+    let created = create(putemu, NAME, FILMS, length);
+    assert_eq!(created.status, 201);
+    created.header("location").to_owned()
+}
+
+fn patch(putemu: &Putemu, upload: &str, offset: usize, bytes: &[u8]) -> Answer {
+    let offset = offset.to_string();
+    let headers = [
+        ("upload-offset", offset.as_str()),
+        ("content-type", "application/offset+octet-stream"),
+    ];
+    send(putemu, "PATCH", upload, &headers, bytes)
+}
+
+/// Starts a `PATCH` from the first byte and sends only some of it.
+fn patch_some(putemu: &Putemu, upload: &str, content: &[u8], sent: usize) -> TcpStream {
+    let path = upload.strip_prefix(&putemu.url).unwrap();
+    let mut stream = putemu.open(&format!(
+        "PATCH {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\
+         Authorization: token {}\r\nUpload-Offset: 0\r\nContent-Length: {}\r\n\
+         Content-Type: application/offset+octet-stream\r\n\r\n",
+        putemu.token,
+        content.len()
+    ));
+    let _ = stream.write_all(&content[..sent]);
+    stream
+}
+
+fn offset(putemu: &Putemu, upload: &str) -> usize {
+    let head = send(putemu, "HEAD", upload, &[], b"");
+    assert_eq!(head.status, 200);
+    head.header("upload-offset").parse().unwrap()
+}
+
+fn has_content(putemu: &Putemu, id: &str, content: &[u8]) -> bool {
+    let token = &putemu.token;
+    let file = putemu.get(&format!("/v2/files/{id}?oauth_token={token}")).1["file"].clone();
+    assert_eq!(
+        (&file["name"], &file["parent_id"]),
+        (&json!("Tide.bin"), &json!(101))
+    );
+    let url = format!("{}/v2/files/{id}/download?oauth_token={token}", putemu.url);
+    let bytes = ureq::get(url).call().unwrap().body_mut().read_to_vec();
+    bytes.unwrap() == content
+}
+
+fn content() -> Vec<u8> {
+    (0..5 * MB + 3).map(|place| (place * 7 / 5) as u8).collect()
+}
+
+#[test]
+fn an_upload_goes_on_after_a_fault_stopped_it() {
+    let putemu = Putemu::start(&[]);
+    let content = content();
+    let upload = begin(&putemu, content.len());
+    let effect = json!({ "stop_upload_after": 2 * MB });
+    putemu.fault(&json!({ "operation": "uploads.append", "effect": effect, "times": 1 }));
+    let stopped = patch_some(&putemu, &upload, &content, content.len());
+    assert_eq!(rest(stopped), b"");
+    assert_eq!(offset(&putemu, &upload), 2 * MB);
+
+    let done = patch(&putemu, &upload, 2 * MB, &content[2 * MB..]);
+    let length = content.len().to_string();
+    assert_eq!((done.status, done.header("upload-offset")), (204, &*length));
+    let id = done.header("putio-file-id").to_owned();
+    assert!(has_content(&putemu, &id, &content));
+
+    let head = send(&putemu, "HEAD", &upload, &[], b"");
+    assert_eq!(head.header("upload-length"), length);
+    assert_eq!(head.header("putio-file-id"), id);
+    assert_eq!(patch(&putemu, &upload, content.len(), b"x").status, 413);
+}
+
+#[test]
+fn only_the_last_connection_can_add_bytes() {
+    let putemu = Putemu::start(&[]);
+    let content = content();
+    let upload = begin(&putemu, content.len());
+    let (mut old, mut place) = loop {
+        let old = patch_some(&putemu, &upload, &content, MB);
+        let place = offset(&putemu, &upload);
+        // The question can overtake the first bytes.
+        if place > 0 {
+            break (old, place);
+        }
+    };
+    assert!(place <= MB);
+    let wrong = patch(&putemu, &upload, place + 1, b"x");
+    assert_eq!(wrong.status, 409);
+    let _ = old.write_all(&content[MB..]);
+    let reply = String::from_utf8(rest(old)).unwrap();
+    assert!(reply.starts_with("HTTP/1.1 409"), "{reply}");
+    assert_eq!(offset(&putemu, &upload), place);
+
+    while place < content.len() {
+        let end = content.len().min(place + 2 * MB);
+        let sent = patch(&putemu, &upload, place, &content[place..end]);
+        assert_eq!(sent.status, 204);
+        place = sent.header("upload-offset").parse().unwrap();
+        assert_eq!(
+            (place, sent.header("putio-file-id").is_empty()),
+            (end, end < content.len())
+        );
+    }
+    let head = send(&putemu, "HEAD", &upload, &[], b"");
+    assert!(has_content(&putemu, head.header("putio-file-id"), &content));
+}
+
+#[test]
+fn refuses_what_does_not_fit() {
+    let putemu = Putemu::start(&[]);
+    let upload = begin(&putemu, 3);
+    assert_eq!(patch(&putemu, &upload, 1, b"xx").status, 409);
+    assert_eq!(patch(&putemu, &upload, 0, b"long").status, 413);
+    assert_eq!(offset(&putemu, &upload), 0);
+    let headers = [("upload-offset", "0"), ("content-type", "text/plain")];
+    assert_eq!(
+        send(&putemu, "PATCH", &upload, &headers, b"abc").status,
+        501
+    );
+    let wrong = format!("{}/files/99", putemu.url);
+    assert_eq!(patch(&putemu, &wrong, 0, b"x").status, 404);
+    assert_eq!(send(&putemu, "HEAD", &wrong, &[], b"").status, 404);
+    // A video and a folder that does not exist.
+    assert_eq!(create(&putemu, NAME, "MTAwMQ==", 1).status, 400);
+    assert_eq!(create(&putemu, NAME, "OTk5", 1).status, 404);
+    putemu.control("POST", "reset", &Value::Null);
+    assert_eq!(send(&putemu, "HEAD", &upload, &[], b"").status, 404);
+}
+
+#[test]
+fn an_empty_file_needs_no_bytes() {
+    let putemu = Putemu::start(&[]);
+    let created = create(&putemu, NAME, FILMS, 0);
+    assert!(has_content(&putemu, created.header("putio-file-id"), b""));
+    let exposed = created.header("access-control-expose-headers");
+    for name in [
+        "Location",
+        "Putio-File-Id",
+        "Upload-Offset",
+        "Upload-Length",
+    ] {
+        assert!(exposed.contains(name), "{exposed}");
+    }
+}
+
+#[test]
+fn a_torrent_file_starts_a_transfer() {
+    let putemu = Putemu::start(&[]);
+    // Tide.torrent
+    let created = create(&putemu, "VGlkZS50b3JyZW50", FILMS, 3);
+    let done = patch(&putemu, created.header("location"), 0, b"abc");
+    let id = done.header("putio-transfer-id");
+    let transfer = putemu.get(&format!("/v2/transfers/{id}?oauth_token={}", putemu.token));
+    let transfer = &transfer.1["transfer"];
+    assert_eq!(
+        json!([
+            transfer["name"],
+            transfer["type"],
+            transfer["save_parent_id"]
+        ]),
+        json!(["Tide.torrent", "TORRENT", 101])
+    );
+    assert_eq!(done.header("putio-file-id"), "");
+}
+
+#[test]
+fn a_wrong_offset_does_not_disturb_an_upload() {
+    let putemu = Putemu::start(&[]);
+    let content = content();
+    let upload = begin(&putemu, content.len());
+    putemu.fault(&json!({ "operation": "uploads.append", "effect": "hold", "times": 1 }));
+    let mut first = patch_some(&putemu, &upload, &content, MB);
+    putemu.wait_for_fault("waiting", 1);
+    putemu.control(
+        "POST",
+        "fault/release",
+        &json!({ "operation": "uploads.append" }),
+    );
+    for _ in 0..20 {
+        assert_eq!(patch(&putemu, &upload, content.len(), b"x").status, 409);
+    }
+    first.write_all(&content[MB..]).unwrap();
+    let reply = String::from_utf8(rest(first)).unwrap();
+    assert!(reply.starts_with("HTTP/1.1 204"), "{reply}");
+}
+
+#[test]
+fn an_upload_without_an_end_still_becomes_a_file() {
+    let putemu = Putemu::start(&[]);
+    let upload = begin(&putemu, 3);
+    let path = upload.strip_prefix(&putemu.url).unwrap();
+    let head = loop {
+        // It has all bytes, but not the last chunk.
+        let _stream = putemu.open(&format!(
+            "PATCH {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\
+             Authorization: token {}\r\nUpload-Offset: 0\r\n\
+             Content-Type: application/offset+octet-stream\r\n\r\n3\r\nabc\r\n",
+            putemu.token
+        ));
+        let head = send(&putemu, "HEAD", &upload, &[], b"");
+        if head.header("upload-offset") == "3" {
+            break head;
+        }
+    };
+    assert!(has_content(&putemu, head.header("putio-file-id"), b"abc"));
+}

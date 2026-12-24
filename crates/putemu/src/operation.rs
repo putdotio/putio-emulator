@@ -9,6 +9,7 @@ use crate::world::State;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Method {
     Get,
+    Head,
     Post,
     Put,
     Patch,
@@ -16,17 +17,16 @@ pub enum Method {
 }
 
 impl Method {
-    const ALL: [(Self, &'static str); 5] = [
+    const ALL: [(Self, &'static str); 6] = [
         (Self::Get, "GET"),
+        (Self::Head, "HEAD"),
         (Self::Post, "POST"),
         (Self::Put, "PUT"),
         (Self::Patch, "PATCH"),
         (Self::Delete, "DELETE"),
     ];
 
-    /// `HEAD` asks for the same answer as `GET`.
     pub fn of_request(name: &str) -> Option<Self> {
-        let name = if name == "HEAD" { "GET" } else { name };
         Self::ALL
             .iter()
             .find(|(_, known)| *known == name)
@@ -150,10 +150,15 @@ pub struct PathValues {
     pub text: Vec<String>,
 }
 
+/// `HEAD` asks for the same answer as `GET`, unless it has an operation of its own.
 pub fn find(method: Method, path: &str) -> Option<(&'static Operation, PathValues)> {
-    operations()
+    let found = operations()
         .filter(|operation| operation.method == method)
-        .find_map(|operation| Some((operation, match_path(operation.path, path)?)))
+        .find_map(|operation| Some((operation, match_path(operation.path, path)?)));
+    match method {
+        Method::Head => found.or_else(|| find(Method::Get, path)),
+        _ => found,
+    }
 }
 
 fn match_path(template: &str, path: &str) -> Option<PathValues> {
@@ -218,10 +223,11 @@ mod tests {
 
     #[test]
     fn knows_the_methods_that_clients_use() {
-        for name in ["GET", "POST", "PUT", "PATCH", "DELETE"] {
+        for name in ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] {
             assert_eq!(Method::of_request(name).map(Method::name), Some(name));
         }
-        assert_eq!(Method::of_request("HEAD"), Some(Method::Get));
+        let (operation, _) = find(Method::Head, "/v2/files/list").unwrap();
+        assert_eq!(operation.name, "files.list");
         assert_eq!(Method::of_request("TRACE"), None);
     }
 

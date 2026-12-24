@@ -17,7 +17,7 @@ const ORIGIN: &str = "http://127.0.0.1:4330";
 const MAX_BODY: u64 = 32 * 1024 * 1024;
 const MAX_DEPTH: usize = 20;
 const BOUNDARY: &str = "putemu-fixture-boundary";
-const HEADERS: [&str; 9] = [
+const HEADERS: [&str; 12] = [
     "access-control-allow-credentials",
     "access-control-allow-origin",
     "access-control-expose-headers",
@@ -27,6 +27,9 @@ const HEADERS: [&str; 9] = [
     "content-type",
     "location",
     "accept-ranges",
+    "tus-resumable",
+    "upload-length",
+    "upload-offset",
 ];
 
 /// One put.io: the live one or `putemu`. Both answer the same questions.
@@ -44,6 +47,8 @@ pub struct Side {
     trashed: RefCell<BTreeSet<u64>>,
     /// Files below that folder that this side deleted for good.
     gone: RefCell<BTreeSet<u64>>,
+    /// The addresses of the `tus` uploads that this side began.
+    begun: RefCell<BTreeSet<String>>,
 }
 
 pub enum Body<'a> {
@@ -52,6 +57,17 @@ pub enum Body<'a> {
     Upload {
         parent: u64,
         name: &'a str,
+        content: &'a [u8],
+    },
+    /// Begins a `tus` upload.
+    Begin {
+        parent: u64,
+        name: &'a str,
+        length: usize,
+    },
+    /// The bytes of a `tus` upload from an offset on.
+    Rest {
+        offset: usize,
         content: &'a [u8],
     },
 }
@@ -89,6 +105,7 @@ impl Side {
             root: None,
             trashed: RefCell::default(),
             gone: RefCell::default(),
+            begun: RefCell::default(),
         };
         let info = side.json("/v2/account/info?download_token=1")?;
         side.download_token = info["info"]["download_token"]
@@ -133,6 +150,10 @@ impl Side {
         base + fixture::UPLOAD
     }
 
+    pub fn tus_url(&self) -> String {
+        self.upload_url().replace(fixture::UPLOAD, fixture::TUS)
+    }
+
     pub fn name(&self, id: u64, name: &str) {
         self.names.borrow_mut().insert(id, name.to_owned());
     }
@@ -170,7 +191,9 @@ impl Side {
             Token::Is(token) => Some(token),
             Token::None => None,
         };
-        if let Some(token) = token {
+        let is_tus = matches!(allowed.2, Effect::Continues) || matches!(body, Body::Begin { .. });
+        // The web app sends the token of an upload in a header.
+        if let Some(token) = token.filter(|_| !is_tus) {
             url += if url.contains('?') { "&" } else { "?" };
             url += "oauth_token=";
             url += token;
@@ -182,6 +205,31 @@ impl Side {
         for (name, value) in headers {
             request = request.header(*name, *value);
         }
+        let tus = match &body {
+            Body::Begin {
+                parent,
+                name,
+                length,
+            } => {
+                let (name, parent) = (base64(name), base64(&parent.to_string()));
+                let metadata = format!(
+                    "name {name},parent_id {parent},type {}",
+                    base64("video/mp4")
+                );
+                vec![
+                    ("upload-length", length.to_string()),
+                    ("upload-metadata", metadata),
+                ]
+            }
+            Body::Rest { offset, .. } => vec![("upload-offset", offset.to_string())],
+            _ => Vec::new(),
+        };
+        if let Some(token) = token.filter(|_| is_tus) {
+            request = request
+                .header("tus-resumable", "1.0.0")
+                .header("authorization", format!("token {token}"));
+        }
+        let begins = matches!(body, Body::Begin { .. });
         let (content_type, bytes) = match body {
             Body::None => (None, Vec::new()),
             Body::Form(form) => (
@@ -196,7 +244,15 @@ impl Side {
                 Some(format!("multipart/form-data; boundary={BOUNDARY}")),
                 multipart(parent, name, content),
             ),
+            Body::Begin { .. } => (None, Vec::new()),
+            Body::Rest { content, .. } => (
+                Some("application/offset+octet-stream".to_owned()),
+                content.to_vec(),
+            ),
         };
+        for (name, value) in tus {
+            request = request.header(name, value);
+        }
         let sent = match content_type {
             Some(content_type) => {
                 let request = request.header("content-type", content_type);
@@ -208,7 +264,7 @@ impl Side {
         };
         // The URL has the token, so the error must not carry it.
         let mut response = sent.map_err(|_| format!("{method} request did not finish"))?;
-        let headers = response
+        let headers: BTreeMap<String, String> = response
             .headers()
             .iter()
             .filter_map(|(name, value)| {
@@ -224,6 +280,9 @@ impl Side {
             .with_config()
             .limit(MAX_BODY)
             .read_to_vec()?;
+        if let Some(address) = headers.get("location").filter(|_| begins) {
+            self.begun.borrow_mut().insert(address.clone());
+        }
         if status == 200 {
             self.remember(allowed.1, for_good, changed);
         }
@@ -262,6 +321,12 @@ impl Side {
         let (method, shape, effect) = allowed;
         let places = match effect {
             Effect::Reads => return Ok(Vec::new()),
+            Effect::Continues if self.begun.borrow().contains(url) => return Ok(Vec::new()),
+            Effect::Continues => {
+                return Err(
+                    format!("{method} {shape} was refused: it is not from this run").into(),
+                );
+            }
             Effect::Changes(places) => places,
         };
         let uri: Uri = url.parse()?;
@@ -269,7 +334,8 @@ impl Side {
         let form = match body {
             Body::None => "",
             Body::Form(form) => *form,
-            Body::Upload { parent, .. } => {
+            Body::Rest { .. } => return Err("this request does not send bytes".into()),
+            Body::Upload { parent, .. } | Body::Begin { parent, .. } => {
                 upload = format!("parent_id={parent}");
                 &upload
             }
@@ -543,6 +609,25 @@ fn multipart(parent: u64, name: &str, content: &[u8]) -> Vec<u8> {
     body
 }
 
+fn base64(text: &str) -> String {
+    const SIGNS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for three in text.as_bytes().chunks(3) {
+        let bits = (0..3).fold(0, |bits, place| {
+            bits << 8 | usize::from(*three.get(place).unwrap_or(&0))
+        });
+        for place in 0..4 {
+            let sign = SIGNS[bits >> (18 - 6 * place) & 63];
+            out.push(if place > three.len() {
+                '='
+            } else {
+                sign.into()
+            });
+        }
+    }
+    out
+}
+
 /// The short words of a path. Any other part can be a key.
 pub fn path_shape(path: &str) -> String {
     let plain = |part: &str| {
@@ -618,6 +703,7 @@ mod tests {
             root: None,
             trashed: RefCell::default(),
             gone: RefCell::default(),
+            begun: RefCell::default(),
         };
         let live = side("https://api.put.io");
         for (method, url) in [
@@ -696,6 +782,27 @@ mod tests {
                 Body::Upload {
                     parent: 0,
                     name: "x",
+                    content: b"x",
+                },
+            ),
+            side.send(
+                "POST",
+                &side.tus_url(),
+                Token::Account,
+                &[],
+                Body::Begin {
+                    parent: 0,
+                    name: "x",
+                    length: 1,
+                },
+            ),
+            side.send(
+                "PATCH",
+                &(side.tus_url() + "1"),
+                Token::Account,
+                &[],
+                Body::Rest {
+                    offset: 0,
                     content: b"x",
                 },
             ),

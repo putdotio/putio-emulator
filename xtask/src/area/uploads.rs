@@ -11,6 +11,7 @@ pub const ALLOWED: &[Allowed] = &[];
 
 const EXPOSED: &str = "headers access-control-expose-headers";
 const EXPOSED_REASON: &str = "put.io names other headers there, and no web page sends this form";
+const TUS_REASON: &str = "putemu names only the headers that the web app reads";
 const LATER: &str = "body file content_type";
 const LATER_REASON: &str = "put.io learns the type of a subtitle after its reply";
 
@@ -24,6 +25,16 @@ pub const KNOWN: &[Known] = &[
     ("upload to a taken name", &[LATER], LATER_REASON),
     ("upload into a missing folder", &[EXPOSED], EXPOSED_REASON),
     ("upload into a file", &[EXPOSED], EXPOSED_REASON),
+    ("begin a tus upload", &[EXPOSED], TUS_REASON),
+    ("send half of a tus upload", &[EXPOSED], TUS_REASON),
+    ("ask how far a tus upload came", &[EXPOSED], TUS_REASON),
+    ("send a wrong part of a tus upload", &[EXPOSED], TUS_REASON),
+    (
+        "send a wrong part of a tus upload",
+        &["headers content-type"],
+        "putemu says every error in JSON",
+    ),
+    ("send the rest of a tus upload", &[EXPOSED], TUS_REASON),
 ];
 
 /// Each file has the content of a sample, so a run that stops leaves nothing strange.
@@ -50,6 +61,7 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
             *name = json!("new <code>.srt");
         }
     })?;
+    ask.tus(scratch, "tus.txt")?;
     ask.post(
         "delete the uploads",
         "/v2/files/delete?skip_trash=true",
