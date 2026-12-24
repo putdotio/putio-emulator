@@ -81,7 +81,7 @@ jobs:
           - system: linux-arm64
             runner: ${{ vars.CI_RUNNER_ARM64 }}
           - system: linux-x64
-            runner: ${{ vars.CI_RUNNER_ARM64 }}
+            runner: zci-android
           - system: macos-arm64
             runner: ${{ vars.CI_RUNNER_MACOS }}
     runs-on: ${{ matrix.runner }}
@@ -199,7 +199,7 @@ jobs:
         run: .github/install.sh "$VERSION"
       - name: Install the formula on Linux
         if: runner.os == 'Linux'
-        run: docker run --rm --platform "$PLATFORM" --volume "$PWD:/work:ro" --workdir /work homebrew/brew .github/install.sh "$VERSION"
+        run: docker run --rm --platform "$PLATFORM" --volume "$PWD:/work:ro" --workdir /work ghcr.io/homebrew/brew .github/install.sh "$VERSION"
       - name: Start it on an old and on a very small system
         if: runner.os == 'Linux'
         run: |

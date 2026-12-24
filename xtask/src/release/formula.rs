@@ -9,7 +9,8 @@ const TEMPLATE: &str = include_str!("putemu.rb");
 const RELEASES: &str = "https://github.com/putdotio/homebrew-tap/releases/download";
 
 pub fn write(version: &str, folder: &Path) -> Result<String> {
-    let mut formula = TEMPLATE.to_owned();
+    // Homebrew reads the 64 of arm64 as the version of the archive.
+    let mut formula = TEMPLATE.replace("<version>", version);
     for target in [MAC, LINUX_ARM, LINUX_X64] {
         let hash = sha256(folder, &format!("{}.tar.gz", target.folder(version)))?;
         formula = fill(&formula, target, version, &hash)?;
@@ -45,10 +46,10 @@ mod tests {
                 "url \"{RELEASES}/putemu-v1.2.3/putemu-1.2.3-{}.tar.gz\"\n",
                 target.name
             );
-            let after = formula.split_once(&url).unwrap().1.trim_start();
-            assert!(after.starts_with(&format!("sha256 \"{hash}\"")));
+            let after = formula.split_once(&url).unwrap().1;
+            let next = after.lines().find(|line| line.contains("sha256")).unwrap();
+            assert_eq!(next.trim(), format!("sha256 \"{hash}\""));
         }
-        assert!(!formula.contains('<') || formula.contains("class Putemu < Formula"));
         assert!(fill(&formula, MAC, "1.2.3", "a").is_err());
     }
 }

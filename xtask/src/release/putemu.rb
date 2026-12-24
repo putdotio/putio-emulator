@@ -2,6 +2,7 @@ class Putemu < Formula
   desc "Local put.io for building and testing clients"
   homepage "https://github.com/putdotio/homebrew-tap"
   url "<url macos-arm64>"
+  version "<version>"
   sha256 "<sha256 macos-arm64>"
   license "MIT"
 
