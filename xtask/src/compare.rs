@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::fmt;
 use std::path::Path;
 
 use serde_json::{Value, json};
@@ -14,18 +15,45 @@ const EPISODE: &str = "Shows/Low Tide/Low Tide – Episode 1.mp4";
 
 type Snapshots = Vec<(String, Value)>;
 
-/// Differences that stay for now: the question, the field and the reason.
-const KNOWN: &[(&str, &str, &str)] = &[
-    (NO_TOKEN, "body", "put.io sends a web page here"),
-    (NO_TOKEN, "headers", "put.io sends a web page here"),
+/// Differences that stay for now: the question, the exact fields and the reason.
+const KNOWN: &[(&str, &[&str], &str)] = &[
+    (
+        NO_TOKEN,
+        &["headers content-type", "body"],
+        "put.io sends a web page here",
+    ),
     (
         LAST_VIDEO,
-        "",
+        &[
+            "status",
+            "body status",
+            "body next_file",
+            "body error_id",
+            "body error_message",
+            "body error_type",
+            "body error_uri",
+            "body extra",
+            "body status_code",
+        ],
         "put.io can suggest a video from another folder",
     ),
 ];
 const LAST_VIDEO: &str = "next video after the last one";
 const NO_TOKEN: &str = "HLS video playlist without a token";
+
+#[derive(Debug, PartialEq, Eq)]
+struct Difference {
+    question: String,
+    field: String,
+    /// How the field differs. It never has a live value.
+    what: String,
+}
+
+impl fmt::Display for Difference {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(out, "{}: {} {}", self.question, self.field, self.what)
+    }
+}
 
 pub fn live(root: &Path) -> Result<()> {
     let token = std::env::var("PUTIO_TEST_TOKEN")
@@ -37,7 +65,7 @@ pub fn live(root: &Path) -> Result<()> {
     }
     let putemu = Putemu::start(root)?;
     let mut ours = Side::new(&putemu.base, &putemu.token)?;
-    fixture::name_files(&mut ours, 0, "")?;
+    fixture::name_files(&mut ours, 0)?;
 
     let live = journey(&live)?;
     let ours = journey(&ours)?;
@@ -70,10 +98,12 @@ pub fn live(root: &Path) -> Result<()> {
     }
 }
 
-fn reason(difference: &str) -> Option<&'static str> {
+fn reason(difference: &Difference) -> Option<&'static str> {
     KNOWN
         .iter()
-        .find(|(question, field, _)| difference.starts_with(&format!("{question} {field}")))
+        .find(|(question, fields, _)| {
+            difference.question == *question && fields.contains(&difference.field.as_str())
+        })
         .map(|(_, _, reason)| *reason)
 }
 
@@ -92,53 +122,61 @@ fn unchecked_operations(putemu: &Putemu) -> Result<Vec<String>> {
         .collect())
 }
 
-fn differences(live: &Snapshots, ours: &Snapshots) -> Vec<String> {
+fn differences(live: &Snapshots, ours: &Snapshots) -> Vec<Difference> {
     let mut found = Vec::new();
     for ((question, live), (_, ours)) in live.iter().zip(ours) {
-        difference(question, live, ours, &mut found);
+        let mut fields = Vec::new();
+        compare("", live, ours, &mut fields);
+        found.extend(fields.into_iter().map(|(field, what)| Difference {
+            question: question.clone(),
+            field,
+            what,
+        }));
     }
     if live.len() != ours.len() {
-        found.push("the two sides got a different number of questions".to_owned());
+        found.push(Difference {
+            question: "all questions".to_owned(),
+            field: "number".to_owned(),
+            what: "is not the same on both sides".to_owned(),
+        });
     }
     found
 }
 
-/// Names the field and how it differs. It never shows a live value.
-fn difference(path: &str, live: &Value, ours: &Value, found: &mut Vec<String>) {
+fn compare(field: &str, live: &Value, ours: &Value, found: &mut Vec<(String, String)>) {
+    let below = |name: &str| format!("{field} {name}").trim_start().to_owned();
     match (live, ours) {
         (Value::Object(live), Value::Object(ours)) => {
             for name in live
                 .keys()
                 .chain(ours.keys().filter(|name| !live.contains_key(*name)))
             {
-                let path = format!("{path} {name}");
                 match (live.get(name), ours.get(name)) {
-                    (Some(live), Some(ours)) => difference(&path, live, ours, found),
-                    (Some(_), None) => found.push(format!("{path} is missing in putemu")),
-                    _ => found.push(format!("{path} is only in putemu")),
+                    (Some(live), Some(ours)) => compare(&below(name), live, ours, found),
+                    (Some(_), None) => found.push((below(name), "is missing in putemu".to_owned())),
+                    _ => found.push((below(name), "is only in putemu".to_owned())),
                 }
             }
         }
         (Value::Array(live), Value::Array(ours)) => {
             if live.len() != ours.len() {
-                found.push(format!(
-                    "{path} has {} items, putemu has {}",
-                    live.len(),
-                    ours.len()
+                found.push((
+                    field.to_owned(),
+                    format!("has {} items, putemu has {}", live.len(), ours.len()),
                 ));
             }
             for (index, (live, ours)) in live.iter().zip(ours).enumerate() {
-                difference(&format!("{path} {index}"), live, ours, found);
+                compare(&below(&index.to_string()), live, ours, found);
             }
         }
         _ if live == ours => {}
-        _ if kind(live) == kind(ours) => {
-            found.push(format!("{path} has another value, putemu has {ours}"));
-        }
-        _ => found.push(format!(
-            "{path} is {} live and {} in putemu",
-            kind(live),
-            kind(ours)
+        _ if kind(live) == kind(ours) => found.push((
+            field.to_owned(),
+            format!("has another value, putemu has {ours}"),
+        )),
+        _ => found.push((
+            field.to_owned(),
+            format!("is {} live and {} in putemu", kind(live), kind(ours)),
         )),
     }
 }
@@ -516,7 +554,7 @@ mod tests {
     fn snapshots() -> Snapshots {
         let putemu = Putemu::start(crate::root()).unwrap();
         let mut side = Side::new(&putemu.base, &putemu.token).unwrap();
-        fixture::name_files(&mut side, 0, "").unwrap();
+        fixture::name_files(&mut side, 0).unwrap();
         let answers = journey(&side).unwrap();
         assert_eq!(unchecked_operations(&putemu).unwrap(), Vec::<String>::new());
         answers
@@ -530,37 +568,68 @@ mod tests {
             .1
     }
 
+    fn lines(live: &Snapshots, ours: &Snapshots) -> Vec<String> {
+        differences(live, ours)
+            .iter()
+            .map(Difference::to_string)
+            .collect()
+    }
+
     #[test]
     fn finds_a_wrong_answer() {
         let good = snapshots();
-        assert_eq!(differences(&good, &snapshots()), Vec::<String>::new());
+        assert_eq!(lines(&good, &snapshots()), Vec::<String>::new());
 
         let mut value = good.clone();
         answer(&mut value, "list a folder")["body"]["files"][0]["file_type"] = json!("FILE");
         assert_eq!(
-            differences(&good, &value),
-            ["list a folder body files 0 file_type has another value, putemu has \"FILE\""]
+            lines(&good, &value),
+            ["list a folder: body files 0 file_type has another value, putemu has \"FILE\""]
         );
 
         let mut missing = good.clone();
         let file = &mut answer(&mut missing, "list a folder")["body"]["files"][0];
         file.as_object_mut().unwrap().remove("crc32");
         assert_eq!(
-            differences(&good, &missing),
-            ["list a folder body files 0 crc32 is missing in putemu"]
+            lines(&good, &missing),
+            ["list a folder: body files 0 crc32 is missing in putemu"]
         );
 
         let mut ignored = good.clone();
         *answer(&mut ignored, "list a video + stream_url_parent") =
             answer(&mut ignored, "list a video").clone();
         assert_eq!(
-            differences(&good, &ignored),
-            ["list a video + stream_url_parent body parent stream_url is missing in putemu"]
+            lines(&good, &ignored),
+            ["list a video + stream_url_parent: body parent stream_url is missing in putemu"]
         );
 
         let mut order = good.clone();
         let files = &mut answer(&mut order, "list a folder")["body"]["files"];
         files.as_array_mut().unwrap().reverse();
         assert!(!differences(&good, &order).is_empty());
+    }
+
+    #[test]
+    fn a_known_difference_covers_only_its_own_fields() {
+        let ours = snapshots();
+        let mut live = ours.clone();
+        let last = answer(&mut live, LAST_VIDEO);
+        last["status"] = json!(200);
+        last["body"] = json!({ "status": "OK", "next_file": {} });
+        let found = differences(&live, &ours);
+        assert!(!found.is_empty());
+        for difference in &found {
+            assert!(reason(difference).is_some(), "{difference}");
+        }
+
+        let last = answer(&mut live, LAST_VIDEO);
+        last["headers"]["content-type"] = json!("text/html");
+        last["body"]["more"] = json!(1);
+        let new: Vec<_> = differences(&live, &ours)
+            .into_iter()
+            .filter(|difference| reason(difference).is_none())
+            .map(|difference| difference.field)
+            .collect();
+        assert_eq!(new, ["body more", "headers content-type"]);
     }
 }

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::error::Error;
 
 use serde_json::{Map, Value, json};
-use ureq::http::Request;
+use ureq::http::{Request, Uri};
 use ureq::{Agent, SendBody};
 
 pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -19,6 +19,36 @@ const HEADERS: [&str; 9] = [
     "content-type",
     "location",
     "accept-ranges",
+];
+
+/// The only requests that the comparison may send. `{}` stands for any name.
+const ALLOWED: &[(&str, &str)] = &[
+    ("GET", "/v2/oauth2/validate"),
+    ("GET", "/v2/account/info"),
+    ("GET", "/v2/account/settings"),
+    ("GET", "/v2/config"),
+    ("GET", "/v2/files/list"),
+    ("OPTIONS", "/v2/files/list"),
+    ("POST", "/v2/files/list/continue"),
+    ("GET", "/v2/files/{}/subtitles"),
+    ("GET", "/v2/files/{}/subtitles/{}"),
+    ("GET", "/v2/files/{}/next-file"),
+    ("GET", "/v2/files/{}/start-from"),
+    ("POST", "/v2/files/{}/start-from/set"),
+    ("GET", "/v2/files/{}/start-from/delete"),
+    ("GET", "/v2/files/{}/mp4"),
+    ("GET", "/v2/files/{}/mp4/stream"),
+    ("GET", "/v2/files/{}/stream"),
+    ("GET", "/v2/files/{}/hls/media.m3u8"),
+    ("GET", "/hls/playlist/{}/{}"),
+    ("GET", "/hls/stream-new/{}/{}"),
+    ("GET", "/hls/stream/{}/{}"),
+    ("GET", "/stream/{}"),
+    ("HEAD", "/stream/{}"),
+    ("POST", "/v2/files/set-sort-by"),
+    ("POST", "/v2/files/create-folder"),
+    ("POST", "/v2/files/upload"),
+    ("POST", "/v2/files/delete"),
 ];
 
 /// One put.io: the live one or `putemu`. Both answer the same questions.
@@ -95,6 +125,7 @@ impl Side {
         } else {
             self.base.clone() + path
         };
+        self.check(method, &url)?;
         let token = match token {
             Token::Account => Some(self.token.as_str()),
             Token::Download => Some(self.download_token.as_str()),
@@ -146,6 +177,26 @@ impl Side {
             headers,
             bytes,
         })
+    }
+
+    fn check(&self, method: &str, url: &str) -> Result<()> {
+        let uri: Uri = url.parse().map_err(|_| "the address is not valid")?;
+        let base: Uri = self.base.parse()?;
+        let same = uri.scheme() == base.scheme() && uri.authority() == base.authority();
+        let live = base.host() == Some("api.put.io")
+            && uri.scheme_str() == Some("https")
+            && uri.host().is_some_and(|host| host.ends_with(".put.io"));
+        if !same && !live {
+            return Err(format!("{method} goes to a host that is not put.io").into());
+        }
+        let allowed = ALLOWED
+            .iter()
+            .any(|(known, shape)| *known == method && fits(shape, uri.path()));
+        if allowed {
+            Ok(())
+        } else {
+            Err(format!("{method} request is not in the list of allowed requests").into())
+        }
     }
 
     pub fn get(&self, path: &str) -> Result<Answer> {
@@ -308,6 +359,14 @@ impl Answer {
     }
 }
 
+fn fits(shape: &str, path: &str) -> bool {
+    shape.split('/').count() == path.split('/').count()
+        && shape
+            .split('/')
+            .zip(path.split('/'))
+            .all(|(expected, part)| expected == part || (expected == "{}" && !part.is_empty()))
+}
+
 /// Numbers keys by first use, so two uses of one key stay equal.
 fn key(text: &str, keys: &mut Vec<String>) -> String {
     let index = keys
@@ -328,4 +387,46 @@ fn is_time(text: &str) -> bool {
             13 | 16 => byte == b':',
             _ => byte.is_ascii_digit(),
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refuses_every_request_that_is_not_in_the_list() {
+        let side = |base: &str| Side {
+            agent: Agent::new_with_defaults(),
+            base: base.to_owned(),
+            token: String::new(),
+            download_token: String::new(),
+            names: BTreeMap::new(),
+            root: 0,
+        };
+        let live = side("https://api.put.io");
+        for (method, url) in [
+            ("GET", "https://api.put.io/v2/files/list?parent_id=1"),
+            ("GET", "https://api.put.io/v2/files/1/stream"),
+            ("POST", "https://upload.put.io/v2/files/upload"),
+        ] {
+            assert!(live.check(method, url).is_ok(), "{method} {url}");
+        }
+        for (method, url) in [
+            ("POST", "https://api.put.io/v2/files/move"),
+            ("DELETE", "https://api.put.io/v2/files/list"),
+            ("POST", "https://api.put.io/v2/files/1/stream"),
+            ("GET", "https://api.put.io/v2/files/1/stream/more"),
+            ("GET", "https://api.put.io/v2/files//stream"),
+            ("GET", "http://api.put.io/v2/files/list"),
+            ("GET", "https://put.io.example.com/v2/files/list"),
+            ("GET", "https://example.com/v2/files/list"),
+        ] {
+            assert!(live.check(method, url).is_err(), "{method} {url}");
+        }
+        let ours = side("http://127.0.0.1:7888");
+        assert!(ours.check("GET", "http://127.0.0.1:7888/v2/config").is_ok());
+        assert!(ours.check("GET", "https://api.put.io/v2/config").is_err());
+        let refused = ours.post("/v2/files/move", "").err().unwrap().to_string();
+        assert!(refused.contains("not in the list"), "{refused}");
+    }
 }
