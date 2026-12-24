@@ -33,8 +33,8 @@ use crate::upload::{self, Stopped, Unfinished};
 use crate::visitor;
 use crate::world::{Life, Options, Setup, World};
 
-const BODY_LIMIT: usize = 1024 * 1024;
 /// More than any client sends. These are not limits of put.io.
+const BODY_LIMIT: usize = 1024 * 1024;
 const ADDRESS_LIMIT: usize = 16 * 1024;
 const OPTION_LIMIT: usize = 200;
 /// What a control hears that began before a reset.

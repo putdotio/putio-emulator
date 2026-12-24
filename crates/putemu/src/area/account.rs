@@ -260,7 +260,7 @@ impl Account {
                 "locale": null,
                 "login_mails_enabled": true,
                 "next_episode": true,
-                "played_threshold_percent": 95,
+                "played_threshold_percent": 83,
                 "product_analytics_enabled": false,
                 "pushover_token": "",
                 "show_optimistic_usage": false,

@@ -1,6 +1,7 @@
 //! Reads the next version and its notes from the commit titles.
 
 use std::fmt;
+use std::ops::Range;
 use std::path::Path;
 
 use super::{Result, output, scan};
@@ -106,26 +107,35 @@ fn change(title: &str) -> Option<(Kind, String)> {
     Some((kind, sentence(text)))
 }
 
-/// Cuts every number such as `(#1)` or `#1` and starts with a capital letter.
+/// Cuts every number of an issue and starts with a capital letter.
 fn sentence(title: &str) -> String {
-    let (mut text, mut rest) = (String::new(), title);
-    while let Some((before, after)) = rest.split_once('#') {
-        let number = after.trim_start_matches(|letter: char| letter.is_ascii_digit());
-        if number.len() == after.len() {
-            text += before;
-            text.push('#');
-            rest = after;
-            continue;
-        }
-        let inside = before.strip_suffix('(').zip(number.strip_prefix(')'));
-        let (before, after) = inside.unwrap_or((before, number));
-        text += before.trim_end();
-        rest = after;
+    let mut text = title.to_owned();
+    while let Some(number) = issue(&text) {
+        text.replace_range(number, "");
     }
-    text += rest;
     let mut letters = text.trim().chars();
     letters.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(letters).collect()
+    })
+}
+
+/// Finds a number such as `#1`, with the whole bracket around it.
+fn issue(text: &str) -> Option<Range<usize>> {
+    text.match_indices('#').find_map(|(at, _)| {
+        let after = text[at + 1..].trim_start_matches(|letter: char| letter.is_ascii_digit());
+        let end = text.len() - after.len();
+        if end == at + 1 || after.starts_with(char::is_alphanumeric) {
+            return None;
+        }
+        let bracket = ['(', ')'];
+        let open = text[..at].rfind(bracket);
+        let open = open.filter(|open| text[*open..].starts_with('('));
+        let close = after.find(bracket);
+        let close = close.filter(|close| after[*close..].starts_with(')'));
+        let (start, end) = open
+            .zip(close)
+            .map_or((at, end), |(open, close)| (open, end + close + 1));
+        Some(text[..start].trim_end().len()..end)
     })
 }
 
@@ -202,10 +212,14 @@ mod tests {
             notes_of(&[
                 "fix: keep (#1) here (#12)",
                 "fix: show error #404 again",
+                "fix: stop two crashes (#12, #13)",
+                "fix: end a reply (fixes #12)",
+                "fix: show the color #1a2b3c",
                 "fix: read #tags in putio-cli",
                 "feat: play a video (#4)",
             ]),
             "## New\n\n- Play a video\n\n## Fixed\n\n- Keep here\n- Show error again\n\
+             - Stop two crashes\n- End a reply\n- Show the color #1a2b3c\n\
              - Read #tags in putio-cli\n"
         );
     }
@@ -225,6 +239,7 @@ mod tests {
             "fix: ask staging.put.io",
             "fix: read /home/robin/file",
             "fix: (#12)",
+            "fix: (#12, #13)",
         ] {
             assert_eq!(notes_of(&[bad]), "Other changes\n", "{bad}");
             assert_eq!(

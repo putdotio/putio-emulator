@@ -9,7 +9,10 @@ use crate::putemu::child;
 const RELEASE: &str = "workflows/release.yml";
 const KEY: &str = "private-key: ${{ secrets.PUTIO_CI_APP_PRIVATE_KEY }}\n";
 const CONDITION: &str = "    if: >-
-      !cancelled() && github.ref == 'refs/heads/main' && vars.PUTEMU_RELEASES == 'on' &&\n";
+      !cancelled() && github.ref == 'refs/heads/main' && vars.PUTEMU_RELEASES == 'on' &&
+      needs.plan.result == 'success' &&
+      (needs.install.result == 'success' || needs.plan.outputs.version == '' && needs.plan.outputs.formula == 'missing')
+    runs-on: ";
 const TOKEN: &str = "          owner: putdotio
           repositories: homebrew-tap
           permission-contents: write
@@ -96,7 +99,7 @@ fn the_rule_for_the_bot_key_finds_each_fault() {
     let new = |text: &'static str| {
         move |files: &mut Files| files.push(("workflows/new.yml".to_owned(), text.to_owned()))
     };
-    let faults: [Fault<'_>; 9] = [
+    let faults: [Fault<'_>; 10] = [
         (
             "another place",
             &release(
@@ -136,6 +139,13 @@ fn the_rule_for_the_bot_key_finds_each_fault() {
             &release(
                 "      !cancelled() && github.ref",
                 "      always() || !cancelled() && github.ref",
+            ),
+        ),
+        (
+            "only on main",
+            &release(
+                "formula == 'missing')\n",
+                "formula == 'missing') || github.event_name == 'push'\n",
             ),
         ),
         ("no publish job", &release("  publish:\n", "  other:\n")),
