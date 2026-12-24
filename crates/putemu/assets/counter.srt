@@ -1,0 +1,15 @@
+1
+00:00:01,000 --> 00:00:04,000
+The counter shows the current second.
+
+2
+00:00:05,000 --> 00:00:09,000
+Northbound, first line.
+
+3
+00:00:30,000 --> 00:00:34,000
+Halfway.
+
+4
+00:00:50,000 --> 00:00:55,000
+Ten seconds left.

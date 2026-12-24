@@ -1,4 +1,18 @@
+mod clips;
+mod compare;
+mod fixture;
+mod putemu;
+mod side;
+
+use std::error::Error;
+use std::path::Path;
 use std::process::{Command, ExitCode};
+
+const USAGE: &str = "Usage: cargo xtask <task>
+
+  verify   Check formatting, lints and tests
+  compare  Compare putemu with the live API. Needs PUTIO_TEST_TOKEN
+  clips    Make the sample files again with ffmpeg";
 
 const GATES: [&[&str]; 3] = [
     &["fmt", "--all", "--check"],
@@ -14,24 +28,42 @@ const GATES: [&[&str]; 3] = [
 ];
 
 fn main() -> ExitCode {
-    let args: Vec<_> = std::env::args_os().skip(1).collect();
-    if args.len() != 1 || args[0] != "verify" {
-        eprintln!("Usage: cargo xtask verify");
-        return ExitCode::from(2);
-    }
-    for gate in GATES {
-        println!("cargo {}", gate.join(" "));
-        match Command::new(env!("CARGO")).args(gate).status() {
-            Ok(status) if status.success() => {}
-            Ok(status) => {
-                eprintln!("cargo {} failed: {status}", gate[0]);
-                return ExitCode::FAILURE;
-            }
-            Err(error) => {
-                eprintln!("cargo {} did not start: {error}", gate[0]);
-                return ExitCode::FAILURE;
-            }
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let task = match args.as_slice() {
+        [task] => task.as_str(),
+        _ => "",
+    };
+    let result = match task {
+        "verify" => verify(),
+        "compare" => compare::live(root()),
+        "clips" => clips::generate(root()),
+        _ => {
+            eprintln!("{USAGE}");
+            return ExitCode::from(2);
+        }
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("{task}: {error}");
+            ExitCode::FAILURE
         }
     }
-    ExitCode::SUCCESS
+}
+
+fn root() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap_or(Path::new("."))
+}
+
+fn verify() -> Result<(), Box<dyn Error>> {
+    for gate in GATES {
+        println!("cargo {}", gate.join(" "));
+        let status = Command::new(env!("CARGO")).args(gate).status()?;
+        if !status.success() {
+            return Err(format!("cargo {} failed: {status}", gate[0]).into());
+        }
+    }
+    Ok(())
 }
