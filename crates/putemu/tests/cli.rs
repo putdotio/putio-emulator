@@ -88,14 +88,14 @@ fn reports_what_it_does_not_know() {
     );
     assert_eq!(putemu.get(&format!("/v2/files/list?{token}")).0, 200);
     assert_eq!(
-        putemu.get(&format!("/v2/files/list?{token}&hidden=1")).0,
+        putemu.get(&format!("/v2/files/list?{token}&invisible=1")).0,
         200
     );
 
     let unknown = putemu.log(&["--unknown"]);
     assert_eq!(unknown.len(), 2);
     assert_eq!(unknown[0]["path"], "/v2/rss/list");
-    assert_eq!(unknown[1]["unknown_options"], json!(["hidden"]));
+    assert_eq!(unknown[1]["unknown_options"], json!(["invisible"]));
     let log = putemu.log(&[]);
     assert_eq!(log.len(), 3);
     assert!(!json!(log).to_string().contains("putemu-token"));

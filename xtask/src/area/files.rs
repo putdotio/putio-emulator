@@ -9,15 +9,17 @@ pub const ALLOWED: &[Allowed] = &[
     ("GET", "/v2/files/list", Effect::Reads),
     ("OPTIONS", "/v2/files/list", Effect::Reads),
     ("POST", "/v2/files/list/continue", Effect::Reads),
+    ("GET", "/v2/files/list/items-shared-with-you", Effect::Reads),
     ("GET", "/v2/files/{}/next-file", Effect::Reads),
     ("GET", "/v2/files/{}", Effect::Reads),
     ("GET", "/v2/files/search", Effect::Reads),
     ("POST", "/v2/files/search/continue", Effect::Reads),
 ];
 
-const LIST_FLAGS: [&str; 14] = [
+const LIST_FLAGS: [&str; 16] = [
     "breadcrumbs",
     "codecs_parent",
+    "hidden",
     "media_info_parent",
     "media_metadata",
     "media_metadata_parent",
@@ -25,6 +27,7 @@ const LIST_FLAGS: [&str; 14] = [
     "mp4_status_parent",
     "mp4_stream_url",
     "mp4_stream_url_parent",
+    "no_cursor",
     "stream_url",
     "stream_url_parent",
     "total",
@@ -42,11 +45,18 @@ const DETAILS_FLAGS: [&str; 8] = [
     "video_metadata",
 ];
 
+const SHARED: &str = "shared with you";
 const LAST_VIDEO: &str = "next video after the last one";
 
 pub const KNOWN: &[Known] = &[
     ("list only NOPE", OWN_WORDS.0, OWN_WORDS.1),
     ("search for a long text", OWN_WORDS.0, OWN_WORDS.1),
+    ("shared with you, only NOPE", OWN_WORDS.0, OWN_WORDS.1),
+    (
+        SHARED,
+        &["body files", "body total"],
+        "the test account has a friend who shares files, the sample account does not",
+    ),
     (
         LAST_VIDEO,
         &[
@@ -165,6 +175,33 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
             let question = format!("details of {name} + every flag {value}");
             ask.get(&question, &format!("{path}?{query}"))?;
         }
+    }
+    let shared = "/v2/files/list/items-shared-with-you";
+    let shape = |list: &mut Value| list["body"]["parent"] = types(&list["body"]["parent"]);
+    ask.part(SHARED, shared, shape)?;
+    ask.part(SHARED, "/v2/files/list?parent_id=-2", shape)?;
+    for list in [
+        format!("{shared}?"),
+        "/v2/files/list?parent_id=-2&".to_owned(),
+    ] {
+        let path = format!("{list}file_type=NOPE");
+        ask.get("shared with you, only NOPE", &path)?;
+    }
+    for value in FLAG_VALUES {
+        let path = format!("{shared}?{}", all_flags(&LIST_FLAGS, value));
+        ask.part(SHARED, &path, shape)?;
+    }
+    for value in FLAG_VALUES {
+        ask.get(
+            &format!("one page with no_cursor={value}"),
+            &format!("/v2/files/list?parent_id={films}&per_page=1&no_cursor={value}"),
+        )?;
+    }
+    for content_type in ["video/mp4", "video", "nope"] {
+        ask.get(
+            &format!("list only content {content_type}"),
+            &format!("/v2/files/list?parent_id={films}&content_type={content_type}"),
+        )?;
     }
     ask.get("details of a missing file", "/v2/files/1")?;
     ask.part("details of the root", "/v2/files/0", |root| {

@@ -1,6 +1,6 @@
 use serde_json::{Value, json};
 
-use super::files::{File, Kind, any_file, content_file, content_type};
+use super::files::{File, Kind, ROOT, any_file, content_file, content_type};
 use crate::api::{ApiError, Call, Reply, ok};
 use crate::media::{self, SubtitleLink};
 use crate::operation::{Access, Evidence, Method, Operation, OptionKind, get};
@@ -13,7 +13,7 @@ pub const OPERATIONS: &[Operation] = &[
         "files.subtitles",
         "/v2/files/{id}/subtitles",
         Access::Account,
-        &[],
+        &[("languages", OptionKind::Text)],
         Evidence::Live,
         subtitles,
     ),
@@ -43,6 +43,50 @@ pub const OPERATIONS: &[Operation] = &[
         evidence: Evidence::Live,
         answer: set_start_from,
     },
+    Operation {
+        name: "files.start-from.save",
+        method: Method::Post,
+        path: "/v2/files/{id}/start-from",
+        access: Access::Account,
+        query: &[],
+        form: &[("time", OptionKind::Seconds)],
+        evidence: Evidence::Live,
+        answer: set_start_from,
+    },
+    Operation {
+        name: "files.start-from.clear",
+        method: Method::Post,
+        path: "/v2/files/{id}/start-from/delete",
+        access: Access::Account,
+        query: &[],
+        form: &[],
+        evidence: Evidence::Live,
+        answer: clear_start_from,
+    },
+    get(
+        "files.url",
+        "/v2/files/{id}/url",
+        Access::Account,
+        &[],
+        Evidence::Live,
+        storage_url,
+    ),
+    get(
+        "files.download",
+        "/v2/files/{id}/download",
+        Access::Media,
+        &[],
+        Evidence::Live,
+        download,
+    ),
+    get(
+        "files.xspf",
+        "/v2/files/{id}/xspf",
+        Access::Media,
+        &[],
+        Evidence::Live,
+        xspf,
+    ),
     get(
         "files.start-from.delete",
         "/v2/files/{id}/start-from/delete",
@@ -79,7 +123,12 @@ pub const OPERATIONS: &[Operation] = &[
         "files.hls",
         "/v2/files/{id}/hls/media.m3u8",
         Access::Media,
-        &[("max_subtitle_count", OptionKind::Number)],
+        &[
+            ("max_subtitle_count", OptionKind::Integer),
+            ("original", OptionKind::Flag),
+            ("subtitle_key", OptionKind::OneOf(&["all"])),
+            ("subtitle_languages", OptionKind::Text),
+        ],
         Evidence::Live,
         hls_master,
     ),
@@ -131,6 +180,14 @@ pub const OPERATIONS: &[Operation] = &[
             ("u", OptionKind::Text),
             ("stream", OptionKind::OneOf(&["1"])),
         ],
+        Evidence::Live,
+        content,
+    ),
+    get(
+        "media.download",
+        "/download/{id}",
+        Access::Media,
+        &[("u", OptionKind::Text)],
         Evidence::Live,
         content,
     ),
@@ -203,6 +260,51 @@ fn mp4_stream(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
 fn stream(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     let id = content_file(state, call)?.id;
     Ok(Reply::Redirect(content_url(call.base, call.setup, id)))
+}
+
+fn storage_url(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let id = content_file(state, call)?.id;
+    ok(json!({ "url": download_url(call, id) }))
+}
+
+fn download(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let id = content_file(state, call)?.id;
+    Ok(Reply::Redirect(download_url(call, id)))
+}
+
+fn xspf(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let id = call.path.id.unwrap_or(ROOT);
+    let file = state.files.get(id).ok_or_else(ApiError::not_found)?;
+    let mut played = vec![file];
+    if file.kind == Kind::Folder {
+        played = state.files.children(id);
+        played.retain(|file| matches!(file.kind, Kind::Video { .. }));
+    }
+    if played.is_empty() {
+        return Err(ApiError::not_found());
+    }
+    let tracks: String = played
+        .iter()
+        .map(|file| {
+            let title = escaped(&file.name);
+            let url = escaped(&download_url(call, file.id));
+            format!("<track><title>{title}</title><location>{url}</location></track>")
+        })
+        .collect();
+    Ok(Reply::Text {
+        content_type: "application/xspf+xml",
+        text: format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+             <playlist version=\"1\" xmlns=\"http://xspf.org/ns/0/\">\
+             <trackList>{tracks}</trackList></playlist>\n"
+        ),
+        download_name: Some(format!("{}.xspf", file.stem())),
+        cache_control: None,
+    })
+}
+
+fn escaped(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;")
 }
 
 fn hls_master(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
@@ -389,6 +491,14 @@ fn signed(call: &Call<'_>, path: &str) -> String {
 pub fn content_url(base: &str, setup: &Setup, id: u64) -> String {
     let token = &setup.download_token;
     format!("{base}/stream/{id}?u=file-{id}&stream=1&oauth_token={token}")
+}
+
+fn download_url(call: &Call<'_>, id: u64) -> String {
+    let token = &call.setup.download_token;
+    format!(
+        "{}/download/{id}?u=file-{id}&oauth_token={token}",
+        call.base
+    )
 }
 
 fn segment_url(call: &Call<'_>, id: u64, number: usize) -> String {
