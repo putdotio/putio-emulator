@@ -45,7 +45,9 @@ pub fn handle(app: &App, path: &str, parts: &Parts, body: &Bytes) -> Response {
                 if (400..600).contains(&fault.status)
                     && operations().any(|known| known.name == fault.operation) =>
             {
-                lock(&app.faults).push(fault);
+                let mut faults = lock(&app.faults);
+                faults.retain(|known| known.operation != fault.operation);
+                faults.push(fault);
                 json_reply(StatusCode::OK, &json!({ "added": true }))
             }
             _ => {

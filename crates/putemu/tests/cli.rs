@@ -235,6 +235,9 @@ fn a_fault_acts_on_its_operation_only() {
         200
     );
     assert_eq!(putemu.log(&[])[1]["status"], 503);
+
+    add(json!({ "operation": "files.list", "status": 500 }));
+    assert_eq!(putemu.get(list).0, 500);
 }
 
 #[test]
