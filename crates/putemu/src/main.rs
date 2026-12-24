@@ -6,6 +6,7 @@ mod log;
 mod media;
 mod operation;
 mod server;
+mod visitor;
 mod world;
 
 use std::error::Error;
