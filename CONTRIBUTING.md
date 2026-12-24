@@ -36,6 +36,8 @@ cargo build --package xtask
 PUTIO_TEST_TOKEN=... target/debug/xtask compare
 ```
 
+With `CARGO_TARGET_DIR`, the program is in that folder.
+
 Use a test account. The command keeps copies of the sample files there, in a
 folder named `putemu-fixture`, and changes nothing else. It stops when that
 folder holds a file that it did not make. It never prints or stores a live
