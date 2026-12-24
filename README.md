@@ -74,7 +74,8 @@ a secret. A test sends the secret as `Authorization: Bearer SECRET`:
   works on every reply.
 - A record hides a token from elsewhere in `oauth_token`, `access_token` and the
   `Authorization` header. All other fields show as sent, also passwords.
-- A control that began before a reset changes nothing and gets an error.
+- A control that began before a reset does not change the new put.io and gets an
+  error. `POST /_putemu/world` still makes its own.
 
 ## Links
 

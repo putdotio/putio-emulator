@@ -32,6 +32,8 @@ const BODY_LIMIT: usize = 1024 * 1024;
 /// More than any client sends. These are not limits of put.io.
 const ADDRESS_LIMIT: usize = 16 * 1024;
 const OPTION_LIMIT: usize = 200;
+/// What a control hears that began before a reset.
+pub const STARTED_AGAIN: &str = "putemu started this world again first";
 const LAST_MODIFIED: &str = "Mon, 05 Jan 2026 12:00:00 GMT";
 
 /// Sees each request, with the address of its world.
@@ -144,16 +146,19 @@ fn remove(file: &Path) {
 
 impl Host {
     /// Ends this world and everything open in it. Its port is free when this returns.
-    pub async fn close(&self) -> Result<(), &'static str> {
-        let number = lock(&self.world).setup.number;
-        if number == 1 {
-            return Err("the first put.io ends only with putemu itself");
-        }
+    pub async fn close(&self, life: &Life) -> Result<(), &'static str> {
+        let number = {
+            let mut world = self.enter(life).ok_or(STARTED_AGAIN)?;
+            if world.setup.number == 1 {
+                return Err("the first put.io ends only with putemu itself");
+            }
+            world.close();
+            world.setup.number
+        };
         if let Some(file) = lock(&self.app.running).remove(&number) {
             remove(&file);
         }
         self.port.send_replace(true);
-        lock(&self.world).close();
         self.port.closed().await;
         Ok(())
     }

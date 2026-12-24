@@ -1,7 +1,7 @@
 mod common;
 
 use std::collections::BTreeSet;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::net::TcpListener;
 
 use common::{Putemu, rest, status};
@@ -130,6 +130,17 @@ fn a_closed_world_leaves_nothing_behind() {
     assert_eq!(status, 400, "{error}");
     assert!(!putemu.run(&["close"]).status.success());
     assert_eq!(ureq::get(&putemu.video).call().unwrap().status(), 200);
+}
+
+#[test]
+fn a_close_that_began_before_a_reset_closes_nothing() {
+    let putemu = Putemu::start(&[]);
+    let world = putemu.world(&json!({}));
+    let mut late = world.begin_control("close", 2);
+    world.control("POST", "reset", &Value::Null);
+    late.write_all(b"{}").unwrap();
+    assert_eq!(status(late), 400);
+    assert_eq!(ureq::get(&world.video).call().unwrap().status(), 200);
 }
 
 #[test]

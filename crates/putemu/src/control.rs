@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 use crate::area::files::SAMPLE_VIDEO;
 use crate::area::playback;
-use crate::server::{App, Host, json_reply, lock};
+use crate::server::{App, Host, STARTED_AGAIN, json_reply, lock};
 use crate::world::{Life, Options};
 
 pub const PREFIX: &str = "/_putemu/";
@@ -52,10 +52,7 @@ async fn control(
     name: &str,
     body: &[u8],
 ) -> Result<Value, Box<dyn Error>> {
-    let enter = || {
-        host.enter(life)
-            .ok_or("putemu started this world again first")
-    };
+    let enter = || host.enter(life).ok_or(STARTED_AGAIN);
     match (method, name) {
         ("POST", "world") => return Ok(open(&host.app, 0, serde_json::from_slice(body)?)?),
         ("GET", "log") => {
@@ -72,7 +69,7 @@ async fn control(
             return Ok(json!({ "dropped": records.dropped(), "requests": records.entries() }));
         }
         ("GET", "fault") => return Ok(json!({ "faults": lock(&host.world).faults.list() })),
-        ("POST", "close") => host.close().await?,
+        ("POST", "close") => host.close(life).await?,
         ("POST", "reset") => enter()?.reset(),
         ("POST", "fault") => {
             let fault = serde_json::from_slice(body)?;
