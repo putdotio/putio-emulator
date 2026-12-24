@@ -102,11 +102,8 @@ impl Record {
                     if !is_known(value) {
                         UNKNOWN.clone_into(value);
                     }
-                } else if let Ok(mut json @ (Value::Object(_) | Value::Array(_))) =
-                    serde_json::from_str(value)
-                {
-                    hide_in(&mut json, &is_known);
-                    *value = json.to_string();
+                } else {
+                    hide_in_text(value, &is_known);
                 }
             }
         }
@@ -123,8 +120,20 @@ impl Record {
     }
 }
 
+/// Text can hold JSON. It stays exactly as sent when nothing in it has to go.
+fn hide_in_text(text: &mut String, is_known: &impl Fn(&str) -> bool) {
+    if let Ok(sent @ (Value::Array(_) | Value::Object(_))) = serde_json::from_str(text) {
+        let mut safe = sent.clone();
+        hide_in(&mut safe, is_known);
+        if safe != sent {
+            *text = safe.to_string();
+        }
+    }
+}
+
 fn hide_in(json: &mut Value, is_known: &impl Fn(&str) -> bool) {
     match json {
+        Value::String(text) => hide_in_text(text, is_known),
         Value::Array(items) => items.iter_mut().for_each(|item| hide_in(item, is_known)),
         Value::Object(fields) => {
             for (name, value) in fields {
