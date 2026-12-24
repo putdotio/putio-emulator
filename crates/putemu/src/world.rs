@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 
 use clap::Args;
@@ -10,6 +11,7 @@ use crate::area::auth::{Auth, Session};
 use crate::area::files::Files;
 use crate::fault::Faults;
 use crate::log::{Log, Records};
+use crate::situation::Situation;
 
 /// One private put.io.
 #[derive(Debug)]
@@ -30,7 +32,7 @@ pub struct World {
 pub struct Life(watch::Receiver<()>);
 
 /// What a test can choose when it makes a world.
-#[derive(Clone, Copy, Debug, Default, Args, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Args, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Options {
     /// Sign in every device without `putemu approve`
@@ -39,6 +41,9 @@ pub struct Options {
     /// Keep whole requests for tests, with passwords and other fields
     #[arg(long)]
     pub record: bool,
+    /// Start with a problem: expired-account, lost-file, one-503 or a JSON file
+    #[arg(long, value_name = "NAME", value_parser = Situation::load)]
+    pub situation: Option<Situation>,
 }
 
 /// What stays the same for as long as a world exists.
@@ -60,16 +65,18 @@ pub struct State {
     pub auth: Auth,
     pub account: Account,
     pub files: Files,
+    pub lost_files: BTreeSet<u64>,
 }
 
 impl World {
     pub fn new(setup: Setup) -> Self {
+        let situation = setup.options.situation.clone().unwrap_or_default();
         Self {
             records: setup.options.record.then(Records::default),
             setup,
-            state: State::sample(),
+            state: State::sample(&situation),
             log: Log::default(),
-            faults: Faults::default(),
+            faults: Faults::new(&situation.faults),
             clock: None,
             life: watch::Sender::new(()),
         }
@@ -130,11 +137,15 @@ impl Setup {
 }
 
 impl State {
-    fn sample() -> Self {
+    fn sample(situation: &Situation) -> Self {
         Self {
             auth: Auth::default(),
-            account: Account::sample(),
+            account: Account {
+                plan: situation.account.clone(),
+                ..Account::sample()
+            },
             files: Files::sample(),
+            lost_files: situation.lost_files.clone(),
         }
     }
 }
@@ -156,7 +167,7 @@ mod tests {
                 ([127, 0, 0, 1], 1).into(),
                 Options {
                     approve_codes: true,
-                    record: false,
+                    ..Options::default()
                 },
             )
         })

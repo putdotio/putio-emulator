@@ -1,3 +1,5 @@
+use jiff::SignedDuration;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::files::{ROOT, SORTS, Trashed, icon};
@@ -102,6 +104,22 @@ pub const OPERATIONS: &[Operation] = &[
     ),
 ];
 
+/// What the user pays for.
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Plan {
+    pub status: Status,
+    pub days_until_files_are_deleted: Option<u16>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Status {
+    #[default]
+    Active,
+    Inactive,
+    Stranger,
+}
 const SETTINGS: Options = &[
     ("beta_user", OptionKind::Flag),
     ("callback_url", OptionKind::Text),
@@ -135,6 +153,7 @@ const SETTINGS: Options = &[
 
 #[derive(Debug)]
 pub struct Account {
+    pub plan: Plan,
     pub username: String,
     pub mail: String,
     pub disk_size: u64,
@@ -149,6 +168,7 @@ impl Account {
             _ => Map::new(),
         };
         Self {
+            plan: Plan::default(),
             username: "robin".to_owned(),
             mail: "robin@example.com".to_owned(),
             disk_size: 100_000_000_000,
@@ -276,9 +296,13 @@ fn info(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
         .files
         .get(ROOT)
         .map_or(0, |root| state.files.size(root));
+    let files_will_be_deleted_at = account.plan.days_until_files_are_deleted.map(|days| {
+        let date = call.now + SignedDuration::from_hours(24 * i64::from(days));
+        date.strftime("%Y-%m-%dT%H:%M:%S").to_string()
+    });
     let mut info = json!({
-        "account_active": true,
-        "account_status": "active",
+        "account_active": account.plan.status == Status::Active,
+        "account_status": account.plan.status,
         "avatar_url": format!("{}/avatars/{}.png", call.base, account.username),
         "can_create_sub_account": false,
         "disk": {
@@ -287,7 +311,7 @@ fn info(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
             "used": used,
         },
         "family_owner": account.username,
-        "files_will_be_deleted_at": null,
+        "files_will_be_deleted_at": files_will_be_deleted_at,
         "is_eligible_for_friend_invitation": false,
         "is_sub_account": false,
         "mail": account.mail,

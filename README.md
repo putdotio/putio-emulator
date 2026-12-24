@@ -35,6 +35,17 @@ code, or use the token `putemu-token`.
 | `putemu log --unknown` | Shows requests and options that `putemu` does not know |
 | `putemu operations` | Lists what it can answer and how each answer was checked |
 
+`putemu start --situation NAME` starts with a problem, and a reset brings it back:
+
+| Situation | What is wrong |
+| --- | --- |
+| `expired-account` | The account is not active. Its files go away in 7 days |
+| `lost-file` | The video of the link above shows in lists, but does not play |
+| `one-503` | The first request for an HLS stream fails |
+
+You can also write your own [JSON file](crates/putemu/situations) and use its path.
+Situations follow the put.io clients. Nobody compared their answers with put.io.
+
 - Every command has `--json` and `--port`. The port chooses the put.io.
 - A request that it does not know gets status 501 and the name of the missing part.
 - Files, names and videos are made up. Nothing leaves your machine.
@@ -46,7 +57,7 @@ a secret. A test sends the secret as `Authorization: Bearer SECRET`:
 
 | Request | JSON body | What it does |
 | --- | --- | --- |
-| `POST /_putemu/world` | `{}` | Makes another put.io |
+| `POST /_putemu/world` | `{"situation": "one-503"}` or `{}` | Makes another put.io. A situation is a name or the JSON of your file |
 | `POST /_putemu/fault` | `{"operation": "files.list", "effect": {"status": 503}, "times": 1}` | Breaks replies. `putemu fault --help` lists the effects |
 | `GET /_putemu/fault` | | Lists the faults and how many requests wait |
 | `POST /_putemu/fault/release` | `{"operation": "files.list"}` | Lets the requests go on that `"effect": "hold"` stopped |
