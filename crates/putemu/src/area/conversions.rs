@@ -157,6 +157,11 @@ impl Conversions {
             .map_or_else(none, |conversion| conversion.json(id, now))
     }
 
+    pub fn all_json(&self, now: Timestamp) -> impl Iterator<Item = (u64, Value)> {
+        let all = self.0.iter();
+        all.map(move |(id, conversion)| (*id, conversion.json(*id, now)))
+    }
+
     pub fn settle(&mut self, now: Timestamp) {
         for conversion in self.0.values_mut() {
             if conversion.end.is_none() && conversion.ends_at() <= now {

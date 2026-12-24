@@ -7,6 +7,7 @@ mod media;
 mod operation;
 mod server;
 mod situation;
+mod updates;
 mod upload;
 mod visitor;
 mod world;

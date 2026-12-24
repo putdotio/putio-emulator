@@ -310,6 +310,11 @@ impl State {
         self.transfers.add("", name, parent, now)
     }
 
+    pub fn transfers_json(&self, now: Timestamp) -> impl Iterator<Item = (u64, Value)> {
+        let transfers = self.transfers.transfers.iter();
+        transfers.map(move |transfer| (transfer.id, transfer.json(self, now)))
+    }
+
     pub fn transfer_json(&self, id: u64, now: Timestamp) -> Value {
         let transfer = self.transfers.get(id);
         transfer.map_or(Value::Null, |transfer| transfer.json(self, now))

@@ -715,7 +715,7 @@ fn list(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
 fn list_shared(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     file_types(call)?;
     let root = state.files.get(ROOT).ok_or_else(ApiError::not_found)?;
-    let mut parent = file_json(state, call, root);
+    let mut parent = file_json(state, call.base, root);
     parent.insert("id".to_owned(), json!(SHARED_WITH_YOU));
     parent.insert("name".to_owned(), json!("Items shared with you"));
     parent.insert("parent_id".to_owned(), json!(ROOT));
@@ -922,8 +922,7 @@ fn page(state: &State, call: &Call<'_>, listing: &Listing) -> Value {
     json!({ "cursor": cursor, "files": files })
 }
 
-pub fn file_json(state: &State, call: &Call<'_>, file: &File) -> Map<String, Value> {
-    let base = call.base;
+pub fn file_json(state: &State, base: &str, file: &File) -> Map<String, Value> {
     let (icon, screenshot) = match file.kind {
         Kind::Folder => (format!("{base}/images/file_types/folder.png"), None),
         Kind::Text | Kind::Other(_) => {
@@ -970,7 +969,7 @@ pub fn file_json(state: &State, call: &Call<'_>, file: &File) -> Map<String, Val
 
 /// A reply about a file that is new has its exact times.
 pub fn new_file_json(state: &State, call: &Call<'_>, file: &File) -> Map<String, Value> {
-    let mut json = file_json(state, call, file);
+    let mut json = file_json(state, call.base, file);
     json.insert("created_at".to_owned(), json!(file.created_at));
     json.insert("updated_at".to_owned(), json!(file.updated_at));
     json
@@ -979,7 +978,7 @@ pub fn new_file_json(state: &State, call: &Call<'_>, file: &File) -> Map<String,
 /// The file with the parts that flags ask for. A list names the flags of its
 /// folder with `suffix`.
 fn detailed_json(state: &State, call: &Call<'_>, file: &File, suffix: &str) -> Value {
-    let mut json = file_json(state, call, file);
+    let mut json = file_json(state, call.base, file);
     if !matches!(file.kind, Kind::Video { .. }) {
         return Value::Object(json);
     }
