@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use std::cmp::Ordering;
+use std::collections::{BTreeMap, BTreeSet};
 
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
@@ -12,9 +13,27 @@ use crate::world::State;
 pub const ROOT: u64 = 0;
 pub const SAMPLE_VIDEO: u64 = 1001;
 const DEFAULT_PAGE: usize = 1000;
-const FILE_TYPES: OptionKind = OptionKind::OneOf(&[
+const MADE_UP_SEARCH_LIMIT: usize = 290;
+const BEST_FIRST: &str = "BEST";
+const TYPES: [&str; 9] = [
     "FOLDER", "FILE", "AUDIO", "VIDEO", "IMAGE", "ARCHIVE", "PDF", "TEXT", "SWF",
-]);
+];
+const FILE_TYPES: OptionKind = OptionKind::OneOf(&TYPES);
+
+pub const SORTS: [&str; 12] = [
+    "NAME_ASC",
+    "NAME_DESC",
+    "SIZE_ASC",
+    "SIZE_DESC",
+    "DATE_ASC",
+    "DATE_DESC",
+    "MODIFIED_ASC",
+    "MODIFIED_DESC",
+    "TYPE_ASC",
+    "TYPE_DESC",
+    "WATCH_ASC",
+    "WATCH_DESC",
+];
 
 pub const OPERATIONS: &[Operation] = &[
     get(
@@ -24,11 +43,21 @@ pub const OPERATIONS: &[Operation] = &[
         &[
             ("parent_id", OptionKind::Number),
             ("per_page", OptionKind::Number),
+            ("file_type", OptionKind::Text),
+            ("sort_by", OptionKind::OneOf(&SORTS)),
             ("breadcrumbs", OptionKind::Flag),
+            ("total", OptionKind::Flag),
+            ("codecs_parent", OptionKind::Flag),
             ("media_info_parent", OptionKind::Flag),
+            ("media_metadata", OptionKind::Flag),
+            ("media_metadata_parent", OptionKind::Flag),
+            ("mp4_status", OptionKind::Flag),
             ("mp4_status_parent", OptionKind::Flag),
+            ("mp4_stream_url", OptionKind::Flag),
             ("mp4_stream_url_parent", OptionKind::Flag),
+            ("stream_url", OptionKind::Flag),
             ("stream_url_parent", OptionKind::Flag),
+            ("video_metadata", OptionKind::Flag),
             ("video_metadata_parent", OptionKind::Flag),
         ],
         Evidence::Live,
@@ -46,6 +75,50 @@ pub const OPERATIONS: &[Operation] = &[
         ],
         evidence: Evidence::Live,
         answer: list_continue,
+    },
+    get(
+        "files.details",
+        "/v2/files/{id}",
+        Access::Account,
+        &[
+            ("codecs", OptionKind::Flag),
+            ("media_info", OptionKind::Flag),
+            ("media_metadata", OptionKind::Flag),
+            ("mp4_status", OptionKind::Flag),
+            ("mp4_stream_url", OptionKind::Flag),
+            ("start_from", OptionKind::Flag),
+            ("stream_url", OptionKind::Flag),
+            ("video_metadata", OptionKind::Flag),
+        ],
+        Evidence::Live,
+        details,
+    ),
+    get(
+        "files.search",
+        "/v2/files/search",
+        Access::Account,
+        &[
+            ("query", OptionKind::Text),
+            ("per_page", OptionKind::Number),
+            // put.io takes these two and finds the same files.
+            ("file_type", OptionKind::Text),
+            ("type", OptionKind::Text),
+        ],
+        Evidence::Live,
+        search,
+    ),
+    Operation {
+        name: "files.search.continue",
+        method: Method::Post,
+        path: "/v2/files/search/continue",
+        access: Access::Account,
+        query: &[("per_page", OptionKind::Number)],
+        form: &[
+            ("cursor", OptionKind::Text),
+            ("per_page", OptionKind::Number),
+        ],
+        evidence: Evidence::Live,
+        answer: search_continue,
     },
     get(
         "files.next",
@@ -82,7 +155,18 @@ pub const OPERATIONS: &[Operation] = &[
 ];
 
 #[derive(Debug)]
-pub struct Files(BTreeMap<u64, File>);
+pub struct Files {
+    files: BTreeMap<u64, File>,
+    trash: Vec<Trashed>,
+    next_id: u64,
+}
+
+/// A deleted file with everything below it, the file itself first.
+#[derive(Debug)]
+pub struct Trashed {
+    pub files: Vec<File>,
+    pub deleted_at: Timestamp,
+}
 
 #[derive(Clone, Debug)]
 pub struct File {
@@ -92,6 +176,8 @@ pub struct File {
     pub created_at: String,
     pub updated_at: String,
     pub first_accessed_at: Option<String>,
+    /// A folder keeps the sort order that the account had when it was made.
+    pub sort_by: Option<&'static str>,
     pub kind: Kind,
 }
 
@@ -102,7 +188,63 @@ pub enum Kind {
     Text { text: &'static str },
 }
 
+impl Trashed {
+    pub fn id(&self) -> Option<u64> {
+        self.files.first().map(|file| file.id)
+    }
+
+    pub fn size(&self) -> u64 {
+        self.files
+            .iter()
+            .map(|file| file.bytes().len() as u64)
+            .sum()
+    }
+}
+
+/// The time that sorts files. Most replies show it without the fraction.
+pub fn exact_time(time: Timestamp) -> String {
+    time.strftime("%Y-%m-%dT%H:%M:%S%.6f").to_string()
+}
+
+fn whole_seconds(time: &str) -> &str {
+    time.split_once('.').map_or(time, |(seconds, _)| seconds)
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum NamePart {
+    Number(u64),
+    Text(String),
+}
+
+/// Puts `Episode 9` before `Episode 10`.
+fn name_order(name: &str) -> Vec<NamePart> {
+    let mut parts = Vec::new();
+    let mut rest = name.to_lowercase();
+    while let Some(first) = rest.chars().next() {
+        let digits = first.is_ascii_digit();
+        let end = rest.find(|sign: char| sign.is_ascii_digit() != digits);
+        let next = rest.split_off(end.unwrap_or(rest.len()));
+        parts.push(match rest.parse() {
+            Ok(number) if digits => NamePart::Number(number),
+            _ => NamePart::Text(rest),
+        });
+        rest = next;
+    }
+    parts
+}
+
+pub fn time_text(time: Timestamp) -> String {
+    time.strftime("%Y-%m-%dT%H:%M:%S").to_string()
+}
+
 impl File {
+    pub fn start_from(&self) -> u64 {
+        match self.kind {
+            Kind::Video { start_from } => start_from,
+            _ => 0,
+        }
+    }
+
     pub fn file_type(&self) -> &'static str {
         match self.kind {
             Kind::Folder => "FOLDER",
@@ -163,26 +305,153 @@ impl Files {
                 created_at: "2026-01-05T12:00:00".to_owned(),
                 updated_at: "2026-01-05T12:00:00".to_owned(),
                 first_accessed_at: None,
+                sort_by: (id != ROOT).then_some("NAME_ASC"),
                 kind,
             };
             (id, file)
         })
         .collect();
-        Self(files)
+        Self {
+            files,
+            trash: Vec::new(),
+            next_id: 2001,
+        }
     }
 
     pub fn get(&self, id: u64) -> Option<&File> {
-        self.0.get(&id)
+        self.files.get(&id)
+    }
+
+    pub fn get_mut(&mut self, id: u64) -> Option<&mut File> {
+        self.files.get_mut(&id)
+    }
+
+    pub fn all(&self) -> impl Iterator<Item = &File> {
+        self.files.values()
+    }
+
+    pub fn create_folder(
+        &mut self,
+        parent: u64,
+        name: &str,
+        sort_by: Option<&'static str>,
+        now: Timestamp,
+    ) -> u64 {
+        let id = self.next_id;
+        self.next_id += 1;
+        let file = File {
+            id,
+            parent: Some(parent),
+            name: name.to_owned(),
+            created_at: exact_time(now),
+            updated_at: exact_time(now),
+            first_accessed_at: None,
+            sort_by,
+            kind: Kind::Folder,
+        };
+        self.files.insert(id, file);
+        id
+    }
+
+    /// Takes a file out, with everything below it.
+    pub fn remove(&mut self, id: u64) -> Vec<File> {
+        let mut removed = Vec::new();
+        let mut next = vec![id];
+        while let Some(id) = next.pop() {
+            next.extend(self.children(id).iter().map(|file| file.id));
+            removed.extend(self.files.remove(&id));
+        }
+        removed
+    }
+
+    pub fn trash(&self) -> &[Trashed] {
+        &self.trash
+    }
+
+    pub fn move_to_trash(&mut self, id: u64, now: Timestamp) {
+        let files = self.remove(id);
+        self.trash.push(Trashed {
+            files,
+            deleted_at: now,
+        });
+    }
+
+    /// Takes one entry out of the trash.
+    pub fn take_trashed(&mut self, id: u64) -> Option<Trashed> {
+        let index = self.trash.iter().position(|entry| entry.id() == Some(id))?;
+        Some(self.trash.remove(index))
+    }
+
+    /// Puts files back where they were, or into the root when that is gone.
+    pub fn restore(&mut self, entries: Vec<Trashed>, now: Timestamp) {
+        let tops: Vec<_> = entries.iter().filter_map(Trashed::id).collect();
+        let files = entries.into_iter().flat_map(|entry| entry.files);
+        self.files.extend(files.map(|file| (file.id, file)));
+        for id in tops {
+            let parent = self.get(id).and_then(|file| file.parent);
+            let is_gone = parent.is_none_or(|parent| self.get(parent).is_none());
+            if let Some(file) = self.files.get_mut(&id).filter(|_| is_gone) {
+                file.parent = Some(ROOT);
+            }
+            self.make_name_free(id, now);
+        }
+    }
+
+    fn make_name_free(&mut self, id: u64, now: Timestamp) {
+        let Some(file) = self.get(id) else {
+            return;
+        };
+        let siblings = self
+            .all()
+            .filter(|other| other.parent == file.parent && other.id != id);
+        let taken: BTreeSet<_> = siblings.map(|other| other.name.to_lowercase()).collect();
+        let with_code = |number: u64| {
+            let code = format!("{:08x}", crc32fast::hash(&(id + number).to_le_bytes()));
+            match file.extension() {
+                Some(extension) => format!("{} {code}.{extension}", file.stem()),
+                None => format!("{} {code}", file.name),
+            }
+        };
+        let mut name = file.name.clone();
+        let mut codes = (0..).map(with_code);
+        while taken.contains(&name.to_lowercase()) {
+            name = codes.next().unwrap_or_default();
+        }
+        if let Some(file) = self.files.get_mut(&id).filter(|file| file.name != name) {
+            file.name = name;
+            file.updated_at = exact_time(now);
+        }
     }
 
     pub fn children(&self, folder: u64) -> Vec<&File> {
         let mut files: Vec<_> = self
-            .0
-            .values()
+            .all()
             .filter(|file| file.parent == Some(folder))
             .collect();
-        files.sort_by_key(|file| file.name.to_lowercase());
+        self.sort(&mut files, "NAME_ASC");
         files
+    }
+
+    pub fn sort(&self, files: &mut [&File], sort_by: &str) {
+        let (field, direction) = sort_by.split_once('_').unwrap_or((sort_by, "ASC"));
+        files.sort_by_cached_key(|file| file.name.to_lowercase());
+        if field == "WATCH" {
+            files.sort_by_key(|file| file.kind == Kind::Folder);
+        }
+        let descending = direction == "DESC";
+        files.sort_by(|a, b| {
+            let order = match field {
+                "NAME" => name_order(&a.name).cmp(&name_order(&b.name)),
+                "SIZE" => self.size(a).cmp(&self.size(b)),
+                "DATE" => a.created_at.cmp(&b.created_at),
+                "MODIFIED" => a.updated_at.cmp(&b.updated_at),
+                BEST_FIRST => a.name.len().cmp(&b.name.len()),
+                "TYPE" => a.file_type().cmp(b.file_type()),
+                _ if a.kind == Kind::Folder || b.kind == Kind::Folder => Ordering::Equal,
+                _ => a.start_from().cmp(&b.start_from()),
+            };
+            if descending { order.reverse() } else { order }
+        });
     }
 
     pub fn size(&self, file: &File) -> u64 {
@@ -200,7 +469,7 @@ impl Files {
     pub fn ancestors(&self, file: &File) -> Vec<&File> {
         let mut folders = Vec::new();
         let mut next = file.parent;
-        while let Some(folder) = next.and_then(|id| self.0.get(&id)) {
+        while let Some(folder) = next.and_then(|id| self.get(id)) {
             folders.push(folder);
             next = folder.parent;
         }
@@ -231,16 +500,15 @@ impl Files {
         if let Some(File {
             kind: Kind::Video { start_from },
             ..
-        }) = self.0.get_mut(&id)
+        }) = self.files.get_mut(&id)
         {
             *start_from = seconds;
         }
     }
 
     pub fn mark_accessed(&mut self, id: u64, now: Timestamp) {
-        if let Some(file) = self.0.get_mut(&id) {
-            file.first_accessed_at
-                .get_or_insert_with(|| now.strftime("%Y-%m-%dT%H:%M:%S").to_string());
+        if let Some(file) = self.files.get_mut(&id) {
+            file.first_accessed_at.get_or_insert_with(|| time_text(now));
         }
     }
 }
@@ -262,6 +530,12 @@ pub fn content_file<'a>(state: &'a State, call: &Call<'_>) -> Result<&'a File, A
     Ok(file)
 }
 
+fn details(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let id = call.path.id.unwrap_or(ROOT);
+    let file = state.files.get(id).ok_or_else(ApiError::not_found)?;
+    ok(json!({ "file": detailed_json(state, call, file, "") }))
+}
+
 fn list(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     let parent = call
         .query
@@ -269,10 +543,18 @@ fn list(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
         .and_then(|value| value.parse().ok())
         .map_or(state.files.get(ROOT), |id| state.files.get(id))
         .ok_or_else(ApiError::not_found)?;
-    let mut body = page(state, call, parent.id, 0);
-    body["parent"] = parent_json(state, call, parent);
+    let sort_by = call.query.get("sort_by").cloned();
+    let listing = Listing {
+        start: 0,
+        size: page_size(call).unwrap_or(DEFAULT_PAGE),
+        sort_by: sort_by.unwrap_or_else(|| folder_sort(state, parent).to_owned()),
+        types: file_types(call)?,
+        source: Source::Folder(parent.id),
+    };
+    let mut body = page(state, call, &listing);
+    body["parent"] = detailed_json(state, call, parent, "_parent");
     if parent.kind == Kind::Folder {
-        body["total"] = json!(state.files.children(parent.id).len());
+        body["total"] = json!(listing.files(state).len());
     }
     if call.flag("breadcrumbs") {
         body["breadcrumbs"] = state
@@ -286,14 +568,136 @@ fn list(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
 }
 
 fn list_continue(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
-    let (folder, start) = call
-        .form
-        .get("cursor")
-        .and_then(|cursor| cursor.strip_prefix("putemu-"))
-        .and_then(|cursor| cursor.split_once('-'))
-        .and_then(|(folder, start)| Some((folder.parse().ok()?, start.parse().ok()?)))
-        .ok_or_else(|| ApiError::not_understood(400, "BadRequest"))?;
-    ok(page(state, call, folder, start))
+    let listing = Listing::of_request(call)?;
+    ok(page(state, call, &listing))
+}
+
+fn search(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let text = call.query.get("query").cloned().unwrap_or_default();
+    if text.len() > MADE_UP_SEARCH_LIMIT {
+        let message = "The search text is too long";
+        return Err(ApiError::new(400, "SEARCH_TOO_LONG_QUERY", message));
+    }
+    let listing = Listing {
+        start: 0,
+        size: page_size(call).unwrap_or(DEFAULT_PAGE),
+        sort_by: BEST_FIRST.to_owned(),
+        types: String::new(),
+        source: Source::Search(text),
+    };
+    found(state, call, &listing)
+}
+
+fn search_continue(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let listing = Listing::of_request(call)?;
+    found(state, call, &listing)
+}
+
+fn file_types(call: &Call<'_>) -> Result<String, ApiError> {
+    let types = call.query.get("file_type").cloned().unwrap_or_default();
+    let known = |kind: &str| TYPES.contains(&kind);
+    if types.is_empty() || types.split(',').all(known) {
+        Ok(types)
+    } else {
+        Err(ApiError::invalid_value("file_type"))
+    }
+}
+
+fn found(state: &State, call: &Call<'_>, listing: &Listing) -> Result<Reply, ApiError> {
+    let mut body = page(state, call, listing);
+    body["total"] = json!(listing.files(state).len());
+    ok(body)
+}
+
+/// One view of the files. A cursor is the text of it, so `putemu` keeps no list.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Listing {
+    start: usize,
+    size: usize,
+    sort_by: String,
+    types: String,
+    source: Source,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Source {
+    Folder(u64),
+    Search(String),
+}
+
+impl Listing {
+    fn cursor(&self, start: usize) -> String {
+        let (name, value) = match &self.source {
+            Source::Folder(id) => ("folder", id.to_string()),
+            Source::Search(text) => ("search", text.clone()),
+        };
+        let Self {
+            size,
+            sort_by,
+            types,
+            ..
+        } = self;
+        format!("putemu:{start}:{size}:{sort_by}:{types}:{name}:{value}")
+    }
+
+    pub fn of_cursor(cursor: &str) -> Option<Self> {
+        let mut parts = cursor.strip_prefix("putemu:")?.splitn(6, ':');
+        let mut next = || parts.next();
+        Some(Self {
+            start: next()?.parse().ok()?,
+            size: next()?.parse().ok()?,
+            sort_by: next()?.to_owned(),
+            types: next()?.to_owned(),
+            source: match (next()?, next()?) {
+                ("folder", id) => Source::Folder(id.parse().ok()?),
+                ("search", text) => Source::Search(text.to_owned()),
+                _ => return None,
+            },
+        })
+    }
+
+    fn of_request(call: &Call<'_>) -> Result<Self, ApiError> {
+        let cursor = call.form.get("cursor").map(String::as_str);
+        let mut listing = cursor
+            .and_then(Self::of_cursor)
+            .ok_or_else(|| ApiError::not_understood(400, "BadRequest"))?;
+        listing.size = page_size(call).unwrap_or(listing.size);
+        Ok(listing)
+    }
+
+    pub fn files<'a>(&self, state: &'a State) -> Vec<&'a File> {
+        let mut files: Vec<_> = state
+            .files
+            .all()
+            .filter(|file| match &self.source {
+                Source::Folder(id) => file.parent == Some(*id),
+                Source::Search(text) => {
+                    let name = file.stem().to_lowercase();
+                    let names: Vec<_> = name.split(|sign: char| !sign.is_alphanumeric()).collect();
+                    file.id != ROOT
+                        && text
+                            .to_lowercase()
+                            .split_whitespace()
+                            .all(|word| names.iter().any(|name| name.starts_with(word)))
+                }
+            })
+            .filter(|file| {
+                self.types.is_empty() || self.types.split(',').any(|kind| kind == file.file_type())
+            })
+            .collect();
+        state.files.sort(&mut files, &self.sort_by);
+        files
+    }
+}
+
+pub fn account_sort(state: &State) -> &'static str {
+    let wanted = state.account.settings.get("sort_by");
+    let known = |sort: &&str| wanted.and_then(Value::as_str) == Some(*sort);
+    SORTS.into_iter().find(known).unwrap_or("NAME_ASC")
+}
+
+fn folder_sort(state: &State, folder: &File) -> &'static str {
+    folder.sort_by.unwrap_or_else(|| account_sort(state))
 }
 
 fn next(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
@@ -326,29 +730,34 @@ pub fn icon(_: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
     })
 }
 
-fn page_size(call: &Call<'_>) -> usize {
+pub fn page_size(call: &Call<'_>) -> Option<usize> {
     call.query
         .get("per_page")
         .or_else(|| call.form.get("per_page"))
         .and_then(|value| value.parse().ok())
         .filter(|size| *size > 0)
-        .unwrap_or(DEFAULT_PAGE)
 }
 
-fn page(state: &State, call: &Call<'_>, folder: u64, start: usize) -> Value {
-    let children = state.files.children(folder);
-    let end = start.saturating_add(page_size(call));
-    let cursor = (end < children.len()).then(|| format!("putemu-{folder}-{end}"));
-    let files: Vec<_> = children
+fn page(state: &State, call: &Call<'_>, listing: &Listing) -> Value {
+    let all = listing.files(state);
+    let end = listing.start.saturating_add(listing.size);
+    let cursor = (end < all.len()).then(|| listing.cursor(end));
+    let files: Vec<_> = all
         .into_iter()
-        .skip(start)
-        .take(end - start)
-        .map(|file| Value::Object(file_json(state, call, file)))
+        .skip(listing.start)
+        .take(listing.size)
+        .map(|file| {
+            let mut json = detailed_json(state, call, file, "");
+            if matches!(listing.source, Source::Search(_)) {
+                json["sender_name"] = json!(state.account.username);
+            }
+            json
+        })
         .collect();
     json!({ "cursor": cursor, "files": files })
 }
 
-fn file_json(state: &State, call: &Call<'_>, file: &File) -> Map<String, Value> {
+pub fn file_json(state: &State, call: &Call<'_>, file: &File) -> Map<String, Value> {
     let base = call.base;
     let (icon, screenshot) = match file.kind {
         Kind::Folder => (format!("{base}/images/file_types/folder.png"), None),
@@ -364,7 +773,7 @@ fn file_json(state: &State, call: &Call<'_>, file: &File) -> Map<String, Value> 
     let mut put = |name: &str, value: Value| json.insert(name.to_owned(), value);
     put("content_type", json!(content_type(file)));
     put("crc32", json!(crc32));
-    put("created_at", json!(file.created_at));
+    put("created_at", json!(whole_seconds(&file.created_at)));
     put("extension", json!(file.extension()));
     put("file_type", json!(file.file_type()));
     put("first_accessed_at", json!(file.first_accessed_at));
@@ -380,47 +789,57 @@ fn file_json(state: &State, call: &Call<'_>, file: &File) -> Map<String, Value> 
     put("screenshot", json!(screenshot));
     put("sha1", json!(""));
     put("size", json!(state.files.size(file)));
-    put("updated_at", json!(file.updated_at));
+    put("updated_at", json!(whole_seconds(&file.updated_at)));
     match file.kind {
-        Kind::Folder => put("sort_by", json!("NAME_ASC")),
+        Kind::Folder => put("sort_by", json!(folder_sort(state, file))),
         Kind::Video { start_from } => put("start_from", json!(start_from)),
         Kind::Text { .. } => None,
     };
     json
 }
 
-fn parent_json(state: &State, call: &Call<'_>, file: &File) -> Value {
+/// The file with the parts that flags ask for. A list names the flags of its
+/// folder with `suffix`.
+fn detailed_json(state: &State, call: &Call<'_>, file: &File, suffix: &str) -> Value {
     let mut json = file_json(state, call, file);
     if !matches!(file.kind, Kind::Video { .. }) {
         return Value::Object(json);
     }
+    let asked = |name: &str| call.flag(&format!("{name}{suffix}"));
     let mut put = |name: &str, value: Value| json.insert(name.to_owned(), value);
-    if call.flag("mp4_status_parent") {
+    if asked("mp4_status") || (suffix.is_empty() && asked("mp4_stream_url")) {
         put("mp4_size", Value::Null);
         put("need_convert", json!(false));
     }
-    if call.flag("stream_url_parent") {
+    if asked("stream_url") {
         put(
             "stream_url",
             json!(content_url(call.base, call.setup, file.id)),
         );
     }
-    if call.flag("video_metadata_parent") {
-        put(
-            "video_metadata",
-            json!({
-                "aspect_ratio": 640.0 / 360.0,
-                "codec": "h264",
-                "duration": CLIP.seconds,
-                "height": 360,
-                "width": 640,
-            }),
-        );
+    if asked("media_metadata") {
+        put("media_metadata", video_metadata());
+    } else if asked("video_metadata") {
+        put("video_metadata", video_metadata());
     }
-    if call.flag("media_info_parent") {
+    if asked("codecs") {
+        let codecs = "video/mp4; codecs=\"avc1.64001F, mp4a.40.2\"";
+        put("content_type_and_codecs", json!(codecs));
+    }
+    if asked("media_info") {
         put("media_info", media_info());
     }
     Value::Object(json)
+}
+
+fn video_metadata() -> Value {
+    json!({
+        "aspect_ratio": 640.0 / 360.0,
+        "codec": "h264",
+        "duration": CLIP.seconds,
+        "height": 360,
+        "width": 640,
+    })
 }
 
 fn media_info() -> Value {

@@ -1,8 +1,8 @@
 use serde_json::{Map, Value, json};
 
-use super::files::{ROOT, icon};
+use super::files::{ROOT, SORTS, Trashed, icon};
 use crate::api::{ApiError, Call, Reply, ok};
-use crate::operation::{Access, Evidence, Method, Operation, OptionKind, get};
+use crate::operation::{Access, Evidence, Method, Operation, OptionKind, Options, get};
 use crate::world::State;
 
 /// These keep the memory small. They are not limits of put.io.
@@ -31,6 +31,16 @@ pub const OPERATIONS: &[Operation] = &[
         Evidence::Live,
         settings,
     ),
+    Operation {
+        name: "account.settings.save",
+        method: Method::Post,
+        path: "/v2/account/settings",
+        access: Access::Account,
+        query: &[],
+        form: SETTINGS,
+        evidence: Evidence::Assumed,
+        answer: save_settings,
+    },
     get(
         "config",
         "/v2/config",
@@ -67,6 +77,37 @@ pub const OPERATIONS: &[Operation] = &[
         Evidence::Assumed,
         icon,
     ),
+];
+
+const SETTINGS: Options = &[
+    ("beta_user", OptionKind::Flag),
+    ("callback_url", OptionKind::Text),
+    ("dark_theme", OptionKind::Flag),
+    ("default_download_folder", OptionKind::Number),
+    ("diagnostics_enabled", OptionKind::Flag),
+    ("dont_autoselect_subtitles", OptionKind::Flag),
+    ("fluid_layout", OptionKind::Flag),
+    ("hide_subtitles", OptionKind::Flag),
+    ("history_enabled", OptionKind::Flag),
+    ("is_invisible", OptionKind::Flag),
+    ("locale", OptionKind::Text),
+    ("login_mails_enabled", OptionKind::Flag),
+    ("next_episode", OptionKind::Flag),
+    ("played_threshold_percent", OptionKind::Number),
+    ("product_analytics_enabled", OptionKind::Flag),
+    ("pushover_token", OptionKind::Text),
+    ("show_optimistic_usage", OptionKind::Flag),
+    ("sort_by", OptionKind::OneOf(&SORTS)),
+    ("start_from", OptionKind::Flag),
+    ("subtitle_languages", OptionKind::Text),
+    ("theater_mode", OptionKind::Flag),
+    ("theme", OptionKind::OneOf(&["dark", "light", "auto"])),
+    ("transfer_sort_by", OptionKind::Text),
+    ("trash_enabled", OptionKind::Flag),
+    ("tunnel_route_name", OptionKind::Text),
+    ("use_private_download_ip", OptionKind::Flag),
+    ("use_start_from", OptionKind::Flag),
+    ("video_player", OptionKind::Text),
 ];
 
 #[derive(Debug)]
@@ -124,8 +165,41 @@ impl Account {
     }
 }
 
+impl Account {
+    pub fn is_on(&self, setting: &str) -> bool {
+        self.settings.get(setting) == Some(&json!(true))
+    }
+}
+
 fn settings(state: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
     ok(json!({ "settings": state.account.settings }))
+}
+
+/// Reads each setting with the type that it has now, as JSON or as a form.
+fn save_settings(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let mut changed = Map::new();
+    for (name, kind) in SETTINGS {
+        let Some(text) = call.form.get(*name) else {
+            continue;
+        };
+        let invalid = || ApiError::new(400, "INVALID_VALUE", format!("Invalid value for {name}"));
+        let value = match (kind, call.json.get(*name)) {
+            (OptionKind::Flag, Some(value)) if value.is_boolean() => value.clone(),
+            (OptionKind::Flag, None) => json!(kind.is_on(text)),
+            (OptionKind::Number, _) => json!(text.parse::<u64>().map_err(|_| invalid())?),
+            (OptionKind::OneOf(known), _) if known.contains(&text.as_str()) => json!(text),
+            (OptionKind::Text, Some(value)) => value.clone(),
+            (OptionKind::Text, None) if *name == "subtitle_languages" => {
+                let codes = text.split(',').filter(|code| !code.is_empty());
+                json!(codes.collect::<Vec<_>>())
+            }
+            (OptionKind::Text, None) => json!(text),
+            _ => return Err(invalid()),
+        };
+        changed.insert((*name).to_owned(), value);
+    }
+    state.account.settings.extend(changed);
+    ok(json!({}))
 }
 
 fn config(state: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
@@ -177,7 +251,7 @@ fn info(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
         "password_last_changed_at": null,
         "private_download_host_ip": null,
         "settings": account.settings,
-        "trash_size": 0,
+        "trash_size": state.files.trash().iter().map(Trashed::size).sum::<u64>(),
         "user_id": USER_ID,
         "username": account.username,
         "warnings": {},
