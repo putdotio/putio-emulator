@@ -9,5 +9,5 @@ This repository is private. Write everything in it as if it were public. Setup a
 - Keep out customer details, internal links and real tokens.
 - `putemu` works offline. It never calls put.io or any other host.
 - Cover only what put.io clients call. A request that `putemu` does not know fails loudly and names the missing part.
-- Every answer has an entry in [`operation.rs`](crates/putemu/src/operation.rs). Mark it `Live` only when [`cargo xtask compare`](CONTRIBUTING.md#compare-with-putio) covers it.
-- A difference that stays goes into `KNOWN` in [`compare.rs`](xtask/src/compare.rs) with its reason.
+- Every answer has an entry in its [area](crates/putemu/src/area.rs). Mark it `Live` only when [`cargo xtask compare`](CONTRIBUTING.md#compare-with-putio) covers it.
+- A difference that stays goes into `KNOWN` of its [comparison area](xtask/src/area.rs) with its reason.

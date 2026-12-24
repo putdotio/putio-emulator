@@ -1,4 +1,5 @@
 mod api;
+mod area;
 mod control;
 mod log;
 mod media;
@@ -18,10 +19,11 @@ use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
+use area::auth::READY_TOKEN;
 use control::Running;
 use log::Log;
 use server::App;
-use world::{READY_TOKEN, World};
+use world::World;
 
 const DEFAULT_PORT: u16 = 7888;
 /// A video that still streams must not keep a stopped putemu alive.
@@ -224,7 +226,7 @@ fn line(entry: &Value) -> String {
 }
 
 fn show_operations(json: bool) {
-    for operation in operation::OPERATIONS {
+    for operation in area::operations() {
         let method = match operation.method {
             operation::Method::Get => "GET",
             operation::Method::Post => "POST",
