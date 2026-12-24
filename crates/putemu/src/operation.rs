@@ -73,6 +73,8 @@ pub enum OptionKind {
     Seconds,
     Text,
     OneOf(&'static [&'static str]),
+    /// The bytes of an upload.
+    File,
 }
 
 impl OptionKind {
@@ -82,7 +84,7 @@ impl OptionKind {
             Self::Number => value.parse::<u64>().is_ok(),
             Self::Integer => value.parse::<i64>().is_ok(),
             Self::Seconds => value.parse::<f64>().is_ok_and(f64::is_finite),
-            Self::Text => true,
+            Self::Text | Self::File => true,
             Self::OneOf(values) => values.contains(&value),
         }
     }
@@ -112,6 +114,14 @@ pub struct Operation {
     pub form: Options,
     pub evidence: Evidence,
     pub answer: Answer,
+}
+
+impl Operation {
+    /// An upload goes to its file piece by piece. Other bodies are small.
+    pub fn is_upload(&self) -> bool {
+        let mut kinds = self.form.iter().map(|(_, kind)| kind);
+        kinds.any(|kind| matches!(kind, OptionKind::File))
+    }
 }
 
 pub const fn get(

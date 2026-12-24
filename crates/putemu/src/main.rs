@@ -7,6 +7,7 @@ mod media;
 mod operation;
 mod server;
 mod situation;
+mod upload;
 mod visitor;
 mod world;
 
@@ -53,7 +54,8 @@ enum Command {
         /// A name from `putemu operations`
         operation: String,
         /// status=503, delay_ms=500, bytes_per_second=50000, cut_after=1000,
-        /// stall_after=1000, change_byte=1000, lose_reply or hold
+        /// stall_after=1000, change_byte=1000, lose_reply or hold.
+        /// For an upload also stop_upload_after=1000
         #[arg(verbatim_doc_comment)]
         effect: String,
         /// How many requests it acts on. Without it, all of them
@@ -254,7 +256,9 @@ fn show_log(cli: &Cli, only_unknown: bool) -> Result<(), Box<dyn Error>> {
 
 fn line(entry: &Value) -> String {
     let text = |name: &str| entry[name].as_str().unwrap_or_default().to_owned();
-    let mut line = format!("{} {:4} ", entry["status"], text("method"));
+    let status = entry["status"].as_u64();
+    let status = status.map_or("---".to_owned(), |status| status.to_string());
+    let mut line = format!("{status} {:4} ", text("method"));
     match entry["operation"].as_str() {
         Some(operation) => line += operation,
         None => line += &format!("{}  <- putemu does not know this request", text("path")),

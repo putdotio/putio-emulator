@@ -33,6 +33,16 @@ pub struct Fault {
     pub times: Option<u32>,
 }
 
+/// When a fault can act.
+#[derive(Clone, Copy)]
+pub enum Moment {
+    Before,
+    /// The bytes of an upload come next. Some clients do not say how many.
+    Upload(Option<usize>),
+    /// The reply is ready, with this many bytes.
+    Reply(usize),
+}
+
 /// Bytes count from the start of the reply, also when it is a part of a file.
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -43,6 +53,8 @@ pub enum Effect {
     CutAfter(usize),
     StallAfter(usize),
     ChangeByte(usize),
+    /// Ends the connection when this many bytes of the request have arrived.
+    StopUploadAfter(usize),
     /// The request does its work, but the client never hears back.
     LoseReply,
     /// The request waits until a test releases it.
@@ -50,17 +62,20 @@ pub enum Effect {
 }
 
 impl Effect {
-    /// Before the reply, or on its bytes. A reply without these bytes stays as it is.
-    fn acts(self, reply: Option<usize>) -> bool {
-        match (self, reply) {
-            (Self::Status(_) | Self::DelayMs(_) | Self::Hold, reply) => reply.is_none(),
-            (_, None) => false,
-            (Self::LoseReply, Some(_)) => true,
-            (Self::BytesPerSecond(_), Some(length)) => length > 0,
+    /// A request or a reply without the bytes of the fault stays as it is.
+    fn acts(self, moment: Moment) -> bool {
+        match (self, moment) {
+            (Self::Status(_) | Self::DelayMs(_) | Self::Hold, Moment::Before)
+            | (Self::LoseReply, Moment::Reply(_)) => true,
+            (Self::StopUploadAfter(place), Moment::Upload(length)) => {
+                length.is_none_or(|length| place < length)
+            }
+            (Self::BytesPerSecond(_), Moment::Reply(length)) => length > 0,
             (
                 Self::CutAfter(place) | Self::StallAfter(place) | Self::ChangeByte(place),
-                Some(length),
+                Moment::Reply(length),
             ) => place < length,
+            _ => false,
         }
     }
 }
@@ -79,8 +94,11 @@ struct Active {
 
 impl Fault {
     pub fn check(&self) -> Result<(), &'static str> {
-        if !operations().any(|known| known.name == self.operation) {
-            return Err("a fault needs an operation from `putemu operations`");
+        let operation = operations()
+            .find(|known| known.name == self.operation)
+            .ok_or("a fault needs an operation from `putemu operations`")?;
+        if matches!(self.effect, Effect::StopUploadAfter(_)) && !operation.is_upload() {
+            return Err("only an upload can stop on its way");
         }
         if matches!(self.effect, Effect::Status(status) if !(400..600).contains(&status)) {
             return Err("the status of a fault is from 400 to 599");
@@ -158,19 +176,18 @@ impl Faults {
             .retain(|active| !active.is_spent() || active.gate.receiver_count() > 0);
     }
 
-    /// Uses the fault of the operation once, if it has something to do now. `reply` is the
-    /// length of the reply, when there is one already.
+    /// Uses the fault of the operation once, if it has something to do now.
     fn claim(
         &mut self,
         operation: &str,
-        reply: Option<usize>,
+        moment: Moment,
     ) -> Option<(Effect, Option<watch::Receiver<()>>)> {
         self.remove_spent();
         let active = self
             .0
             .iter_mut()
             .find(|active| !active.is_spent() && active.fault.operation == operation)?;
-        if !active.fault.effect.acts(reply) {
+        if !active.fault.effect.acts(moment) {
             return None;
         }
         active.acted += 1;
@@ -181,18 +198,33 @@ impl Faults {
         let gate = matches!(effect, Effect::Hold).then(|| active.gate.subscribe());
         Some((effect, gate))
     }
+
+    /// Where the bytes of an upload end too early, if a fault wants that.
+    pub fn end_of_upload(&mut self, operation: &str, length: Option<usize>) -> Option<usize> {
+        match self.claim(operation, Moment::Upload(length))? {
+            (Effect::StopUploadAfter(place), _) => Some(place),
+            _ => None,
+        }
+    }
 }
 
-/// Acts around the answer of a known operation. `send` does the rest.
+/// Ends the connection without a reply. Hyper never reads the body of some replies, so only
+/// the end of the connection's task is sure to do it. This prints nothing.
+pub fn end_connection() -> ! {
+    resume_unwind(Box::new("a fault ended this connection"));
+}
+
+/// Acts around the answer of a known operation. `send` does the rest. There is no answer
+/// when the client left.
 pub async fn around(
     host: &Host,
     life: &Life,
     operation: &Operation,
     method: &Method,
-    answer: impl FnOnce() -> Response<Bytes>,
-) -> (Response<Bytes>, Option<Effect>) {
-    let claim = |reply| host.enter(life)?.faults.claim(operation.name, reply);
-    if let Some((effect, gate)) = claim(None) {
+    answer: impl Future<Output = Option<Response<Bytes>>>,
+) -> Option<(Response<Bytes>, Option<Effect>)> {
+    let claim = |moment| host.enter(life)?.faults.claim(operation.name, moment);
+    if let Some((effect, gate)) = claim(Moment::Before) {
         if let Some(mut gate) = gate {
             let _ = gate.changed().await;
         }
@@ -200,27 +232,25 @@ pub async fn around(
             Effect::Status(status) => {
                 let message = format!("A fault for {} is on", operation.name);
                 let error = ApiError::new(status, "PUTEMU_FAULT", message);
-                return (error_reply(&error), None);
+                return Some((error_reply(&error), None));
             }
             Effect::DelayMs(time) => sleep(Duration::from_millis(time.into())).await,
             _ => {}
         }
-        return (answer(), None);
+        return Some((answer.await?, None));
     }
-    let reply = answer();
+    let reply = answer.await?;
     let has_body = method != Method::HEAD
         && ![StatusCode::NO_CONTENT, StatusCode::NOT_MODIFIED].contains(&reply.status());
     let length = if has_body { reply.body().len() } else { 0 };
-    let effect = claim(Some(length)).map(|(effect, _)| effect);
-    (reply, effect)
+    let effect = claim(Moment::Reply(length)).map(|(effect, _)| effect);
+    Some((reply, effect))
 }
 
 /// Sends a reply piece by piece, so a fault or a reset can end it.
 pub fn send(reply: Response<Bytes>, effect: Option<Effect>, life: Life) -> Response {
     if matches!(effect, Some(Effect::LoseReply)) {
-        // Hyper never reads the body of some replies, so only the end of the connection's
-        // task is sure to end the connection. This prints nothing.
-        resume_unwind(Box::new("lose_reply"));
+        end_connection();
     }
     let (mut parts, mut bytes) = reply.into_parts();
     let length = bytes.len();
@@ -318,7 +348,11 @@ mod tests {
         for _ in 0..500 {
             let held: Vec<_> = (0..8)
                 .map(|_| {
-                    let mut gate = faults.claim("files.list", None).unwrap().1.unwrap();
+                    let mut gate = faults
+                        .claim("files.list", Moment::Before)
+                        .unwrap()
+                        .1
+                        .unwrap();
                     runtime.spawn(async move { gate.changed().await.is_ok() })
                 })
                 .collect();

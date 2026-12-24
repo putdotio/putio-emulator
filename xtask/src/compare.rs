@@ -423,6 +423,29 @@ impl Questions<'_> {
         Ok(answer)
     }
 
+    pub fn upload(
+        &mut self,
+        question: &str,
+        parent: u64,
+        name: &str,
+        change: impl FnOnce(&mut Value),
+    ) -> Result<()> {
+        let url = self.side.upload_url();
+        let content = include_bytes!("../../crates/putemu/assets/counter.srt");
+        let body = Body::Upload {
+            parent,
+            name,
+            content,
+        };
+        let answer = self.side.send("POST", &url, Token::Account, &[], body)?;
+        if let Ok(sent) = answer.json() {
+            self.side.name(fixture::id(&sent["file"])?, name);
+        }
+        let form = format!("parent_id={parent}&filename={name}&file={name}");
+        self.add(question, ("POST", &url, &form), &answer, change);
+        Ok(())
+    }
+
     /// Makes a folder, and calls it by its path on both sides.
     pub fn create(&mut self, question: &str, parent: u64, path: &str) -> Result<u64> {
         let name = path.rsplit('/').next().unwrap_or(path);

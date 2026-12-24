@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::{fs, io};
 
 use axum::Router;
-use axum::body::{Body, Bytes, to_bytes};
+use axum::body::{Body, BodyDataStream, Bytes, to_bytes};
 use axum::extract::State;
 use axum::http::request::Parts;
 use axum::http::uri::PathAndQuery;
@@ -15,6 +15,7 @@ use axum::http::{
 };
 use axum::response::Response;
 use axum::serve::{Listener, ListenerExt};
+use futures_util::StreamExt;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -24,7 +25,8 @@ use crate::control::{self, Running};
 use crate::fault::{self, Effect};
 use crate::log::{Entry, Record};
 use crate::media::{Range, byte_range};
-use crate::operation::{self, Method, Operation, Values};
+use crate::operation::{self, Method, Operation, PathValues, Values};
+use crate::upload::{self, Stopped, Unfinished};
 use crate::visitor;
 use crate::world::{Life, Options, Setup, World};
 
@@ -206,16 +208,28 @@ async fn reply(
     parts: &Parts,
     body: Body,
 ) -> (Response<Bytes>, Option<Effect>) {
-    let body = to_bytes(body, BODY_LIMIT).await;
     if parts.method == HttpMethod::OPTIONS {
         return (preflight(&parts.headers), None);
     }
+    let path = parts.uri.path();
+    let method = Method::of_request(parts.method.as_str());
+    let found = method.and_then(|method| operation::find(method, path));
+    let mut open = Open::new(host, life, parts, found.as_ref());
+    let mut body = body.into_data_stream();
     let query = pairs(parts.uri.query().unwrap_or_default().as_bytes());
     let address = parts.uri.path_and_query().map_or("", PathAndQuery::as_str);
-    let read = match &body {
-        Ok(body) => form_values(&parts.headers, body)
-            .map_err(|error| (error.message.clone(), error_reply(&error))),
-        Err(error) => Err((error.to_string(), too_large())),
+    let is_upload = found
+        .as_ref()
+        .is_some_and(|(operation, _)| operation.is_upload());
+    let read = if is_upload {
+        Err(("putemu keeps no copy of an upload".to_owned(), too_large()))
+    } else {
+        match small(&mut body).await {
+            Ok(Some(body)) => form_values(&parts.headers, &body)
+                .map_err(|error| (error.message.clone(), error_reply(&error))),
+            Ok(None) => Err((format!("it has more than {BODY_LIMIT} bytes"), too_large())),
+            Err(Left) => return (too_large(), None),
+        }
     };
     keep(host, life, parts, &query, &read);
     let read = read.map_err(|(_, response)| response);
@@ -225,31 +239,38 @@ async fn reply(
         }
         Ok((form, json))
     });
-    let path = parts.uri.path();
-    let method = Method::of_request(parts.method.as_str());
-    let Some((operation, values)) = method.and_then(|method| operation::find(method, path)) else {
+    let Some((operation, values)) = found else {
         let missing = format!("{} {path}", parts.method);
         let error = ApiError::unknown(format!("putemu does not know {missing} yet"));
         let response = error_reply(&error);
-        record(host, life, parts, None, None, Vec::new(), &response);
+        open.close(&response);
         return (response, None);
     };
-    let file = values.id;
-    let (form, json) = match read {
-        Ok(values) => values,
-        Err(response) => {
-            let unknown = operation::unknown_options(operation, &query, &Values::new());
-            record(host, life, parts, Some(operation), file, unknown, &response);
+    open.entry.unknown_options = operation::unknown_options(operation, &query, &Values::new());
+    let (mut form, json) = match read {
+        Err(response) if !is_upload => {
+            open.close(&response);
             return (response, None);
         }
+        read => read.unwrap_or_default(),
     };
-    let unknown = operation::unknown_options(operation, &query, &form);
-    let (response, effect) = fault::around(host, life, operation, &parts.method, || {
+    let token = token(&parts.headers, &query);
+    let answered = fault::around(host, life, operation, &parts.method, async {
+        let mut upload = None;
+        if is_upload {
+            let headers = &parts.headers;
+            match upload::receive(host, life, operation, token.as_deref(), headers, &mut body).await
+            {
+                Ok((fields, unfinished)) => (form, upload) = (fields, Some(unfinished)),
+                Err(Stopped::Refused(error)) => return Some(error_reply(&error)),
+                Err(Stopped::Left) => return None,
+            }
+        }
+        open.entry.unknown_options = operation::unknown_options(operation, &query, &form);
         let Some(mut guard) = host.enter(life) else {
-            return error_reply(&ApiError::reset());
+            return Some(error_reply(&ApiError::reset()));
         };
         let world = &mut *guard;
-        let token = token(&parts.headers, &query);
         let call = Call {
             operation,
             path: values,
@@ -257,24 +278,48 @@ async fn reply(
                 .headers
                 .get(header::AUTHORIZATION)
                 .and_then(|value| value.to_str().ok()),
-            session: token.and_then(|token| world.session(&token)),
+            session: token.as_deref().and_then(|token| world.session(token)),
             query,
             form,
             json,
+            upload: upload.as_ref().map(Unfinished::id),
             now: world.now(),
             setup: &world.setup,
             base: &base(&world.setup, &parts.headers),
         };
         let result = api::answer(&mut world.state, &call);
         drop(guard);
-        match result {
+        Some(match result {
             Ok(reply) => whole(reply, &parts.headers),
             Err(error) => error_reply(&error),
-        }
+        })
     })
     .await;
-    record(host, life, parts, Some(operation), file, unknown, &response);
-    (response, effect)
+    // A client can miss a reply that comes before it has sent everything.
+    let has_left = is_upload && upload::discard(&mut body).await.is_err();
+    match answered {
+        Some((response, effect)) if !has_left => {
+            open.close(&response);
+            (response, effect)
+        }
+        _ => (too_large(), None),
+    }
+}
+
+/// The client went away before it sent everything.
+pub struct Left;
+
+/// Reads a whole body, or nothing when it is too large.
+async fn small(body: &mut BodyDataStream) -> Result<Option<Bytes>, Left> {
+    let mut bytes = Vec::new();
+    while let Some(piece) = body.next().await {
+        let piece = piece.map_err(|_| Left)?;
+        if bytes.len() + piece.len() > BODY_LIMIT {
+            return Ok(None);
+        }
+        bytes.extend_from_slice(&piece);
+    }
+    Ok(Some(bytes.into()))
 }
 
 /// Marks a reply that says what `putemu` does not know.
@@ -318,34 +363,52 @@ fn keep(host: &Host, life: &Life, parts: &Parts, query: &Values, read: &Read) {
     records.add(record);
 }
 
-/// Adds the request to the log.
-fn record(
-    host: &Host,
-    life: &Life,
-    parts: &Parts,
-    operation: Option<&'static Operation>,
-    file: Option<u64>,
-    unknown_options: Vec<String>,
-    response: &Response<Bytes>,
-) {
-    let Some(mut world) = host.enter(life) else {
-        return;
-    };
-    let entry = world.log.add(Entry {
-        number: 0,
-        method: parts.method.to_string(),
-        path: operation
-            .map_or(parts.uri.path(), |operation| operation.path)
-            .to_owned(),
-        operation: operation.map(|operation| operation.name),
-        file,
-        status: response.status().as_u16(),
-        unknown: !unknown_options.is_empty() || response.extensions().get::<Unknown>().is_some(),
-        unknown_options,
-    });
-    let setup = world.setup.clone();
-    drop(world);
-    (host.app.watcher)(&setup, &entry);
+/// A request without a reply so far. It goes to the log in any case, also when the client
+/// leaves and nothing else of the request goes on.
+struct Open<'a> {
+    host: &'a Host,
+    life: &'a Life,
+    entry: Entry,
+}
+
+impl<'a> Open<'a> {
+    fn new(
+        host: &'a Host,
+        life: &'a Life,
+        parts: &Parts,
+        found: Option<&(&'static Operation, PathValues)>,
+    ) -> Self {
+        let path = found.map_or(parts.uri.path(), |(operation, _)| operation.path);
+        let entry = Entry {
+            number: 0,
+            method: parts.method.to_string(),
+            path: path.to_owned(),
+            operation: found.map(|(operation, _)| operation.name),
+            file: found.and_then(|(_, values)| values.id),
+            status: None,
+            unknown: false,
+            unknown_options: Vec::new(),
+        };
+        Self { host, life, entry }
+    }
+
+    fn close(mut self, response: &Response<Bytes>) {
+        self.entry.status = Some(response.status().as_u16());
+        self.entry.unknown = response.extensions().get::<Unknown>().is_some();
+    }
+}
+
+impl Drop for Open<'_> {
+    fn drop(&mut self) {
+        let Some(mut world) = self.host.enter(self.life) else {
+            return;
+        };
+        self.entry.unknown |= !self.entry.unknown_options.is_empty();
+        let entry = world.log.add(self.entry.clone());
+        let setup = world.setup.clone();
+        drop(world);
+        (self.host.app.watcher)(&setup, &entry);
+    }
 }
 
 fn base(setup: &Setup, headers: &HeaderMap) -> String {
@@ -495,7 +558,7 @@ fn whole(reply: Reply, headers: &HeaderMap) -> Response<Bytes> {
 
 fn content(
     content_type: &str,
-    bytes: &'static [u8],
+    bytes: Bytes,
     name: Option<&str>,
     range: Option<&str>,
 ) -> Response<Bytes> {
@@ -504,12 +567,12 @@ fn content(
         Range::Whole => (StatusCode::OK, bytes, None),
         Range::Part { start, end } => (
             StatusCode::PARTIAL_CONTENT,
-            bytes.get(start..end).unwrap_or_default(),
+            bytes.slice(start..end),
             Some(format!("bytes {start}-{}/{length}", end.saturating_sub(1))),
         ),
         Range::Impossible => (
             StatusCode::RANGE_NOT_SATISFIABLE,
-            "invalid range: failed to overlap\n".as_bytes(),
+            Bytes::from_static(b"invalid range: failed to overlap\n"),
             Some(format!("bytes */{length}")),
         ),
     };
@@ -519,7 +582,7 @@ fn content(
             (header::CONTENT_TYPE, content_type),
             (header::CACHE_CONTROL, "no-cache"),
         ],
-        Bytes::from_static(body),
+        body,
     );
     match content_range {
         Some(content_range) => set(&mut response, header::CONTENT_RANGE, &content_range),

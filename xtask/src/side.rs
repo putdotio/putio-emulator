@@ -125,6 +125,12 @@ impl Side {
         }
     }
 
+    /// put.io takes uploads on another host.
+    pub fn upload_url(&self) -> String {
+        let base = self.base.replace("https://api.", "https://upload.");
+        base + fixture::UPLOAD
+    }
+
     pub fn name(&self, id: u64, name: &str) {
         self.names.borrow_mut().insert(id, name.to_owned());
     }

@@ -120,7 +120,7 @@ fn a_record_says_why_its_body_is_missing() {
     let json_type = "application/json";
     let path = "/v2/files/1001/start-from/set?source=tv";
     for (kind, body, status, reason) in [
-        (form, &*large, 413, Some("length limit exceeded")),
+        (form, &*large, 413, Some("more than 1048576 bytes")),
         (json_type, "[]", 400, Some("not a JSON object")),
         ("text/plain", "x", 501, Some("text/plain")),
         (form, &*many, 413, None),

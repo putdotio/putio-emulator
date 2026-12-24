@@ -11,6 +11,7 @@ use crate::area::auth::{Auth, Session};
 use crate::area::files::Files;
 use crate::area::history::History;
 use crate::area::sharing::Sharing;
+use crate::area::uploads::Uploads;
 use crate::fault::Faults;
 use crate::log::{Log, Records};
 use crate::situation::{self, Situation};
@@ -71,6 +72,7 @@ pub struct State {
     pub files: Files,
     pub history: History,
     pub sharing: Sharing,
+    pub uploads: Uploads,
     pub lost_files: BTreeSet<u64>,
 }
 
@@ -169,6 +171,7 @@ impl State {
             files: Files::sample(),
             history: History::sample(),
             sharing: Sharing::sample(),
+            uploads: Uploads::default(),
             lost_files: situation.lost_files.clone(),
         }
     }
@@ -206,6 +209,7 @@ mod tests {
             query: [(option.to_owned(), "1".to_owned())].into(),
             form: [].into(),
             json: Value::Null,
+            upload: None,
             session,
             authorization: None,
             setup: &world.setup,

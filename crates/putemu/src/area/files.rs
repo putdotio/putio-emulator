@@ -1,6 +1,8 @@
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
+use axum::body::Bytes;
 use jiff::Timestamp;
 use serde_json::{Map, Value, json};
 
@@ -194,13 +196,64 @@ pub struct File {
     /// A folder keeps the sort order that the account had when it was made.
     pub sort_by: Option<&'static str>,
     pub kind: Kind,
+    pub content: Content,
+}
+
+#[derive(Clone, Debug)]
+pub struct Content {
+    pub bytes: Bytes,
+    pub crc32: u32,
+    /// Only these bytes take memory. All other files share the samples.
+    is_uploaded: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Kind {
     Folder,
-    Video { start_from: u64 },
-    Text { text: &'static str },
+    Video {
+        start_from: u64,
+    },
+    Text,
+    /// A file that `putemu` only keeps, with its type.
+    Other(&'static str),
+}
+
+impl Kind {
+    fn of_name(name: &str) -> Self {
+        match content_type(name) {
+            "video/mp4" | "video/x-matroska" => Self::Video { start_from: 0 },
+            "application/x-subrip" | "text/plain" => Self::Text,
+            "application/pdf" => Self::Other("PDF"),
+            "application/zip" => Self::Other("ARCHIVE"),
+            "audio/mpeg" => Self::Other("AUDIO"),
+            "image/jpeg" | "image/png" => Self::Other("IMAGE"),
+            _ => Self::Other("FILE"),
+        }
+    }
+}
+
+impl Content {
+    fn sample(bytes: &'static [u8]) -> Self {
+        Self {
+            crc32: crc32fast::hash(bytes),
+            bytes: Bytes::from_static(bytes),
+            is_uploaded: false,
+        }
+    }
+
+    fn uploaded(mut bytes: Vec<u8>) -> Self {
+        bytes.shrink_to_fit();
+        Self {
+            crc32: crc32fast::hash(&bytes),
+            bytes: bytes.into(),
+            is_uploaded: true,
+        }
+    }
+
+    /// Whether it is the video that `putemu` can stream.
+    pub fn is_clip(&self) -> bool {
+        self.bytes == media::VIDEO
+    }
 }
 
 impl Trashed {
@@ -211,7 +264,7 @@ impl Trashed {
     pub fn size(&self) -> u64 {
         self.files
             .iter()
-            .map(|file| file.bytes().len() as u64)
+            .map(|file| file.content.bytes.len() as u64)
             .sum()
     }
 }
@@ -264,15 +317,19 @@ impl File {
         match self.kind {
             Kind::Folder => "FOLDER",
             Kind::Video { .. } => "VIDEO",
-            Kind::Text { .. } => "TEXT",
+            Kind::Text => "TEXT",
+            Kind::Other(file_type) => file_type,
         }
     }
 
-    pub fn bytes(&self) -> &'static [u8] {
+    pub fn text(&self) -> Cow<'_, str> {
+        String::from_utf8_lossy(&self.content.bytes)
+    }
+
+    pub fn content_type(&self) -> &'static str {
         match self.kind {
-            Kind::Folder => &[],
-            Kind::Video { .. } => media::VIDEO,
-            Kind::Text { text } => text.as_bytes(),
+            Kind::Folder => "application/x-directory",
+            _ => content_type(&self.name),
         }
     }
 
@@ -285,7 +342,7 @@ impl File {
     pub fn extension(&self) -> Option<&str> {
         match self.kind {
             Kind::Folder => None,
-            _ => self.name.rsplit_once('.').map(|(_, extension)| extension),
+            _ => Some(extension(&self.name)),
         }
     }
 }
@@ -293,9 +350,6 @@ impl File {
 impl Files {
     pub fn sample() -> Self {
         let video = Kind::Video { start_from: 0 };
-        let text = Kind::Text {
-            text: media::SUBTITLE,
-        };
         let files = [
             (ROOT, None, "Your Files", Kind::Folder),
             (101, Some(ROOT), "Films", Kind::Folder),
@@ -307,7 +361,7 @@ impl Files {
                 "Northbound (2019).mp4",
                 video.clone(),
             ),
-            (1002, Some(101), "Northbound (2019).en.srt", text),
+            (1002, Some(101), "Northbound (2019).en.srt", Kind::Text),
             (1003, Some(103), "Low Tide – Episode 1.mp4", video.clone()),
             (1004, Some(103), "Low Tide – Episode 2.mp4", video),
         ]
@@ -321,6 +375,11 @@ impl Files {
                 updated_at: "2026-01-05T12:00:00".to_owned(),
                 first_accessed_at: None,
                 sort_by: (id != ROOT).then_some("NAME_ASC"),
+                content: Content::sample(match kind {
+                    Kind::Video { .. } => media::VIDEO,
+                    Kind::Text => media::SUBTITLE.as_bytes(),
+                    _ => &[],
+                }),
                 kind,
             };
             (id, file)
@@ -363,9 +422,29 @@ impl Files {
             first_accessed_at: None,
             sort_by,
             kind: Kind::Folder,
+            content: Content::sample(&[]),
         };
         self.files.insert(id, file);
         id
+    }
+
+    /// Makes a file of uploaded bytes. A taken name gets a code, like after a restore.
+    pub fn create(&mut self, parent: u64, name: &str, bytes: Vec<u8>, now: Timestamp) -> u64 {
+        let id = self.create_folder(parent, name, None, now);
+        if let Some(file) = self.files.get_mut(&id) {
+            file.kind = Kind::of_name(name);
+            file.content = Content::uploaded(bytes);
+        }
+        self.make_name_free(id, now);
+        id
+    }
+
+    /// The memory that uploaded files take, also in the trash.
+    pub fn stored(&self) -> usize {
+        let trashed = self.trash.iter().flat_map(|entry| &entry.files);
+        let files = self.files.values().chain(trashed);
+        let uploaded = files.filter(|file| file.content.is_uploaded);
+        uploaded.map(|file| file.content.bytes.len()).sum()
     }
 
     /// Takes a file out, with everything below it.
@@ -426,7 +505,7 @@ impl Files {
         let taken: BTreeSet<_> = siblings.map(|other| other.name.to_lowercase()).collect();
         let with_code = |number: u64| {
             let code = format!("{:08x}", crc32fast::hash(&(id + number).to_le_bytes()));
-            match file.extension() {
+            match file.extension().filter(|extension| !extension.is_empty()) {
                 Some(extension) => format!("{} {code}.{extension}", file.stem()),
                 None => format!("{} {code}", file.name),
             }
@@ -480,7 +559,7 @@ impl Files {
                 .into_iter()
                 .map(|child| self.size(child))
                 .sum(),
-            _ => file.bytes().len() as u64,
+            _ => file.content.bytes.len() as u64,
         }
     }
 
@@ -744,7 +823,7 @@ impl Listing {
             .filter(|file| {
                 self.types.is_empty() || self.types.split(',').any(|kind| kind == file.file_type())
             })
-            .filter(|file| self.content_type.is_empty() || self.content_type == content_type(file))
+            .filter(|file| self.content_type.is_empty() || self.content_type == file.content_type())
             .collect();
         state.files.sort(&mut files, &self.sort_by);
         files
@@ -778,7 +857,7 @@ fn next(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
 fn frame(_: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
     Ok(Reply::Content {
         content_type: "image/jpeg",
-        bytes: media::FRAME,
+        bytes: Bytes::from_static(media::FRAME),
         name: None,
     })
 }
@@ -786,7 +865,7 @@ fn frame(_: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
 pub fn icon(_: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
     Ok(Reply::Content {
         content_type: "image/png",
-        bytes: media::ICON,
+        bytes: Bytes::from_static(media::ICON),
         name: None,
     })
 }
@@ -822,17 +901,19 @@ pub fn file_json(state: &State, call: &Call<'_>, file: &File) -> Map<String, Val
     let base = call.base;
     let (icon, screenshot) = match file.kind {
         Kind::Folder => (format!("{base}/images/file_types/folder.png"), None),
-        Kind::Text { .. } => (format!("{base}/images/file_types/text.png"), None),
+        Kind::Text | Kind::Other(_) => {
+            let name = file.file_type().to_lowercase();
+            (format!("{base}/images/file_types/{name}.png"), None)
+        }
         Kind::Video { .. } => (
             format!("{base}/thumbnails/thumbnail-{}.jpg", file.id),
             Some(format!("{base}/screenshots/screenshot-{}.jpg", file.id)),
         ),
     };
-    let crc32 =
-        (file.kind != Kind::Folder).then(|| format!("{:08x}", crc32fast::hash(file.bytes())));
+    let crc32 = (file.kind != Kind::Folder).then(|| format!("{:08x}", file.content.crc32));
     let mut json = Map::new();
     let mut put = |name: &str, value: Value| json.insert(name.to_owned(), value);
-    put("content_type", json!(content_type(file)));
+    put("content_type", json!(file.content_type()));
     put("crc32", json!(crc32));
     put("created_at", json!(whole_seconds(&file.created_at)));
     put("extension", json!(file.extension()));
@@ -854,8 +935,16 @@ pub fn file_json(state: &State, call: &Call<'_>, file: &File) -> Map<String, Val
     match file.kind {
         Kind::Folder => put("sort_by", json!(folder_sort(state, file))),
         Kind::Video { start_from } => put("start_from", json!(start_from)),
-        Kind::Text { .. } => None,
+        Kind::Text | Kind::Other(_) => None,
     };
+    json
+}
+
+/// A reply about a file that is new has its exact times.
+pub fn new_file_json(state: &State, call: &Call<'_>, file: &File) -> Map<String, Value> {
+    let mut json = file_json(state, call, file);
+    json.insert("created_at".to_owned(), json!(file.created_at));
+    json.insert("updated_at".to_owned(), json!(file.updated_at));
     json
 }
 
@@ -879,21 +968,25 @@ fn detailed_json(state: &State, call: &Call<'_>, file: &File, suffix: &str) -> V
         );
     }
     if asked("media_metadata") {
-        put("media_metadata", video_metadata());
+        put("media_metadata", video_metadata(file));
     } else if asked("video_metadata") {
-        put("video_metadata", video_metadata());
+        put("video_metadata", video_metadata(file));
     }
-    if asked("codecs") {
+    if asked("codecs") && file.content.is_clip() {
         let codecs = "video/mp4; codecs=\"avc1.64001F, mp4a.40.2\"";
         put("content_type_and_codecs", json!(codecs));
     }
     if asked("media_info") {
-        put("media_info", media_info());
+        put("media_info", media_info(file));
     }
     Value::Object(json)
 }
 
-fn video_metadata() -> Value {
+/// `putemu` knows only its own clip. It says nothing about other videos.
+fn video_metadata(file: &File) -> Value {
+    if !file.content.is_clip() {
+        return Value::Null;
+    }
     json!({
         "aspect_ratio": 640.0 / 360.0,
         "codec": "h264",
@@ -903,7 +996,10 @@ fn video_metadata() -> Value {
     })
 }
 
-fn media_info() -> Value {
+fn media_info(file: &File) -> Value {
+    if !file.content.is_clip() {
+        return Value::Null;
+    }
     json!({
         "format": { "bit_rate": CLIP.bit_rate, "duration": CLIP.seconds, "name": "mp4" },
         "mime_type": "video/mp4",
@@ -935,10 +1031,21 @@ fn media_info() -> Value {
     })
 }
 
-pub fn content_type(file: &File) -> &'static str {
-    match file.kind {
-        Kind::Folder => "application/x-directory",
-        Kind::Video { .. } => "video/mp4",
-        Kind::Text { .. } => "application/x-subrip",
+fn extension(name: &str) -> &str {
+    name.rsplit_once('.').map_or("", |(_, extension)| extension)
+}
+
+fn content_type(name: &str) -> &'static str {
+    match extension(name).to_lowercase().as_str() {
+        "jpeg" | "jpg" => "image/jpeg",
+        "mkv" => "video/x-matroska",
+        "mp3" => "audio/mpeg",
+        "mp4" => "video/mp4",
+        "pdf" => "application/pdf",
+        "png" => "image/png",
+        "srt" => "application/x-subrip",
+        "txt" => "text/plain",
+        "zip" => "application/zip",
+        _ => "application/octet-stream",
     }
 }

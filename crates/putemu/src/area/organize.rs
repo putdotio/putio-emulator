@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use serde_json::json;
 
 use super::files::{
-    File, Kind, Listing, MADE_UP_TEXT_LIMIT, ROOT, SORTS, account_sort, exact_time, file_json,
+    File, Kind, Listing, MADE_UP_TEXT_LIMIT, ROOT, SORTS, account_sort, exact_time, new_file_json,
 };
 use crate::api::{ApiError, Call, Reply, ok};
 use crate::operation::{Access, Evidence, Method, Operation, OptionKind, Options};
@@ -118,7 +118,7 @@ pub const fn post(
     }
 }
 
-fn number(call: &Call<'_>, field: &str) -> Result<u64, ApiError> {
+pub fn number(call: &Call<'_>, field: &str) -> Result<u64, ApiError> {
     call.form
         .get(field)
         .and_then(|value| value.parse().ok())
@@ -188,7 +188,7 @@ fn taken() -> ApiError {
     ApiError::new(400, "NAME_ALREADY_EXIST", "Name already exist")
 }
 
-fn folder(state: &State, id: u64) -> Result<&File, ApiError> {
+pub fn folder(state: &State, id: u64) -> Result<&File, ApiError> {
     let folder = state.files.get(id).ok_or_else(|| missing(id))?;
     if folder.kind != Kind::Folder {
         let message = "The ID does not belong to a folder.";
@@ -210,14 +210,7 @@ fn create_folder(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> 
         .files
         .create_folder(parent, &name, Some(account_sort(state)), call.now);
     let file = state.files.get(id).ok_or_else(|| missing(id))?;
-    let mut json = file_json(state, call, file);
-    for (field, time) in [
-        ("created_at", &file.created_at),
-        ("updated_at", &file.updated_at),
-    ] {
-        json.insert(field.to_owned(), json!(time));
-    }
-    ok(json!({ "file": json }))
+    ok(json!({ "file": new_file_json(state, call, file) }))
 }
 
 fn rename(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
