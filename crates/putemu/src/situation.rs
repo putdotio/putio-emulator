@@ -1,7 +1,9 @@
 use std::collections::BTreeSet;
 use std::fs;
 
-use serde::{Deserialize, Serialize};
+use serde::de::Error;
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 
 use crate::area::account::Plan;
 use crate::area::files::{Files, Kind};
@@ -18,7 +20,7 @@ const KNOWN: [(&str, &str); 3] = [
 
 /// What is wrong in a world from its start, and again after each reset.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
-#[serde(try_from = "Source")]
+#[serde(default, deny_unknown_fields)]
 pub struct Situation {
     pub account: Plan,
     /// These videos show in lists, but their content is gone.
@@ -26,73 +28,44 @@ pub struct Situation {
     pub faults: Vec<Fault>,
 }
 
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct Content {
-    account: Plan,
-    lost_files: BTreeSet<u64>,
-    faults: Vec<Fault>,
-}
-
-/// A test sends a name or the content of its own file.
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Source {
-    Name(String),
-    Content(serde_json::Value),
-}
-
 impl Situation {
     /// Reads a situation by its name, or from a file.
     pub fn load(name: &str) -> Result<Self, String> {
-        if let Some((_, text)) = KNOWN.iter().find(|(known, _)| *known == name) {
-            return Self::read(text);
-        }
-        let text = fs::read_to_string(name).map_err(|_| unknown(name))?;
-        Self::read(&text)
+        known(name)
+            .unwrap_or_else(|| Self::read(&fs::read_to_string(name).map_err(|_| unknown(name))?))
     }
 
     fn read(text: &str) -> Result<Self, String> {
-        let content: Content = serde_json::from_str(text).map_err(|error| error.to_string())?;
-        content.check()
-    }
-}
-
-impl TryFrom<Source> for Situation {
-    type Error = String;
-
-    /// Never opens a file, because the request names it.
-    fn try_from(source: Source) -> Result<Self, String> {
-        match source {
-            Source::Name(name) => match KNOWN.iter().find(|(known, _)| *known == name) {
-                Some((_, text)) => Self::read(text),
-                None => Err(unknown(&name)),
-            },
-            Source::Content(content) => Self::read(&content.to_string()),
-        }
-    }
-}
-
-impl Content {
-    fn check(self) -> Result<Situation, String> {
+        let situation: Self = serde_json::from_str(text).map_err(|error| error.to_string())?;
         let files = Files::sample();
         let is_video = |id: u64| {
             files
                 .get(id)
                 .is_some_and(|file| matches!(file.kind, Kind::Video { .. }))
         };
-        if let Some(id) = self.lost_files.iter().find(|id| !is_video(**id)) {
+        if let Some(id) = situation.lost_files.iter().find(|id| !is_video(**id)) {
             return Err(format!("file {id} is not a video that can get lost"));
         }
-        for fault in &self.faults {
+        for fault in &situation.faults {
             fault.check()?;
         }
-        Ok(Situation {
-            account: self.account,
-            lost_files: self.lost_files,
-            faults: self.faults,
-        })
+        Ok(situation)
     }
+}
+
+/// A test sends a name or the content of its own file. A name never opens a file.
+pub fn from_test<'de, D: Deserializer<'de>>(sent: D) -> Result<Option<Situation>, D::Error> {
+    let situation = match Value::deserialize(sent)? {
+        Value::Null => return Ok(None),
+        Value::String(name) => known(&name).unwrap_or_else(|| Err(unknown(&name))),
+        content => Situation::read(&content.to_string()),
+    };
+    situation.map(Some).map_err(D::Error::custom)
+}
+
+fn known(name: &str) -> Option<Result<Situation, String>> {
+    let (_, text) = KNOWN.iter().find(|(known, _)| *known == name)?;
+    Some(Situation::read(text))
 }
 
 fn unknown(name: &str) -> String {

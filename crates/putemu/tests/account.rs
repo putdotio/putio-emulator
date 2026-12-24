@@ -153,8 +153,13 @@ fn lists_and_ends_sessions() {
     assert_eq!(scope(&putemu, &other), Value::Null);
     assert_eq!(revoke("/v2/oauth/grants/9/delete"), 200);
     assert_eq!((clients(), apps()), (vec![json!(1)], vec![json!(1)]));
+    let (_, late) = login(&putemu, GOOD);
     assert_eq!(revoke("/v2/oauth/grants/logout"), 200);
     assert_eq!(scope(&putemu, "putemu-token"), Value::Null);
+
+    putemu.control("POST", "reset", &Value::Null);
+    assert_eq!(scope(&putemu, &late), Value::Null);
+    assert_eq!(scope(&putemu, "putemu-token"), json!("default"));
 }
 
 #[test]

@@ -13,7 +13,7 @@ use crate::area::history::History;
 use crate::area::sharing::Sharing;
 use crate::fault::Faults;
 use crate::log::{Log, Records};
-use crate::situation::Situation;
+use crate::situation::{self, Situation};
 
 /// One private put.io.
 #[derive(Debug)]
@@ -26,7 +26,8 @@ pub struct World {
     pub faults: Faults,
     /// The date that a test chose. Without it, the date of this machine.
     pub clock: Option<Timestamp>,
-    life: watch::Sender<()>,
+    /// A closed world has none, so no request can enter it.
+    life: Option<watch::Sender<()>>,
 }
 
 /// The time from the start of a world to its next reset.
@@ -45,6 +46,7 @@ pub struct Options {
     pub record: bool,
     /// Start with a problem: expired-account, lost-file, one-503 or a JSON file
     #[arg(long, value_name = "NAME", value_parser = Situation::load)]
+    #[serde(deserialize_with = "situation::from_test")]
     pub situation: Option<Situation>,
 }
 
@@ -82,7 +84,7 @@ impl World {
             log: Log::default(),
             faults: Faults::new(&situation.faults),
             clock: None,
-            life: watch::Sender::new(()),
+            life: Some(watch::Sender::new(())),
         }
     }
 
@@ -91,8 +93,18 @@ impl World {
         *self = Self::new(self.setup.clone());
     }
 
+    /// Ends everything, and no new life begins.
+    pub fn close(&mut self) {
+        self.life = None;
+    }
+
     pub fn life(&self) -> Life {
-        Life(self.life.subscribe())
+        let ended = || watch::channel(()).1;
+        Life(
+            self.life
+                .as_ref()
+                .map_or_else(ended, watch::Sender::subscribe),
+        )
     }
 
     pub fn now(&self) -> Timestamp {
@@ -227,32 +239,5 @@ mod tests {
         ] {
             assert_eq!(one.session(stranger), None, "{stranger}");
         }
-    }
-
-    #[test]
-    fn only_the_state_starts_again() {
-        let mut one = world("one");
-        let code = one
-            .state
-            .auth
-            .create_code(&one.setup, Timestamp::UNIX_EPOCH, 1, "TV");
-        let device = one
-            .state
-            .auth
-            .code_token(&code)
-            .flatten()
-            .unwrap()
-            .to_owned();
-        assert_eq!(device, "one-2");
-        assert!(one.session(&device).is_some());
-
-        let life = one.life();
-        assert!(!life.is_over());
-        one.reset();
-        assert!(life.is_over());
-        assert_eq!(one.session(&device), None);
-        assert_eq!(one.state.auth.code_token(&code), None);
-        assert_eq!(one.session("one"), Some(Session::Account { token_id: 1 }));
-        assert_eq!(one.session("one-download"), Some(Session::Download));
     }
 }

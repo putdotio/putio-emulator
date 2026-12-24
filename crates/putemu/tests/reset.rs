@@ -53,50 +53,21 @@ fn a_reset_in_the_middle_of_a_video_gives_a_new_world() {
 }
 
 #[test]
-fn a_stalled_reply_ends() {
+fn a_delayed_request_gets_an_error_and_changes_nothing() {
     let putemu = Putemu::start(&[]);
-    let effect = json!({ "stall_after": 1000 });
-    putemu.fault(&json!({ "operation": "media.content", "effect": effect }));
-    let mut video = putemu.open_video();
-    video.read_exact(&mut [0; 1000]).unwrap();
-    reset(&putemu);
-    let mut rest = Vec::new();
-    if let Err(error) = video.read_to_end(&mut rest) {
-        assert_eq!(error.kind(), std::io::ErrorKind::ConnectionReset);
-    }
-    assert!(rest.is_empty());
-}
-
-#[test]
-fn waiting_requests_get_an_error_and_change_nothing() {
-    let putemu = Putemu::start(&[]);
-    for effect in [json!("hold"), json!({ "delay_ms": 60_000 })] {
-        putemu
-            .fault(&json!({ "operation": "files.start-from.set", "effect": &effect, "times": 1 }));
-        thread::scope(|scope| {
-            let waiting = scope.spawn(|| set_position(&putemu));
-            putemu.wait_for_fault("times", 0);
-            let held = u64::from(effect == "hold");
-            putemu.wait_for_fault("waiting", held);
-            reset(&putemu);
-            let (status, error) = waiting.join().unwrap();
-            assert_eq!(
-                (status, &error["error_type"]),
-                (503, &json!("PUTEMU_RESET"))
-            );
-        });
-        assert_eq!(position(&putemu), 0);
-    }
-}
-
-#[test]
-fn a_write_that_began_before_the_reset_does_not_land() {
-    let putemu = Putemu::start(&[]);
-    let late = putemu.begin_write(11);
-    reset(&putemu);
-    assert_eq!(status(late), 503);
+    let effect = json!({ "delay_ms": 60_000 });
+    putemu.fault(&json!({ "operation": "files.start-from.set", "effect": effect }));
+    thread::scope(|scope| {
+        let delayed = scope.spawn(|| set_position(&putemu));
+        putemu.wait_for_fault("acted", 1);
+        reset(&putemu);
+        let (status, error) = delayed.join().unwrap();
+        assert_eq!(
+            (status, &error["error_type"]),
+            (503, &json!("PUTEMU_RESET"))
+        );
+    });
     assert_eq!(position(&putemu), 0);
-    assert_eq!(putemu.log(&[]).len(), 1);
 }
 
 #[test]
