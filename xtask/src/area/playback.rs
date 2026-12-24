@@ -196,7 +196,22 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
     let direct = side.json(&file(video, "url"))?["url"].take();
     let direct = direct.as_str().ok_or("no storage address")?;
     ask.send(DOWNLOADED, "GET", direct, Token::None, &[])?;
-    ask.get("subtitles + languages", &format!("{path}?languages=eng"))?;
+    for languages in ["eng", "fre", "nope", ""] {
+        ask.get(
+            &format!("subtitles + languages={languages}"),
+            &format!("{path}?languages={languages}"),
+        )?;
+        ask.send(
+            &format!("HLS + subtitle_languages={languages}"),
+            "GET",
+            &file(
+                video,
+                &format!("hls/media.m3u8?subtitle_languages={languages}"),
+            ),
+            Token::Download,
+            &[],
+        )?;
+    }
     ask.get("conversion", &file(video, "mp4"))?;
     ask.send(
         "converted video",
@@ -250,15 +265,7 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
     for query in FLAG_VALUES
         .map(|value| format!("original={value}"))
         .into_iter()
-        .chain(
-            [
-                "max_subtitle_count=-1",
-                "subtitle_key=all",
-                "subtitle_languages=eng",
-                "subtitle_languages=tur",
-            ]
-            .map(str::to_owned),
-        )
+        .chain(["max_subtitle_count=-1", "subtitle_key=all"].map(str::to_owned))
     {
         let path = format!("{hls}?{query}");
         ask.send(

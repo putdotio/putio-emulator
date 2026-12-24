@@ -51,6 +51,7 @@ const LAST_VIDEO: &str = "next video after the last one";
 pub const KNOWN: &[Known] = &[
     ("list only NOPE", OWN_WORDS.0, OWN_WORDS.1),
     ("search for a long text", OWN_WORDS.0, OWN_WORDS.1),
+    ("shared with you, only NOPE", OWN_WORDS.0, OWN_WORDS.1),
     (
         SHARED,
         &["body files", "body total"],
@@ -179,6 +180,13 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
     let shape = |list: &mut Value| list["body"]["parent"] = types(&list["body"]["parent"]);
     ask.part(SHARED, shared, shape)?;
     ask.part(SHARED, "/v2/files/list?parent_id=-2", shape)?;
+    for list in [
+        format!("{shared}?"),
+        "/v2/files/list?parent_id=-2&".to_owned(),
+    ] {
+        let path = format!("{list}file_type=NOPE");
+        ask.get("shared with you, only NOPE", &path)?;
+    }
     for value in FLAG_VALUES {
         let path = format!("{shared}?{}", all_flags(&LIST_FLAGS, value));
         ask.part(SHARED, &path, shape)?;

@@ -595,6 +595,7 @@ fn list(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
 
 /// Nobody shares files with the sample account.
 fn list_shared(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    file_types(call)?;
     let root = state.files.get(ROOT).ok_or_else(ApiError::not_found)?;
     let mut parent = file_json(state, call, root);
     parent.insert("id".to_owned(), json!(SHARED_WITH_YOU));
