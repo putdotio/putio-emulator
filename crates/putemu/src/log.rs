@@ -39,7 +39,8 @@ pub struct Entry {
     pub path: String,
     pub operation: Option<&'static str>,
     pub file: Option<u64>,
-    pub status: u16,
+    /// Nothing when no reply went out: the client left, or a fault ended the upload.
+    pub status: Option<u16>,
     pub unknown_options: Vec<String>,
     /// `putemu` could not answer the request or ignored a part of it.
     pub unknown: bool,
@@ -240,7 +241,7 @@ mod tests {
                 path: "/".to_owned(),
                 operation: None,
                 file: None,
-                status: 501,
+                status: Some(501),
                 unknown_options: Vec::new(),
                 unknown: true,
             });

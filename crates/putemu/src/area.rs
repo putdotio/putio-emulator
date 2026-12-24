@@ -6,6 +6,7 @@ pub mod organize;
 pub mod playback;
 pub mod sharing;
 pub mod trash;
+pub mod uploads;
 
 use crate::operation::Operation;
 
@@ -16,6 +17,7 @@ const AREAS: &[&[Operation]] = &[
     files::OPERATIONS,
     playback::OPERATIONS,
     organize::OPERATIONS,
+    uploads::OPERATIONS,
     trash::OPERATIONS,
     history::OPERATIONS,
     sharing::OPERATIONS,

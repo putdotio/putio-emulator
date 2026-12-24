@@ -62,7 +62,7 @@ fn own_entries(found: &mut Value) {
 }
 
 /// put.io makes a taken name different with eight letters and digits.
-fn is_code(text: &str) -> bool {
+pub fn is_code(text: &str) -> bool {
     text.len() == 8 && text.chars().all(|sign| sign.is_ascii_alphanumeric())
 }
 

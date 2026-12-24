@@ -1,6 +1,7 @@
+use axum::body::Bytes;
 use serde_json::{Value, json};
 
-use super::files::{File, Kind, ROOT, any_file, content_file, content_type};
+use super::files::{File, Kind, ROOT, any_file, content_file};
 use crate::api::{ApiError, Call, Reply, ok};
 use crate::media::{self, SubtitleLink};
 use crate::operation::{Access, Evidence, Method, Operation, OptionKind, get};
@@ -318,6 +319,7 @@ fn hls_master(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
             "No media info available",
         ));
     }
+    only_clip(file)?;
     let limit = call
         .query
         .get("max_subtitle_count")
@@ -362,12 +364,12 @@ fn hls_keyframes(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> 
 }
 
 fn hls_subtitles(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
-    let (track, text) = keyed_subtitle(state, call.key())?;
+    let track = keyed_subtitle(state, call.key())?;
     let url = signed(
         call,
         &format!("/hls/stream/{}/seg-1.vtt", subtitle_key(track)),
     );
-    Ok(playlist(media::subtitle_playlist(text, &url)))
+    Ok(playlist(media::subtitle_playlist(&track.text(), &url)))
 }
 
 fn hls_segment(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
@@ -380,19 +382,19 @@ fn hls_segment(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
         .ok_or_else(ApiError::not_found)?;
     Ok(Reply::Content {
         content_type: "video/MP2T",
-        bytes,
+        bytes: Bytes::from_static(bytes),
         name: None,
     })
 }
 
 fn hls_subtitle_segment(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
-    let (_, text) = keyed_subtitle(state, call.key())?;
+    let track = keyed_subtitle(state, call.key())?;
     if call.path.text.get(1).is_none_or(|name| name != "seg-1.vtt") {
         return Err(ApiError::not_found());
     }
     Ok(Reply::Text {
         content_type: "text/vtt; charset=utf-8",
-        text: media::webvtt(text),
+        text: media::webvtt(&track.text()),
         download_name: None,
         cache_control: Some("no-cache"),
     })
@@ -401,8 +403,8 @@ fn hls_subtitle_segment(state: &mut State, call: &Call<'_>) -> Result<Reply, Api
 fn content(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     let file = content_file(state, call)?;
     let reply = Reply::Content {
-        content_type: content_type(file),
-        bytes: file.bytes(),
+        content_type: file.content_type(),
+        bytes: file.content.bytes.clone(),
         name: Some(file.name.clone()),
     };
     let id = file.id;
@@ -424,19 +426,16 @@ fn subtitle(call: &Call<'_>, file: &File, track: &File) -> Value {
 }
 
 fn subtitle_text(track: &File, as_webvtt: bool) -> Result<Reply, ApiError> {
-    let Kind::Text { text } = track.kind else {
-        return Err(ApiError::not_found());
-    };
     let (content_type, text, name) = if as_webvtt {
         (
             "text/vtt; charset=utf-8",
-            media::webvtt(text),
+            media::webvtt(&track.text()),
             format!("{}.vtt", track.stem()),
         )
     } else {
         (
             "application/x-subrip; charset=utf-8",
-            text.to_owned(),
+            track.text().into_owned(),
             track.name.clone(),
         )
     };
@@ -458,25 +457,30 @@ fn playlist(text: String) -> Reply {
 }
 
 fn keyed_video(state: &State, key: &str) -> Result<u64, ApiError> {
-    key.strip_prefix("video-")
+    let file = key
+        .strip_prefix("video-")
         .and_then(|id| id.parse().ok())
-        .filter(|id| {
-            state
-                .files
-                .get(*id)
-                .is_some_and(|file| matches!(file.kind, Kind::Video { .. }))
-        })
-        .ok_or_else(ApiError::not_found)
+        .and_then(|id| state.files.get(id))
+        .filter(|file| matches!(file.kind, Kind::Video { .. }))
+        .ok_or_else(ApiError::not_found)?;
+    only_clip(file)?;
+    Ok(file.id)
 }
 
-fn keyed_subtitle<'a>(state: &'a State, key: &str) -> Result<(&'a File, &'static str), ApiError> {
+/// The stream is cut in advance, so there is none for other videos.
+fn only_clip(file: &File) -> Result<(), ApiError> {
+    if file.content.is_clip() {
+        return Ok(());
+    }
+    let message = "putemu makes a stream only for its own sample video";
+    Err(ApiError::unknown(message.to_owned()))
+}
+
+fn keyed_subtitle<'a>(state: &'a State, key: &str) -> Result<&'a File, ApiError> {
     key.strip_prefix("subtitle-")
         .and_then(|id| id.parse().ok())
         .and_then(|id| state.files.get(id))
-        .and_then(|file| match file.kind {
-            Kind::Text { text } => Some((file, text)),
-            _ => None,
-        })
+        .filter(|file| file.kind == Kind::Text)
         .ok_or_else(ApiError::not_found)
 }
 

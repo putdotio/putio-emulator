@@ -20,6 +20,8 @@ enum Step {
     BeginWrite,
     /// Sends the body of the oldest write that began.
     EndWrite,
+    /// The client of the oldest write goes away: one that is held, or one that began.
+    Leave,
     OpenStalledVideo,
     #[arbitrary(weight = 2)]
     Hold,
@@ -69,6 +71,16 @@ impl Trial {
                 if let Some(first) = self.begun.pop_front() {
                     self.end_write(first);
                 }
+            }
+            Step::Leave => {
+                if self.held.is_empty() && self.begun.pop_front().is_none() {
+                    return;
+                }
+                if !self.held.is_empty() {
+                    self.held.remove(0);
+                }
+                self.requests += 1;
+                self.wait_for_log();
             }
             Step::OpenStalledVideo => {
                 let stall = json!({ "stall_after": 1000 });
@@ -137,6 +149,18 @@ impl Trial {
         } else {
             assert_eq!(status(stream), 200);
             self.positions = vec![written];
+        }
+    }
+
+    /// `putemu` hears a moment later that a client left.
+    fn wait_for_log(&self) {
+        let start = Instant::now();
+        loop {
+            let log = self.world.control("GET", "log", &Value::Null).1;
+            if log["requests"].as_array().unwrap().len() == self.requests {
+                return;
+            }
+            assert!(start.elapsed() < DEADLINE, "{log}");
         }
     }
 

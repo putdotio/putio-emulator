@@ -1,0 +1,176 @@
+use axum::body::{BodyDataStream, Bytes};
+use axum::http::{HeaderMap, header};
+use futures_util::{Stream, StreamExt, stream};
+use multer::Multipart;
+
+use crate::api::{ApiError, check_access};
+use crate::fault::end_connection;
+use crate::operation::{Operation, Values};
+use crate::server::{Host, Left};
+use crate::world::Life;
+
+/// For the names and texts around the file.
+const TEXT_LIMIT: usize = 16 * 1024;
+const FIELD_LIMIT: usize = 20;
+/// After a refused upload, for a client that hears nothing until it has sent everything.
+const DISCARD_LIMIT: usize = 1024 * 1024 * 1024;
+
+/// Why an upload has no end.
+pub enum Stopped {
+    Refused(ApiError),
+    Left,
+}
+
+/// The bytes that arrived so far. They go away with this value, if no file took them.
+pub struct Unfinished<'a> {
+    host: &'a Host,
+    life: &'a Life,
+    id: u64,
+}
+
+impl<'a> Unfinished<'a> {
+    fn new(host: &'a Host, life: &'a Life) -> Result<Self, Stopped> {
+        let mut world = host.enter(life).ok_or_else(reset)?;
+        let id = world.state.uploads.begin();
+        Ok(Self { host, life, id })
+    }
+
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    fn store(&self, piece: &[u8]) -> Result<(), Stopped> {
+        let mut world = self.host.enter(self.life).ok_or_else(reset)?;
+        let stored = world.state.store(self.id, piece);
+        stored.map_err(Stopped::Refused)
+    }
+}
+
+impl Drop for Unfinished<'_> {
+    fn drop(&mut self) {
+        if let Some(mut world) = self.host.enter(self.life) {
+            world.state.uploads.take(self.id);
+        }
+    }
+}
+
+fn reset() -> Stopped {
+    Stopped::Refused(ApiError::reset())
+}
+
+/// Reads the form of an upload. The file goes to the world piece by piece, and the other
+/// fields come back as text.
+pub async fn receive<'a>(
+    host: &'a Host,
+    life: &'a Life,
+    operation: &Operation,
+    token: Option<&str>,
+    headers: &HeaderMap,
+    body: &mut BodyDataStream,
+) -> Result<(Values, Unfinished<'a>), Stopped> {
+    let text = |name| headers.get(name).and_then(|value| value.to_str().ok());
+    let boundary = multer::parse_boundary(text(header::CONTENT_TYPE).unwrap_or_default());
+    let length = text(header::CONTENT_LENGTH).and_then(|length| length.parse().ok());
+    let end = {
+        let mut world = host.enter(life).ok_or_else(reset)?;
+        let session = token.and_then(|token| world.session(token));
+        check_access(operation, session.as_ref()).map_err(Stopped::Refused)?;
+        world.faults.end_of_upload(operation.name, length)
+    };
+    let mut pieces = std::pin::pin!(pieces(body, end).fuse());
+    let received = match boundary {
+        Ok(boundary) => read_form(host, life, Multipart::new(&mut pieces, boundary)).await,
+        Err(_) => {
+            let message = "putemu reads an upload only from a form with files";
+            Err(Stopped::Refused(ApiError::unknown(message.to_owned())))
+        }
+    };
+    // A fault can still end the rest.
+    discard(pieces).await.map_err(|Left| Stopped::Left)?;
+    received
+}
+
+async fn read_form<'a>(
+    host: &'a Host,
+    life: &'a Life,
+    mut form: Multipart<'_>,
+) -> Result<(Values, Unfinished<'a>), Stopped> {
+    let unfinished = Unfinished::new(host, life)?;
+    let mut fields = Values::new();
+    let mut text_length = 0;
+    while let Some(mut field) = form.next_field().await.map_err(broken)? {
+        let name = field.name().unwrap_or_default().to_owned();
+        let is_file = name == "file";
+        let mut text = Vec::new();
+        if is_file {
+            text.extend(field.file_name().unwrap_or_default().bytes());
+        }
+        while let Some(piece) = field.chunk().await.map_err(broken)? {
+            if is_file {
+                unfinished.store(&piece)?;
+            } else {
+                text.extend_from_slice(&piece);
+                text_length += piece.len();
+            }
+            if text_length > TEXT_LIMIT {
+                return Err(too_much());
+            }
+        }
+        let text = String::from_utf8_lossy(&text).into_owned();
+        if fields.insert(name, text).is_some() {
+            let message = "putemu reads each field of an upload only once";
+            return Err(Stopped::Refused(ApiError::unknown(message.to_owned())));
+        }
+        if fields.len() > FIELD_LIMIT {
+            return Err(too_much());
+        }
+    }
+    Ok((fields, unfinished))
+}
+
+fn too_much() -> Stopped {
+    let message = "The fields of the upload are too large";
+    Stopped::Refused(ApiError::new(413, "PUTEMU_TOO_LARGE", message))
+}
+
+fn broken(error: multer::Error) -> Stopped {
+    match error {
+        multer::Error::StreamReadFailed(_) => Stopped::Left,
+        _ => Stopped::Refused(ApiError::not_understood(400, "BadRequest")),
+    }
+}
+
+/// The body of a request. A fault can end the connection after some bytes.
+fn pieces(
+    body: &mut BodyDataStream,
+    end: Option<usize>,
+) -> impl Stream<Item = Result<Bytes, axum::Error>> + Send {
+    stream::unfold((body, end), |(body, end)| async move {
+        if end == Some(0) {
+            end_connection();
+        }
+        let mut piece = match body.next().await? {
+            Ok(piece) => piece,
+            Err(error) => return Some((Err(error), (body, end))),
+        };
+        let end = end.map(|end| {
+            piece.truncate(end);
+            end - piece.len()
+        });
+        Some((Ok(piece), (body, end)))
+    })
+}
+
+/// Reads what is left of a body and forgets it.
+pub async fn discard<E>(
+    mut body: impl Stream<Item = Result<Bytes, E>> + Unpin,
+) -> Result<(), Left> {
+    let mut length = 0;
+    while let Some(piece) = body.next().await {
+        length += piece.map_err(|_| Left)?.len();
+        if length > DISCARD_LIMIT {
+            break;
+        }
+    }
+    Ok(())
+}

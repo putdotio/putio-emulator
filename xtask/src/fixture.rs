@@ -7,7 +7,7 @@ use crate::side::{Body, Result, Side, Token};
 
 pub const FOLDER: &str = "putemu-fixture";
 pub const CREATE_FOLDER: &str = "/v2/files/create-folder";
-const UPLOAD: &str = "https://upload.put.io/v2/files/upload";
+pub const UPLOAD: &str = "/v2/files/upload";
 
 pub const SCRATCH: &str = "Scratch";
 /// The name of the file that `make_missing` deleted.
@@ -25,11 +25,7 @@ pub const ALLOWED: &[Allowed] = &[
         CREATE_FOLDER,
         Effect::Changes(&[Place::Into("parent_id")]),
     ),
-    (
-        "POST",
-        "/v2/files/upload",
-        Effect::Changes(&[Place::Into("parent_id")]),
-    ),
+    ("POST", UPLOAD, Effect::Changes(&[Place::Into("parent_id")])),
     (
         "POST",
         "/v2/files/delete",
@@ -250,7 +246,7 @@ fn upload(side: &Side, parent: u64, name: &str, content: &[u8]) -> Result<()> {
         name,
         content,
     };
-    side.send("POST", UPLOAD, Token::Account, &[], body)?
+    side.send("POST", &side.upload_url(), Token::Account, &[], body)?
         .json()?;
     Ok(())
 }

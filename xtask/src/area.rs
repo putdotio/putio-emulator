@@ -6,6 +6,7 @@ pub mod organize;
 pub mod playback;
 pub mod sharing;
 pub mod trash;
+pub mod uploads;
 
 use crate::compare::{Known, Questions};
 use crate::guard::Allowed;
@@ -69,6 +70,7 @@ pub const AREAS: &[Area] = &[
     area!(files),
     area!(playback),
     area!(organize),
+    area!(uploads),
     area!(trash),
     area!(history),
     area!(sharing),
