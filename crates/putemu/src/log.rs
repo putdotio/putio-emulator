@@ -90,6 +90,8 @@ pub struct Record {
     /// The fields of a form or of a JSON object, as text.
     pub form: Values,
     pub json: Value,
+    /// Why the body is not here.
+    pub body_missing: Option<String>,
     pub authorization: Option<String>,
 }
 

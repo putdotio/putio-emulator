@@ -1,10 +1,11 @@
 use std::future::pending;
 use std::io;
 use std::num::NonZeroU32;
+use std::panic::resume_unwind;
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
-use axum::http::{HeaderValue, header};
+use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::Response;
 use futures_util::stream;
 use serde::{Deserialize, Serialize};
@@ -48,12 +49,30 @@ pub enum Effect {
     Hold,
 }
 
+impl Effect {
+    /// Before the reply, or on its bytes. A reply without these bytes stays as it is.
+    fn acts(self, reply: Option<usize>) -> bool {
+        match (self, reply) {
+            (Self::Status(_) | Self::DelayMs(_) | Self::Hold, reply) => reply.is_none(),
+            (_, None) => false,
+            (Self::LoseReply, Some(_)) => true,
+            (Self::BytesPerSecond(_), Some(length)) => length > 0,
+            (
+                Self::CutAfter(place) | Self::StallAfter(place) | Self::ChangeByte(place),
+                Some(length),
+            ) => place < length,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct Faults(Vec<Active>);
 
 #[derive(Debug)]
 struct Active {
     fault: Fault,
+    /// How many requests it changed.
+    acted: u64,
     /// Held requests listen here. A release sends, and without a sender they go on.
     gate: watch::Sender<()>,
 }
@@ -74,6 +93,7 @@ impl Active {
     fn new(fault: Fault) -> Self {
         Self {
             fault,
+            acted: 0,
             gate: watch::Sender::new(()),
         }
     }
@@ -113,8 +133,10 @@ impl Faults {
             .iter()
             .filter(|active| active.fault.operation == operation)
             .map(|active| {
+                // A request that goes on stops to count at once.
+                let held = active.gate.receiver_count();
                 active.gate.send_replace(());
-                active.gate.receiver_count()
+                held
             })
             .sum()
     }
@@ -124,6 +146,7 @@ impl Faults {
             .iter()
             .map(|active| {
                 let mut fault = json!(active.fault);
+                fault["acted"] = json!(active.acted);
                 fault["waiting"] = json!(active.gate.receiver_count());
                 fault
             })
@@ -135,12 +158,22 @@ impl Faults {
             .retain(|active| !active.is_spent() || active.gate.receiver_count() > 0);
     }
 
-    fn claim(&mut self, operation: &str) -> Option<(Effect, Option<watch::Receiver<()>>)> {
+    /// Uses the fault of the operation once, if it has something to do now. `reply` is the
+    /// length of the reply, when there is one already.
+    fn claim(
+        &mut self,
+        operation: &str,
+        reply: Option<usize>,
+    ) -> Option<(Effect, Option<watch::Receiver<()>>)> {
         self.remove_spent();
         let active = self
             .0
             .iter_mut()
             .find(|active| !active.is_spent() && active.fault.operation == operation)?;
+        if !active.fault.effect.acts(reply) {
+            return None;
+        }
+        active.acted += 1;
         if let Some(times) = &mut active.fault.times {
             *times -= 1;
         }
@@ -150,36 +183,45 @@ impl Faults {
     }
 }
 
-/// Acts before the answer of a known operation. `send` does the rest.
+/// Acts around the answer of a known operation. `send` does the rest.
 pub async fn around(
     host: &Host,
     life: &Life,
     operation: &Operation,
+    method: &Method,
     answer: impl FnOnce() -> Response<Bytes>,
 ) -> (Response<Bytes>, Option<Effect>) {
-    let claimed = host
-        .enter(life)
-        .and_then(|mut world| world.faults.claim(operation.name));
-    let Some((effect, gate)) = claimed else {
-        return (answer(), None);
-    };
-    if let Some(mut gate) = gate {
-        let _ = gate.changed().await;
-    }
-    match effect {
-        Effect::Status(status) => {
-            let message = format!("A fault for {} is on", operation.name);
-            let error = ApiError::new(status, "PUTEMU_FAULT", message);
-            return (error_reply(&error), None);
+    let claim = |reply| host.enter(life)?.faults.claim(operation.name, reply);
+    if let Some((effect, gate)) = claim(None) {
+        if let Some(mut gate) = gate {
+            let _ = gate.changed().await;
         }
-        Effect::DelayMs(time) => sleep(Duration::from_millis(time.into())).await,
-        _ => {}
+        match effect {
+            Effect::Status(status) => {
+                let message = format!("A fault for {} is on", operation.name);
+                let error = ApiError::new(status, "PUTEMU_FAULT", message);
+                return (error_reply(&error), None);
+            }
+            Effect::DelayMs(time) => sleep(Duration::from_millis(time.into())).await,
+            _ => {}
+        }
+        return (answer(), None);
     }
-    (answer(), Some(effect))
+    let reply = answer();
+    let has_body = method != Method::HEAD
+        && ![StatusCode::NO_CONTENT, StatusCode::NOT_MODIFIED].contains(&reply.status());
+    let length = if has_body { reply.body().len() } else { 0 };
+    let effect = claim(Some(length)).map(|(effect, _)| effect);
+    (reply, effect)
 }
 
 /// Sends a reply piece by piece, so a fault or a reset can end it.
 pub fn send(reply: Response<Bytes>, effect: Option<Effect>, life: Life) -> Response {
+    if matches!(effect, Some(Effect::LoseReply)) {
+        // Hyper never reads the body of some replies, so only the end of the connection's
+        // task is sure to end the connection. This prints nothing.
+        resume_unwind(Box::new("lose_reply"));
+    }
     let (mut parts, mut bytes) = reply.into_parts();
     let length = bytes.len();
     parts
@@ -214,7 +256,6 @@ pub fn send(reply: Response<Bytes>, effect: Option<Effect>, life: Life) -> Respo
 async fn next_piece(effect: Option<Effect>, start: usize, length: usize) -> Option<usize> {
     let end = length.min(start + CHUNK);
     match effect {
-        Some(Effect::LoseReply) => None,
         Some(Effect::CutAfter(limit)) if start >= limit => {
             sleep(FLUSH).await;
             None
@@ -230,5 +271,61 @@ async fn next_piece(effect: Option<Effect>, start: usize, length: usize) -> Opti
             Some(length.min(start + piece as usize))
         }
         _ => Some(end),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpStream;
+
+    use axum::Router;
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_empty_reply_gets_lost_too() {
+        for status in [200, 204, 304] {
+            let life = watch::Sender::new(());
+            let receiver = life.subscribe();
+            let router = Router::new().fallback(move || async move {
+                let mut reply = Response::new(Bytes::new());
+                *reply.status_mut() = StatusCode::from_u16(status).unwrap();
+                send(reply, Some(Effect::LoseReply), Life::new(receiver))
+            });
+            let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let address = listener.local_addr().unwrap();
+            tokio::spawn(axum::serve(listener, router).into_future());
+            let mut stream = TcpStream::connect(address).unwrap();
+            let request = b"GET / HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+            stream.write_all(request).unwrap();
+            let mut reply = Vec::new();
+            stream.read_to_end(&mut reply).unwrap();
+            assert_eq!(String::from_utf8(reply).unwrap(), "", "{status}");
+        }
+    }
+
+    #[test]
+    fn a_release_counts_every_held_request() {
+        let fault = Fault {
+            operation: "files.list".to_owned(),
+            effect: Effect::Hold,
+            times: None,
+        };
+        let mut faults = Faults::new(&[fault]);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        for _ in 0..500 {
+            let held: Vec<_> = (0..8)
+                .map(|_| {
+                    let mut gate = faults.claim("files.list", None).unwrap().1.unwrap();
+                    runtime.spawn(async move { gate.changed().await.is_ok() })
+                })
+                .collect();
+            assert_eq!(faults.release("files.list"), 8);
+            for request in held {
+                assert!(runtime.block_on(request).unwrap());
+            }
+        }
     }
 }

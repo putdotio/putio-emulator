@@ -17,12 +17,18 @@ use serde_json::{Value, json};
 use crate::area::files::SAMPLE_VIDEO;
 use crate::area::playback;
 use crate::server::{App, Host, json_reply, lock};
-use crate::world::Options;
+use crate::world::{Life, Options};
 
 pub const PREFIX: &str = "/_putemu/";
 
 /// Controls need the secret and never answer a web page.
-pub fn handle(host: &Host, path: &str, parts: &Parts, body: &Bytes) -> Response<Bytes> {
+pub fn handle(
+    host: &Host,
+    life: &Life,
+    path: &str,
+    parts: &Parts,
+    body: &Bytes,
+) -> Response<Bytes> {
     let expected = format!("Bearer {}", host.app.secret);
     let allowed = parts
         .headers
@@ -31,14 +37,25 @@ pub fn handle(host: &Host, path: &str, parts: &Parts, body: &Bytes) -> Response<
     if !allowed || parts.headers.contains_key(header::ORIGIN) {
         return refuse(StatusCode::FORBIDDEN, "not allowed");
     }
-    match control(host, parts.method.as_str(), path, body) {
+    match control(host, life, parts.method.as_str(), path, body) {
         Ok(body) => json_reply(StatusCode::OK, &body),
         Err(error) => refuse(StatusCode::BAD_REQUEST, error),
     }
 }
 
-/// The world that a control works on is the one of its port.
-fn control(host: &Host, method: &str, name: &str, body: &[u8]) -> Result<Value, Box<dyn Error>> {
+/// The world that a control works on is the one of its port. A control from before a reset
+/// changes nothing.
+fn control(
+    host: &Host,
+    life: &Life,
+    method: &str,
+    name: &str,
+    body: &[u8],
+) -> Result<Value, Box<dyn Error>> {
+    let enter = || {
+        host.enter(life)
+            .ok_or("putemu started this world again first")
+    };
     match (method, name) {
         ("POST", "world") => return Ok(open(&host.app, 0, serde_json::from_slice(body)?)?),
         ("GET", "log") => {
@@ -55,23 +72,27 @@ fn control(host: &Host, method: &str, name: &str, body: &[u8]) -> Result<Value, 
             return Ok(json!({ "dropped": records.dropped(), "requests": records.entries() }));
         }
         ("GET", "fault") => return Ok(json!({ "faults": lock(&host.world).faults.list() })),
-        ("POST", "reset") => lock(&host.world).reset(),
+        ("POST", "reset") => enter()?.reset(),
         ("POST", "fault") => {
             let fault = serde_json::from_slice(body)?;
-            lock(&host.world).faults.add(fault)?;
+            enter()?.faults.add(fault)?;
         }
         ("POST", "approve") => {
             let code = text(body, "code")?.trim().to_uppercase();
-            if !lock(&host.world).approve(&code) {
+            if !enter()?.approve(&code) {
                 return Err("putemu did not give out this code".into());
             }
         }
-        ("POST", "fault/clear") => lock(&host.world).faults.clear(),
+        ("POST", "fault/clear") => enter()?.faults.clear(),
         ("POST", "fault/release") => {
-            let released = lock(&host.world).faults.release(&text(body, "operation")?);
+            let operation = text(body, "operation")?;
+            let released = enter()?.faults.release(&operation);
             return Ok(json!({ "released": released }));
         }
-        ("POST", "clock") => lock(&host.world).clock = Some(text(body, "now")?.parse()?),
+        ("POST", "clock") => {
+            let now = text(body, "now")?.parse()?;
+            enter()?.clock = Some(now);
+        }
         _ => return Err(format!("putemu has no control {method} {name}").into()),
     }
     Ok(json!({ "done": true }))

@@ -141,7 +141,7 @@ async fn handle(State(host): State<Arc<Host>>, request: Request<Body>) -> Respon
     let (parts, body) = request.into_parts();
     if let Some(path) = parts.uri.path().strip_prefix(control::PREFIX) {
         return match to_bytes(body, BODY_LIMIT).await {
-            Ok(body) => control::handle(&host, path, &parts, &body),
+            Ok(body) => control::handle(&host, &life, path, &parts, &body),
             Err(_) => too_large(),
         }
         .map(Body::from);
@@ -176,14 +176,16 @@ async fn reply(
     let query = pairs(parts.uri.query().unwrap_or_default().as_bytes());
     let address = parts.uri.path_and_query().map_or("", PathAndQuery::as_str);
     let read = match &body {
-        Ok(body) => form_values(&parts.headers, body).map_err(|error| error_reply(&error)),
-        Err(_) => Err(too_large()),
-    }
-    .and_then(|(form, json)| {
+        Ok(body) => form_values(&parts.headers, body)
+            .map_err(|error| (error.message.clone(), error_reply(&error))),
+        Err(error) => Err((error.to_string(), too_large())),
+    };
+    keep(host, life, parts, &query, &read);
+    let read = read.map_err(|(_, response)| response);
+    let read = read.and_then(|(form, json)| {
         if address.len() > ADDRESS_LIMIT || is_too_much(&query) || is_too_much(&form) {
             return Err(too_large());
         }
-        keep(host, life, parts, &query, &form, &json);
         Ok((form, json))
     });
     let path = parts.uri.path();
@@ -205,7 +207,7 @@ async fn reply(
         }
     };
     let unknown = operation::unknown_options(operation, &query, &form);
-    let (response, effect) = fault::around(host, life, operation, || {
+    let (response, effect) = fault::around(host, life, operation, &parts.method, || {
         let Some(mut guard) = host.enter(life) else {
             return error_reply(&ApiError::reset());
         };
@@ -242,8 +244,11 @@ async fn reply(
 #[derive(Clone)]
 struct Unknown;
 
+/// The fields of a body and its JSON, or why there are none and what to reply.
+type Read = Result<(Values, Value), (String, Response<Bytes>)>;
+
 /// Keeps the whole request, if a test asked for it.
-fn keep(host: &Host, life: &Life, parts: &Parts, query: &Values, form: &Values, json: &Value) {
+fn keep(host: &Host, life: &Life, parts: &Parts, query: &Values, read: &Read) {
     let Some(mut world) = host.enter(life) else {
         return;
     };
@@ -256,12 +261,17 @@ fn keep(host: &Host, life: &Life, parts: &Parts, query: &Values, form: &Values, 
     else {
         return;
     };
+    let (form, json, body_missing) = match read {
+        Ok((form, json)) => (form.clone(), json.clone(), None),
+        Err((reason, _)) => (Values::new(), Value::Null, Some(reason.clone())),
+    };
     let mut record = Record {
         method: parts.method.to_string(),
         path: parts.uri.path().to_owned(),
         query: query.clone(),
-        form: form.clone(),
-        json: json.clone(),
+        form,
+        json,
+        body_missing,
         authorization: parts
             .headers
             .get(header::AUTHORIZATION)

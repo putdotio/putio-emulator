@@ -114,11 +114,19 @@ impl Putemu {
 
     /// Sends a write without its body. Returns when `putemu` waits for the rest.
     pub fn begin_write(&self, length: usize) -> TcpStream {
+        self.begin("/v2/files/1001/start-from/set", &self.token, length)
+    }
+
+    /// The same for a control.
+    pub fn begin_control(&self, name: &str, length: usize) -> TcpStream {
+        self.begin(&format!("/_putemu/{name}"), &self.secret, length)
+    }
+
+    fn begin(&self, path: &str, token: &str, length: usize) -> TcpStream {
         let mut stream = self.open(&format!(
-            "POST /v2/files/1001/start-from/set HTTP/1.1\r\nHost: 127.0.0.1\r\n\
-             Authorization: Bearer {}\r\nContent-Type: application/json\r\n\
+            "POST {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\
+             Authorization: Bearer {token}\r\nContent-Type: application/json\r\n\
              Content-Length: {length}\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n",
-            self.token
         ));
         let mut ready = [0; 25];
         stream.read_exact(&mut ready).unwrap();

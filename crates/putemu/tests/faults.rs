@@ -150,6 +150,78 @@ fn a_lost_reply_still_does_its_work() {
     assert_eq!(position(&putemu), 30);
 }
 
+/// The headers of a video reply, without its bytes.
+fn head(putemu: &Putemu) -> String {
+    let path = putemu.video.strip_prefix(&putemu.url).unwrap();
+    let request = format!("HEAD {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    let mut reply = String::new();
+    putemu.open(&request).read_to_string(&mut reply).unwrap();
+    reply
+}
+
+#[test]
+fn a_reply_without_a_body_gets_lost_but_not_cut() {
+    let putemu = Putemu::start(&[]);
+    let video = |effect: Value| {
+        let fault = json!({ "operation": "media.content", "effect": effect, "times": 1 });
+        putemu.fault(&fault);
+    };
+    let state = || putemu.control("GET", "fault", &Value::Null).1["faults"].clone();
+    video(json!("lose_reply"));
+    assert_eq!(head(&putemu), "");
+    assert!(head(&putemu).starts_with("HTTP/1.1 200"));
+
+    for effect in [
+        json!({ "cut_after": 0 }),
+        json!({ "stall_after": 0 }),
+        json!({ "bytes_per_second": 1 }),
+        json!({ "change_byte": 0 }),
+    ] {
+        video(effect.clone());
+        assert!(head(&putemu).starts_with("HTTP/1.1 200"), "{effect}");
+        assert_eq!(
+            (&state()[0]["times"], &state()[0]["acted"]),
+            (&json!(1), &json!(0))
+        );
+    }
+    video(json!({ "cut_after": VIDEO.len() }));
+    let mut bytes = vec![0; VIDEO.len()];
+    putemu.open_video().read_exact(&mut bytes).unwrap();
+    assert_eq!(state()[0]["acted"], 0);
+    putemu.fault(&json!({ "operation": "media.content", "effect": { "cut_after": 9 } }));
+    let _ = putemu.open_video().read_to_end(&mut bytes);
+    assert_eq!(state()[0]["acted"], 1);
+}
+
+#[test]
+fn faults_of_a_situation_act_in_their_order() {
+    let putemu = Putemu::start(&[]);
+    let fault =
+        |effect: Value| json!({ "operation": "media.content", "effect": effect, "times": 1 });
+    let faults = [
+        fault(json!({ "cut_after": 9 })),
+        fault(json!({ "status": 503 })),
+        fault(json!("lose_reply")),
+    ];
+    let world = putemu.world(&json!({ "situation": { "faults": faults } }));
+    let left = || {
+        let faults = world.control("GET", "fault", &Value::Null).1["faults"].clone();
+        faults.as_array().unwrap().len()
+    };
+    assert!(head(&world).starts_with("HTTP/1.1 200"));
+    assert_eq!(
+        left(),
+        3,
+        "a HEAD has no bytes to cut, so the cut still waits"
+    );
+    let mut bytes = Vec::new();
+    let _ = world.open_video().read_to_end(&mut bytes);
+    assert_eq!(bytes, VIDEO[..9]);
+    assert!(head(&world).starts_with("HTTP/1.1 503"));
+    assert_eq!(head(&world), "");
+    assert!(head(&world).starts_with("HTTP/1.1 200"));
+}
+
 #[test]
 fn a_held_request_waits_for_its_release() {
     let putemu = Putemu::start(&[]);

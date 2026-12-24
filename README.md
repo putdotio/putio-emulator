@@ -66,13 +66,23 @@ a secret. A test sends the secret as `Authorization: Bearer SECRET`:
 | --- | --- | --- |
 | `POST /_putemu/world` | `{"situation": "one-503"}` or `{}` | Makes another put.io. A situation is a name or the JSON of your file |
 | `POST /_putemu/fault` | `{"operation": "files.list", "effect": {"status": 503}, "times": 1}` | Breaks replies. `putemu fault --help` lists the effects |
-| `GET /_putemu/fault` | | Lists the faults and how many requests wait |
+| `GET /_putemu/fault` | | Lists the faults, how many requests each one changed (`acted`) and how many wait |
 | `POST /_putemu/fault/release` | `{"operation": "files.list"}` | Lets the requests go on that `"effect": "hold"` stopped |
 | `POST /_putemu/fault/clear` | | Removes every fault |
 | `POST /_putemu/clock` | `{"now": "2026-01-05T12:00:00Z"}` | Stops the clock at this time |
 | `POST /_putemu/reset` | | Starts this put.io again |
 | `GET /_putemu/log` | | Shows the requests |
 | `GET /_putemu/records` | | Shows whole requests with their fields. The world needs `{"record": true}` |
+
+- A situation can give one operation several faults. They act in their order: the
+  next one waits until the one before has used its `times`.
+- A fault that works on bytes does nothing to a reply without these bytes, such as
+  the reply to a `HEAD`. It does not count in `times` or `acted` then. `lose_reply`
+  works on every reply.
+- A record hides a token from elsewhere in `oauth_token`, `access_token` and the
+  `Authorization` header. All other fields show as sent, also passwords.
+- A control that began before a reset does not change the new put.io and gets an
+  error. `POST /_putemu/world` still makes its own.
 
 ## Links
 

@@ -35,6 +35,7 @@ fn a_world_records_only_when_a_test_asks() {
             "query": { "source": "tv" },
             "form": { "time": "30", "note": "a b", "raw": "{ \"b\":1.0,\"a\":[] }" },
             "json": null,
+            "body_missing": null,
             "authorization": bearer,
         },
         {
@@ -43,6 +44,7 @@ fn a_world_records_only_when_a_test_asks() {
             "query": {},
             "form": { "value": "{\"on\":true}" },
             "json": { "value": { "on": true } },
+            "body_missing": null,
             "authorization": null,
         },
     ]);
@@ -107,6 +109,43 @@ fn a_token_from_elsewhere_stays_secret() {
     assert_eq!(records[7]["form"], known);
     assert_eq!(records[6]["json"]["value"], json!([known]));
     assert_eq!(records[6]["form"]["value"], json!([known]).to_string());
+}
+
+#[test]
+fn a_record_says_why_its_body_is_missing() {
+    let putemu = Putemu::start(&["--record"]);
+    let large = format!("time={}", "9".repeat(1024 * 1024));
+    let many: String = (0..300).map(|i| format!("{i}=1&")).collect();
+    let form = "application/x-www-form-urlencoded";
+    let json_type = "application/json";
+    let path = "/v2/files/1001/start-from/set?source=tv";
+    for (kind, body, status, reason) in [
+        (form, &*large, 413, Some("length limit exceeded")),
+        (json_type, "[]", 400, Some("not a JSON object")),
+        ("text/plain", "x", 501, Some("text/plain")),
+        (form, &*many, 413, None),
+    ] {
+        let headers = [("authorization", "Bearer real"), ("content-type", kind)];
+        assert_eq!(putemu.send("POST", path, &headers, body).0, status);
+        let record = records(&putemu)["requests"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()
+            .clone();
+        assert_eq!(record["method"], "POST");
+        assert_eq!(record["path"], "/v2/files/1001/start-from/set");
+        assert_eq!(record["query"], json!({ "source": "tv" }));
+        assert_eq!(record["authorization"], "Bearer unknown");
+        match reason {
+            Some(reason) => assert!(
+                record["body_missing"].as_str().unwrap().contains(reason),
+                "{record}"
+            ),
+            None => assert_eq!(record["form"]["299"], "1"),
+        }
+    }
+    assert_eq!(records(&putemu)["requests"].as_array().unwrap().len(), 4);
 }
 
 #[test]
