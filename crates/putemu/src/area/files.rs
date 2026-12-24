@@ -525,7 +525,8 @@ impl Files {
     }
 
     pub fn clear_positions(&mut self) {
-        for file in self.files.values_mut() {
+        let trashed = self.trash.iter_mut().flat_map(|entry| &mut entry.files);
+        for file in self.files.values_mut().chain(trashed) {
             if let Kind::Video { start_from } = &mut file.kind {
                 *start_from = 0;
             }

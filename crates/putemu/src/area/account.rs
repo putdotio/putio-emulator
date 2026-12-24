@@ -129,7 +129,7 @@ pub const OPERATIONS: &[Operation] = &[
         "config.list",
         "/v2/config/list",
         Access::Account,
-        &[("ids", OptionKind::Text), ("ids[]", OptionKind::Text)],
+        &[],
         Evidence::Assumed,
         configs,
     ),

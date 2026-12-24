@@ -134,8 +134,18 @@ fn a_watched_video_keeps_its_position() {
     assert_eq!(position(), json!(0));
 
     assert_eq!(set("use_start_from", true), 200);
-    save();
-    assert_eq!((set("start_from", false), position()), (200, json!(0)));
+    let ids = json!({ "file_ids": "1001" });
+    for clears_from_trash in [false, true] {
+        save();
+        if clears_from_trash {
+            assert_eq!(send("/v2/files/delete", ids.clone()), fine);
+        }
+        assert_eq!(set("start_from", false), 200);
+        if clears_from_trash {
+            assert_eq!(send("/v2/trash/restore", ids.clone()), fine);
+        }
+        assert_eq!(position(), json!(0));
+    }
 
     assert_eq!(set("hide_subtitles", true), 200);
     let master = format!("{VIDEO_PATH}/hls/media.m3u8?oauth_token=putemu-token");
