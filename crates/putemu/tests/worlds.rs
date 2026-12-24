@@ -71,7 +71,7 @@ fn a_fault_and_the_log_stay_in_their_world() {
 fn the_command_makes_a_world() {
     let putemu = Putemu::start(&[]);
     let output = putemu.run(&["world"]);
-    assert!(output.status.success());
+    assert!(output.status.success(), "{output:?}");
     let started: Value = serde_json::from_slice(&output.stdout).unwrap();
     let field = |name: &str| started[name].as_str().unwrap();
     let list = format!(

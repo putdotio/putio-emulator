@@ -98,10 +98,11 @@ async fn start(cli: &Cli, options: world::Options) -> Result<(), Box<dyn Error>>
         println!();
     }
     stopped().await;
-    let _ = tokio::time::timeout(LAST_REPLIES, app.close()).await;
+    // Another putemu can take a port as soon as it is free, and then owns the file.
     for file in &*server::lock(&app.running) {
         fs::remove_file(file)?;
     }
+    let _ = tokio::time::timeout(LAST_REPLIES, app.close()).await;
     let unknown = unknown.load(Ordering::Relaxed);
     if unknown > 0 && !cli.json {
         println!("\n{unknown} requests had a part that putemu does not know.");
