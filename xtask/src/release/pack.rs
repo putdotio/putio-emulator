@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use super::{LINUX_ARM, LINUX_X64, MAC, Result, Target, licenses, output};
+use super::{LINUX_ARM, LINUX_X64, MAC, Result, Target, licenses, output, scan};
 use crate::putemu::{child, target as target_folder};
 
 pub const PROGRAM: &str = "putemu";
@@ -48,6 +48,14 @@ pub fn build(root: &Path, version: &str, folder: &Path) -> Result<()> {
     fs::copy(root.join("crates/putemu/LICENSE"), content.join(LICENSE))?;
     fs::write(content.join(LIBRARIES), licenses::libraries(root, target)?)?;
     fs::write(content.join(RUST), licenses::rust(root)?)?;
+    let host = output("hostname", &[], root)?;
+    let host = host.trim().split('.').next().unwrap_or_default();
+    let runner = std::env::var("RUNNER_NAME").unwrap_or_default();
+    let traces = [home.as_str(), &rustup, &cargo, root_name, host, &runner].map(str::to_owned);
+    for entry in fs::read_dir(&content)? {
+        let path = entry?.path();
+        scan::machine(&path.display().to_string(), &fs::read(&path)?, &traces)?;
+    }
     pack(folder, &name)?;
     fs::remove_dir_all(content)?;
     println!("{}", folder.join(format!("{name}.tar.gz")).display());

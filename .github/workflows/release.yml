@@ -75,14 +75,15 @@ jobs:
     needs: plan
     if: needs.plan.outputs.version != '' && (vars.PUTEMU_RELEASES == 'on' || github.event_name == 'workflow_dispatch' || github.ref != 'refs/heads/main')
     strategy:
+      fail-fast: false
       matrix:
         include:
           - system: linux-arm64
             runner: ${{ vars.CI_RUNNER_ARM64 }}
           - system: linux-x64
-            runner: blacksmith-2vcpu-ubuntu-2404
+            runner: ubuntu-24.04
           - system: macos-arm64
-            runner: blacksmith-6vcpu-macos-27
+            runner: ${{ vars.CI_RUNNER_MACOS }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     permissions:
@@ -96,7 +97,14 @@ jobs:
         with:
           persist-credentials: false
       - name: Install the pinned Rust toolchain
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: 1
         run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            brew install --quiet rustup
+            PATH="$(brew --prefix rustup)/bin:$PATH"
+            echo "$(brew --prefix rustup)/bin" >>"$GITHUB_PATH"
+          fi
           rustup toolchain install --no-self-update
           if [ "$RUNNER_OS" = Linux ]; then rustup target add "$(uname -m)-unknown-linux-musl"; fi
       - name: Build
@@ -158,14 +166,15 @@ jobs:
     name: Install on ${{ matrix.system }}
     needs: [plan, finish]
     strategy:
+      fail-fast: false
       matrix:
         include:
           - system: linux-arm64
             runner: ${{ vars.CI_RUNNER_ARM64 }}
           - system: linux-x64
-            runner: blacksmith-2vcpu-ubuntu-2404
+            runner: ubuntu-24.04
           - system: macos-arm64
-            runner: blacksmith-6vcpu-macos-27
+            runner: ${{ vars.CI_RUNNER_MACOS }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     permissions:

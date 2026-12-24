@@ -6,7 +6,7 @@ use std::path::Path;
 use super::pack::{LIBRARIES, LICENSE, PROGRAM, RUST};
 use super::{Result, Target, licenses, output};
 
-const HOMES: [&str; 3] = ["/Users/", "/home/", "/root/"];
+const HOMES: [&str; 5] = ["/Users/", "/home/", "/root/", "/_work/", "/var/folders/"];
 const PRIVATE_HOSTS: [&str; 7] = [
     ".corp",
     ".home.arpa",
@@ -88,6 +88,17 @@ fn archive_from(root: &Path, target: Target, file: &str, open: &Path, name: &str
     Ok(())
 }
 
+/// Checks a packed file for the folders and names of the machine that built it.
+pub fn machine(name: &str, content: &[u8], traces: &[String]) -> Result<()> {
+    if traces
+        .iter()
+        .any(|trace| trace.len() > 4 && contains(content, trace.as_bytes()))
+    {
+        return Err(format!("{name} shows the machine that built it").into());
+    }
+    Ok(())
+}
+
 /// Checks text that people read: the formula, the notes and a title.
 pub fn text(name: &str, text: &str) -> Result<()> {
     bytes(name, text.as_bytes())?;
@@ -111,27 +122,26 @@ fn program(target: Target, name: &str, content: &[u8]) -> Result<()> {
 }
 
 fn bytes(name: &str, content: &[u8]) -> Result<()> {
+    // A program stores its messages without a gap: `the router.internal error`.
+    let text = String::from_utf8_lossy(content).replace("internal error", " ");
     let found = HOMES
         .iter()
         .find(|home| contains(content, home.as_bytes()))
-        .map(|_| "a home folder")
-        .or_else(|| words(content).find_map(private));
+        .map(|_| "a home folder".to_owned())
+        .or_else(|| words(&text).find_map(private));
     match found {
-        // The value stays out of the message, because it may be a secret.
         Some(what) => Err(format!("{name} has {what}").into()),
         None => Ok(()),
     }
 }
 
 /// The parts that can be a host, an address, a repository or a token.
-fn words(content: &[u8]) -> impl Iterator<Item = &str> {
-    content
-        .split(|byte| !(byte.is_ascii_alphanumeric() || b"-._".contains(byte)))
-        .filter_map(|word| std::str::from_utf8(word).ok())
+fn words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|letter: char| !(letter.is_ascii_alphanumeric() || "-._".contains(letter)))
         .filter(|word| word.len() > 4)
 }
 
-fn private(word: &str) -> Option<&'static str> {
+fn private(word: &str) -> Option<String> {
     let lower = word.to_lowercase();
     let host = lower.trim_matches('.');
     if PRIVATE_HOSTS
@@ -140,14 +150,14 @@ fn private(word: &str) -> Option<&'static str> {
         || private_address(host)
         || host.ends_with(".put.io") && !PUBLIC_HOSTS.contains(&host)
     {
-        return Some("a private host");
+        return Some(format!("a private host: {word}"));
     }
     if word.match_indices("putio-").any(|(at, _)| {
         !PUBLIC_REPOSITORIES
             .iter()
             .any(|name| word[at..].starts_with(name))
     }) {
-        return Some("the name of a private repository");
+        return Some(format!("the name of a private repository: {word}"));
     }
     let prefixed = TOKENS.iter().any(|start| {
         word.match_indices(start).any(|(at, _)| {
@@ -165,7 +175,8 @@ fn private(word: &str) -> Option<&'static str> {
             .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
         && word.bytes().any(|byte| byte.is_ascii_digit())
         && word.bytes().any(|byte| byte.is_ascii_uppercase());
-    (prefixed || web_token || capitals).then_some("a token")
+    // The message never shows it.
+    (prefixed || web_token || capitals).then(|| "a token".to_owned())
 }
 
 fn private_address(word: &str) -> bool {
@@ -224,12 +235,13 @@ mod tests {
 
     #[test]
     fn stops_an_archive_that_shows_or_misses_something() {
-        let fine = "Putio-Client-IP http://127.0.0.1:7888 http://api.put.io/v2/docs";
+        let fine = "Putio-Client-IP on the router.internal error http://127.0.0.1:7888 http://api.put.io/v2/docs";
         assert_eq!(refused(LINUX_X64, fine, |_| {}), None);
         assert_eq!(refused(MAC, fine, |_| {}), None);
         for (program, expected) in [
             ("at /home/robin/putemu/src/main.rs", "a home folder"),
             ("x\0/Users/robin/.cargo\0", "a home folder"),
+            ("/srv/_work/putemu/src/main.rs", "a home folder"),
             ("http://build.example.internal/", "a private host"),
             ("connect to 192.168.1.20:80", "a private host"),
             ("https://staging.put.io", "a private host"),
@@ -264,6 +276,18 @@ mod tests {
             fs::write(content.join("notes.txt"), "x").unwrap();
         });
         assert!(more.unwrap_or_default().contains("holds"));
+    }
+
+    #[test]
+    fn stops_a_file_that_shows_its_machine() {
+        let traces = [
+            "/srv/build".to_owned(),
+            "robins-mac".to_owned(),
+            String::new(),
+        ];
+        assert!(machine("x", b"putemu/src/main.rs", &traces).is_ok());
+        assert!(machine("x", b"\0/srv/build/src/main.rs", &traces).is_err());
+        assert!(machine("x", b"built on robins-mac", &traces).is_err());
     }
 
     #[test]
