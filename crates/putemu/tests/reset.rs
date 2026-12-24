@@ -1,6 +1,6 @@
 mod common;
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::thread;
 
 use common::{Putemu, VIDEO, status};
@@ -97,4 +97,57 @@ fn a_write_that_began_before_the_reset_does_not_land() {
     assert_eq!(status(late), 503);
     assert_eq!(position(&putemu), 0);
     assert_eq!(putemu.log(&[]).len(), 1);
+}
+
+#[test]
+fn a_control_that_began_before_the_reset_changes_nothing() {
+    let putemu = Putemu::start(&[]);
+    let new = putemu.view();
+    let fault = json!({ "operation": "files.list", "effect": { "status": 503 } });
+    let hold = json!({ "operation": "files.list", "effect": "hold" });
+    for (name, body) in [
+        ("fault", fault),
+        ("clock", json!({ "now": "2030-02-03T04:05:06Z" })),
+    ] {
+        reset(&putemu);
+        let body = body.to_string();
+        let mut late = putemu.begin_control(name, body.len());
+        reset(&putemu);
+        late.write_all(body.as_bytes()).unwrap();
+        assert_eq!(status(late), 400, "{name}");
+        assert_eq!(putemu.view(), new, "{name}");
+    }
+
+    let code = |world: &Putemu| {
+        let code = world.get("/v2/oauth2/oob/code?app_id=1").1["code"].clone();
+        code.as_str().unwrap().to_owned()
+    };
+    let known = code(&putemu);
+    reset(&putemu);
+    let release = json!({ "operation": "files.list" });
+    let approve = json!({ "code": known });
+    for (name, body) in [
+        ("fault/clear", json!({})),
+        ("fault/release", release),
+        ("approve", approve),
+        ("reset", json!({})),
+    ] {
+        let body = body.to_string();
+        let mut late = putemu.begin_control(name, body.len());
+        reset(&putemu);
+        assert_eq!(code(&putemu), known);
+        putemu.fault(&hold);
+        let list = format!("/v2/files/list?oauth_token={}", putemu.token);
+        thread::scope(|scope| {
+            let held = scope.spawn(|| putemu.get(&list).0);
+            putemu.wait_for_fault("waiting", 1);
+            late.write_all(body.as_bytes()).unwrap();
+            assert_eq!(status(late), 400, "{name}");
+            putemu.wait_for_fault("waiting", 1);
+            let token = putemu.get(&format!("/v2/oauth2/oob/code/{known}")).1;
+            assert_eq!(token["oauth_token"], Value::Null, "{name}");
+            putemu.control("POST", "fault/clear", &Value::Null);
+            assert_eq!(held.join().unwrap(), 200, "{name}");
+        });
+    }
 }
