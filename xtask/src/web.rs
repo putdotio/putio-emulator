@@ -177,12 +177,7 @@ fn list<'a>(value: &'a Value, name: &str) -> &'a [Value] {
 
 /// What `putemu` does not know, and whether the log is whole. Numbers start at 1.
 fn log_problems(log: &[Value]) -> Vec<String> {
-    let known: Vec<_> = log
-        .iter()
-        .filter(|entry| !is_left_out(entry))
-        .cloned()
-        .collect();
-    let mut problems = unknown(&known);
+    let mut problems = unknown(log);
     let last = log.last().and_then(|entry| entry["number"].as_u64());
     match last {
         None => problems.push("the log is empty".to_owned()),
