@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
@@ -8,15 +8,16 @@ const FOLDER: &str = "putemu-fixture";
 const UPLOAD: &str = "https://upload.put.io/v2/files/upload";
 const BOUNDARY: &str = "putemu-fixture-boundary";
 
+/// Files that an earlier version of this command made: the path in the folder
+/// and the checksum, or `None` for a folder. The next run deletes them.
+const LEFTOVERS: &[(&str, Option<&str>)] = &[];
+
+type Made = (String, Option<String>);
+
 /// Remembers every file below a folder by its path.
-pub fn name_files(side: &mut Side, folder: u64, path: &str) -> Result<()> {
-    for file in children(side, folder)? {
-        let name = file["name"].as_str().ok_or("file without a name")?;
-        let id = file["id"].as_u64().ok_or("file without an id")?;
-        side.name(id, format!("{path}{name}"));
-        if file["file_type"] == "FOLDER" {
-            name_files(side, id, &format!("{path}{name}/"))?;
-        }
+pub fn name_files(side: &mut Side, folder: u64) -> Result<()> {
+    for (path, file) in tree(side, folder, "")? {
+        side.name(file["id"].as_u64().ok_or("file without an id")?, path);
     }
     Ok(())
 }
@@ -26,8 +27,64 @@ pub fn name_files(side: &mut Side, folder: u64, path: &str) -> Result<()> {
 pub fn copy(from: &Side, to: &mut Side) -> Result<()> {
     let root = folder(to, 0, FOLDER)?;
     to.root = root;
-    copy_folder(from, to, 0, root)?;
-    name_files(to, root, "")
+    copy_into(from, to, root)?;
+    name_files(to, root)
+}
+
+fn copy_into(from: &Side, to: &Side, root: u64) -> Result<()> {
+    let mut made = contents(from, 0)?;
+    made.extend(
+        LEFTOVERS
+            .iter()
+            .map(|(path, crc32)| ((*path).to_owned(), crc32.map(str::to_owned))),
+    );
+    let strangers = strangers(&contents(to, root)?, &made);
+    if strangers > 0 {
+        return Err(format!(
+            "{FOLDER} on the test account holds {strangers} files that this command did not make. \
+             Move them away first. Nothing was changed"
+        )
+        .into());
+    }
+    copy_folder(from, to, 0, root)
+}
+
+/// Counts what this command did not make. A second file with one path counts too.
+fn strangers(found: &[Made], made: &[Made]) -> usize {
+    let mut paths = BTreeSet::new();
+    found
+        .iter()
+        .filter(|file| !made.contains(file) || !paths.insert(&file.0))
+        .count()
+}
+
+fn contents(side: &Side, folder: u64) -> Result<Vec<Made>> {
+    let files = tree(side, folder, "")?;
+    Ok(files
+        .into_iter()
+        .map(|(path, file)| {
+            let crc32 = (file["file_type"] != "FOLDER")
+                .then(|| file["crc32"].as_str().unwrap_or_default().to_owned());
+            (path, crc32)
+        })
+        .collect())
+}
+
+fn tree(side: &Side, folder: u64, path: &str) -> Result<Vec<(String, Value)>> {
+    let mut files = Vec::new();
+    for file in children(side, folder)? {
+        let name = file["name"].as_str().ok_or("file without a name")?;
+        let id = file["id"].as_u64().ok_or("file without an id")?;
+        let path = format!("{path}{name}");
+        let below = if file["file_type"] == "FOLDER" {
+            tree(side, id, &format!("{path}/"))?
+        } else {
+            Vec::new()
+        };
+        files.push((path, file));
+        files.extend(below);
+    }
+    Ok(files)
 }
 
 fn copy_folder(from: &Side, to: &Side, source: u64, target: u64) -> Result<()> {
@@ -132,4 +189,45 @@ fn upload(side: &Side, folder: u64, name: &str, content: &[u8]) -> Result<()> {
     )?
     .json()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::putemu::Putemu;
+
+    fn made(files: &[(&str, Option<&str>)]) -> Vec<Made> {
+        files
+            .iter()
+            .map(|(path, crc32)| ((*path).to_owned(), crc32.map(str::to_owned)))
+            .collect()
+    }
+
+    #[test]
+    fn knows_its_own_files_by_path_and_content() {
+        let known = made(&[("Films", None), ("Films/a.mp4", Some("0a"))]);
+        assert_eq!(strangers(&known, &known), 0);
+        for stranger in [
+            ("Films/b.mp4", Some("0a")),
+            ("Films/a.mp4", Some("0b")),
+            ("Films/a.mp4", None),
+            ("a.mp4", Some("0a")),
+        ] {
+            assert_eq!(strangers(&made(&[stranger]), &known), 1, "{stranger:?}");
+        }
+        let twice = made(&[("Films", None), ("Films", None)]);
+        assert_eq!(strangers(&twice, &known), 1);
+    }
+
+    #[test]
+    fn stops_before_it_changes_a_folder_with_other_files() {
+        let putemu = Putemu::start(crate::root()).unwrap();
+        let side = Side::new(&putemu.base, &putemu.token).unwrap();
+        let shows = children(&side, 0).unwrap()[1]["id"].as_u64().unwrap();
+        let error = copy_into(&side, &side, shows).unwrap_err().to_string();
+        assert!(error.contains("holds 3 files"), "{error}");
+        for entry in putemu.run("log").unwrap() {
+            assert_eq!(entry["method"], "GET", "{entry}");
+        }
+    }
 }

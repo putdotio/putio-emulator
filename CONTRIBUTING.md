@@ -35,8 +35,13 @@ PUTIO_TEST_TOKEN=... cargo xtask compare
 ```
 
 Use a test account. The command keeps copies of the sample files there, in a
-folder named `putemu-fixture`, and changes nothing else. It never prints or
-stores a live value.
+folder named `putemu-fixture`, and changes nothing else. It stops when that
+folder holds a file that it did not make. It never prints or stores a live
+value.
+
+A new question needs its request in `ALLOWED` in [`side.rs`](xtask/src/side.rs).
+A sample file that you change or remove needs its old path and checksum in
+`LEFTOVERS` in [`fixture.rs`](xtask/src/fixture.rs).
 
 `cargo xtask clips` makes the sample files again. It needs `ffmpeg`.
 
