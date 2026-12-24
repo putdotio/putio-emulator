@@ -12,18 +12,17 @@ use axum::http::{
     HeaderMap, HeaderName, HeaderValue, Method as HttpMethod, Request, StatusCode, header,
 };
 use axum::response::Response;
-use jiff::Timestamp;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
 
 use crate::api::{self, ApiError, Call, Reply};
 use crate::control::{self, Running};
-use crate::fault;
+use crate::fault::{self, Effect};
 use crate::log::Entry;
 use crate::media::{Range, byte_range};
-use crate::operation::{self, Method, Values};
-use crate::world::{Options, Setup, World};
+use crate::operation::{self, Method, Operation, Values};
+use crate::world::{Life, Options, Setup, World};
 
 const BODY_LIMIT: usize = 1024 * 1024;
 const LAST_MODIFIED: &str = "Mon, 05 Jan 2026 12:00:00 GMT";
@@ -117,19 +116,33 @@ impl App {
     }
 }
 
-async fn handle(State(host): State<Arc<Host>>, request: Request<Body>) -> Response {
-    let (parts, body) = request.into_parts();
-    let body = to_bytes(body, BODY_LIMIT).await.ok();
-    if let Some(path) = parts.uri.path().strip_prefix(control::PREFIX) {
-        return match body {
-            Some(body) => control::handle(&host, path, &parts, &body),
-            None => too_large(),
-        };
+impl Host {
+    /// The world, but only for a request that came after the last reset.
+    pub fn enter(&self, life: &Life) -> Option<MutexGuard<'_, World>> {
+        let world = lock(&self.world);
+        (!life.is_over()).then_some(world)
     }
-    let mut response = if parts.method == HttpMethod::OPTIONS {
-        preflight(&parts.headers)
-    } else {
-        reply(&host, &parts, body.as_ref()).await
+}
+
+async fn handle(State(host): State<Arc<Host>>, request: Request<Body>) -> Response {
+    let life = lock(&host.world).life();
+    let (parts, body) = request.into_parts();
+    if let Some(path) = parts.uri.path().strip_prefix(control::PREFIX) {
+        return match to_bytes(body, BODY_LIMIT).await {
+            Ok(body) => control::handle(&host, path, &parts, &body),
+            Err(_) => too_large(),
+        }
+        .map(Body::from);
+    }
+    let mut ended = life.clone();
+    let reply = tokio::select! {
+        biased;
+        () = ended.over() => None,
+        reply = reply(&host, &life, &parts, body) => Some(reply),
+    };
+    let mut response = match reply {
+        Some((reply, effect)) if !life.is_over() => fault::send(reply, effect, life),
+        _ => error_reply(&ApiError::reset()).map(Body::from),
     };
     if response.status() != StatusCode::RANGE_NOT_SATISFIABLE {
         allow_origin(&parts.headers, response.headers_mut());
@@ -137,32 +150,47 @@ async fn handle(State(host): State<Arc<Host>>, request: Request<Body>) -> Respon
     response
 }
 
-async fn reply(host: &Host, parts: &Parts, body: Option<&Bytes>) -> Response {
+/// Every step enters the world again, because a reset can come between them.
+async fn reply(
+    host: &Host,
+    life: &Life,
+    parts: &Parts,
+    body: Body,
+) -> (Response<Bytes>, Option<Effect>) {
+    let body = to_bytes(body, BODY_LIMIT).await;
+    if parts.method == HttpMethod::OPTIONS {
+        return (preflight(&parts.headers), None);
+    }
     let path = parts.uri.path();
     let method = Method::of_request(parts.method.as_str());
     let Some((operation, values)) = method.and_then(|method| operation::find(method, path)) else {
         let missing = format!("{} {path}", parts.method);
         let error = ApiError::unknown(format!("putemu does not know {missing} yet"));
-        return record(host, parts, None, None, Vec::new(), error_reply(&error));
+        let response = error_reply(&error);
+        record(host, life, parts, None, None, Vec::new(), &response);
+        return (response, None);
     };
     let file = values.id;
     let query = pairs(parts.uri.query().unwrap_or_default().as_bytes());
-    let refuse = |response| {
-        let unknown = operation::unknown_options(operation, &query, &Values::new());
-        record(host, parts, Some(operation), file, unknown, response)
+    let read = match &body {
+        Ok(body) => form_values(&parts.headers, body).map_err(|error| error_reply(&error)),
+        Err(_) => Err(too_large()),
     };
-    let Some(body) = body else {
-        return refuse(too_large());
-    };
-    let (form, json) = match form_values(&parts.headers, body) {
+    let (form, json) = match read {
         Ok(values) => values,
-        Err(error) => return refuse(error_reply(&error)),
+        Err(response) => {
+            let unknown = operation::unknown_options(operation, &query, &Values::new());
+            record(host, life, parts, Some(operation), file, unknown, &response);
+            return (response, None);
+        }
     };
     let unknown = operation::unknown_options(operation, &query, &form);
-    let response = fault::around(host, operation, || {
-        let token = token(&parts.headers, &query);
-        let mut guard = lock(&host.world);
+    let (response, effect) = fault::around(host, life, operation, || {
+        let Some(mut guard) = host.enter(life) else {
+            return error_reply(&ApiError::reset());
+        };
         let world = &mut *guard;
+        let token = token(&parts.headers, &query);
         let call = Call {
             operation,
             path: values,
@@ -170,35 +198,39 @@ async fn reply(host: &Host, parts: &Parts, body: Option<&Bytes>) -> Response {
             query,
             form,
             json,
+            now: world.now(),
             setup: &world.setup,
             base: &base(&world.setup, &parts.headers),
-            now: Timestamp::now(),
         };
         let result = api::answer(&mut world.state, &call);
         drop(guard);
         match result {
-            Ok(reply) => send(reply, &parts.headers),
+            Ok(reply) => whole(reply, &parts.headers),
             Err(error) => error_reply(&error),
         }
     })
     .await;
-    record(host, parts, Some(operation), file, unknown, response)
+    record(host, life, parts, Some(operation), file, unknown, &response);
+    (response, effect)
 }
 
 /// Marks a reply that says what `putemu` does not know.
 #[derive(Clone)]
 struct Unknown;
 
-/// Adds the request to the log and passes the reply on.
+/// Adds the request to the log.
 fn record(
     host: &Host,
+    life: &Life,
     parts: &Parts,
-    operation: Option<&'static operation::Operation>,
+    operation: Option<&'static Operation>,
     file: Option<u64>,
     unknown_options: Vec<String>,
-    response: Response,
-) -> Response {
-    let mut world = lock(&host.world);
+    response: &Response<Bytes>,
+) {
+    let Some(mut world) = host.enter(life) else {
+        return;
+    };
     let entry = world.log.add(Entry {
         number: 0,
         method: parts.method.to_string(),
@@ -214,7 +246,6 @@ fn record(
     let setup = world.setup.clone();
     drop(world);
     (host.app.watcher)(&setup, &entry);
-    response
 }
 
 fn base(setup: &Setup, headers: &HeaderMap) -> String {
@@ -275,7 +306,7 @@ fn token(headers: &HeaderMap, query: &Values) -> Option<String> {
     from_header.or_else(|| query.get("oauth_token").cloned())
 }
 
-pub fn json_reply(status: StatusCode, body: &Value) -> Response {
+pub fn json_reply(status: StatusCode, body: &Value) -> Response<Bytes> {
     build(
         status,
         &[(header::CONTENT_TYPE, "application/json")],
@@ -283,7 +314,7 @@ pub fn json_reply(status: StatusCode, body: &Value) -> Response {
     )
 }
 
-pub fn error_reply(error: &ApiError) -> Response {
+pub fn error_reply(error: &ApiError) -> Response<Bytes> {
     let status = StatusCode::from_u16(error.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let mut response = json_reply(status, &error.body());
     if error.is_unknown() {
@@ -292,11 +323,15 @@ pub fn error_reply(error: &ApiError) -> Response {
     response
 }
 
-fn too_large() -> Response {
+fn too_large() -> Response<Bytes> {
     json_reply(StatusCode::PAYLOAD_TOO_LARGE, &json!({ "status": "ERROR" }))
 }
 
-fn build(status: StatusCode, headers: &[(HeaderName, &str)], body: impl Into<Body>) -> Response {
+fn build(
+    status: StatusCode,
+    headers: &[(HeaderName, &str)],
+    body: impl Into<Bytes>,
+) -> Response<Bytes> {
     let mut response = Response::new(body.into());
     *response.status_mut() = status;
     for (name, value) in headers {
@@ -307,7 +342,7 @@ fn build(status: StatusCode, headers: &[(HeaderName, &str)], body: impl Into<Bod
     response
 }
 
-fn send(reply: Reply, headers: &HeaderMap) -> Response {
+fn whole(reply: Reply, headers: &HeaderMap) -> Response<Bytes> {
     match reply {
         Reply::Json(body) => json_reply(StatusCode::OK, &body),
         Reply::Redirect(location) => build(
@@ -359,7 +394,7 @@ fn content(
     bytes: &'static [u8],
     name: Option<&str>,
     range: Option<&str>,
-) -> Response {
+) -> Response<Bytes> {
     let length = bytes.len();
     let (status, body, content_range) = match byte_range(range, length) {
         Range::Whole => (StatusCode::OK, bytes, None),
@@ -407,7 +442,7 @@ fn disposition(kind: &str, name: &str) -> String {
     format!("{kind}; filename=\"{}\"", name.replace('"', "'"))
 }
 
-fn preflight(headers: &HeaderMap) -> Response {
+fn preflight(headers: &HeaderMap) -> Response<Bytes> {
     let mut response = build(
         StatusCode::OK,
         &[
@@ -417,7 +452,7 @@ fn preflight(headers: &HeaderMap) -> Response {
             ),
             (header::ACCESS_CONTROL_MAX_AGE, "86400"),
         ],
-        Body::empty(),
+        Bytes::new(),
     );
     if let Some(names) = headers.get(header::ACCESS_CONTROL_REQUEST_HEADERS) {
         response

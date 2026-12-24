@@ -62,6 +62,12 @@ impl ApiError {
         Self::new(501, UNKNOWN_REQUEST, message)
     }
 
+    /// For a request that began before a reset.
+    pub fn reset() -> Self {
+        let message = "putemu started this world again before it could answer";
+        Self::new(503, "PUTEMU_RESET", message)
+    }
+
     pub fn is_unknown(&self) -> bool {
         self.error_type == UNKNOWN_REQUEST
     }

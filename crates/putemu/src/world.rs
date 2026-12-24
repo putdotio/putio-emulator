@@ -1,12 +1,14 @@
 use std::net::SocketAddr;
 
 use clap::Args;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 
 use crate::area::account::Account;
 use crate::area::auth::{Auth, Session};
 use crate::area::files::Files;
-use crate::fault::Fault;
+use crate::fault::Faults;
 use crate::log::Log;
 
 /// One private put.io.
@@ -15,8 +17,15 @@ pub struct World {
     pub setup: Setup,
     pub state: State,
     pub log: Log,
-    pub faults: Vec<Fault>,
+    pub faults: Faults,
+    /// The date that a test chose. Without it, the date of this machine.
+    pub clock: Option<Timestamp>,
+    life: watch::Sender<()>,
 }
+
+/// The time from the start of a world to its next reset.
+#[derive(Clone, Debug)]
+pub struct Life(watch::Receiver<()>);
 
 /// What a test can choose when it makes a world.
 #[derive(Clone, Copy, Debug, Default, Args, Deserialize, Serialize)]
@@ -54,8 +63,23 @@ impl World {
             setup,
             state: State::sample(),
             log: Log::default(),
-            faults: Vec::new(),
+            faults: Faults::default(),
+            clock: None,
+            life: watch::Sender::new(()),
         }
+    }
+
+    /// Keeps the address and the tokens. Everything of the old life ends with its sender.
+    pub fn reset(&mut self) {
+        *self = Self::new(self.setup.clone());
+    }
+
+    pub fn life(&self) -> Life {
+        Life(self.life.subscribe())
+    }
+
+    pub fn now(&self) -> Timestamp {
+        self.clock.unwrap_or_else(Timestamp::now)
     }
 
     /// Does what the link page does. Returns false for a code it never gave out.
@@ -65,6 +89,16 @@ impl World {
 
     pub fn session(&self, token: &str) -> Option<Session> {
         self.state.auth.session(&self.setup, token)
+    }
+}
+
+impl Life {
+    pub fn is_over(&self) -> bool {
+        self.0.has_changed().is_err()
+    }
+
+    pub async fn over(&mut self) {
+        while self.0.changed().await.is_ok() {}
     }
 }
 
@@ -101,7 +135,6 @@ impl State {
 
 #[cfg(test)]
 mod tests {
-    use jiff::Timestamp;
     use serde_json::Value;
 
     use super::*;
@@ -179,7 +212,10 @@ mod tests {
         assert_eq!(device, "one-2");
         assert!(one.session(&device).is_some());
 
-        one.state = State::sample();
+        let life = one.life();
+        assert!(!life.is_over());
+        one.reset();
+        assert!(life.is_over());
         assert_eq!(one.session(&device), None);
         assert_eq!(one.state.auth.code_token(&code), None);
         assert_eq!(one.session("one"), Some(Session::Account { token_id: 1 }));
