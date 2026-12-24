@@ -25,7 +25,7 @@ fn a_world_records_only_when_a_test_asks() {
             ("authorization", &bearer),
             ("content-type", "application/x-www-form-urlencoded"),
         ],
-        "time=30&note=a%20b",
+        "time=30&note=a%20b&raw={%20%22b%22:1.0,%22a%22:[]%20}",
     );
     world.send("PUT", "/v2/nothing", &[], r#"{"value":{"on":true}}"#);
     let expected = json!([
@@ -33,7 +33,7 @@ fn a_world_records_only_when_a_test_asks() {
             "method": "POST",
             "path": "/v2/files/1001/start-from/set",
             "query": { "source": "tv" },
-            "form": { "time": "30", "note": "a b" },
+            "form": { "time": "30", "note": "a b", "raw": "{ \"b\":1.0,\"a\":[] }" },
             "json": null,
             "authorization": bearer,
         },
@@ -78,6 +78,7 @@ fn a_token_from_elsewhere_stays_secret() {
         "oauth_token": secret,
         "access_token": [secret],
         "value": [{ "oauth_token": secret, "access_token": "putemu-token" }],
+        "text": json!({ "oauth_token": secret }).to_string(),
     })
     .to_string();
     putemu.send("POST", "/v2/files/list", &[], &field);
