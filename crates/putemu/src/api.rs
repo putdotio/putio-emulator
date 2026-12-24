@@ -140,6 +140,12 @@ pub fn answer(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
         }
         (Access::Account | Access::Subtitle, None) => return Err(ApiError::unauthorized()),
     }
+    if let (Access::Media, Some(id)) = (call.operation.access, call.path.id)
+        && state.lost_files.contains(&id)
+    {
+        let message = "The content of this file is lost";
+        return Err(ApiError::about_file(410, "FILE_LOST", message, id));
+    }
     (call.operation.answer)(state, call)
 }
 
