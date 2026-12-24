@@ -140,7 +140,7 @@ pub fn answer(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
         }
         (Access::Account | Access::Subtitle, None) => return Err(ApiError::unauthorized()),
     }
-    if let (Access::Media, Some(id)) = (call.operation.access, call.path.id)
+    if let (Access::Media, Some(id)) = (call.operation.access, call.file())
         && state.lost_files.contains(&id)
     {
         let message = "The content of this file is lost";
@@ -150,6 +150,12 @@ pub fn answer(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
 }
 
 impl Call<'_> {
+    /// The file in the path. Links of a stream have it at the end of their key.
+    fn file(&self) -> Option<u64> {
+        let of_key = || self.key().rsplit_once('-')?.1.parse().ok();
+        self.path.id.or_else(of_key)
+    }
+
     pub fn key(&self) -> &str {
         self.path.text.first().map_or("", String::as_str)
     }
