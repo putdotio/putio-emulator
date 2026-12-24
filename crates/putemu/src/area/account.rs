@@ -230,6 +230,11 @@ fn config(state: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
 }
 
 fn save_config(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    if call.json.is_null() {
+        return Err(ApiError::unknown(
+            "putemu reads a config only as JSON".to_owned(),
+        ));
+    }
     let config = call.json.get("config").and_then(Value::as_object);
     let config = config.ok_or_else(|| ApiError::invalid_value("config"))?;
     replace_config(state, config.clone())

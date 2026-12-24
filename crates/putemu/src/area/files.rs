@@ -37,7 +37,7 @@ pub const SORTS: [&str; 12] = [
 ];
 
 const LIST_OPTIONS: Options = &[
-    ("parent_id", OptionKind::Number),
+    ("parent_id", OptionKind::Integer),
     ("per_page", OptionKind::Number),
     ("file_type", OptionKind::Text),
     ("sort_by", OptionKind::OneOf(&SORTS)),
@@ -551,6 +551,14 @@ fn details(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
 }
 
 fn list(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let wanted = call.query.get("parent_id");
+    match wanted.and_then(|id| id.parse::<i64>().ok()) {
+        Some(SHARED_WITH_YOU) => return list_shared(state, call),
+        Some(id) if id < 0 => {
+            return Err(ApiError::unknown(format!("putemu has no folder {id}")));
+        }
+        _ => {}
+    }
     let parent = call
         .query
         .get("parent_id")

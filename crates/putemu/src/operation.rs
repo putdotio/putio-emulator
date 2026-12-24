@@ -235,7 +235,7 @@ mod tests {
             ("invisible", "1"),
             ("per_page", "many"),
             ("stream_url_parent", "on"),
-            ("parent_id", "-1"),
+            ("parent_id", "first"),
         ]);
         assert_eq!(
             unknown_options(operation, &query, &values(&[])),

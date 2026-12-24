@@ -275,19 +275,36 @@ fn download(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
 fn xspf(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     let id = call.path.id.unwrap_or(ROOT);
     let file = state.files.get(id).ok_or_else(ApiError::not_found)?;
-    let url = signed(call, &format!("/v2/files/{}/stream", file.id));
-    let title = file.name.replace('&', "&amp;").replace('<', "&lt;");
+    let mut played = vec![file];
+    if file.kind == Kind::Folder {
+        played = state.files.children(id);
+        played.retain(|file| matches!(file.kind, Kind::Video { .. }));
+    }
+    if played.is_empty() {
+        return Err(ApiError::not_found());
+    }
+    let tracks: String = played
+        .iter()
+        .map(|file| {
+            let title = escaped(&file.name);
+            let url = escaped(&download_url(call, file.id));
+            format!("<track><title>{title}</title><location>{url}</location></track>")
+        })
+        .collect();
     Ok(Reply::Text {
         content_type: "application/xspf+xml",
         text: format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
-             <playlist version=\"1\" xmlns=\"http://xspf.org/ns/0/\"><trackList><track>\
-             <title>{title}</title><location>{url}</location>\
-             </track></trackList></playlist>\n"
+             <playlist version=\"1\" xmlns=\"http://xspf.org/ns/0/\">\
+             <trackList>{tracks}</trackList></playlist>\n"
         ),
         download_name: Some(format!("{}.xspf", file.stem())),
         cache_control: None,
     })
+}
+
+fn escaped(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;")
 }
 
 fn hls_master(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {

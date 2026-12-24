@@ -1,4 +1,4 @@
-use super::{EPISODE, FILMS, SUBTITLE, VIDEO};
+use super::{EPISODE, FILMS, SHOWS, SUBTITLE, VIDEO};
 use crate::compare::{FLAG_VALUES, Known, Questions};
 use crate::guard::{Allowed, Effect, Place};
 use crate::side::{Result, Token};
@@ -46,6 +46,16 @@ const DOWNLOADED: &str = "downloaded video";
 const NO_TOKEN: &str = "HLS video playlist without a token";
 
 pub const KNOWN: &[Known] = &[
+    (
+        "VLC playlist of a folder",
+        &["headers content-disposition"],
+        "put.io names this playlist in a way that no client shows",
+    ),
+    (
+        "VLC playlist of a folder of folders",
+        &["body error_message", "body error_type"],
+        "no client and no document names this error",
+    ),
     (
         DOWNLOADED,
         &["headers content-disposition"],
@@ -172,7 +182,14 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
             &[],
         )?;
     }
-    for (name, id) in [("a video", video), ("a missing file", 1)] {
+    for (name, id) in [
+        ("a video", video),
+        ("a folder", films),
+        ("a folder of folders", side.id(SHOWS)?),
+        ("a folder of videos", side.id("Shows/Low Tide")?),
+        ("a subtitle", subtitle),
+        ("a missing file", 1),
+    ] {
         let question = format!("VLC playlist of {name}");
         ask.send(&question, "GET", &file(id, "xspf"), Token::Download, &[])?;
     }

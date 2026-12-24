@@ -45,11 +45,17 @@ const DETAILS_FLAGS: [&str; 8] = [
     "video_metadata",
 ];
 
+const SHARED: &str = "shared with you";
 const LAST_VIDEO: &str = "next video after the last one";
 
 pub const KNOWN: &[Known] = &[
     ("list only NOPE", OWN_WORDS.0, OWN_WORDS.1),
     ("search for a long text", OWN_WORDS.0, OWN_WORDS.1),
+    (
+        SHARED,
+        &["body files", "body total"],
+        "the test account has a friend who shares files, the sample account does not",
+    ),
     (
         LAST_VIDEO,
         &[
@@ -170,20 +176,12 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
         }
     }
     let shared = "/v2/files/list/items-shared-with-you";
-    let shape = |list: &mut Value| {
-        let body = &mut list["body"];
-        // The test account has a friend who shares files.
-        body["files"] = json!("not compared");
-        *body = types(body);
-    };
-    ask.part("shared with you", shared, shape)?;
+    let shape = |list: &mut Value| list["body"]["parent"] = types(&list["body"]["parent"]);
+    ask.part(SHARED, shared, shape)?;
+    ask.part(SHARED, "/v2/files/list?parent_id=-2", shape)?;
     for value in FLAG_VALUES {
         let path = format!("{shared}?{}", all_flags(&LIST_FLAGS, value));
-        ask.part(
-            &format!("shared with you + every flag {value}"),
-            &path,
-            shape,
-        )?;
+        ask.part(SHARED, &path, shape)?;
     }
     for value in FLAG_VALUES {
         ask.get(

@@ -339,10 +339,20 @@ impl Side {
                 .lines()
                 .map(|line| json!(self.text(line, &mut keys)))
                 .collect()
-        } else if content_type.starts_with("text/html")
-            || content_type.starts_with("application/xspf")
-            || content_type.starts_with("image/")
-        {
+        } else if content_type.starts_with("application/xspf") {
+            let text = String::from_utf8_lossy(&answer.bytes).replace("&amp;", "&");
+            ["title", "location"]
+                .map(|tag| {
+                    let start = format!("<{tag}>");
+                    let parts = text.split(&start).skip(1);
+                    let texts = parts.filter_map(|part| part.split_once("</"));
+                    let texts: Vec<_> = texts
+                        .map(|(text, _)| json!(self.text(text, &mut keys)))
+                        .collect();
+                    json!(texts)
+                })
+                .into()
+        } else if content_type.starts_with("text/html") || content_type.starts_with("image/") {
             json!("not compared")
         } else if content_type == "video/MP2T" {
             json!({ "first_byte": answer.bytes.first(), "empty": answer.bytes.is_empty() })

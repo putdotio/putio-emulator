@@ -38,9 +38,27 @@ fn every_link_to_a_video_gives_the_video() {
 
     let (status, _, playlist) = read(&link("xspf"));
     assert_eq!(status, 200);
-    let (_, rest) = playlist.split_once("<location>").unwrap();
-    let (stream, _) = rest.split_once("</location>").unwrap();
-    assert_eq!(length(stream), common::VIDEO.len());
+    assert_eq!(locations(&playlist).len(), 1);
+    assert_eq!(length(&locations(&playlist)[0]), common::VIDEO.len());
+}
+
+fn locations(playlist: &str) -> Vec<String> {
+    let parts = playlist.split("<location>").skip(1);
+    let urls = parts.map(|part| part.split_once("</location>").unwrap().0);
+    urls.map(|url| url.replace("&amp;", "&")).collect()
+}
+
+#[test]
+fn the_playlist_of_a_folder_has_its_own_videos() {
+    let putemu = Putemu::start(&[]);
+    let path = |id: u64| format!("/v2/files/{id}/xspf?oauth_token=putemu-token");
+    let (_, _, playlist) = read(&format!("{}{}", putemu.url, path(103)));
+    let videos = locations(&playlist);
+    assert_eq!(videos.len(), 2);
+    for video in videos {
+        assert_eq!(length(&video), common::VIDEO.len());
+    }
+    assert_eq!(putemu.get(&path(102)).0, 404);
 }
 
 #[test]
