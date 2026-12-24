@@ -22,4 +22,4 @@ and test a put.io client without an account or a network connection.
 
 - [Contributing](CONTRIBUTING.md)
 - [Security policy](https://github.com/putdotio/.github/blob/main/SECURITY.md)
-- [MIT license](LICENSE)
+- [License](LICENSE)
