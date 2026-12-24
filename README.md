@@ -54,6 +54,7 @@ a secret. A test sends the secret as `Authorization: Bearer SECRET`:
 | `POST /_putemu/clock` | `{"now": "2026-01-05T12:00:00Z"}` | Stops the clock at this time |
 | `POST /_putemu/reset` | | Starts this put.io again |
 | `GET /_putemu/log` | | Shows the requests |
+| `GET /_putemu/records` | | Shows whole requests with their fields. The world needs `{"record": true}` |
 
 ## Links
 

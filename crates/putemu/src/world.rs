@@ -9,7 +9,7 @@ use crate::area::account::Account;
 use crate::area::auth::{Auth, Session};
 use crate::area::files::Files;
 use crate::fault::Faults;
-use crate::log::Log;
+use crate::log::{Log, Records};
 
 /// One private put.io.
 #[derive(Debug)]
@@ -17,6 +17,8 @@ pub struct World {
     pub setup: Setup,
     pub state: State,
     pub log: Log,
+    /// Only a world that a test asked to record has them.
+    pub records: Option<Records>,
     pub faults: Faults,
     /// The date that a test chose. Without it, the date of this machine.
     pub clock: Option<Timestamp>,
@@ -34,6 +36,9 @@ pub struct Options {
     /// Sign in every device without `putemu approve`
     #[arg(long)]
     pub approve_codes: bool,
+    /// Keep whole requests for tests, with passwords and other fields
+    #[arg(long)]
+    pub record: bool,
 }
 
 /// What stays the same for as long as a world exists.
@@ -60,6 +65,7 @@ pub struct State {
 impl World {
     pub fn new(setup: Setup) -> Self {
         Self {
+            records: setup.options.record.then(Records::default),
             setup,
             state: State::sample(),
             log: Log::default(),
@@ -150,6 +156,7 @@ mod tests {
                 ([127, 0, 0, 1], 1).into(),
                 Options {
                     approve_codes: true,
+                    record: false,
                 },
             )
         })
