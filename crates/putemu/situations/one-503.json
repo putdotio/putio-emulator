@@ -1,0 +1,3 @@
+{
+  "faults": [{ "operation": "files.hls", "effect": { "status": 503 }, "times": 1 }]
+}

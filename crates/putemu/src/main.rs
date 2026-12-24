@@ -6,6 +6,7 @@ mod log;
 mod media;
 mod operation;
 mod server;
+mod situation;
 mod visitor;
 mod world;
 
@@ -76,8 +77,8 @@ enum Command {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match &cli.command {
-        Command::Start(options) => start(&cli, *options),
-        Command::World(options) => make_world(&cli, *options),
+        Command::Start(options) => start(&cli, options),
+        Command::World(options) => make_world(&cli, options),
         Command::Fault {
             operation,
             effect,
@@ -101,13 +102,13 @@ fn main() -> ExitCode {
 }
 
 #[tokio::main]
-async fn start(cli: &Cli, options: world::Options) -> Result<(), Box<dyn Error>> {
+async fn start(cli: &Cli, options: &world::Options) -> Result<(), Box<dyn Error>> {
     let mut secret = [0; 32];
     getrandom::fill(&mut secret)?;
     let secret: String = secret.iter().map(|byte| format!("{byte:02x}")).collect();
     let unknown = Arc::new(AtomicU64::new(0));
     let app = App::new(secret, watcher(cli.json, Arc::clone(&unknown)));
-    let started = control::open(&app, cli.port, options)?;
+    let started = control::open(&app, cli.port, options.clone())?;
     if cli.json {
         println!("{started}");
     } else {
@@ -151,7 +152,7 @@ fn show_world(started: &Value) {
     println!("Play a video in your browser: {}", text("video"));
 }
 
-fn make_world(cli: &Cli, options: world::Options) -> Result<(), Box<dyn Error>> {
+fn make_world(cli: &Cli, options: &world::Options) -> Result<(), Box<dyn Error>> {
     let started = Running::find(cli.port)?.call("POST", "world", &json!(options).to_string())?;
     if cli.json {
         println!("{started}");
