@@ -2,18 +2,35 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use crate::side::{Result, Side, Token};
+use crate::guard::{Allowed, Effect, Place};
+use crate::side::{Body, Result, Side, Token};
 
-const FOLDER: &str = "putemu-fixture";
+pub const FOLDER: &str = "putemu-fixture";
+pub const CREATE_FOLDER: &str = "/v2/files/create-folder";
 const UPLOAD: &str = "https://upload.put.io/v2/files/upload";
-const BOUNDARY: &str = "putemu-fixture-boundary";
 
 /// What the copy sends, apart from the requests of the areas.
-pub const ALLOWED: &[(&str, &str)] = &[
-    ("POST", "/v2/files/set-sort-by"),
-    ("POST", "/v2/files/create-folder"),
-    ("POST", "/v2/files/upload"),
-    ("POST", "/v2/files/delete"),
+pub const ALLOWED: &[Allowed] = &[
+    (
+        "POST",
+        "/v2/files/set-sort-by",
+        Effect::Changes(&[Place::Into("file_id")]),
+    ),
+    (
+        "POST",
+        CREATE_FOLDER,
+        Effect::Changes(&[Place::Into("parent_id")]),
+    ),
+    (
+        "POST",
+        "/v2/files/upload",
+        Effect::Changes(&[Place::Into("parent_id")]),
+    ),
+    (
+        "POST",
+        "/v2/files/delete",
+        Effect::Changes(&[Place::Below("file_ids")]),
+    ),
 ];
 
 /// Files that an earlier version of this command made: the path in the folder
@@ -24,8 +41,14 @@ type Leftover = (&'static str, Option<&'static str>);
 
 type Made = (String, Option<String>);
 
+/// The one change outside the folder: it makes the folder itself.
+pub fn first_folder() -> String {
+    format!("name={FOLDER}&parent_id=0")
+}
+
 /// Remembers every file below a folder by its path.
 pub fn name_files(side: &mut Side, folder: u64) -> Result<()> {
+    side.root = Some(folder);
     for (path, file) in tree(side, folder, "")? {
         side.name(id(&file)?, path);
     }
@@ -36,7 +59,7 @@ pub fn name_files(side: &mut Side, folder: u64) -> Result<()> {
 /// It changes nothing outside that folder.
 pub fn copy(from: &Side, to: &mut Side) -> Result<()> {
     let root = folder(to, 0, FOLDER)?;
-    to.root = root;
+    to.root = Some(root);
     copy_into(from, to, root, LEFTOVERS)?;
     name_files(to, root)
 }
@@ -142,7 +165,7 @@ fn copy_folder(
                 .headers
                 .get("location")
                 .ok_or("stream did not redirect")?;
-            let content = from.send("GET", link, Token::None, &[], None)?;
+            let content = from.send("GET", link, Token::None, &[], Body::None)?;
             upload(to, target, name, &content.bytes)?;
         }
     }
@@ -183,7 +206,7 @@ fn folder(side: &Side, parent: u64, name: &str) -> Result<u64> {
 
 fn create_folder(side: &Side, parent: u64, name: &str) -> Result<u64> {
     let form = format!("name={}&parent_id={parent}", name.replace(' ', "+"));
-    let reply = side.post("/v2/files/create-folder", &form)?.json()?;
+    let reply = side.post(CREATE_FOLDER, &form)?.json()?;
     id(&reply["file"])
 }
 
@@ -203,37 +226,14 @@ fn delete(side: &Side, file: &Value, checked: &BTreeSet<u64>) -> Result<()> {
     Ok(())
 }
 
-fn upload(side: &Side, folder: u64, name: &str, content: &[u8]) -> Result<()> {
-    let mut body = Vec::new();
-    for (field, value) in [
-        ("parent_id", folder.to_string()),
-        ("filename", name.to_owned()),
-    ] {
-        body.extend(
-            format!(
-                "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{field}\"\r\n\r\n{value}\r\n"
-            )
-            .bytes(),
-        );
-    }
-    body.extend(
-        format!(
-            "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n\
-             Content-Type: application/octet-stream\r\n\r\n"
-        )
-        .bytes(),
-    );
-    body.extend(content);
-    body.extend(format!("\r\n--{BOUNDARY}--\r\n").bytes());
-    let content_type = format!("multipart/form-data; boundary={BOUNDARY}");
-    side.send(
-        "POST",
-        UPLOAD,
-        Token::Account,
-        &[],
-        Some((&content_type, &body)),
-    )?
-    .json()?;
+fn upload(side: &Side, parent: u64, name: &str, content: &[u8]) -> Result<()> {
+    let body = Body::Upload {
+        parent,
+        name,
+        content,
+    };
+    side.send("POST", UPLOAD, Token::Account, &[], body)?
+        .json()?;
     Ok(())
 }
 

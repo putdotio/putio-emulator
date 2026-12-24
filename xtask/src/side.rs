@@ -1,4 +1,5 @@
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 
 use serde_json::{Map, Value, json};
@@ -7,11 +8,14 @@ use ureq::{Agent, SendBody};
 
 use crate::area::AREAS;
 use crate::fixture;
+use crate::guard::{self, Allowed, Effect, Place};
 
 pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 const ORIGIN: &str = "http://127.0.0.1:4330";
 const MAX_BODY: u64 = 32 * 1024 * 1024;
+const MAX_DEPTH: usize = 20;
+const BOUNDARY: &str = "putemu-fixture-boundary";
 const HEADERS: [&str; 9] = [
     "access-control-allow-credentials",
     "access-control-allow-origin",
@@ -31,8 +35,21 @@ pub struct Side {
     token: String,
     pub download_token: String,
     names: BTreeMap<u64, String>,
-    /// The folder that stands for the root folder on the live side.
-    pub root: u64,
+    /// The folder that stands for the root folder on the live side. Without it
+    /// this side refuses every change.
+    pub root: Option<u64>,
+    /// Files below that folder that this side deleted.
+    deleted: RefCell<BTreeSet<u64>>,
+}
+
+pub enum Body<'a> {
+    None,
+    Form(&'a str),
+    Upload {
+        parent: u64,
+        name: &'a str,
+        content: &'a [u8],
+    },
 }
 
 pub struct Answer {
@@ -63,7 +80,8 @@ impl Side {
             token: token.to_owned(),
             download_token: String::new(),
             names: BTreeMap::new(),
-            root: 0,
+            root: None,
+            deleted: RefCell::default(),
         };
         let info = side.json("/v2/account/info?download_token=1")?;
         side.download_token = info["info"]["download_token"]
@@ -91,14 +109,15 @@ impl Side {
         path: &str,
         token: Token<'_>,
         headers: &[(&str, &str)],
-        body: Option<(&str, &[u8])>,
+        body: Body<'_>,
     ) -> Result<Answer> {
         let mut url = if path.starts_with("http") {
             path.to_owned()
         } else {
             self.base.clone() + path
         };
-        self.check(method, &url)?;
+        let allowed = self.check(method, &url)?;
+        let changed = self.guard(allowed, &url, &body)?;
         let token = match token {
             Token::Account => Some(self.token.as_str()),
             Token::Download => Some(self.download_token.as_str()),
@@ -117,16 +136,30 @@ impl Side {
         for (name, value) in headers {
             request = request.header(*name, *value);
         }
-        let sent =
-            match body {
-                Some((content_type, bytes)) => {
-                    let request = request.header("content-type", content_type);
-                    self.agent.run(request.body(SendBody::from_owned_reader(
-                        std::io::Cursor::new(bytes.to_vec()),
-                    ))?)
-                }
-                None => self.agent.run(request.body(())?),
-            };
+        let (content_type, bytes) = match body {
+            Body::None => (None, Vec::new()),
+            Body::Form(form) => (
+                Some("application/x-www-form-urlencoded".to_owned()),
+                form.as_bytes().to_vec(),
+            ),
+            Body::Upload {
+                parent,
+                name,
+                content,
+            } => (
+                Some(format!("multipart/form-data; boundary={BOUNDARY}")),
+                multipart(parent, name, content),
+            ),
+        };
+        let sent = match content_type {
+            Some(content_type) => {
+                let request = request.header("content-type", content_type);
+                let bytes = std::io::Cursor::new(bytes);
+                self.agent
+                    .run(request.body(SendBody::from_owned_reader(bytes))?)
+            }
+            None => self.agent.run(request.body(())?),
+        };
         // The URL has the token, so the error must not carry it.
         let mut response = sent.map_err(|_| format!("{method} request did not finish"))?;
         let headers = response
@@ -145,6 +178,9 @@ impl Side {
             .with_config()
             .limit(MAX_BODY)
             .read_to_vec()?;
+        if status == 200 && allowed.1.ends_with("/files/delete") {
+            self.deleted.borrow_mut().extend(changed);
+        }
         Ok(Answer {
             status,
             headers,
@@ -152,7 +188,7 @@ impl Side {
         })
     }
 
-    fn check(&self, method: &str, url: &str) -> Result<()> {
+    fn check(&self, method: &str, url: &str) -> Result<Allowed> {
         let uri: Uri = url.parse().map_err(|_| "the address is not valid")?;
         let base: Uri = self.base.parse()?;
         let same = uri.scheme() == base.scheme() && uri.authority() == base.authority();
@@ -162,25 +198,86 @@ impl Side {
         if !same && !live {
             return Err(format!("{method} goes to a host that is not put.io").into());
         }
-        let allowed = AREAS
+        AREAS
             .iter()
             .flat_map(|area| area.allowed)
             .chain(fixture::ALLOWED)
-            .any(|(known, shape)| *known == method && fits(shape, uri.path()));
-        if allowed {
-            Ok(())
-        } else {
-            Err(format!("{method} request is not in the list of allowed requests").into())
+            .find(|(known, shape, _)| *known == method && fits(shape, uri.path()))
+            .copied()
+            .ok_or_else(|| {
+                format!("{method} request is not in the list of allowed requests").into()
+            })
+    }
+
+    /// Refuses to change a file that is not below the folder of the comparison.
+    /// Returns the files that the request changes.
+    fn guard(&self, allowed: Allowed, url: &str, body: &Body<'_>) -> Result<Vec<u64>> {
+        let (method, shape, effect) = allowed;
+        let places = match effect {
+            Effect::Reads => return Ok(Vec::new()),
+            Effect::Changes(places) => places,
+        };
+        let uri: Uri = url.parse()?;
+        let upload;
+        let form = match body {
+            Body::None => "",
+            Body::Form(form) => *form,
+            Body::Upload { parent, .. } => {
+                upload = format!("parent_id={parent}");
+                &upload
+            }
+        };
+        let paths = (shape, uri.path());
+        let files = guard::named(places, paths, uri.query().unwrap_or_default(), form)
+            .map_err(|error| format!("{method} {shape} was refused: {error}"))?;
+        if shape == fixture::CREATE_FOLDER && self.root.is_none() && form == fixture::first_folder()
+        {
+            return Ok(Vec::new());
         }
+        for (place, id) in &files {
+            let own = match place {
+                Place::Into(_) => Some(*id) == self.root || self.is_below(*id)?,
+                Place::Below(_) => self.deleted.borrow().contains(id) || self.is_below(*id)?,
+            };
+            if !own {
+                let folder = fixture::FOLDER;
+                return Err(format!(
+                    "{method} {shape} was refused: it names a file that is not below {folder}"
+                )
+                .into());
+            }
+        }
+        Ok(files.into_iter().map(|(_, id)| id).collect())
+    }
+
+    /// Asks the account itself, so no list in this program can be wrong.
+    fn is_below(&self, file: u64) -> Result<bool> {
+        let Some(root) = self.root else {
+            return Ok(false);
+        };
+        let mut next = file;
+        for _ in 0..MAX_DEPTH {
+            if next == 0 || next == root {
+                return Ok(next == root && file != root);
+            }
+            let path = format!("/v2/files/list?parent_id={next}&per_page=1");
+            let answer = self.get(&path)?;
+            if answer.status == 404 {
+                return Ok(false);
+            }
+            next = answer.json()?["parent"]["parent_id"]
+                .as_u64()
+                .unwrap_or_default();
+        }
+        Ok(false)
     }
 
     pub fn get(&self, path: &str) -> Result<Answer> {
-        self.send("GET", path, Token::Account, &[], None)
+        self.send("GET", path, Token::Account, &[], Body::None)
     }
 
     pub fn post(&self, path: &str, form: &str) -> Result<Answer> {
-        let body = Some(("application/x-www-form-urlencoded", form.as_bytes()));
-        self.send("POST", path, Token::Account, &[], body)
+        self.send("POST", path, Token::Account, &[], Body::Form(form))
     }
 
     pub fn json(&self, path: &str) -> Result<Value> {
@@ -217,6 +314,11 @@ impl Side {
         json!({ "status": answer.status, "headers": headers, "body": body })
     }
 
+    /// The folder of the comparison, when it is not the root folder itself.
+    fn moved_root(&self) -> Option<u64> {
+        self.root.filter(|root| *root > 0)
+    }
+
     fn value(&self, name: &str, value: &Value, keys: &mut Vec<String>) -> Value {
         match value {
             Value::Object(object) => object
@@ -226,10 +328,12 @@ impl Side {
                 .into(),
             Value::Array(items) => items
                 .iter()
-                .filter(|item| self.root == 0 || item[0] != self.root)
+                .filter(|item| self.moved_root().is_none_or(|root| item[0] != root))
                 .map(|item| self.value(name, item, keys))
                 .collect(),
-            Value::Number(number) if self.root > 0 && number.as_u64() == Some(self.root) => {
+            Value::Number(number)
+                if number.as_u64().is_some() && number.as_u64() == self.moved_root() =>
+            {
                 json!(0)
             }
             Value::Number(number) => {
@@ -334,6 +438,29 @@ impl Answer {
     }
 }
 
+fn multipart(parent: u64, name: &str, content: &[u8]) -> Vec<u8> {
+    let parent = parent.to_string();
+    let mut body = Vec::new();
+    for (field, value) in [("parent_id", parent.as_str()), ("filename", name)] {
+        body.extend(
+            format!(
+                "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{field}\"\r\n\r\n{value}\r\n"
+            )
+            .bytes(),
+        );
+    }
+    body.extend(
+        format!(
+            "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\n\
+             Content-Type: application/octet-stream\r\n\r\n"
+        )
+        .bytes(),
+    );
+    body.extend(content);
+    body.extend(format!("\r\n--{BOUNDARY}--\r\n").bytes());
+    body
+}
+
 /// `{…}` in the shape stands for any name.
 pub fn fits(shape: &str, path: &str) -> bool {
     shape.split('/').count() == path.split('/').count()
@@ -379,6 +506,8 @@ fn is_time(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::area;
+    use crate::putemu::Putemu;
 
     #[test]
     fn refuses_every_request_that_is_not_in_the_list() {
@@ -388,7 +517,8 @@ mod tests {
             token: String::new(),
             download_token: String::new(),
             names: BTreeMap::new(),
-            root: 0,
+            root: None,
+            deleted: RefCell::default(),
         };
         let live = side("https://api.put.io");
         for (method, url) in [
@@ -420,5 +550,68 @@ mod tests {
         assert!(ours.check("GET", "https://api.put.io/v2/config").is_err());
         let refused = ours.post("/v2/files/move", "").err().unwrap().to_string();
         assert!(refused.contains("not in the list"), "{refused}");
+    }
+
+    #[test]
+    fn changes_only_files_below_its_own_folder() {
+        let putemu = Putemu::start(crate::root()).unwrap();
+        let mut side = Side::new(&putemu.base, &putemu.token).unwrap();
+        fixture::name_files(&mut side, 0).unwrap();
+        let (video, shows, episode) = (
+            side.id(area::VIDEO).unwrap(),
+            side.id("Shows").unwrap(),
+            side.id(area::EPISODE).unwrap(),
+        );
+        let change = |side: &Side, id: u64| {
+            let path = format!("/v2/files/{id}/start-from/set");
+            side.post(&path, "time=1").map(|answer| answer.status)
+        };
+        side.root = Some(shows);
+        assert_eq!(change(&side, episode).unwrap(), 200);
+        let before = putemu.run("log").unwrap().len();
+
+        let into = |id: u64| format!("name=x&parent_id={id}");
+        let refused: Vec<Result<Answer>> = vec![
+            side.post(&format!("/v2/files/{video}/start-from/set"), "time=1"),
+            side.get(&format!("/v2/files/{video}/start-from/delete")),
+            side.post("/v2/files/create-folder", &into(0)),
+            side.post(
+                "/v2/files/create-folder",
+                &into(side.id(area::FILMS).unwrap()),
+            ),
+            side.post("/v2/files/create-folder", "name=x"),
+            side.post("/v2/files/create-folder", &fixture::first_folder()),
+            side.post("/v2/files/delete", "file_ids=0"),
+            side.post("/v2/files/delete", &format!("file_ids={shows}")),
+            side.post("/v2/files/delete", &format!("file_ids={episode},{video}")),
+            side.post("/v2/files/delete", "file_ids=99999"),
+            side.post("/v2/files/set-sort-by", "file_id=0&sort_by=NAME_ASC"),
+            side.send(
+                "POST",
+                "/v2/files/upload",
+                Token::Account,
+                &[],
+                Body::Upload {
+                    parent: 0,
+                    name: "x",
+                    content: b"x",
+                },
+            ),
+        ];
+        for (number, answer) in refused.into_iter().enumerate() {
+            let error = answer.err().map(|error| error.to_string());
+            assert!(
+                error
+                    .as_ref()
+                    .is_some_and(|error| error.contains("was refused")),
+                "{number}: {error:?}"
+            );
+        }
+        for entry in &putemu.run("log").unwrap()[before..] {
+            assert_eq!(entry["operation"], "files.list", "{entry}");
+        }
+
+        side.root = None;
+        assert!(change(&side, episode).is_err());
     }
 }
