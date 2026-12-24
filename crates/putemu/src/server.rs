@@ -13,6 +13,7 @@ use axum::http::{
     HeaderMap, HeaderName, HeaderValue, Method as HttpMethod, Request, StatusCode, header,
 };
 use axum::response::Response;
+use axum::serve::{Listener, ListenerExt};
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 use tokio::sync::watch;
@@ -77,7 +78,10 @@ impl App {
         }
         let listener = std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port))?;
         listener.set_nonblocking(true)?;
-        let listener = TcpListener::from_std(listener)?;
+        let listener = TcpListener::from_std(listener)?.tap_io(|stream| {
+            // Without it, a reply in two pieces can wait 40 ms for the client.
+            let _ = stream.set_nodelay(true);
+        });
         let address = listener.local_addr()?;
         let secret = self.secret.clone();
         running.push(Running { address, secret }.save()?);
