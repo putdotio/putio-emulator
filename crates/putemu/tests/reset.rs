@@ -71,10 +71,13 @@ fn a_stalled_reply_ends() {
 fn waiting_requests_get_an_error_and_change_nothing() {
     let putemu = Putemu::start(&[]);
     for effect in [json!("hold"), json!({ "delay_ms": 60_000 })] {
-        putemu.fault(&json!({ "operation": "files.start-from.set", "effect": effect, "times": 1 }));
+        putemu
+            .fault(&json!({ "operation": "files.start-from.set", "effect": &effect, "times": 1 }));
         thread::scope(|scope| {
             let waiting = scope.spawn(|| set_position(&putemu));
             putemu.wait_for_fault("times", 0);
+            let held = u64::from(effect == "hold");
+            putemu.wait_for_fault("waiting", held);
             reset(&putemu);
             let (status, error) = waiting.join().unwrap();
             assert_eq!(
