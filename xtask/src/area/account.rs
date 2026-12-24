@@ -8,6 +8,7 @@ pub const ALLOWED: &[Allowed] = &[
     ("GET", "/v2/account/info", Effect::Reads),
     ("GET", "/v2/account/settings", Effect::Reads),
     ("GET", "/v2/config", Effect::Reads),
+    ("GET", "/v2/config/{}", Effect::Reads),
 ];
 
 pub const KNOWN: &[Known] = &[];
@@ -23,13 +24,24 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
         )?;
     }
     ask.shape("account", "/v2/account/info")?;
-    for option in ["download_token", "features", "pas"] {
+    for option in [
+        "download_token",
+        "features",
+        "intercom",
+        "pas",
+        "profitwell",
+        "push_token",
+        "sharing",
+    ] {
         for value in FLAG_VALUES {
             let query = format!("{option}={value}");
             let path = format!("/v2/account/info?{query}");
             ask.shape(&format!("account + {query}"), &path)?;
         }
     }
+    ask.shape("account + platform", "/v2/account/info?platform=web")?;
+    ask.shape("a config value", "/v2/config/autoplay_next_video")?;
+    ask.get("a missing config value", "/v2/config/putemu-missing")?;
     ask.shape("settings", "/v2/account/settings")?;
     ask.part("config", "/v2/config", |plain| {
         let autoplay = types(&plain["body"]["config"]["autoplay_next_video"]);

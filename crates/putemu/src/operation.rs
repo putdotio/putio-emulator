@@ -68,6 +68,8 @@ pub enum OptionKind {
     StrictFlag,
     /// A whole number from 0.
     Number,
+    /// A whole number that can be below 0.
+    Integer,
     Seconds,
     Text,
     OneOf(&'static [&'static str]),
@@ -78,6 +80,7 @@ impl OptionKind {
         match self {
             Self::Flag | Self::StrictFlag => ON.contains(&value) || OFF.contains(&value),
             Self::Number => value.parse::<u64>().is_ok(),
+            Self::Integer => value.parse::<i64>().is_ok(),
             Self::Seconds => value.parse::<f64>().is_ok_and(f64::is_finite),
             Self::Text => true,
             Self::OneOf(values) => values.contains(&value),
@@ -229,14 +232,14 @@ mod tests {
         let query = values(&[
             ("oauth_token", "x"),
             ("breadcrumbs", "1"),
-            ("hidden", "1"),
+            ("invisible", "1"),
             ("per_page", "many"),
             ("stream_url_parent", "on"),
-            ("parent_id", "-1"),
+            ("parent_id", "first"),
         ]);
         assert_eq!(
             unknown_options(operation, &query, &values(&[])),
-            ["hidden", "parent_id", "per_page", "stream_url_parent"]
+            ["invisible", "parent_id", "per_page", "stream_url_parent"]
         );
         let form = values(&[("parent_id", "0")]);
         assert_eq!(

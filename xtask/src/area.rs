@@ -10,6 +10,7 @@ use crate::guard::Allowed;
 use crate::side::Result;
 
 pub const FILMS: &str = "Films";
+pub const SHOWS: &str = "Shows";
 pub const VIDEO: &str = "Films/Northbound (2019).mp4";
 pub const SUBTITLE: &str = "Films/Northbound (2019).en.srt";
 pub const EPISODE: &str = "Shows/Low Tide/Low Tide – Episode 1.mp4";

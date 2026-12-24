@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use crate::area::AREAS;
 use crate::fixture::{self, CREATE_FOLDER};
 use crate::putemu::{LIVE_TOKEN, Putemu, unknown};
-use crate::side::{Answer, Body, Result, Side, Token, fits, key};
+use crate::side::{Answer, Body, Result, Side, Token, fits, key, path_shape};
 
 /// Every form of a flag that clients and people use.
 pub const FLAG_VALUES: [&str; 7] = ["1", "true", "True", "yes", "0", "false", ""];
@@ -204,8 +204,14 @@ fn compare(field: &str, live: &Value, ours: &Value, found: &mut Vec<(String, Str
         }
         _ if live == ours => {}
         // Our own words for a time, a file or a key hold nothing of the account.
-        (Value::String(text), _) if text.starts_with('<') && text.ends_with('>') => {
+        (Value::String(text), _) if is_own_word(text) => {
             found.push((field.to_owned(), format!("is {text}, putemu has {ours}")));
+        }
+        (Value::String(url), _) if url.starts_with("<put.io>/") => {
+            found.push((
+                field.to_owned(),
+                format!("is like {}, putemu has {ours}", url_shape(url)),
+            ));
         }
         _ if kind(live) == kind(ours) => found.push((
             field.to_owned(),
@@ -236,6 +242,21 @@ fn number_keys(value: &mut Value, keys: &mut Vec<String>) {
         }
         _ => {}
     }
+}
+
+fn is_own_word(text: &str) -> bool {
+    let known = ["<time ", "<key ", "<Films", "<Shows", "<Scratch"];
+    known.iter().any(|start| text.starts_with(start)) && text.find('>') == Some(text.len() - 1)
+}
+
+/// The path without keys, and the names of the options without their values.
+fn url_shape(url: &str) -> String {
+    let (path, query) = url.split_once('?').unwrap_or((url, ""));
+    let names: Vec<_> = query
+        .split('&')
+        .filter_map(|pair| Some(pair.split_once('=')?.0))
+        .collect();
+    format!("{} with {names:?}", path_shape(path))
 }
 
 fn kind(value: &Value) -> &'static str {
