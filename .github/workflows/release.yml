@@ -2,7 +2,7 @@ name: Release
 
 on:
   push:
-    branches: [main, l4-release-build] # rehearsal only
+    branches: [main]
   workflow_dispatch:
 
 permissions: {}
@@ -73,7 +73,7 @@ jobs:
   build:
     name: Build ${{ matrix.system }}
     needs: plan
-    if: needs.plan.outputs.version != '' && (vars.PUTEMU_RELEASES == 'on' || github.event_name == 'workflow_dispatch' || github.ref != 'refs/heads/main')
+    if: needs.plan.outputs.version != '' && (vars.PUTEMU_RELEASES == 'on' || github.event_name == 'workflow_dispatch')
     strategy:
       fail-fast: false
       matrix:
@@ -178,7 +178,7 @@ jobs:
           - system: macos-arm64
             runner: ${{ vars.CI_RUNNER_MACOS }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions:
       contents: read
     env:
