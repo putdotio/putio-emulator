@@ -475,6 +475,7 @@ impl Questions<'_> {
             let answer = self.tus_part(question, (method, address), body)?;
             if let Some(id) = answer.headers.get("putio-file-id") {
                 self.side.name(id.parse()?, name);
+                self.get("the file of a tus upload", &format!("/v2/files/{id}"))?;
             }
         }
         Ok(())
@@ -487,7 +488,7 @@ impl Questions<'_> {
         body: Body<'_>,
     ) -> Result<Answer> {
         let answer = self.side.send(method, url, Token::Account, &[], body)?;
-        let form = if method == "PATCH" { "file=x" } else { "" };
+        let form = if method == "PATCH" { "body=x" } else { "" };
         self.add(question, (method, url, form), &answer, |plain| {
             let has = |name| answer.headers.contains_key(name);
             plain["headers"]["location"] = json!(has("location"));

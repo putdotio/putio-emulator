@@ -51,7 +51,7 @@ pub const OPERATIONS: &[Operation] = &[
         path: "/files/{upload}",
         access: Access::Account,
         query: &[],
-        form: &[("file", OptionKind::File)],
+        form: &[("body", OptionKind::File)],
         evidence: Evidence::Live,
         answer: append,
     },
@@ -246,6 +246,7 @@ fn create(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     let mut fields = metadata(call.header("upload-metadata").unwrap_or_default())
         .ok_or_else(|| ApiError::invalid_value("Upload-Metadata"))?;
     fields.retain(|_, value| !value.is_empty());
+    // The web app sends a type too. put.io takes the type from the name.
     let known = ["name", "parent_id", "type"];
     if let Some(name) = fields.keys().find(|name| !known.contains(&name.as_str())) {
         let message = format!("putemu does not know {name} of an upload yet");

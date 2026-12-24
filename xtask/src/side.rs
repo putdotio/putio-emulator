@@ -212,7 +212,10 @@ impl Side {
                 length,
             } => {
                 let (name, parent) = (base64(name), base64(&parent.to_string()));
-                let metadata = format!("name {name},parent_id {parent}");
+                let metadata = format!(
+                    "name {name},parent_id {parent},type {}",
+                    base64("video/mp4")
+                );
                 vec![
                     ("upload-length", length.to_string()),
                     ("upload-metadata", metadata),
