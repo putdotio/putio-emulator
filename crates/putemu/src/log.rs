@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use crate::operation::Values;
 
 const LIMIT: usize = 10_000;
-const TEXT: usize = 200;
+const TEXT_BYTES: usize = 200;
 const OPTIONS: usize = 20;
 const RECORDS: usize = 1000;
 const RECORDED_BYTES: usize = 8 * 1024 * 1024;
@@ -16,14 +16,16 @@ const UNKNOWN: &str = "unknown";
 /// Text of a request that is safe to keep and to print. Control characters show as text.
 fn shown(text: &str) -> String {
     let mut shown = String::new();
-    for letter in text.chars().take(TEXT) {
-        match letter {
-            '"' | '\'' => shown.push(letter),
-            _ => shown.extend(letter.escape_debug()),
+    for letter in text.chars() {
+        let letter = match letter {
+            '"' | '\'' => letter.to_string(),
+            _ => letter.escape_debug().to_string(),
+        };
+        if shown.len() + letter.len() > TEXT_BYTES {
+            shown.push('…');
+            break;
         }
-    }
-    if text.chars().nth(TEXT).is_some() {
-        shown.push('…');
+        shown.push_str(&letter);
     }
     shown
 }
@@ -164,9 +166,10 @@ mod tests {
         ] {
             assert_eq!(shown(text), expected);
         }
-        let long = "é".repeat(TEXT);
+        let long = "é".repeat(100);
         assert_eq!(shown(&long), long);
         assert_eq!(shown(&format!("{long}é")), format!("{long}…"));
+        assert_eq!(shown(&"\u{1}".repeat(200)), "\\u{1}".repeat(40) + "…");
     }
 
     #[test]
