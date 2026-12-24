@@ -7,7 +7,6 @@ putemu start
 ```
 
 - It runs on Linux and on Macs with Apple silicon.
-- You can sign in, manage files and play a video.
-- Transfers and uploads are missing.
+- You can sign in, manage and upload files, add transfers and play a video.
 - Files, names and videos are made up. Nothing leaves your machine.
 - A request that it does not know gets status 501 and the name of the missing part.
