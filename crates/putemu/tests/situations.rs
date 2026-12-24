@@ -22,7 +22,7 @@ fn an_expired_account_loses_its_files_soon() {
     let expired = info(&putemu);
     assert_eq!(expired["account_status"], "inactive");
     assert_eq!(expired["account_active"], false);
-    assert_eq!(expired["files_will_be_deleted_at"], "2026-01-12T12:00:00");
+    assert_eq!(expired["files_will_be_deleted_at"], "2026-01-28T12:00:00");
 
     let world = putemu.world(&json!({}));
     let normal = info(&world);

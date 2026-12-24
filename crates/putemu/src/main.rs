@@ -38,6 +38,7 @@ const LAST_REPLIES: Duration = Duration::from_secs(1);
 /// An offline put.io API emulator for building and testing clients
 #[derive(Parser)]
 #[command(version = VERSION, arg_required_else_help = true)]
+#[command(after_help = "Limits, sizes and dates are made up.")]
 struct Cli {
     /// Print JSON, one object per line
     #[arg(long, global = true)]
@@ -81,6 +82,11 @@ enum Command {
         unknown: bool,
     },
     /// List what putemu can answer and how each answer was checked
+    ///
+    /// live        Compared with the answers of put.io
+    /// documented  Written from public documentation, not compared
+    /// assumed     Not checked
+    #[command(verbatim_doc_comment)]
     Operations,
 }
 
