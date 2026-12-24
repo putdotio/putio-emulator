@@ -119,7 +119,7 @@ impl Faults {
             .retain(|active| !active.is_spent() || active.gate.receiver_count() > 0);
     }
 
-    fn claim(&mut self, operation: &str) -> Option<(Effect, watch::Receiver<()>)> {
+    fn claim(&mut self, operation: &str) -> Option<(Effect, Option<watch::Receiver<()>>)> {
         self.remove_spent();
         let active = self
             .0
@@ -128,7 +128,9 @@ impl Faults {
         if let Some(times) = &mut active.fault.times {
             *times -= 1;
         }
-        Some((active.fault.effect, active.gate.subscribe()))
+        let effect = active.fault.effect;
+        let gate = matches!(effect, Effect::Hold).then(|| active.gate.subscribe());
+        Some((effect, gate))
     }
 }
 
@@ -142,9 +144,12 @@ pub async fn around(
     let claimed = host
         .enter(life)
         .and_then(|mut world| world.faults.claim(operation.name));
-    let Some((effect, mut gate)) = claimed else {
+    let Some((effect, gate)) = claimed else {
         return (answer(), None);
     };
+    if let Some(mut gate) = gate {
+        let _ = gate.changed().await;
+    }
     match effect {
         Effect::Status(status) => {
             let message = format!("A fault for {} is on", operation.name);
@@ -152,9 +157,6 @@ pub async fn around(
             return (error_reply(&error), None);
         }
         Effect::DelayMs(time) => sleep(Duration::from_millis(time.into())).await,
-        Effect::Hold => {
-            let _ = gate.changed().await;
-        }
         _ => {}
     }
     (answer(), Some(effect))
