@@ -145,7 +145,8 @@ fn program(target: Target, name: &str, content: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn bytes(name: &str, content: &[u8]) -> Result<()> {
+/// Checks any file for a home folder, a private host or a token.
+pub fn bytes(name: &str, content: &[u8]) -> Result<()> {
     // A program stores its messages without a gap: `the router.internal error`.
     let text = String::from_utf8_lossy(content);
     refuse(name, &text, &text.replace("internal error", " "))

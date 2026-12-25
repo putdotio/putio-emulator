@@ -4,6 +4,7 @@ mod formula;
 #[cfg(test)]
 mod gate;
 mod licenses;
+mod npm;
 mod pack;
 mod plan;
 mod scan;
@@ -25,7 +26,9 @@ pub const USAGE: &str = "
   release formula <version> <folder>
            Print the formula for the three archives in the folder
   release finish <version> <folder>
-           Write the formula, then check the three archives and all public text";
+           Write the formula, then check the three archives and all public text
+  release npm <version> <folder>
+           Pack the three archives for npm, then install and use the packages";
 
 /// A system that gets an archive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -51,6 +54,11 @@ const TARGETS: [Target; 3] = [MAC, LINUX_ARM, LINUX_X64];
 impl Target {
     fn is_linux(self) -> bool {
         self != MAC
+    }
+
+    fn is_native(self) -> bool {
+        self.triple.starts_with(std::env::consts::ARCH)
+            && self.is_linux() == cfg!(target_os = "linux")
     }
 
     fn folder(self, version: &str) -> String {
@@ -86,6 +94,12 @@ pub fn run(root: &Path, args: &[&str]) -> Result<()> {
         ["finish", version, folder] => {
             plan::Version::parse(version)?;
             finish(root, version, Path::new(folder))
+        }
+        ["npm", version, folder] => {
+            plan::Version::parse(version)?;
+            let folder = Path::new(folder);
+            npm::pack(root, version, folder)?;
+            npm::check(version, folder)
         }
         _ => Err("unknown release task. Run cargo xtask".into()),
     }
