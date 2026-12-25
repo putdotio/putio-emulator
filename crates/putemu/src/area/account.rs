@@ -121,14 +121,6 @@ pub const OPERATIONS: &[Operation] = &[
         answer: save_config,
     },
     get(
-        "config.list",
-        "/v2/config/list",
-        Access::Account,
-        &[],
-        Evidence::Assumed,
-        configs,
-    ),
-    get(
         "config.get",
         "/v2/config/{key}",
         Access::Account,
@@ -444,12 +436,6 @@ fn replace_config(state: &mut State, config: Map<String, Value>) -> Result<Reply
     }
     state.account.config = config;
     ok(json!({}))
-}
-
-/// The support page of the web app shows the config of each app.
-fn configs(state: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
-    let config = &state.account.config;
-    ok(json!({ "configs": [{ "config": config, "id": 1, "name": "putemu" }] }))
 }
 
 fn config_value(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {

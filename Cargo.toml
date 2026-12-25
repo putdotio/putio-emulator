@@ -4,6 +4,7 @@ members = ["crates/*", "xtask"]
 
 [workspace.package]
 edition = "2024"
+license = "MIT"
 publish = false
 repository = "https://github.com/putdotio/putio-emulator"
 

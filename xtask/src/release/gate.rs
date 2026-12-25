@@ -17,13 +17,6 @@ const TOKEN: &str = "          owner: putdotio
           repositories: homebrew-tap
           permission-contents: write
       - name: ";
-const REPOSITORY_LICENSE: &str = "UNLICENSED
-
-Copyright (c) put.io
-
-This repository is not licensed for public use, modification, or redistribution.
-";
-
 type Files = Vec<(String, String)>;
 type Fault<'a> = (&'a str, &'a dyn Fn(&mut Files));
 
@@ -161,16 +154,10 @@ fn the_rule_for_the_bot_key_finds_each_fault() {
     }
 }
 
-fn license_changed(text: &str) -> bool {
-    text != REPOSITORY_LICENSE
-}
-
 #[test]
-fn the_license_of_the_repository_stays() {
-    let license = fs::read_to_string(crate::root().join("LICENSE")).unwrap();
-    assert!(!license_changed(&license));
-    let program = fs::read_to_string(crate::root().join("crates/putemu/LICENSE")).unwrap();
-    assert!(license_changed(&program));
+fn the_program_has_the_license_of_the_repository() {
+    let license = |path: &str| fs::read_to_string(crate::root().join(path)).unwrap();
+    assert_eq!(license("LICENSE"), license("crates/putemu/LICENSE"));
 }
 
 /// Runs the step that commits, as the workflow has it, in a small tap.

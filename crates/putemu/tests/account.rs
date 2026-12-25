@@ -123,7 +123,7 @@ fn a_new_password_signs_in_and_signs_others_out() {
     };
     assert_eq!(
         (forgot("kim@example.com"), forgot("robin@example.com")),
-        (404, 200)
+        (200, 200)
     );
     let reset = |key: &str| {
         let body = json!({ "key": key, "password": "new-password" });

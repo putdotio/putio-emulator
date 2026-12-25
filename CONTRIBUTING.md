@@ -33,9 +33,11 @@ script can read the token:
 
 ```sh
 cargo build --package xtask
-PUTIO_TEST_TOKEN=... target/debug/xtask compare
+read -rs PUTIO_TEST_TOKEN && export PUTIO_TEST_TOKEN
+target/debug/xtask compare
 ```
 
+Paste the token after the second line, so it stays out of the history of your shell.
 With `CARGO_TARGET_DIR`, the program is in that folder.
 
 Use a test account. The command keeps copies of the sample files there, in a
@@ -50,19 +52,6 @@ An option of a `Live` answer needs a question too, or its reason in `NOT_SENT`.
 The command prints that list.
 After you change or remove a sample file, the command stops at the old one.
 Move it out of the folder by hand, then run the command again.
-
-## Check the web apps
-
-These need a checkout of the web repository with its dependencies installed.
-The first runs its browser tests on `putemu` and stops every request to another
-host. For the web app it also builds the commits before and after a real bug fix.
-The test has to fail on the first and pass on the second. The other command
-builds two commits and compares the production files:
-
-```sh
-cargo xtask e2e --web <checkout>
-cargo xtask web-files --web <checkout> --before origin/main tv
-```
 
 ## Releases
 
@@ -102,12 +91,9 @@ To take a bad version back:
    change of `Cargo.lock` alone makes no version.
 4. Set the variable to `on` and run the workflow again.
 
-The program has its own [MIT license](crates/putemu/LICENSE). The repository
-keeps [its own](LICENSE).
-
 ## Sample files
 
-`cargo xtask clips` makes the sample files again. It needs `ffmpeg`.
+`cargo xtask clips` makes the sample video again. It needs `ffmpeg`.
 
 ## Pull requests
 

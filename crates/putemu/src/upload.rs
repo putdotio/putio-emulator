@@ -1,10 +1,10 @@
 use axum::body::{BodyDataStream, Bytes};
 use axum::http::{HeaderMap, HeaderName, header};
 use futures_util::{Stream, StreamExt, stream};
-use multer::Multipart;
+use multer::{Constraints, Multipart, SizeLimit};
 
 use crate::api::{ApiError, check_access};
-use crate::area::uploads::{Turn, Uploads};
+use crate::area::uploads::{STORED_BYTES, Turn, Uploads};
 use crate::fault::end_connection;
 use crate::operation::{Method, Operation, PathValues, Values};
 use crate::server::{Host, Left};
@@ -13,6 +13,8 @@ use crate::world::Life;
 /// For the names and texts around the file.
 const TEXT_LIMIT: usize = 16 * 1024;
 const FIELD_LIMIT: usize = 20;
+/// The parser keeps everything before a part starts, so a form without its boundary needs it.
+const FORM_LIMIT: u64 = STORED_BYTES as u64 + 1024 * 1024;
 /// After a refused upload, for a client that hears nothing until it has sent everything.
 const DISCARD_LIMIT: usize = 1024 * 1024 * 1024;
 
@@ -93,7 +95,10 @@ pub async fn receive<'a>(
             read_rest(host, life, (upload, offset), &mut pieces).await
         }
         Ok(boundary) if operation.method == Method::Post => {
-            read_form(host, life, Multipart::new(&mut pieces, boundary)).await
+            let limit = SizeLimit::new().whole_stream(FORM_LIMIT);
+            let limit = Constraints::new().size_limit(limit);
+            let form = Multipart::with_constraints(&mut pieces, boundary, limit);
+            read_form(host, life, form).await
         }
         _ => {
             let message = "putemu does not know this type of upload";
@@ -158,13 +163,14 @@ async fn read_form<'a>(
 }
 
 fn too_much() -> Stopped {
-    let message = "The fields of the upload are too large";
+    let message = "The form of the upload is too large";
     Stopped::Refused(ApiError::new(413, "PUTEMU_TOO_LARGE", message))
 }
 
 fn broken(error: multer::Error) -> Stopped {
     match error {
         multer::Error::StreamReadFailed(_) => Stopped::Left,
+        multer::Error::StreamSizeExceeded { .. } => too_much(),
         _ => Stopped::Refused(ApiError::not_understood(400, "BadRequest")),
     }
 }

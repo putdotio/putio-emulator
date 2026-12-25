@@ -45,11 +45,6 @@ impl Putemu {
         })
     }
 
-    /// The folder with the `putemu` program.
-    pub fn folder(&self) -> &Path {
-        self.binary.parent().unwrap_or(Path::new("."))
-    }
-
     pub fn run(&self, name: &str) -> Result<Vec<Value>, Box<dyn Error>> {
         let port = self.base.rsplit(':').next().ok_or("no port")?;
         let output = command(&self.binary, port, name)
