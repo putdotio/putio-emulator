@@ -211,6 +211,19 @@ fn a_fault_stops_an_upload_after_some_bytes() {
 }
 
 #[test]
+fn a_form_that_never_begins_has_a_limit() {
+    let putemu = Putemu::start(&[]);
+    let body = vec![0; 70 * MB];
+    let mut stream = begin(&putemu, &putemu.token, body.len());
+    stream.write_all(&body).unwrap();
+    let (status, error) = reply(stream);
+    assert_eq!(
+        (status, &error["error_type"]),
+        (413, &json!("PUTEMU_TOO_LARGE"))
+    );
+}
+
+#[test]
 fn a_refused_upload_hears_why() {
     let putemu = Putemu::start(&["--record"]);
     let content = bytes(8 * MB);

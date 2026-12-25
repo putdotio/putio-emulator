@@ -236,7 +236,9 @@ fn a_wrong_offset_does_not_disturb_an_upload() {
     let content = content();
     let upload = begin(&putemu, content.len());
     putemu.fault(&json!({ "operation": "uploads.append", "effect": "hold", "times": 1 }));
-    let mut first = patch_some(&putemu, &upload, &content, MB);
+    // Nobody reads while the fault holds, so this has to fit into the buffers of the system.
+    let some = 16 * 1024;
+    let mut first = patch_some(&putemu, &upload, &content, some);
     putemu.wait_for_fault("waiting", 1);
     putemu.control(
         "POST",
@@ -246,7 +248,7 @@ fn a_wrong_offset_does_not_disturb_an_upload() {
     for _ in 0..20 {
         assert_eq!(patch(&putemu, &upload, content.len(), b"x").status, 409);
     }
-    first.write_all(&content[MB..]).unwrap();
+    first.write_all(&content[some..]).unwrap();
     let reply = String::from_utf8(rest(first)).unwrap();
     assert!(reply.starts_with("HTTP/1.1 204"), "{reply}");
 }

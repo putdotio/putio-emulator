@@ -585,11 +585,9 @@ fn refresh_recovery_codes(state: &mut State, call: &Call<'_>) -> Result<Reply, A
     recovery_codes(state, call)
 }
 
-/// `putemu` sends no mail. The key of the link is always `RESET_KEY`.
-fn forgot_password(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
-    if field(call, "mail") != state.account.mail {
-        return Err(ApiError::not_found());
-    }
+/// `putemu` sends no mail and answers every address the same way. The key of the link is
+/// always `RESET_KEY`.
+fn forgot_password(_: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
     ok(json!({}))
 }
 

@@ -17,6 +17,8 @@ use crate::world::State;
 
 pub const ROOT: u64 = 0;
 const SHARED_WITH_YOU: i64 = -2;
+/// JavaScript reads larger numbers wrong, and new files need IDs after it.
+const LAST_OWN_ID: u64 = 1 << 52;
 const DEFAULT_PAGE: usize = 777;
 /// For a name and for a search.
 pub const MADE_UP_TEXT_LIMIT: usize = 222;
@@ -498,6 +500,9 @@ impl Files {
 
     fn add(&mut self, parent: u64, files: &[OwnFile]) -> Result<(), String> {
         for own in files {
+            if own.id > LAST_OWN_ID {
+                return Err(format!("the ID {} is larger than {LAST_OWN_ID}", own.id));
+            }
             let file = own.file(parent)?;
             if self.files.insert(own.id, file).is_some() {
                 return Err(format!("two files have the ID {}", own.id));
@@ -678,15 +683,17 @@ impl Files {
         });
     }
 
+    /// The size of a file, or of everything below a folder.
     pub fn size(&self, file: &File) -> u64 {
-        match file.kind {
-            Kind::Folder => self
-                .children(file.id)
-                .into_iter()
-                .map(|child| self.size(child))
-                .sum(),
-            _ => file.content.bytes.len() as u64,
+        let mut size = 0;
+        let mut next = vec![file];
+        while let Some(file) = next.pop() {
+            match file.kind {
+                Kind::Folder => next.extend(self.children(file.id)),
+                _ => size += file.content.bytes.len() as u64,
+            }
         }
+        size
     }
 
     /// The folders above a file, from the root down.
@@ -1201,5 +1208,26 @@ fn content_type(name: &str) -> &'static str {
         "txt" => "text/plain",
         "zip" => "application/zip",
         _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deep_folders_have_a_size() {
+        let size = || {
+            let mut files = Files::sample();
+            let mut folder = ROOT;
+            for _ in 0..2000 {
+                folder = files.create_folder(folder, "Deep", None, Timestamp::UNIX_EPOCH);
+            }
+            let before = files.size(files.get(ROOT).unwrap());
+            files.create(folder, "a.txt", b"12345".to_vec(), Timestamp::UNIX_EPOCH);
+            assert_eq!(files.size(files.get(ROOT).unwrap()), before + 5);
+        };
+        let small = std::thread::Builder::new().stack_size(64 * 1024);
+        small.spawn(size).unwrap().join().unwrap();
     }
 }

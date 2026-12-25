@@ -116,6 +116,10 @@ mod tests {
                 "two files have the ID 1",
             ),
             (
+                r#"{"files": [{"id": 18446744073709551615, "name": "a"}]}"#,
+                "is larger than",
+            ),
+            (
                 r#"{"files": [{"id": 1, "name": "a", "files": [], "start_from": 1}]}"#,
                 "a cannot have start_from",
             ),
