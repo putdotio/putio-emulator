@@ -180,13 +180,18 @@ const control = (started: Started) => {
 
 const opened = (started: Started, hasEnded: () => boolean): OpenedWorld => {
   const { change, world } = control(started);
-  const close = () => change("close");
+  let isClosed = false;
+
+  const close = async () => {
+    await change("close");
+    isClosed = true;
+  };
 
   return {
     ...world,
     close,
     [Symbol.asyncDispose]: async () => {
-      if (!hasEnded()) {
+      if (!isClosed && !hasEnded()) {
         await close();
       }
     },
@@ -225,7 +230,10 @@ export const startPutemu = async (options: StartOptions = {}): Promise<Putemu> =
   const child = spawn(program, args, { stdio: ["ignore", "pipe", "inherit"] });
   const kill = () => child.kill();
   process.once("exit", kill);
-  child.once("exit", () => process.off("exit", kill));
+
+  for (const end of ["error", "exit"]) {
+    child.once(end, () => process.off("exit", kill));
+  }
 
   const started = await run(
     firstLine(child, program).pipe(

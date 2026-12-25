@@ -119,6 +119,11 @@ test("says why a call fails", async () => {
   await assert.rejects(world.log(), { message: `putemu does not answer at ${world.url}` });
 });
 
+test("a closed world needs no second close", async () => {
+  await using world = await putemu.openWorld();
+  await world.close();
+});
+
 test("a world that ended with its putemu needs no close", async () => {
   await using own = await startPutemu({ program });
   await using _world = await own.openWorld();
@@ -126,8 +131,10 @@ test("a world that ended with its putemu needs no close", async () => {
 });
 
 test("says why putemu does not start", async () => {
+  const listeners = process.listenerCount("exit");
   await assert.rejects(startPutemu({ program: "/nowhere/putemu" }), /cannot start/);
   await assert.rejects(startPutemu({ program, situation: "nope" }), /ended at its start/);
+  assert.equal(process.listenerCount("exit"), listeners);
   assert.throws(() => findProgram("win32-x64"), /and not on win32-x64/);
 });
 
