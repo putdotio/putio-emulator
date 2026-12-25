@@ -35,15 +35,17 @@ jobs:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
+            ~/.cargo/git/db
             target
           key: cargo-verify-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml', 'xtask/Cargo.toml', 'rust-toolchain.toml') }}
       - run: cargo xtask verify
-      - if: ${{ github.event_name != 'pull_request' && steps.cargo.outputs.cache-hit != 'true' }}
+      - if: ${{ github.ref == 'refs/heads/main' && steps.cargo.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
+            ~/.cargo/git/db
             target
           key: ${{ steps.cargo.outputs.cache-primary-key }}
       - uses: putdotio/.github/.github/actions/links@b592905d4dffd1104c883eff0703fc3034b73e18 # v6.1.0
