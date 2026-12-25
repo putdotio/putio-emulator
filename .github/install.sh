@@ -9,7 +9,7 @@ if [ "$(uname)" = Linux ]; then
   apt-get update -qq
   apt-get install -qq --no-install-recommends ca-certificates curl g++ git make >/dev/null
   mkdir -p /home/linuxbrew/.linuxbrew
-  curl -fsSL https://github.com/Homebrew/brew/tarball/main | tar xz --strip-components 1 -C /home/linuxbrew/.linuxbrew
+  curl -fsSL --retry 5 https://github.com/Homebrew/brew/tarball/main | tar xz --strip-components 1 -C /home/linuxbrew/.linuxbrew
   PATH=/home/linuxbrew/.linuxbrew/bin:$PATH
 fi
 tap=$(brew --repository)/Library/Taps/putdotio/homebrew-rehearsal
