@@ -58,12 +58,32 @@ fn root() -> &'static Path {
         .unwrap_or(Path::new("."))
 }
 
+/// They need the program that the tests of `GATES` build.
+const NPM_GATES: [&[&str]; 4] = [
+    &["ci", "--silent", "--ignore-scripts"],
+    &["run", "--silent", "check"],
+    &["run", "--silent", "build"],
+    &["test", "--silent"],
+];
+
 fn verify() -> Result<(), Box<dyn Error>> {
     for gate in GATES {
         println!("cargo {}", gate.join(" "));
         let status = putemu::child(env!("CARGO")).args(gate).status()?;
         if !status.success() {
             return Err(format!("cargo {} failed: {status}", gate[0]).into());
+        }
+    }
+    for gate in NPM_GATES {
+        println!("npm {}", gate.join(" "));
+        let status = putemu::child("npm")
+            .args(gate)
+            .env("PUTEMU", putemu::program(root()))
+            .current_dir(root().join("npm"))
+            .status()
+            .map_err(|error| format!("cannot run npm: {error}. Install Node.js"))?;
+        if !status.success() {
+            return Err(format!("npm {} failed: {status}", gate.join(" ")).into());
         }
     }
     Ok(())

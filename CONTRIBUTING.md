@@ -2,9 +2,10 @@
 
 ## Setup
 
-Install [rustup](https://rustup.rs/) and a native linker (macOS: Xcode Command
-Line Tools, Ubuntu: `build-essential`, Windows: MSVC Build Tools). Then install
-the [pinned toolchain](rust-toolchain.toml) from the repository root:
+Install [rustup](https://rustup.rs/), a native linker (macOS: Xcode Command
+Line Tools, Ubuntu: `build-essential`, Windows: MSVC Build Tools) and
+[Node.js](https://nodejs.org/) 24 or newer. Then install the
+[pinned toolchain](rust-toolchain.toml) from the repository root:
 
 ```sh
 rustup toolchain install --no-self-update
@@ -90,6 +91,17 @@ To take a bad version back:
    version. Without one, the next release run puts the bad formula back. A
    change of `Cargo.lock` alone makes no version.
 4. Set the variable to `on` and run the workflow again.
+
+## The npm package
+
+[`npm/`](npm) holds `@putdotio/emulator`. It starts the program and calls the
+[controls](README.md#use-it-in-tests). A change of a control changes this package too.
+This packs the archives of a release and uses the packages in an empty folder:
+
+```sh
+npm --prefix npm ci && npm --prefix npm run build
+cargo xtask release npm <version> <folder>
+```
 
 ## Sample files
 
