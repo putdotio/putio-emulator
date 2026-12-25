@@ -30,6 +30,7 @@ export type { OwnFile } from "./situation.ts";
 export const account = {
   mail: "robin@example.com",
   password: "putemu-password",
+  recoveryCode: "code-0001",
   resetKey: "putemu-reset-key",
   twoFactorCode: "123456",
   username: "robin",

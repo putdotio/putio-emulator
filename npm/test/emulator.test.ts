@@ -98,6 +98,10 @@ test("a device signs in with its code, and a person with the account", async () 
     oauth_token: string | null;
   };
   assert.ok(oauth_token);
+  const recovery = await fetch(`${world.url}/v2/two_factor/recovery_codes`, {
+    headers: { authorization: `Bearer ${world.token}` },
+  });
+  assert.ok((await recovery.text()).includes(`"${account.recoveryCode}"`));
   const { status } = await fetch(`${world.url}/v2/oauth2/authorizations/clients/1`, {
     headers: { authorization: `Basic ${btoa(`${account.username}:${account.password}`)}` },
     method: "PUT",
