@@ -62,6 +62,29 @@ fn bytes(length: usize) -> Vec<u8> {
 }
 
 #[test]
+fn a_guest_can_choose_the_original_upload_or_its_mp4_copy() {
+    let putemu = Putemu::start(&[]);
+    putemu.at("10:00:00");
+    let original = b"uploaded video";
+    let id = &upload(&putemu, "Tide.mkv", original).1["file"]["id"];
+    let (status, share) = putemu.post(&format!("/v2/public_share/{id}"), &json!({}));
+    assert_eq!(status, 200);
+    let token = share["public_share"]["token"].as_str().unwrap();
+    let mp4 = format!("/v2/files/{id}/mp4");
+    assert_eq!(putemu.post(&mp4, &json!({})).0, 200);
+    putemu.at("10:00:12");
+    let path = format!(
+        "/v2/public_share/files/list?oauth_token={token}&stream_url_parent=1&mp4_status_parent=1"
+    );
+    let parent = &putemu.get(&path).1["parent"];
+    let read = |key: &str| ureq::get(parent[key].as_str().unwrap()).call().unwrap();
+    assert!(read("stream_url").body_mut().read_to_vec().unwrap() == original);
+    let mut copy = read("mp4_stream_url");
+    assert_eq!(copy.headers()["content-type"], "video/mp4");
+    assert!(copy.body_mut().read_to_vec().unwrap() == VIDEO);
+}
+
+#[test]
 fn a_large_file_comes_back_unchanged() {
     let putemu = Putemu::start(&[]);
     let content = bytes(5 * MB + 3);

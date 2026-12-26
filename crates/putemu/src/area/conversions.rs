@@ -267,7 +267,7 @@ fn save_copy(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     ok(json!({}))
 }
 
-fn stream(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+pub(super) fn stream(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     let file = state.converted(call, 404)?;
     Ok(Reply::Content {
         content_type: "video/mp4",

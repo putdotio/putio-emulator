@@ -882,7 +882,7 @@ fn search_continue(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError
     found(state, call, &listing)
 }
 
-fn file_types(call: &Call<'_>) -> Result<String, ApiError> {
+pub(crate) fn file_types(call: &Call<'_>) -> Result<String, ApiError> {
     let types = call.query.get("file_type").cloned().unwrap_or_default();
     let known = |kind: &str| TYPES.contains(&kind);
     if types.is_empty() || types.split(',').all(known) {
@@ -1109,7 +1109,7 @@ pub fn new_file_json(state: &State, call: &Call<'_>, file: &File) -> Map<String,
 
 /// The file with the parts that flags ask for. A list names the flags of its
 /// folder with `suffix`.
-fn detailed_json(state: &State, call: &Call<'_>, file: &File, suffix: &str) -> Value {
+pub(crate) fn detailed_json(state: &State, call: &Call<'_>, file: &File, suffix: &str) -> Value {
     let mut json = file_json(state, call.base, file);
     if !matches!(file.kind, Kind::Video { .. }) {
         return Value::Object(json);

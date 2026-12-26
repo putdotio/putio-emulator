@@ -145,15 +145,14 @@ pub fn check_access(operation: &Operation, session: Option<&Session>) -> Result<
     match (operation.access, session) {
         (Access::Public, _)
         | (Access::Account, Some(Session::Account { .. }))
-        | (Access::Media | Access::Subtitle, Some(Session::Account { .. } | Session::Download)) => {
-            Ok(())
-        }
+        | (Access::Media | Access::Subtitle, Some(Session::Account { .. } | Session::Download))
+        | (Access::Guest, Some(Session::Guest { .. })) => Ok(()),
         (_, Some(_)) => Err(ApiError::not_understood(401, "invalid_scope")),
         (Access::Media, None) => {
             let message = "You have to login with proper credentials";
             Err(ApiError::new(401, "Unauthorized", message))
         }
-        (Access::Account | Access::Subtitle, None) => Err(ApiError::unauthorized()),
+        (Access::Account | Access::Subtitle | Access::Guest, None) => Err(ApiError::unauthorized()),
     }
 }
 
@@ -162,13 +161,20 @@ pub fn answer(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     if let Some(session) = &call.session {
         state.auth.mark_used(session, call.now);
     }
-    if let (Access::Media, Some(id)) = (call.operation.access, call.file())
-        && state.lost_files.contains(&id)
-    {
-        let message = "The content of this file is lost";
-        return Err(ApiError::about_file(410, "FILE_LOST", message, id));
+    if let (Access::Media, Some(id)) = (call.operation.access, call.file()) {
+        state.check_content(id)?;
     }
     (call.operation.answer)(state, call)
+}
+
+impl State {
+    pub fn check_content(&self, id: u64) -> Result<(), ApiError> {
+        if self.lost_files.contains(&id) {
+            let message = "The content of this file is lost";
+            return Err(ApiError::about_file(410, "FILE_LOST", message, id));
+        }
+        Ok(())
+    }
 }
 
 impl Call<'_> {

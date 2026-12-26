@@ -125,7 +125,10 @@ a secret. A test sends the secret as `Authorization: Bearer SECRET`:
   Use `https://fail.example/sample.mkv?reason=Source%20offline` to set
   `error_message` to `Source offline`. A retry clears the message until the transfer fails again.
 - A public link of a file ends after 48 hours of the clock and stays in the list until
-  its owner revokes it. `putemu` has no page for guests yet.
+  its owner revokes it. To test a guest page, send the link's `token` as a bearer
+  token to `GET /v2/public_share` and `GET /v2/public_share/files/list`.
+  `GET /v2/public_share/files/{id}/url` returns a local URL for a shared file.
+  Expiry and revocation also stop downloads from URLs the guest already has.
 - A video that is not an MP4, such as `film.mkv`, needs a conversion first. It takes
   12 seconds of the clock. If the name starts with `fail-start`, the video stays
   out of the queue. The start reply is HTTP 200 with `"status": "OK"` and

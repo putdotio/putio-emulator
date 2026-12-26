@@ -278,7 +278,11 @@ async fn reply(
         read => read.unwrap_or_default(),
     };
     open.entry.unknown_options = operation::unknown_options(operation, &query, &form);
-    let token = token(&parts.headers, &query);
+    let token = token(&parts.headers, &query).or_else(|| match operation.name {
+        // The browser names the public link of a page with `id`.
+        "sharing.public" => query.get("id").cloned(),
+        _ => None,
+    });
     let wanted = (operation.name, target);
     let mut fault = Chosen::new(host, life, wanted, &open.entry.fault);
     let work = async {
@@ -367,15 +371,9 @@ fn keep(host: &Host, life: &Life, parts: &Parts, query: &Values, read: &Read) {
     let Some(mut world) = host.enter(life) else {
         return;
     };
-    let World {
-        setup,
-        state,
-        records: Some(records),
-        ..
-    } = &mut *world
-    else {
+    if world.records.is_none() {
         return;
-    };
+    }
     let (form, json, body_missing) = match read {
         Ok((form, json)) => (form.clone(), json.clone(), None),
         Err((reason, _)) => (Values::new(), Value::Null, Some(reason.clone())),
@@ -393,10 +391,16 @@ fn keep(host: &Host, life: &Life, parts: &Parts, query: &Values, read: &Read) {
             .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned()),
     };
     record.hide_tokens(|token| {
-        state.auth.session(setup, token).is_some()
-            || setup.expired_tokens.iter().any(|expired| expired == token)
+        world.session(token).is_some()
+            || world
+                .setup
+                .expired_tokens
+                .iter()
+                .any(|expired| expired == token)
     });
-    records.add(record);
+    if let Some(records) = &mut world.records {
+        records.add(record);
+    }
 }
 
 /// A request without a reply so far. It goes to the log in any case, also when the client
