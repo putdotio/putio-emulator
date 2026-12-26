@@ -129,7 +129,13 @@ impl Operation {
 
     /// Whether the address of a request names one file or folder.
     pub fn has_file(&self) -> bool {
-        let paths = ["/v2/files/{id}", "/stream/{id}", "/download/{id}", "/hls/"];
+        let paths = [
+            "/v2/files/{id}",
+            "/v2/public_share/files/{id}",
+            "/stream/{id}",
+            "/download/{id}",
+            "/hls/",
+        ];
         // A request that revokes a link has the id of the link in the same place.
         let makes_link = self.name == "sharing.links.create";
         makes_link || self.lists_folder() || paths.iter().any(|path| self.path.starts_with(path))

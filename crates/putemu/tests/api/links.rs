@@ -242,6 +242,40 @@ fn a_guest_plays_the_file_that_the_link_opens() {
 }
 
 #[test]
+fn a_record_identifies_the_guest_link() {
+    let putemu = Putemu::start(&["--record"]);
+    let link = share(&putemu, 101);
+    let token = link_token(&link);
+    putemu.get(&format!("/v2/public_share?id={token}"));
+    putemu.get(&format!("/v2/public_share/files/list?oauth_token={token}"));
+    let records = putemu.control("GET", "records", &Value::Null).1;
+    assert_eq!(records["requests"][1]["query"]["id"], token);
+    assert_eq!(records["requests"][2]["query"]["oauth_token"], token);
+}
+
+#[test]
+fn a_guest_fault_can_target_one_file_in_a_folder() {
+    let putemu = Putemu::start(&[]);
+    let link = share(&putemu, 101);
+    let url = |id| {
+        format!(
+            "/v2/public_share/files/{id}/url?oauth_token={}",
+            link_token(&link)
+        )
+    };
+    for operation in ["sharing.public.url", "sharing.public.stream"] {
+        putemu.fault(&json!({"operation":operation,"file":1001,"effect":{"status":503},"times":1}));
+    }
+    let other = putemu.get(&url(1002)).1;
+    assert_eq!(status(other["url"].as_str().unwrap()), 200);
+    assert_eq!(putemu.get(&url(1001)).0, 503);
+    let video = putemu.get(&url(1001)).1;
+    let stream = video["url"].as_str().unwrap();
+    assert_eq!(status(stream), 503);
+    assert_eq!(status(stream), 200);
+}
+
+#[test]
 fn a_guest_cannot_download_a_lost_file() {
     let putemu = Putemu::start(&["--situation", "lost-file"]);
     let link = share(&putemu, 1001);

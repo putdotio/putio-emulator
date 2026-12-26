@@ -113,6 +113,14 @@ pub const OPERATIONS: &[Operation] = &[
         Evidence::Assumed,
         guest_stream,
     ),
+    get(
+        "sharing.public.mp4",
+        "/v2/public_share/files/{id}/mp4/stream",
+        Access::Guest,
+        &[],
+        Evidence::Assumed,
+        guest_mp4,
+    ),
 ];
 
 /// The sample account has one friend and shares nothing.
@@ -301,7 +309,12 @@ fn guest_list(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
 fn guest_url(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     let link = guest_link(state, call)?;
     let file = guest_content(state, link, call)?;
-    ok(json!({ "url": guest_stream_url(call, link, file.id) }))
+    ok(json!({ "url": guest_stream_url(call, link, file.id, "stream") }))
+}
+
+fn guest_mp4(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    guest_content(state, guest_link(state, call)?, call)?;
+    super::conversions::stream(state, call)
 }
 
 fn guest_stream(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
@@ -366,18 +379,18 @@ fn guest_parent_json(state: &State, call: &Call<'_>, link: &Link, parent: &File)
     if parent.id == link.file {
         json["parent_id"] = Value::Null;
     }
-    for field in ["stream_url", "mp4_stream_url"] {
+    for (field, path) in [("stream_url", "stream"), ("mp4_stream_url", "mp4/stream")] {
         if let Some(value) = json.get_mut(field) {
-            *value = json!(guest_stream_url(call, link, parent.id));
+            *value = json!(guest_stream_url(call, link, parent.id, path));
         }
     }
     json
 }
 
-fn guest_stream_url(call: &Call<'_>, link: &Link, file: u64) -> String {
+fn guest_stream_url(call: &Call<'_>, link: &Link, file: u64, path: &str) -> String {
     let token = link.token(call.setup);
     format!(
-        "{}/v2/public_share/files/{file}/stream?oauth_token={token}",
+        "{}/v2/public_share/files/{file}/{path}?oauth_token={token}",
         call.base
     )
 }
