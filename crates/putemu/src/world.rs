@@ -138,11 +138,6 @@ impl World {
 }
 
 impl Life {
-    #[cfg(test)]
-    pub fn new(receiver: watch::Receiver<()>) -> Self {
-        Self(receiver)
-    }
-
     pub fn is_over(&self) -> bool {
         self.0.has_changed().is_err()
     }

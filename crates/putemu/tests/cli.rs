@@ -269,3 +269,13 @@ fn start_answers_and_ends_when_its_reader_leaves() {
     child.stderr.unwrap().read_to_string(&mut errors).unwrap();
     assert_eq!((status.code(), &*errors), (Some(0), ""));
 }
+
+#[test]
+fn answers_when_nobody_reads_its_output() {
+    let (mut putemu, output) = Putemu::start_unread();
+    for _ in 0..1500 {
+        assert_eq!(putemu.get("/v2/config").0, 401);
+    }
+    putemu.stop();
+    drop(output);
+}

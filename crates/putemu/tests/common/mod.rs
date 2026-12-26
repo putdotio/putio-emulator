@@ -82,6 +82,21 @@ impl Putemu {
         Self::new(Some(child), &serde_json::from_str(&line).unwrap())
     }
 
+    /// Nobody reads its output after the first line, and the pipe stays open.
+    pub fn start_unread() -> (Self, impl Sized) {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_putemu"))
+            .args(["--json", "--port", "0", "start"])
+            .env("XDG_CACHE_HOME", CACHE)
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        let putemu = Self::new(Some(child), &serde_json::from_str(&line).unwrap());
+        (putemu, output)
+    }
+
     fn new(child: Option<Child>, started: &Value) -> Self {
         let text = |name: &str| started[name].as_str().unwrap().to_owned();
         Self {

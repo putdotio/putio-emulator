@@ -54,21 +54,25 @@ async fn control(
 ) -> Result<Value, Box<dyn Error>> {
     let enter = || host.enter(life).ok_or(STARTED_AGAIN);
     match (method, name) {
-        ("POST", "world") => return Ok(open(&host.app, 0, serde_json::from_slice(body)?)?),
+        ("POST", "world") => {
+            let options = serde_json::from_slice(body)?;
+            let _world = enter()?;
+            return Ok(open(&host.app, 0, options)?);
+        }
         ("GET", "log") => {
-            let log = &lock(&host.world).log;
+            let log = &enter()?.log;
             let requests: Vec<_> = log.entries().collect();
             return Ok(json!({ "dropped": log.dropped(), "requests": requests }));
         }
         ("GET", "records") => {
-            let world = lock(&host.world);
+            let world = enter()?;
             let records = world
                 .records
                 .as_ref()
                 .ok_or("this world does not record. Make one with `putemu world --record`")?;
             return Ok(json!({ "dropped": records.dropped(), "requests": records.entries() }));
         }
-        ("GET", "fault") => return Ok(json!({ "faults": lock(&host.world).faults.list() })),
+        ("GET", "fault") => return Ok(json!({ "faults": enter()?.faults.list() })),
         ("POST", "close") => host.close(life).await?,
         ("POST", "reset") => enter()?.reset(),
         ("POST", "fault") => {
