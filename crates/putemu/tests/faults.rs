@@ -436,7 +436,14 @@ fn the_fault_that_names_more_comes_first() {
         [list(0), list(101), list(101), list(102)],
         [500, 501, 500, 503]
     );
-    assert_eq!(putemu.read("/v2/files/list").0, 500);
+    for root in ["", "?parent_id=0", "?parent_id=", "?parent_id=films"] {
+        break_list(504, json!({ "file": 0, "times": 1 }));
+        assert_eq!(
+            putemu.read(&format!("/v2/files/list{root}")).0,
+            504,
+            "{root}"
+        );
+    }
 
     break_list(504, json!({ "times": 1 }));
     assert_eq!(

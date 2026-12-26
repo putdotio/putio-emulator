@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use crate::api::{ApiError, Call, Reply};
-use crate::area::files::ROOT;
+use crate::area::files::listed_folder;
 use crate::area::operations;
 use crate::media;
 use crate::world::State;
@@ -155,9 +155,8 @@ pub struct Target {
 impl Target {
     pub fn of(operation: &Operation, path: &PathValues, query: &Values) -> Self {
         if operation.lists_folder() {
-            let folder = query.get("parent_id").map(|id| id.parse().ok());
             return Self {
-                file: folder.unwrap_or(Some(ROOT)),
+                file: listed_folder(query).try_into().ok(),
                 segment: None,
             };
         }

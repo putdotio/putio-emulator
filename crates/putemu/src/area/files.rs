@@ -12,7 +12,7 @@ use super::account::MADE_UP_DATE;
 use super::playback::{content_url, signed};
 use crate::api::{ApiError, Call, Reply, ok};
 use crate::media::{self, CLIP, Language};
-use crate::operation::{Access, Evidence, Method, Operation, OptionKind, Options, get};
+use crate::operation::{Access, Evidence, Method, Operation, OptionKind, Options, Values, get};
 use crate::world::State;
 
 pub const ROOT: u64 = 0;
@@ -780,20 +780,23 @@ fn details(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     ok(json!({ "file": detailed_json(state, call, file, "") }))
 }
 
+/// The folder that a list is for. The root also stands for one that is no number.
+pub fn listed_folder(query: &Values) -> i128 {
+    let folder = query.get("parent_id").and_then(|id| id.parse().ok());
+    folder.unwrap_or(ROOT.into())
+}
+
 fn list(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
-    let wanted = call.query.get("parent_id");
-    match wanted.and_then(|id| id.parse::<i64>().ok()) {
-        Some(SHARED_WITH_YOU) => return list_shared(state, call),
-        Some(id) if id < 0 => {
-            return Err(ApiError::unknown(format!("putemu has no folder {id}")));
-        }
-        _ => {}
+    let folder = listed_folder(&call.query);
+    if folder == i128::from(SHARED_WITH_YOU) {
+        return list_shared(state, call);
     }
-    let parent = call
-        .query
-        .get("parent_id")
-        .and_then(|value| value.parse().ok())
-        .map_or(state.files.get(ROOT), |id| state.files.get(id))
+    if folder < 0 {
+        return Err(ApiError::unknown(format!("putemu has no folder {folder}")));
+    }
+    let parent = u64::try_from(folder)
+        .ok()
+        .and_then(|id| state.files.get(id))
         .ok_or_else(ApiError::not_found)?;
     let sort_by = call.query.get("sort_by").cloned();
     let listing = Listing {
