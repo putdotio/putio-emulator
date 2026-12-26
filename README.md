@@ -96,6 +96,10 @@ a secret. A test sends the secret as `Authorization: Bearer SECRET`:
 
 - A situation can give one operation several faults. They act in their order: the
   next one waits until the one before has used its `times`.
+- A `status` fault (400–599) can send `Retry-After`. Set `retry_after_seconds` to a
+  whole number of seconds, including zero. For example,
+  `{"operation": "files.list", "effect": {"status": 429}, "retry_after_seconds": 60, "times": 1}`
+  is `putemu fault files.list status=429 --retry-after-seconds 60 --times 1`.
 - A fault can name a `file` and a `segment`, and leaves the others alone. This breaks
   one segment of a stream once:
   `{"operation": "media.hls.segment", "file": 1001, "segment": 3, "effect": {"status": 404}, "times": 1}`.

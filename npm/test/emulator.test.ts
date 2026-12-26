@@ -61,6 +61,18 @@ test("a fault ends after its times, and a reset ends all", async () => {
   assert.equal((await list(world)).status, 200);
 });
 
+test("a status fault exposes Retry-After to a web client", async () => {
+  await using world = await putemu.openWorld();
+  await world.fault("files.list", { status: 429 }, { retry_after_seconds: 0, times: 1 });
+  assert.equal((await world.faults())[0]?.retry_after_seconds, 0);
+  const reply = await fetch(`${world.url}/v2/files/list`, {
+    headers: { authorization: `Bearer ${world.token}`, origin: "http://localhost:5173" },
+  });
+  assert.equal(reply.status, 429);
+  assert.equal(reply.headers.get("retry-after"), "0");
+  assert.match(reply.headers.get("access-control-expose-headers") ?? "", /\bretry-after\b/i);
+});
+
 test("a fault breaks one folder and leaves the others alone", async () => {
   await using world = await putemu.openWorld();
   await world.fault("files.list", { status: 503 }, { file: 0, times: 1 });

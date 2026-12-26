@@ -716,6 +716,12 @@ fn allow_origin(request: &HeaderMap, response: &mut HeaderMap) {
             header::ACCESS_CONTROL_EXPOSE_HEADERS,
             HeaderValue::from_static(exposed),
         );
+        if response.contains_key(header::RETRY_AFTER) {
+            response.append(
+                header::ACCESS_CONTROL_EXPOSE_HEADERS,
+                HeaderValue::from_static("Retry-After"),
+            );
+        }
     }
 }
 

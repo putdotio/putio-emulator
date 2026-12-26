@@ -29,6 +29,8 @@ export type Fault = {
   /** A name from `putemu operations`. */
   operation: string;
   effect: Effect;
+  /** Send Retry-After with a status fault, in whole seconds (0 or more). */
+  retry_after_seconds?: number;
   /** Acts only on this file, or on the list of this folder. */
   file?: number;
   /** Acts only on this segment of a stream. The first one is 1. */
