@@ -54,7 +54,7 @@ pub struct Options {
     pub situation: Option<Situation>,
 }
 
-/// What stays the same for as long as a world exists.
+/// What a reset gives a world again.
 #[derive(Clone, Debug)]
 pub struct Setup {
     /// The world that `putemu start` makes is number 1.
@@ -62,8 +62,10 @@ pub struct Setup {
     pub address: SocketAddr,
     /// Signed in from the start, so a test can skip the device code.
     pub token: String,
-    /// Signs the links to files.
+    /// Signs the links to files. Only this one can change before a reset.
     pub download_token: String,
+    /// How often the links expired.
+    pub expiries: u32,
     pub options: Options,
 }
 
@@ -96,9 +98,21 @@ impl World {
         }
     }
 
-    /// Keeps the address and the tokens. Everything of the old life ends with its sender.
+    /// Keeps the address and the first tokens. Everything of the old life ends with its sender.
     pub fn reset(&mut self) {
-        *self = Self::new(self.setup.clone());
+        let setup = &self.setup;
+        *self = Self::new(Setup::new(
+            setup.number,
+            setup.address,
+            setup.options.clone(),
+        ));
+    }
+
+    /// Refuses every link to a file so far. The account finds the new token in its info.
+    pub fn expire_links(&mut self) {
+        let first = Setup::name(self.setup.number);
+        self.setup.expiries += 1;
+        self.setup.download_token = format!("{first}-download-token-{}", self.setup.expiries + 1);
     }
 
     /// Ends everything, and no new life begins.
@@ -148,18 +162,23 @@ impl Life {
 }
 
 impl Setup {
-    /// The first world keeps the token that people type.
     pub fn new(number: u64, address: SocketAddr, options: Options) -> Self {
-        let name = match number {
-            1 => "putemu".to_owned(),
-            _ => format!("putemu-world-{number}"),
-        };
+        let name = Self::name(number);
         Self {
             number,
             address,
             token: format!("{name}-token"),
             download_token: format!("{name}-download-token"),
+            expiries: 0,
             options,
+        }
+    }
+
+    /// The first world keeps the token that people type.
+    fn name(number: u64) -> String {
+        match number {
+            1 => "putemu".to_owned(),
+            _ => format!("putemu-world-{number}"),
         }
     }
 

@@ -118,6 +118,8 @@ export type World = {
   /** Lets held requests go on and says how many there were. */
   release(operation: string): Promise<number>;
   clearFaults(): Promise<void>;
+  /** Refuses every link to a file so far, also `video`. The account gets a new download token. */
+  expireLinks(): Promise<void>;
   /** The requests so far. Fails when `putemu` no longer has all of them. */
   log(): Promise<ReadonlyArray<LoggedRequest>>;
   /** Like `log`, with fields. The world needs `record`. */
@@ -188,6 +190,7 @@ const control = (started: Started) => {
         ),
       ),
     clearFaults: () => change("fault/clear"),
+    expireLinks: () => change("links/expire"),
     log: () => run(call(started, Log, "log").pipe(Effect.flatMap(whole))),
     records: () => run(call(started, Records, "records").pipe(Effect.flatMap(whole))),
     reset: () => change("reset"),

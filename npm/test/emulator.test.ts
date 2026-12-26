@@ -80,6 +80,16 @@ test("a fault breaks one folder and leaves the others alone", async () => {
   );
 });
 
+test("an old link stops, and a reset brings it back", async () => {
+  await using world = await putemu.openWorld();
+  const status = async () => (await fetch(world.video ?? "", { method: "HEAD" })).status;
+  assert.equal(await status(), 200);
+  await world.expireLinks();
+  assert.equal(await status(), 401);
+  await world.reset();
+  assert.equal(await status(), 200);
+});
+
 test("a held request goes on after its release", async () => {
   await using world = await putemu.openWorld();
   await world.fault("files.list", "hold");

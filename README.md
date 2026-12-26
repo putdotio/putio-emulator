@@ -39,6 +39,7 @@ code, use the token `putemu-token`, or type these made-up values:
 | `putemu start` | Starts put.io and shows each request |
 | `putemu world` | Makes another put.io in the running `putemu`, with its own port, token and data |
 | `putemu fault OPERATION EFFECT` | Breaks the replies of one operation. `--file` and `--segment` choose one file, folder or HLS segment |
+| `putemu expire-links` | Refuses every link to a file so far. A client must get new ones |
 | `putemu reset` | Starts this put.io again with the same address and token. Devices sign in again |
 | `putemu close --port PORT` | Ends a put.io that `putemu world` made, and frees its port |
 | `putemu approve CODE` | Signs in the device that shows this code |
@@ -86,6 +87,7 @@ a secret. A test sends the secret as `Authorization: Bearer SECRET`:
 | `GET /_putemu/fault` | | Lists the faults, how many requests each one changed (`acted`) and how many wait |
 | `POST /_putemu/fault/release` | `{"operation": "files.list"}` | Lets the requests go on that `"effect": "hold"` stopped, and the replies that `hold_reply` stopped after their work |
 | `POST /_putemu/fault/clear` | | Removes every fault |
+| `POST /_putemu/links/expire` | | Refuses every link to a file so far |
 | `POST /_putemu/clock` | `{"now": "2026-01-05T12:00:00Z"}` | Stops the clock at this time |
 | `POST /_putemu/reset` | | Starts this put.io again |
 | `POST /_putemu/close` | | Ends this put.io and frees its port. The first one ends only with `putemu` |
@@ -103,6 +105,9 @@ a secret. A test sends the secret as `Authorization: Bearer SECRET`:
   request.
 - `fault` in the log names what a fault did to a request. `status` is then the reply
   that `putemu` had ready, also when it got lost.
+- After `expire-links`, old links to videos, streams, segments and subtitles answer
+  401. The account stays signed in and gets its new token from
+  `/v2/account/info?download_token=1`. A reply that already began goes on.
 - `stop_upload_after` counts the bytes of the whole request and ends the connection
   there. It works on uploads only.
 - A web app uploads with `tus` to `/files/`. A client that lost its connection asks

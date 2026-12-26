@@ -80,6 +80,8 @@ enum Command {
         #[arg(long)]
         times: Option<u32>,
     },
+    /// Refuse every link to a file so far, and give the account a new download token
+    ExpireLinks,
     /// End every open reply and start this emulator again
     Reset,
     /// End an emulator that `putemu world` made, and free its port
@@ -116,6 +118,7 @@ fn main() -> ExitCode {
             let target = json!({ "file": file, "segment": segment, "times": times });
             fault(&cli, operation, effect, target)
         }
+        Command::ExpireLinks => expire_links(&cli),
         Command::Reset => reset(&cli),
         Command::Close => close(&cli),
         Command::Approve { code } => approve(&cli, code),
@@ -284,6 +287,18 @@ fn fault(cli: &Cli, operation: &str, effect: &str, mut fault: Value) -> Result<(
     } else {
         say(format_args!(
             "{operation} is broken now. End it with: putemu reset"
+        ))
+    }
+}
+
+fn expire_links(cli: &Cli) -> Result<(), Box<dyn Error>> {
+    let reply = Running::find(cli.port)?.call("POST", "links/expire", "")?;
+    if cli.json {
+        say(reply)
+    } else {
+        say(format_args!(
+            "The links to files on port {} no longer work",
+            cli.port
         ))
     }
 }
