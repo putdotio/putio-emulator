@@ -111,6 +111,8 @@ a secret. A test sends the secret as `Authorization: Bearer SECRET`:
   sample video has an HLS stream, also when you upload it.
 - A transfer ends after 14 seconds of the clock with a copy of the sample video.
   A link to `fail.example` fails after 7 seconds. Move the clock to skip the wait.
+- A public link of a file ends after 48 hours of the clock and stays in the list until
+  its owner revokes it. `putemu` has no page for guests yet.
 - A video that is not an MP4, such as `film.mkv`, needs a conversion first. It takes
   12 seconds of the clock. A video whose name starts with `fail` fails after 7.
 - The web app hears of changes to files, transfers and conversions over SockJS at
