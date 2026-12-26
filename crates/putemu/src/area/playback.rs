@@ -357,11 +357,11 @@ fn hls_master(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
         &format!("/hls/playlist/video-{id}/iframes-v1-a1.m3u8"),
     );
     let audio: Vec<_> = if state.multi_audio {
-        (0..media::MULTI.audio.len())
+        (1..=media::MULTI.audio.len())
             .map(|track| {
                 signed(
                     call,
-                    &format!("/hls/playlist/audio-{id}/index-a{}.m3u8", track + 1),
+                    &format!("/hls/playlist/audio-{id}/index-a{track}.m3u8"),
                 )
             })
             .collect()
@@ -408,9 +408,6 @@ fn hls_audio_second(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiErro
 
 fn hls_audio_track(state: &mut State, call: &Call<'_>, track: usize) -> Result<Reply, ApiError> {
     let id = keyed_audio(state, call.key())?;
-    if !state.multi_audio {
-        return Err(ApiError::not_found());
-    }
     let segments = &media::MULTI.audio[track].segments;
     Ok(playlist(media::segment_playlist(segments, |number| {
         audio_segment_url(call, id, track, number)
@@ -441,12 +438,7 @@ fn hls_segment(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
 fn hls_audio_segment(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     let name = call.path.text.get(1).ok_or_else(ApiError::not_found)?;
     keyed_audio(state, call.key())?;
-    if !state.multi_audio {
-        return Err(ApiError::not_found());
-    }
-    let bytes = media::audio_segment(name)
-        .map(|(_, bytes)| bytes)
-        .ok_or_else(ApiError::not_found)?;
+    let bytes = media::audio_segment(name).ok_or_else(ApiError::not_found)?;
     Ok(segment_reply(bytes))
 }
 
@@ -536,7 +528,11 @@ fn keyed_video(state: &State, key: &str) -> Result<u64, ApiError> {
 }
 
 fn keyed_audio(state: &State, key: &str) -> Result<u64, ApiError> {
-    keyed_stream(state, key, "audio-")
+    let id = keyed_stream(state, key, "audio-")?;
+    state
+        .multi_audio
+        .then_some(id)
+        .ok_or_else(ApiError::not_found)
 }
 
 fn keyed_stream(state: &State, key: &str, prefix: &str) -> Result<u64, ApiError> {

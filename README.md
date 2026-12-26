@@ -52,7 +52,7 @@ code, use the token `putemu-token`, or type these made-up values:
 | --- | --- |
 | `expired-account` | The account is not active. Its files go away on a made-up date |
 | `lost-file` | The video of the link above shows in lists, but does not play |
-| `multi-audio` | Switch HLS audio from English (330 Hz) to Turkish (660 Hz). Both play test tones |
+| `multi-audio` | Switch between HLS test tones labeled English (330 Hz) and Turkish (660 Hz) |
 | `one-503` | The first request for an HLS stream fails |
 
 You can also write your own [JSON file](crates/putemu/situations) and use its path.
@@ -123,12 +123,12 @@ a secret. A test sends the secret as `Authorization: Bearer SECRET`:
 - A transfer ends after 14 seconds of the clock with a copy of the sample video.
   A link to `fail.example` fails after 7 seconds. Move the clock to skip the wait.
   Use `https://fail.example/sample.mkv?reason=Source%20offline` to set
-  `error_message` to `Source offline`. A retry clears the message until the transfer fails again.
-- A public link of a file ends after 48 hours of the clock and stays in the list until
-  its owner revokes it. To test a guest page, send the link's `token` as a bearer
-  token to `GET /v2/public_share` and `GET /v2/public_share/files/list`.
-  `GET /v2/public_share/files/{id}/url` returns a local URL for a shared file.
-  Expiry and revocation also stop downloads from URLs the guest already has.
+  `error_message` to `Source offline`. A retry clears it until the next failure.
+- Public links expire after 48 hours on the emulator clock. They stay listed
+  until the owner revokes them. To test a guest page, send the link's `token`
+  as a bearer token to `GET /v2/public_share` and `GET /v2/public_share/files/list`.
+  `GET /v2/public_share/files/{id}/url` returns a local download URL.
+  After expiry or revocation, requests to saved URLs return 401.
 - A video that is not an MP4, such as `film.mkv`, needs a conversion first. It takes
   12 seconds of the clock. If the name starts with `fail-start`, the video stays
   out of the queue. The start reply is HTTP 200 with `"status": "OK"` and
