@@ -4,7 +4,6 @@ use std::time::Duration;
 use crate::common::{Putemu, STEADY, VIDEO, names};
 use serde_json::{Value, json};
 
-/// The status of a URL that may answer with an error.
 fn status(url: &str) -> u16 {
     STEADY.get(url).call().unwrap().status().as_u16()
 }
@@ -289,67 +288,39 @@ fn expiry_and_revocation_end_guest_access_to_existing_urls() {
     let putemu = Putemu::start(&[]);
     putemu.at("12:00:00");
     let link = share(&putemu, 101);
-    let token = link_token(&link).to_owned();
-    let url = putemu
-        .get(&format!(
-            "/v2/public_share/files/1001/url?oauth_token={token}"
-        ))
-        .1["url"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let asks = || {
+    let endpoints = |link: &Value| {
+        let token = link_token(link);
+        let page = format!("{}/v2/public_share", putemu.url);
+        let file = format!("/v2/public_share/files/1001/url?oauth_token={token}");
+        let download = putemu.get(&file).1["url"].as_str().unwrap().to_owned();
         [
-            putemu.get(&format!("/v2/public_share?id={token}")).0,
-            putemu
-                .get(&format!("/v2/public_share/files/list?oauth_token={token}"))
-                .0,
-            putemu
-                .get(&format!(
-                    "/v2/public_share/files/1001/url?oauth_token={token}"
-                ))
-                .0,
-            status(&url),
+            format!("{page}?id={token}"),
+            format!("{page}/files/list?oauth_token={token}"),
+            format!("{}{file}", putemu.url),
+            download,
         ]
     };
-
+    let statuses = |urls: &[String; 4]| urls.each_ref().map(|url| status(url));
+    let urls = endpoints(&link);
     clock(&putemu, "2030-01-03T11:59:59Z");
-    assert_eq!(asks(), [200, 200, 200, 200]);
+    assert_eq!(statuses(&urls), [200; 4]);
     clock(&putemu, "2030-01-03T12:00:00Z");
-    assert_eq!(asks(), [401, 401, 401, 401]);
-    let listed = links(&putemu);
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0], link);
+    assert_eq!(statuses(&urls), [401; 4]);
+    assert_eq!(links(&putemu), std::slice::from_ref(&link));
     assert_eq!(revoke(&putemu, &link), 200);
 
     let again = share(&putemu, 101);
-    let token = link_token(&again);
-    assert_eq!(putemu.get(&format!("/v2/public_share?id={token}")).0, 200);
-    let url = putemu
-        .get(&format!(
-            "/v2/public_share/files/1001/url?oauth_token={token}"
-        ))
-        .1["url"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    assert_eq!(status(&url), 200);
+    let urls = endpoints(&again);
+    assert_eq!(statuses(&urls), [200; 4]);
     assert_eq!(revoke(&putemu, &again), 200);
-    assert_eq!(putemu.get(&format!("/v2/public_share?id={token}")).0, 401);
-    assert_eq!(
-        putemu
-            .get(&format!("/v2/public_share/files/list?oauth_token={token}"))
-            .0,
-        401
-    );
-    assert_eq!(status(&url), 401);
+    assert_eq!(statuses(&urls), [401; 4]);
 }
 
 #[test]
 fn a_guest_token_opens_only_the_link() {
     let putemu = Putemu::start(&[]);
     let link = share(&putemu, 1001);
-    let token = link_token(&link).to_owned();
+    let token = link_token(&link);
     for path in [
         format!("/v2/public_share/list?oauth_token={token}"),
         format!("/v2/public_share/list?id={token}"),
@@ -369,5 +340,5 @@ fn a_guest_token_opens_only_the_link() {
     let headers = [("authorization", bearer.as_str())];
     let (status, url) = putemu.send("GET", "/v2/public_share/files/1001/url", &headers, "");
     assert_eq!(status, 200);
-    assert!(url["url"].as_str().unwrap().contains(&token));
+    assert!(url["url"].as_str().unwrap().contains(token));
 }

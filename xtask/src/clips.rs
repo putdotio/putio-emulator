@@ -15,13 +15,6 @@ const KEYFRAME_SECONDS: f64 = 2.0;
 
 type Span = (f64, u64, u64);
 
-struct Audio<'a> {
-    default: bool,
-    language: &'a str,
-    name: &'a str,
-    playlist: &'a Path,
-}
-
 pub fn generate(root: &Path) -> Result<(), Box<dyn Error>> {
     let assets = root.join("crates/putemu/assets");
     let work = root.join("target/clips");
@@ -31,7 +24,9 @@ pub fn generate(root: &Path) -> Result<(), Box<dyn Error>> {
     let ts = assets.join("counter.ts");
 
     let video = format!("testsrc=size=640x360:rate=24:duration={SECONDS}");
-    let audio = format!("sine=frequency=330:beep_factor=4:sample_rate=48000:duration={SECONDS}");
+    let tone =
+        |hz| format!("sine=frequency={hz}:beep_factor=4:sample_rate=48000:duration={SECONDS}");
+    let audio = tone(330);
     ffmpeg(&[
         "-bitexact",
         "-f",
@@ -80,57 +75,19 @@ pub fn generate(root: &Path) -> Result<(), Box<dyn Error>> {
         "+faststart",
         path(&mp4)?,
     ])?;
-    let playlist = work.join("counter.m3u8");
-    ffmpeg(&[
-        "-i",
-        path(&mp4)?,
-        "-c",
-        "copy",
-        "-f",
-        "hls",
-        "-hls_time",
+    let segments = hls(
+        &["-i", path(&mp4)?, "-c", "copy"],
         SEGMENT_SECONDS,
-        "-hls_playlist_type",
-        "vod",
-        "-hls_flags",
-        "single_file",
-        "-hls_segment_filename",
-        path(&ts)?,
-        path(&playlist)?,
-    ])?;
-
+        &ts,
+        &work,
+    )?;
     let video_only = assets.join("counter-video.ts");
-    let video_only_playlist = work.join("counter-video.m3u8");
-    ffmpeg(&[
-        "-i",
-        path(&mp4)?,
-        "-an",
-        "-c",
-        "copy",
-        "-f",
-        "hls",
-        "-hls_time",
+    let video_segments = hls(
+        &["-i", path(&mp4)?, "-an", "-c", "copy"],
         SEGMENT_SECONDS,
-        "-hls_playlist_type",
-        "vod",
-        "-hls_flags",
-        "single_file",
-        "-hls_segment_filename",
-        path(&video_only)?,
-        path(&video_only_playlist)?,
-    ])?;
-
-    let first_audio = work.join("counter-a1.m3u8");
-    let first_audio_ts = assets.join("counter-a1.ts");
-    let first_tone =
-        format!("sine=frequency=330:beep_factor=4:sample_rate=48000:duration={SECONDS}");
-    audio_clip(&first_tone, &first_audio_ts, &first_audio)?;
-
-    let second_audio = work.join("counter-a2.m3u8");
-    let second_audio_ts = assets.join("counter-a2.ts");
-    let second_tone =
-        format!("sine=frequency=660:beep_factor=4:sample_rate=48000:duration={SECONDS}");
-    audio_clip(&second_tone, &second_audio_ts, &second_audio)?;
+        &video_only,
+        &work,
+    )?;
 
     ffmpeg(&[
         "-ss",
@@ -153,36 +110,53 @@ pub fn generate(root: &Path) -> Result<(), Box<dyn Error>> {
         path(&assets.join("icon.png"))?,
     ])?;
 
-    let index = index(&fs::read_to_string(&playlist)?, &mp4, &ts)?;
+    let index = index(&segments, &mp4, &ts)?;
     let text = serde_json::to_string_pretty(&index)? + "\n";
     fs::write(assets.join("counter.json"), text)?;
 
-    let audio = [
-        Audio {
-            default: true,
-            language: "en",
-            name: "English",
-            playlist: &first_audio,
-        },
-        Audio {
-            default: false,
-            language: "tr",
-            name: "Turkish",
-            playlist: &second_audio,
-        },
-    ];
-    let index = multi_index(
-        &fs::read_to_string(&video_only_playlist)?,
-        &video_only,
-        &audio,
-    )?;
+    let mut tracks = Vec::new();
+    for (file, sound, language, name, default) in [
+        ("counter-a1.ts", audio, "en", "English", true),
+        ("counter-a2.ts", tone(660), "tr", "Turkish", false),
+    ] {
+        let segments = hls(
+            &[
+                "-f",
+                "lavfi",
+                "-i",
+                &sound,
+                "-map_metadata",
+                "-1",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "32k",
+                "-ac",
+                "2",
+                "-fflags",
+                "+bitexact",
+                "-flags:a",
+                "+bitexact",
+            ],
+            AUDIO_SEGMENT_SECONDS,
+            &assets.join(file),
+            &work,
+        )?;
+        tracks.push(json!({
+            "default": default, "language": language, "name": name, "segments": segment_json(&segments),
+        }));
+    }
+    let index = json!({
+        "segments": segment_json(&video_segments),
+        "keyframes": keyframes(&video_segments, &video_only)?,
+        "audio": tracks,
+    });
     let text = serde_json::to_string_pretty(&index)? + "\n";
     fs::write(assets.join("counter-video.json"), text)?;
     Ok(())
 }
 
-fn index(playlist: &str, mp4: &Path, ts: &Path) -> Result<Value, Box<dyn Error>> {
-    let segments = ranges(playlist)?;
+fn index(segments: &[Span], mp4: &Path, ts: &Path) -> Result<Value, Box<dyn Error>> {
     let probe = ffprobe(&["-show_format", "-show_streams", path(mp4)?])?;
     let number = |value: &Value| value.as_str().and_then(|text| text.parse::<u64>().ok());
     Ok(json!({
@@ -190,33 +164,8 @@ fn index(playlist: &str, mp4: &Path, ts: &Path) -> Result<Value, Box<dyn Error>>
         "bit_rate": number(&probe["format"]["bit_rate"]).ok_or("no bit rate")?,
         "video_bit_rate": number(&probe["streams"][0]["bit_rate"]).ok_or("no video bit rate")?,
         "audio_bit_rate": number(&probe["streams"][1]["bit_rate"]).ok_or("no audio bit rate")?,
-        "segments": segment_json(&segments),
-        "keyframes": keyframes(&segments, ts)?,
-    }))
-}
-
-fn multi_index(
-    video_playlist: &str,
-    video_ts: &Path,
-    audio: &[Audio<'_>],
-) -> Result<Value, Box<dyn Error>> {
-    let segments = ranges(video_playlist)?;
-    let audio = audio
-        .iter()
-        .map(|track| -> Result<Value, Box<dyn Error>> {
-            let segments = ranges(&fs::read_to_string(track.playlist)?)?;
-            Ok(json!({
-                "default": track.default,
-                "language": track.language,
-                "name": track.name,
-                "segments": segment_json(&segments),
-            }))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-    Ok(json!({
-        "segments": segment_json(&segments),
-        "keyframes": keyframes(&segments, video_ts)?,
-        "audio": audio,
+        "segments": segment_json(segments),
+        "keyframes": keyframes(segments, ts)?,
     }))
 }
 
@@ -247,12 +196,13 @@ fn keyframes(segments: &[Span], ts: &Path) -> Result<Vec<Value>, Box<dyn Error>>
             .enumerate()
             .find(|(_, (_, offset, length))| (*offset..offset + length).contains(&position))
             .ok_or("keyframe outside the segments")?;
+        let limit = offset + length;
         let end = starts
             .iter()
             .copied()
             .find(|start| *start > position)
-            .unwrap_or(offset + length)
-            .min(offset + length);
+            .unwrap_or(limit)
+            .min(limit);
         frames.push(json!({
             "segment": number,
             "seconds": KEYFRAME_SECONDS,
@@ -263,36 +213,26 @@ fn keyframes(segments: &[Span], ts: &Path) -> Result<Vec<Value>, Box<dyn Error>>
     Ok(frames)
 }
 
-fn audio_clip(tone: &str, ts: &Path, playlist: &Path) -> Result<(), Box<dyn Error>> {
-    ffmpeg(&[
-        "-f",
-        "lavfi",
-        "-i",
-        tone,
-        "-map_metadata",
-        "-1",
-        "-c:a",
-        "aac",
-        "-b:a",
-        "32k",
-        "-ac",
-        "2",
-        "-fflags",
-        "+bitexact",
-        "-flags:a",
-        "+bitexact",
+fn hls(input: &[&str], seconds: &str, ts: &Path, work: &Path) -> Result<Vec<Span>, Box<dyn Error>> {
+    let playlist = work
+        .join(ts.file_name().ok_or("missing clip name")?)
+        .with_extension("m3u8");
+    let mut args = input.to_vec();
+    args.extend([
         "-f",
         "hls",
         "-hls_time",
-        AUDIO_SEGMENT_SECONDS,
+        seconds,
         "-hls_playlist_type",
         "vod",
         "-hls_flags",
         "single_file",
         "-hls_segment_filename",
         path(ts)?,
-        path(playlist)?,
-    ])
+        path(&playlist)?,
+    ]);
+    ffmpeg(&args)?;
+    ranges(&fs::read_to_string(playlist)?)
 }
 
 fn ranges(playlist: &str) -> Result<Vec<Span>, Box<dyn Error>> {
@@ -304,7 +244,7 @@ fn ranges(playlist: &str) -> Result<Vec<Span>, Box<dyn Error>> {
         } else if let Some(value) = line.strip_prefix("#EXT-X-BYTERANGE:") {
             let (length, offset) = value.split_once('@').ok_or("byte range without offset")?;
             let seconds = seconds.take().ok_or("byte range without duration")?;
-            segments.push((seconds, offset.parse::<u64>()?, length.parse::<u64>()?));
+            segments.push((seconds, offset.parse()?, length.parse()?));
         }
     }
     if segments.is_empty() {

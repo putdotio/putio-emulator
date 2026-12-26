@@ -203,8 +203,7 @@ fn part(bytes: &'static [u8], segments: &[Segment], name: &str) -> Option<&'stat
     bytes.get(segment.offset..segment.offset + segment.length)
 }
 
-/// The track that an audio segment belongs to, and its bytes.
-pub fn audio_segment(name: &str) -> Option<(usize, &'static [u8])> {
+pub fn audio_segment(name: &str) -> Option<&'static [u8]> {
     let (number, track) = name
         .strip_prefix("seg-")?
         .strip_suffix(".ts")?
@@ -212,8 +211,7 @@ pub fn audio_segment(name: &str) -> Option<(usize, &'static [u8])> {
     let track = track.parse::<usize>().ok()?.checked_sub(1)?;
     let number = number.parse::<usize>().ok()?.checked_sub(1)?;
     let segment = MULTI.audio.get(track)?.segments.get(number)?;
-    let bytes = AUDIO_TRACKS[track].get(segment.offset..segment.offset + segment.length)?;
-    Some((track, bytes))
+    AUDIO_TRACKS[track].get(segment.offset..segment.offset + segment.length)
 }
 
 pub fn audio_segment_count() -> usize {
@@ -355,8 +353,8 @@ mod tests {
             let mut total = 0;
             for number in 1..=track.segments.len() {
                 let name = format!("seg-{number}-a{}.ts", index + 1);
-                let (found, bytes) = audio_segment(&name).unwrap();
-                assert_eq!(found, index, "{name}");
+                let bytes = audio_segment(&name).unwrap();
+                assert!(AUDIO_TRACKS[index][total..].starts_with(bytes), "{name}");
                 assert_eq!(bytes[0], 0x47, "{name}");
                 total += bytes.len();
             }
@@ -366,8 +364,8 @@ mod tests {
         }
         assert!(audio_segment("seg-1-a3.ts").is_none());
         assert!(audio_segment("seg-99-a1.ts").is_none());
-        let first = audio_segment("seg-1-a1.ts").unwrap().1;
-        let second = audio_segment("seg-1-a2.ts").unwrap().1;
+        let first = audio_segment("seg-1-a1.ts").unwrap();
+        let second = audio_segment("seg-1-a2.ts").unwrap();
         assert!(first != second);
     }
 

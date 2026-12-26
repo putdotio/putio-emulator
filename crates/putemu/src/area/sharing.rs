@@ -80,7 +80,6 @@ pub const OPERATIONS: &[Operation] = &[
         evidence: Evidence::Documented,
         answer: revoke_link,
     },
-    // A guest holds the token of a link. The browser sends it as `id`.
     get(
         "sharing.public",
         "/v2/public_share",
@@ -147,11 +146,6 @@ impl Link {
             .unwrap_or(Timestamp::MAX)
     }
 
-    fn is_active(&self, now: Timestamp) -> bool {
-        now < self.ends_at()
-    }
-
-    /// The token that a guest sends. It names the link, not the account.
     fn token(&self, setup: &Setup) -> String {
         let name = setup.token.trim_end_matches("-token");
         format!("{name}-link-{}", self.id)
@@ -198,8 +192,7 @@ impl State {
             .iter()
             .find(|link| link.token(setup) == token)?;
         self.files.get(link.file)?;
-        link.is_active(now)
-            .then_some(Session::Guest { link: link.id })
+        (now < link.ends_at()).then_some(Session::Guest { link: link.id })
     }
 }
 
@@ -293,13 +286,16 @@ fn guest_list(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     children
         .retain(|file| types.is_empty() || types.split(',').any(|kind| kind == file.file_type()));
     state.files.sort(&mut children, sort_by);
-    let total = children.len();
     let files: Vec<_> = children
         .into_iter()
         .map(|file| file_json(state, call.base, file))
         .collect();
-    let mut body = json!({ "cursor": Value::Null, "files": files, "total": total });
-    body["parent"] = guest_parent_json(state, call, link, parent);
+    let mut body = json!({
+        "cursor": null,
+        "files": files,
+        "total": files.len(),
+        "parent": guest_parent_json(state, call, link, parent),
+    });
     if call.flag("breadcrumbs") {
         body["breadcrumbs"] = json!(breadcrumbs(state, link.file, parent));
     }
@@ -307,19 +303,17 @@ fn guest_list(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
 }
 
 fn guest_url(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
-    let link = guest_link(state, call)?;
-    let file = guest_content(state, link, call)?;
+    let (link, file) = guest_content(state, call)?;
     ok(json!({ "url": guest_stream_url(call, link, file.id, "stream") }))
 }
 
 fn guest_mp4(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
-    guest_content(state, guest_link(state, call)?, call)?;
+    guest_content(state, call)?;
     super::conversions::stream(state, call)
 }
 
 fn guest_stream(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
-    let link = guest_link(state, call)?;
-    let file = guest_content(state, link, call)?;
+    let (_, file) = guest_content(state, call)?;
     Ok(Reply::Content {
         content_type: file.content_type(),
         bytes: file.content.bytes.clone(),
@@ -327,8 +321,8 @@ fn guest_stream(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     })
 }
 
-/// The file that a guest asks about, if the link opens it.
-fn guest_content<'a>(state: &'a State, link: &Link, call: &Call<'_>) -> Result<&'a File, ApiError> {
+fn guest_content<'a>(state: &'a State, call: &Call<'_>) -> Result<(&'a Link, &'a File), ApiError> {
+    let link = guest_link(state, call)?;
     let id = call.path.id.ok_or_else(ApiError::not_found)?;
     let file = shared_file(state, link.file, id).ok_or_else(ApiError::not_found)?;
     if file.kind == Kind::Folder {
@@ -336,7 +330,7 @@ fn guest_content<'a>(state: &'a State, link: &Link, call: &Call<'_>) -> Result<&
         return Err(ApiError::about_file(400, "NotFile", message, file.id));
     }
     state.check_content(id)?;
-    Ok(file)
+    Ok((link, file))
 }
 
 fn guest_link<'a>(state: &'a State, call: &Call<'_>) -> Result<&'a Link, ApiError> {
@@ -351,19 +345,15 @@ fn guest_link<'a>(state: &'a State, call: &Call<'_>) -> Result<&'a Link, ApiErro
         .ok_or_else(ApiError::not_found)
 }
 
-/// A file under the file or folder that the link opens. Nothing outside it.
 fn shared_file(state: &State, root: u64, id: u64) -> Option<&File> {
-    let mut next = Some(id);
-    while let Some(current) = next {
-        if current == root {
-            return state.files.get(id);
-        }
-        next = state.files.get(current)?.parent;
+    let file = state.files.get(id)?;
+    let mut current = file;
+    while current.id != root {
+        current = state.files.get(current.parent?)?;
     }
-    None
+    Some(file)
 }
 
-/// The folders above a parent that the link opens, from the link down.
 fn breadcrumbs(state: &State, root: u64, parent: &File) -> Vec<[Value; 2]> {
     state
         .files

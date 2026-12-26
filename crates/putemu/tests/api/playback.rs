@@ -149,13 +149,6 @@ fn urls(playlist: &str) -> Vec<String> {
     urls.map(str::to_owned).collect()
 }
 
-/// The lengths in an HLS playlist, in order.
-fn durations(playlist: &str) -> Vec<String> {
-    let lines = playlist.lines();
-    let lengths = lines.filter(|line| line.starts_with("#EXTINF:"));
-    lengths.map(str::to_owned).collect()
-}
-
 fn master(world: &Putemu) -> String {
     read(&format!(
         "{}{VIDEO_PATH}/hls/media.m3u8?oauth_token={}",
@@ -194,50 +187,48 @@ fn a_world_can_offer_two_audio_tracks_that_sound_different() {
     assert!(tracks[0].contains("NAME=\"English\""), "{tracks:?}");
     assert!(tracks[1].contains("LANGUAGE=\"tr\""), "{tracks:?}");
     assert!(tracks[1].contains("NAME=\"Turkish\""), "{tracks:?}");
-    let defaults: Vec<_> = tracks
-        .iter()
-        .filter(|line| line.contains("DEFAULT=YES"))
-        .collect();
-    assert_eq!(defaults.len(), 1, "{tracks:?}");
-    assert!(defaults[0].contains("index-a1.m3u8"), "{tracks:?}");
+    assert!(tracks[0].contains("DEFAULT=YES"));
+    assert!(tracks[0].contains("index-a1.m3u8"));
+    assert!(tracks[1].contains("DEFAULT=NO"));
     assert!(tracks.iter().all(|line| line.contains("GROUP-ID=\"aud0\"")));
     assert!(tracks.iter().all(|line| line.contains("AUTOSELECT=YES")));
 
-    let playlists: Vec<_> = urls(&master)
-        .into_iter()
-        .filter(|url| url.contains("/index-a"))
-        .collect();
-    assert_eq!(playlists.len(), 2, "{master}");
-    let played = |url: &str| {
+    let playlist = |url: &str| {
         let text = read(url).2;
-        let segments = urls(&text);
-        assert!(!segments.is_empty(), "{text}");
-        let first = bytes(&segments[0]);
-        assert_eq!(first.first(), Some(&0x47), "{url}");
-        (text, segments, first)
+        assert!(text.lines().any(|line| line == "#EXT-X-TARGETDURATION:10"));
+        text
     };
-    let (first_playlist, first_segments, first_tone) = played(&playlists[0]);
-    let (second_playlist, second_segments, second_tone) = played(&playlists[1]);
-    assert_eq!(durations(&first_playlist), durations(&second_playlist));
-    assert_eq!(first_segments.len(), second_segments.len());
-    assert!(first_tone != second_tone);
-    assert!(first_segments[2] != second_segments[2]);
-    assert_eq!(bytes(&first_segments[2]).first(), Some(&0x47));
-    assert_eq!(bytes(&second_segments[2]).first(), Some(&0x47));
-    assert!(first_segments[0].contains("/hls/stream-audio/"));
-    assert!(!second_segments[0].contains("/hls/stream-new/"));
-
     let video = urls(&master)
         .into_iter()
         .find(|url| url.contains("/index-v1-a1.m3u8"))
         .unwrap();
-    let video_playlist = read(&video).2;
-    for text in [&video_playlist, &first_playlist, &second_playlist] {
-        assert!(text.lines().any(|line| line == "#EXT-X-TARGETDURATION:10"));
-    }
-    let video = urls(&video_playlist);
-    assert_eq!(video.len(), first_segments.len());
+    let video = urls(&playlist(&video));
     assert!(video.iter().all(|segment| read(segment).0 == 200));
+    let audio = |track: &str, fixture: &[u8]| {
+        let links = urls(track);
+        assert_eq!(links.len(), 1, "{track}");
+        let text = playlist(&links[0]);
+        let segments = urls(&text);
+        assert_eq!(segments.len(), video.len());
+        let mut played = Vec::new();
+        for url in segments {
+            assert!(url.contains("/hls/stream-audio/"), "{url}");
+            let part = bytes(&url);
+            assert_eq!(part.first(), Some(&0x47), "{url}");
+            played.extend(part);
+        }
+        assert!(played == fixture, "{track}");
+        let durations: Vec<_> = text
+            .lines()
+            .filter(|line| line.starts_with("#EXTINF:"))
+            .map(str::to_owned)
+            .collect();
+        assert_eq!(durations.len(), video.len());
+        durations
+    };
+    let english = audio(tracks[0], include_bytes!("../../assets/counter-a1.ts"));
+    let turkish = audio(tracks[1], include_bytes!("../../assets/counter-a2.ts"));
+    assert_eq!(english, turkish);
 }
 
 /// The links to a video with this download token, and those that they lead to.
