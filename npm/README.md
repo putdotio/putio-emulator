@@ -23,6 +23,9 @@ await putemu.stop();
 ```
 
 - Each world has its own address, token and data, so tests can run side by side.
+- To send `Retry-After` once, use
+  `await world.fault("files.list", { status: 429 }, { retry_after_seconds: 60, times: 1 })`.
+  Only status faults accept this option. Zero sends `Retry-After: 0`.
 - `world.log()` shows the requests. One with `unknown: true` is a request that the
   emulator cannot answer yet.
 - `world.close()` ends one world. `await using` does it for you.

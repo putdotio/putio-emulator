@@ -54,14 +54,15 @@ export type StartOptions = Options & {
   situation?: SituationName | (string & {});
 };
 
-/** Where a fault acts and how often. A number is `times`. */
-export type FaultOptions = Pick<Fault, "file" | "segment" | "times">;
+/** Options for one fault. A number is `times`. */
+export type FaultOptions = Pick<Fault, "file" | "segment" | "times" | "retry_after_seconds">;
 
 export type ActiveFault = {
   /** How many requests it changed. */
   readonly acted: number;
   readonly file: number | null;
   readonly operation: string;
+  readonly retry_after_seconds?: number;
   readonly segment: number | null;
   readonly times: number | null;
   /** How many requests it holds now. */

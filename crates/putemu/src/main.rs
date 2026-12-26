@@ -70,6 +70,9 @@ enum Command {
         /// For an upload also stop_upload_after=1000
         #[arg(verbatim_doc_comment)]
         effect: String,
+        /// Send Retry-After with a status fault, in whole seconds (0 or more)
+        #[arg(long)]
+        retry_after_seconds: Option<u32>,
         /// Act only on this file, or on the list of this folder
         #[arg(long)]
         file: Option<u64>,
@@ -111,11 +114,15 @@ fn main() -> ExitCode {
         Command::Fault {
             operation,
             effect,
+            retry_after_seconds,
             file,
             segment,
             times,
         } => {
-            let target = json!({ "file": file, "segment": segment, "times": times });
+            let target = json!({
+                "file": file, "segment": segment, "times": times,
+                "retry_after_seconds": retry_after_seconds
+            });
             fault(&cli, operation, effect, target)
         }
         Command::ExpireLinks => expire_links(&cli),

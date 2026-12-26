@@ -2,7 +2,7 @@ use std::io::{ErrorKind, Read};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::common::{Putemu, VIDEO, names, rest};
+use crate::common::{Putemu, STEADY, VIDEO, names, rest};
 use serde_json::{Value, json};
 
 const LIST: &str = "/v2/files/list?oauth_token=putemu-token";
@@ -40,6 +40,54 @@ fn an_error_acts_on_its_operation_as_often_as_asked() {
     assert_eq!((putemu.get(LIST).0, putemu.get(LIST).0), (502, 502));
     assert_eq!(putemu.control("POST", "fault/clear", &Value::Null).0, 200);
     assert_eq!(putemu.get(LIST).0, 200);
+}
+
+#[test]
+fn status_faults_can_send_retry_after() {
+    let putemu = Putemu::start(&[]);
+    let list = || STEADY.get(format!("{}{LIST}", putemu.url)).call().unwrap();
+    putemu.fault(&json!({
+        "operation": "files.list", "effect": {"status": 429}, "retry_after_seconds": 60, "times": 1
+    }));
+    let mut reply = list();
+    assert_eq!(reply.status(), 429);
+    assert_eq!(reply.headers()["retry-after"], "60");
+    let error: Value = serde_json::from_slice(&reply.body_mut().read_to_vec().unwrap()).unwrap();
+    assert_eq!(error["error_type"], "PUTEMU_FAULT");
+    assert_eq!(putemu.log(&[])[0]["fault"], json!({"status": 429}));
+    let next = list();
+    assert_eq!(next.status(), 200);
+    assert!(!next.headers().contains_key("retry-after"));
+
+    let output = putemu.run(&[
+        "fault",
+        "files.list",
+        "status=503",
+        "--retry-after-seconds",
+        "0",
+        "--times",
+        "1",
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(list().headers()["retry-after"], "0");
+    putemu.fault(&json!({"operation": "files.list", "effect": {"status": 429}}));
+    assert!(!list().headers().contains_key("retry-after"));
+}
+
+#[test]
+fn retry_after_needs_a_status_and_whole_seconds() {
+    let putemu = Putemu::start(&[]);
+    for (effect, seconds) in [
+        (json!("hold"), json!(0)),
+        (json!({"status": 200}), json!(1)),
+        (json!({"status": 429}), json!(-1)),
+        (json!({"status": 429}), json!(1.5)),
+        (json!({"status": 429}), json!("60")),
+    ] {
+        let fault =
+            json!({"operation": "files.list", "effect": effect, "retry_after_seconds": seconds});
+        assert_eq!(putemu.control("POST", "fault", &fault).0, 400, "{fault}");
+    }
 }
 
 #[test]

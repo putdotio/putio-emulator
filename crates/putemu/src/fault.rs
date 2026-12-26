@@ -37,6 +37,8 @@ pub struct Fault {
     /// Counts from 1, as in the playlist.
     pub segment: Option<usize>,
     pub effect: Effect,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_after_seconds: Option<u32>,
     /// How many requests it still acts on. Without it, all of them.
     pub times: Option<u32>,
 }
@@ -134,6 +136,9 @@ impl Fault {
         }
         if matches!(self.effect, Effect::Status(status) if !(400..600).contains(&status)) {
             return Err("the status of a fault is from 400 to 599".to_owned());
+        }
+        if self.retry_after_seconds.is_some() && !matches!(self.effect, Effect::Status(_)) {
+            return Err("retry_after_seconds requires a status fault".to_owned());
         }
         let name = operation.name;
         if self.file.is_some() && !operation.has_file() {
@@ -253,17 +258,15 @@ impl Faults {
     }
 
     /// The one that names the most comes first, and then the oldest one.
-    fn choose(&mut self, operation: &str, target: Target) -> Option<(u64, Effect)> {
+    fn choose(&mut self, operation: &str, target: Target) -> Option<&Active> {
         self.remove_spent();
-        let active = self
-            .active
+        self.active
             .iter()
             .filter(|active| active.is_free() && active.fault.covers(operation, target))
             .min_by_key(|active| {
                 let Target { file, segment } = active.fault.target();
                 u8::from(file.is_none()) + u8::from(segment.is_none())
-            })?;
-        Some((active.number, active.fault.effect))
+            })
     }
 
     /// A chosen fault, unless a test ended it since.
@@ -281,6 +284,7 @@ pub struct Chosen {
     life: Life,
     number: u64,
     effect: Effect,
+    retry_after_seconds: Option<u32>,
     gate: Option<watch::Receiver<()>>,
     mark: Mark,
     is_under_way: bool,
@@ -293,12 +297,14 @@ impl Chosen {
         (operation, target): (&str, Target),
         mark: &Mark,
     ) -> Option<Self> {
-        let (number, effect) = host.enter(life)?.faults.choose(operation, target)?;
+        let mut world = host.enter(life)?;
+        let active = world.faults.choose(operation, target)?;
         Some(Self {
             host: Arc::clone(host),
             life: life.clone(),
-            number,
-            effect,
+            number: active.number,
+            effect: active.fault.effect,
+            retry_after_seconds: active.fault.retry_after_seconds,
             gate: None,
             mark: Arc::clone(mark),
             is_under_way: false,
@@ -385,7 +391,13 @@ pub async fn before(fault: &mut Option<Chosen>, operation: &Operation) -> Option
     match chosen.effect {
         Effect::Status(status) => {
             let message = format!("A fault for {} is on", operation.name);
-            return Some(error_reply(&ApiError::new(status, "PUTEMU_FAULT", message)));
+            let mut reply = error_reply(&ApiError::new(status, "PUTEMU_FAULT", message));
+            if let Some(seconds) = chosen.retry_after_seconds {
+                reply
+                    .headers_mut()
+                    .insert(header::RETRY_AFTER, seconds.into());
+            }
+            return Some(reply);
         }
         Effect::DelayMs(time) => sleep(Duration::from_millis(time.into())).await,
         _ => {}
@@ -540,6 +552,7 @@ mod tests {
             file: None,
             segment: None,
             effect,
+            retry_after_seconds: None,
             times: None,
         }
     }

@@ -25,6 +25,7 @@ export const Faults = Schema.Struct({
       acted: Schema.Number,
       file: Schema.NullOr(Schema.Number),
       operation: Schema.String,
+      retry_after_seconds: Schema.optionalKey(Schema.Number),
       segment: Schema.NullOr(Schema.Number),
       times: Schema.NullOr(Schema.Number),
       waiting: Schema.Number,
