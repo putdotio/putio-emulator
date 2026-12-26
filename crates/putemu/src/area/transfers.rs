@@ -167,6 +167,16 @@ impl Transfer {
         rest.split(['/', ':', '?']).next() == Some(FAILING_HOST)
     }
 
+    fn failure_text(&self) -> String {
+        let url = self.source.split('#').next().unwrap_or_default();
+        let (_, query) = url.split_once('?').unwrap_or_default();
+        let reason = form_urlencoded::parse(query.as_bytes())
+            .find(|(name, _)| name == "reason")
+            .map(|(_, reason)| reason.trim().to_owned())
+            .filter(|reason| !reason.is_empty());
+        reason.unwrap_or_else(|| format!("putemu fails every download from {FAILING_HOST}"))
+    }
+
     /// When it gets its end, if nobody cancels it.
     fn ends_at(&self) -> Timestamp {
         self.after(if self.fails() {
@@ -226,8 +236,7 @@ impl Transfer {
         };
         let is_downloading = matches!(step, Step::Downloading { .. });
         let left = DOWNLOAD_SECONDS * (100 - percent) / 100;
-        let error = matches!(self.end, Some(End::Failed))
-            .then(|| format!("putemu fails every download from {FAILING_HOST}"));
+        let error = matches!(self.end, Some(End::Failed)).then(|| self.failure_text());
         let of_torrent = |value: i64| self.is_torrent.then_some(value);
         json!({
             "availability": of_torrent(100),

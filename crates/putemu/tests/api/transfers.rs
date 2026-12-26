@@ -98,6 +98,40 @@ fn a_failed_transfer_can_start_again() {
 }
 
 #[test]
+fn a_failed_transfer_says_the_reason_that_its_link_gives() {
+    let putemu = Putemu::start(&[]);
+    putemu.at("10:00:00");
+    let chosen = add(
+        &putemu,
+        "https://fail.example/sample.mkv?reason=Source%20offline#part",
+    );
+    let plain = add(&putemu, "https://fail.example/sample.mkv");
+    let blank = add(&putemu, "https://fail.example/sample.mkv?reason=%20");
+    let good = add(
+        &putemu,
+        "https://example.com/films/Tide%20Pools.mp4?reason=Source%20offline",
+    );
+    let message = |id: &Value| transfer(&putemu, id)["error_message"].clone();
+    assert_eq!(message(&chosen), Value::Null);
+    putemu.at("10:00:07");
+    assert_eq!(message(&chosen), json!("Source offline"));
+    let default = json!("putemu fails every download from fail.example");
+    assert_eq!(message(&plain), default);
+    assert_eq!(message(&blank), default);
+    assert_eq!(transfer(&putemu, &chosen)["name"], "sample.mkv");
+    putemu.at("10:00:14");
+    assert_eq!(transfer(&putemu, &good)["status"], "COMPLETED");
+    assert_eq!(message(&good), Value::Null);
+
+    let retry = json!({ "id": chosen });
+    let (status, again) = putemu.post("/v2/transfers/retry", &retry);
+    let cleared = again["transfer"]["error_message"].clone();
+    assert_eq!((status, cleared), (200, Value::Null));
+    putemu.at("10:00:21");
+    assert_eq!(message(&chosen), json!("Source offline"));
+}
+
+#[test]
 fn lists_the_newest_first_in_pages() {
     let putemu = Putemu::start(&[]);
     let mut added: Vec<_> = (0..5).map(|_| add(&putemu, MAGNET)).collect();
