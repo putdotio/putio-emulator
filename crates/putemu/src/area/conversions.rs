@@ -16,6 +16,7 @@ const STARTS_AFTER: i64 = 2;
 const SECONDS: i64 = 10;
 /// A video whose name starts with this never gets a copy.
 const FAILING_NAME: &str = "fail";
+const FAILING_AT_START: &str = "fail-start";
 const FAILS_AT_PERCENT: i64 = 50;
 
 pub const OPERATIONS: &[Operation] = &[
@@ -151,10 +152,11 @@ impl Conversions {
         if known.is_some_and(|known| known.end != Some(End::Failed)) {
             return false;
         }
+        let name = file.name.to_lowercase();
         let conversion = Conversion {
             begins_at: now,
-            fails: file.name.to_lowercase().starts_with(FAILING_NAME),
-            end: None,
+            fails: name.starts_with(FAILING_NAME),
+            end: name.starts_with(FAILING_AT_START).then_some(End::Failed),
         };
         self.0.insert(file.id, conversion);
         true
