@@ -138,6 +138,35 @@ fn an_upload_goes_on_after_a_fault_stopped_it() {
 }
 
 #[test]
+fn a_lost_final_reply_leaves_one_complete_file_before_the_offset_check() {
+    let putemu = Putemu::start(&[]);
+    let content = b"abc\0\xffde";
+    let upload = begin(&putemu, content.len());
+    let before = putemu.names(101);
+    putemu.fault(&json!({ "operation": "uploads.append", "effect": "lose_reply", "times": 1 }));
+    let sent = patch_some(&putemu, &upload, content, content.len());
+    assert_eq!(rest(sent), b"");
+
+    let listed = putemu.read("/v2/files/list?parent_id=101").1;
+    let files = listed["files"].as_array().unwrap();
+    assert_eq!(files.len(), before.len() + 1);
+    let file = files.iter().find(|f| f["name"] == "Tide.bin").unwrap();
+    assert_eq!(file["size"], content.len());
+    let id = file["id"].to_string();
+
+    let head = send(&putemu, "HEAD", &upload, &[], b"");
+    assert_eq!(head.status, 200);
+    assert_eq!(head.header("upload-offset"), content.len().to_string());
+    assert_eq!(head.header("putio-file-id"), id);
+    assert_eq!(patch(&putemu, &upload, 0, content).status, 409);
+    let done = patch(&putemu, &upload, content.len(), b"");
+    assert_eq!(done.status, 204);
+    assert_eq!(done.header("putio-file-id"), id);
+    assert_eq!(putemu.names(101).len(), before.len() + 1);
+    assert!(has_content(&putemu, &id, content));
+}
+
+#[test]
 fn only_the_last_connection_can_add_bytes() {
     let putemu = Putemu::start(&[]);
     let content = content();
