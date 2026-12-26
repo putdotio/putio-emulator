@@ -5,7 +5,7 @@ use multer::{Constraints, Multipart, SizeLimit};
 
 use crate::api::{ApiError, check_access};
 use crate::area::uploads::{STORED_BYTES, Turn, Uploads};
-use crate::fault::end_connection;
+use crate::fault::{Chosen, end_connection};
 use crate::operation::{Method, Operation, PathValues, Values};
 use crate::server::{Host, Left};
 use crate::world::Life;
@@ -75,17 +75,18 @@ pub async fn receive<'a>(
     token: Option<&str>,
     headers: &HeaderMap,
     body: &mut BodyDataStream,
+    fault: &mut Option<Chosen>,
 ) -> Result<(Values, Unfinished<'a>), Stopped> {
     let text = |name| headers.get(name).and_then(|value| value.to_str().ok());
     let boundary = multer::parse_boundary(text(header::CONTENT_TYPE).unwrap_or_default());
     let length = text(header::CONTENT_LENGTH).and_then(|length| length.parse().ok());
-    let end = {
-        let mut world = host.enter(life).ok_or_else(reset)?;
+    {
+        let world = host.enter(life).ok_or_else(reset)?;
         let session = token.and_then(|token| world.session(token));
         check_access(operation, session.as_ref()).map_err(Stopped::Refused)?;
-        world.faults.end_of_upload(operation.name, length)
-    };
-    let mut pieces = std::pin::pin!(pieces(body, end).fuse());
+    }
+    let end = fault.as_mut().and_then(|fault| fault.end_of_upload(length));
+    let mut pieces = std::pin::pin!(pieces(body, end, fault).fuse());
     let is_tus = text(header::CONTENT_TYPE) == Some("application/offset+octet-stream");
     let received = match boundary {
         _ if operation.method == Method::Patch && is_tus => {
@@ -179,20 +180,24 @@ fn broken(error: multer::Error) -> Stopped {
 fn pieces(
     body: &mut BodyDataStream,
     end: Option<usize>,
+    fault: &mut Option<Chosen>,
 ) -> impl Stream<Item = Result<Bytes, axum::Error>> + Send {
-    stream::unfold((body, end), |(body, end)| async move {
+    stream::unfold((body, end, fault), |(body, end, fault)| async move {
         if end == Some(0) {
+            if let Some(fault) = fault {
+                fault.act();
+            }
             end_connection();
         }
         let mut piece = match body.next().await? {
             Ok(piece) => piece,
-            Err(error) => return Some((Err(error), (body, end))),
+            Err(error) => return Some((Err(error), (body, end, fault))),
         };
         let end = end.map(|end| {
             piece.truncate(end);
             end - piece.len()
         });
-        Some((Ok(piece), (body, end)))
+        Some((Ok(piece), (body, end, fault)))
     })
 }
 

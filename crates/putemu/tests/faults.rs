@@ -4,7 +4,7 @@ use std::io::{ErrorKind, Read};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{Putemu, VIDEO, names};
+use common::{Putemu, VIDEO, names, rest};
 use serde_json::{Value, json};
 
 const LIST: &str = "/v2/files/list?oauth_token=putemu-token";
@@ -296,4 +296,63 @@ fn a_part_of_a_file_is_only_that_part() {
     assert_eq!(reply.headers()["content-range"], expected.as_str());
     let bytes = reply.body_mut().read_to_vec().unwrap();
     assert!(bytes == VIDEO[1000..2000]);
+}
+
+#[test]
+fn the_log_names_the_fault_that_acted() {
+    let putemu = Putemu::start(&[]);
+    for effect in [
+        json!("lose_reply"),
+        json!({ "status": 503 }),
+        json!({ "delay_ms": 1 }),
+        json!({ "cut_after": 9 }),
+        json!({ "change_byte": 9 }),
+        json!({ "bytes_per_second": 100_000_000 }),
+        json!({ "cut_after": VIDEO.len() }),
+    ] {
+        putemu.control("POST", "reset", &Value::Null);
+        let fault = json!({ "operation": "media.content", "effect": effect, "times": 1 });
+        putemu.fault(&fault);
+        let path = putemu.video.strip_prefix(&putemu.url).unwrap();
+        for _ in 0..2 {
+            let request =
+                format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+            rest(putemu.open(&request));
+        }
+        let named: Vec<_> = putemu
+            .log(&[])
+            .iter()
+            .map(|entry| entry["fault"].clone())
+            .collect();
+        let acts = effect != json!({ "cut_after": VIDEO.len() });
+        let first = if acts { effect } else { Value::Null };
+        assert_eq!(named, [first, Value::Null]);
+    }
+}
+
+#[test]
+fn a_cut_waits_for_a_request_that_reaches_it() {
+    let putemu = Putemu::start(&[]);
+    let effect = json!({ "cut_after": VIDEO.len() - 1 });
+    putemu.fault(&json!({ "operation": "media.content", "effect": "hold_reply", "times": 1 }));
+    thread::scope(|scope| {
+        let held = scope.spawn(|| head(&putemu));
+        putemu.wait_for_fault("waiting", 1);
+        putemu.fault(&json!({ "operation": "media.content", "effect": effect, "times": 1 }));
+        let release = json!({ "operation": "media.content" });
+        putemu.control("POST", "fault/release", &release);
+        assert!(held.join().unwrap().starts_with("HTTP/1.1 200"));
+    });
+    assert!(head(&putemu).starts_with("HTTP/1.1 200"));
+    assert_eq!(rest(putemu.open_video()).len(), VIDEO.len() - 1);
+    assert_eq!(putemu.log(&[]).last().unwrap()["fault"], effect);
+}
+
+#[test]
+fn a_fault_does_not_hide_an_unknown_field() {
+    let putemu = Putemu::start(&[]);
+    putemu.fault(&json!({ "operation": "files.delete", "effect": { "status": 500 } }));
+    let body = json!({ "file_ids": "1001", "invented": "1" });
+    assert_eq!(putemu.post("/v2/files/delete", &body).0, 500);
+    assert_eq!(putemu.log(&[])[0]["unknown_options"], json!(["invented"]));
 }

@@ -16,13 +16,14 @@ use std::error::Error;
 use std::fmt::{self, Display, Formatter};
 use std::io::{self, Write};
 use std::process::ExitCode;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
-use tokio::sync::Notify;
+use tokio::sync::oneshot;
 
 use control::Running;
 use operation::Options;
@@ -36,6 +37,8 @@ const VERSION: &str = match option_env!("PUTEMU_VERSION") {
 const DEFAULT_PORT: u16 = 7888;
 /// A video that still streams must not keep a stopped putemu alive.
 const LAST_REPLIES: Duration = Duration::from_secs(1);
+/// For a reader that is slow. One that sleeps gets no more.
+const LAST_LINES: Duration = Duration::from_secs(1);
 
 /// An offline put.io API emulator for building and testing clients
 #[derive(Parser)]
@@ -149,21 +152,27 @@ async fn start(cli: &Cli, options: &world::Options) -> Result<(), Box<dyn Error>
     getrandom::fill(&mut secret)?;
     let secret: String = secret.iter().map(|byte| format!("{byte:02x}")).collect();
     let unknown = Arc::new(AtomicU64::new(0));
-    let left = Arc::new(Notify::new());
+    let (lines, waiting) = mpsc::channel();
     let app = App::new(
         secret,
-        watcher(cli.json, Arc::clone(&unknown), Arc::clone(&left)),
+        watcher(cli.json, Arc::clone(&unknown), lines.clone()),
     );
     let started = control::open(&app, cli.port, options.clone())?;
     let shown = show_start(cli, options, &started);
-    if shown.is_ok() {
+    let mut printed = print_all(waiting);
+    let mut has_reader = shown.is_ok();
+    if has_reader {
         tokio::select! {
             () = stopped() => {}
-            () = left.notified() => {}
+            _ = &mut printed => has_reader = false,
         }
     }
     let _ = tokio::time::timeout(LAST_REPLIES, app.close()).await;
     shown?;
+    let _ = lines.send(None);
+    if !has_reader || tokio::time::timeout(LAST_LINES, printed).await.is_err() {
+        return Ok(());
+    }
     let unknown = unknown.load(Ordering::Relaxed);
     if unknown > 0 && !cli.json {
         say(format_args!(
@@ -184,9 +193,23 @@ fn show_start(cli: &Cli, options: &world::Options, started: &Value) -> Result<()
     say("")
 }
 
+/// Prints lines on a thread of its own, because a reader that is slow or asleep must not hold
+/// back the replies. It ends after the last line, or when nobody reads the output anymore.
+fn print_all(lines: mpsc::Receiver<Option<String>>) -> oneshot::Receiver<()> {
+    let (end, ended) = oneshot::channel();
+    thread::spawn(move || {
+        while let Ok(Some(line)) = lines.recv() {
+            if say(line).is_err_and(|error| error.is::<ReaderLeft>()) {
+                break;
+            }
+        }
+        let _ = end.send(());
+    });
+    ended
+}
+
 /// Prints each request, with the port of its world when it is not the first one.
-/// Tells `left` when nobody reads the output anymore.
-fn watcher(json: bool, unknown: Arc<AtomicU64>, left: Arc<Notify>) -> Watcher {
+fn watcher(json: bool, unknown: Arc<AtomicU64>, lines: mpsc::Sender<Option<String>>) -> Watcher {
     Box::new(move |setup, entry| {
         unknown.fetch_add(u64::from(entry.unknown), Ordering::Relaxed);
         let mut entry = json!(entry);
@@ -198,9 +221,7 @@ fn watcher(json: bool, unknown: Arc<AtomicU64>, left: Arc<Notify>) -> Watcher {
         } else {
             format!("[{}] {}", setup.address.port(), line(&entry))
         };
-        if say(text).is_err_and(|error| error.is::<ReaderLeft>()) {
-            left.notify_one();
-        }
+        let _ = lines.send(Some(text));
     })
 }
 
@@ -335,6 +356,15 @@ fn line(entry: &Value) -> String {
         line += &format!("  <- putemu ignored {}", options.join(", "));
     } else if entry["unknown"] == true && !entry["operation"].is_null() {
         line += "  <- putemu does not know a part of this request";
+    }
+    match &entry["fault"] {
+        Value::Null => {}
+        Value::String(fault) => line += &format!("  <- fault {fault}"),
+        fault => {
+            for (name, value) in fault.as_object().into_iter().flatten() {
+                line += &format!("  <- fault {name}={value}");
+            }
+        }
     }
     line
 }

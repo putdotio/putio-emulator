@@ -94,9 +94,11 @@ a secret. A test sends the secret as `Authorization: Bearer SECRET`:
 
 - A situation can give one operation several faults. They act in their order: the
   next one waits until the one before has used its `times`.
-- A fault that works on bytes does nothing to a reply without these bytes, such as
-  the reply to a `HEAD`. It does not count in `times` or `acted` then. `lose_reply`
-  works on every reply.
+- A request uses at most one fault, chosen when it arrives. The fault counts in `times`
+  and `acted` only when it acts. A cut that the reply never reaches waits for the next
+  request.
+- `fault` in the log names what a fault did to a request. `status` is then the reply
+  that `putemu` had ready, also when it got lost.
 - `stop_upload_after` counts the bytes of the whole request and ends the connection
   there. It works on uploads only.
 - A web app uploads with `tus` to `/files/`. A client that lost its connection asks

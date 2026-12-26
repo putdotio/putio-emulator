@@ -328,3 +328,58 @@ fn an_upload_that_does_not_fit_blocks_no_other() {
     let sent = patch(&putemu, &small, 0, &content[..20 * MB]);
     assert_eq!(sent.status, 204);
 }
+
+#[test]
+fn a_short_part_does_not_use_up_the_fault() {
+    let putemu = Putemu::start(&[]);
+    let upload = begin(&putemu, 10);
+    let effect = json!({ "stop_upload_after": 4 });
+    putemu.fault(&json!({ "operation": "uploads.append", "effect": effect, "times": 1 }));
+    let mut short = patch_without_end(&putemu, &upload, "ab");
+    short.write_all(b"0\r\n\r\n").unwrap();
+    assert!(rest(short).starts_with(b"HTTP/1.1 204"));
+    let state = || putemu.control("GET", "fault", &Value::Null).1["faults"].clone();
+    assert_eq!(
+        (&state()[0]["times"], &state()[0]["acted"]),
+        (&json!(1), &json!(0))
+    );
+
+    let path = upload.strip_prefix(&putemu.url).unwrap();
+    let long = rest(putemu.open(&format!(
+        "PATCH {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\n\
+         Authorization: token {}\r\nUpload-Offset: 2\r\nConnection: close\r\n\
+         Content-Type: application/offset+octet-stream\r\n\r\n8\r\ncccccccc\r\n0\r\n\r\n",
+        putemu.token
+    )));
+    assert_eq!(long, b"");
+    assert_eq!(offset(&putemu, &upload), 6);
+    let log = putemu.log(&[]);
+    let named: Vec<_> = log
+        .iter()
+        .filter(|entry| !entry["fault"].is_null())
+        .collect();
+    assert_eq!(named.len(), 1);
+    assert_eq!(
+        (&named[0]["fault"], &named[0]["status"]),
+        (&effect, &Value::Null)
+    );
+}
+
+#[test]
+fn one_request_uses_one_fault() {
+    let putemu = Putemu::start(&[]);
+    let fault =
+        |effect: Value| json!({ "operation": "uploads.append", "effect": effect, "times": 1 });
+    let faults = [
+        fault(json!({ "delay_ms": 1 })),
+        fault(json!({ "stop_upload_after": 1 })),
+    ];
+    let world = putemu.world(&json!({ "situation": { "faults": faults } }));
+    let upload = begin(&world, 4);
+    assert_eq!(patch(&world, &upload, 0, b"ab").status, 204);
+    let left = world.control("GET", "fault", &Value::Null).1["faults"].clone();
+    assert_eq!(
+        (&left[0]["acted"], &left[1]["acted"]),
+        (&json!(1), &json!(0))
+    );
+}

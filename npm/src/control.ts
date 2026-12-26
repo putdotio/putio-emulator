@@ -30,10 +30,23 @@ export const Faults = Schema.Struct({
   ),
 });
 
+/** How the log names an effect. */
+const LoggedEffect = Schema.Union([
+  Schema.Literals(["hold", "hold_reply", "lose_reply"]),
+  Schema.Struct({ status: Schema.Number }),
+  Schema.Struct({ delay_ms: Schema.Number }),
+  Schema.Struct({ bytes_per_second: Schema.Number }),
+  Schema.Struct({ cut_after: Schema.Number }),
+  Schema.Struct({ stall_after: Schema.Number }),
+  Schema.Struct({ change_byte: Schema.Number }),
+  Schema.Struct({ stop_upload_after: Schema.Number }),
+]);
+
 export const Log = Schema.Struct({
   dropped: Schema.Number,
   requests: Schema.Array(
     Schema.Struct({
+      fault: Schema.NullOr(LoggedEffect),
       file: Schema.NullOr(Schema.Number),
       method: Schema.String,
       number: Schema.Number,

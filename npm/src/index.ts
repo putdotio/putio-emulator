@@ -65,12 +65,14 @@ export type ActiveFault = {
 
 /** One request, without tokens, bodies and the values of options. */
 export type LoggedRequest = {
+  /** What a fault did to it so far. A cut can come after the entry. */
+  readonly fault: FaultEffect | null;
   readonly file: number | null;
   readonly method: string;
   readonly number: number;
   readonly operation: string | null;
   readonly path: string;
-  /** Nothing when no reply went out. */
+  /** Nothing when no reply went out. A reply that a fault cut or lost has one. */
   readonly status: number | null;
   /** `putemu` could not answer it or ignored a part of it. */
   readonly unknown: boolean;

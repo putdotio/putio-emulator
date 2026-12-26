@@ -49,6 +49,10 @@ test("a fault ends after its times, and a reset ends all", async () => {
   await world.fault("files.list", { status: 503 }, 1);
   assert.equal((await list(world)).status, 503);
   assert.equal((await list(world)).status, 200);
+  assert.deepEqual(
+    (await world.log()).map(({ fault }) => fault),
+    [{ status: 503 }, null],
+  );
   await world.fault("files.list", { status: 500 });
   await world.reset();
   assert.equal((await list(world)).status, 200);

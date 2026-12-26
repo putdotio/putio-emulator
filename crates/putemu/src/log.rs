@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::fault::{Mark, write_mark};
 use crate::operation::Values;
 
 const LIMIT: usize = 10_000;
@@ -44,6 +45,10 @@ pub struct Entry {
     pub unknown_options: Vec<String>,
     /// `putemu` could not answer the request or ignored a part of it.
     pub unknown: bool,
+    /// What a fault did so far. `status` is the reply that the request had without a cut or
+    /// a loss.
+    #[serde(serialize_with = "write_mark")]
+    pub fault: Mark,
 }
 
 #[derive(Debug, Default)]
@@ -244,6 +249,7 @@ mod tests {
                 status: Some(501),
                 unknown_options: Vec::new(),
                 unknown: true,
+                fault: Mark::default(),
             });
         }
         assert_eq!(log.dropped(), 3);
