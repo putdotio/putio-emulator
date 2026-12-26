@@ -38,7 +38,7 @@ code, use the token `putemu-token`, or type these made-up values:
 | --- | --- |
 | `putemu start` | Starts put.io and shows each request |
 | `putemu world` | Makes another put.io in the running `putemu`, with its own port, token and data |
-| `putemu fault OPERATION EFFECT` | Breaks the replies of one operation |
+| `putemu fault OPERATION EFFECT` | Breaks the replies of one operation. `--file` and `--segment` choose one file, folder or HLS segment |
 | `putemu reset` | Starts this put.io again with the same address and token. Devices sign in again |
 | `putemu close --port PORT` | Ends a put.io that `putemu world` made, and frees its port |
 | `putemu approve CODE` | Signs in the device that shows this code |
@@ -94,6 +94,10 @@ a secret. A test sends the secret as `Authorization: Bearer SECRET`:
 
 - A situation can give one operation several faults. They act in their order: the
   next one waits until the one before has used its `times`.
+- A fault can name a `file` and a `segment`, and leaves the others alone. This breaks
+  one segment of a stream once:
+  `{"operation": "media.hls.segment", "file": 1001, "segment": 3, "effect": {"status": 404}, "times": 1}`.
+  For `files.list`, `file` is the folder. A fault that names more comes first.
 - A request uses at most one fault, chosen when it arrives. The fault counts in `times`
   and `acted` only when it acts. A cut that the reply never reaches waits for the next
   request.

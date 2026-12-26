@@ -70,6 +70,12 @@ enum Command {
         /// For an upload also stop_upload_after=1000
         #[arg(verbatim_doc_comment)]
         effect: String,
+        /// Act only on this file, or on the list of this folder
+        #[arg(long)]
+        file: Option<u64>,
+        /// Act only on this segment of a stream, for media.hls.segment. The first one is 1
+        #[arg(long)]
+        segment: Option<usize>,
         /// How many requests it acts on. Without it, all of them
         #[arg(long)]
         times: Option<u32>,
@@ -103,8 +109,13 @@ fn main() -> ExitCode {
         Command::Fault {
             operation,
             effect,
+            file,
+            segment,
             times,
-        } => fault(&cli, operation, effect, *times),
+        } => {
+            let target = json!({ "file": file, "segment": segment, "times": times });
+            fault(&cli, operation, effect, target)
+        }
         Command::Reset => reset(&cli),
         Command::Close => close(&cli),
         Command::Approve { code } => approve(&cli, code),
@@ -260,17 +271,13 @@ async fn stopped() {
     let _ = interrupt.await;
 }
 
-fn fault(
-    cli: &Cli,
-    operation: &str,
-    effect: &str,
-    times: Option<u32>,
-) -> Result<(), Box<dyn Error>> {
+fn fault(cli: &Cli, operation: &str, effect: &str, mut fault: Value) -> Result<(), Box<dyn Error>> {
     let effect = match effect.split_once('=') {
         Some((name, value)) => json!({ name: value.parse::<u64>()? }),
         None => json!(effect),
     };
-    let fault = json!({ "operation": operation, "effect": effect, "times": times });
+    fault["operation"] = json!(operation);
+    fault["effect"] = effect;
     let reply = Running::find(cli.port)?.call("POST", "fault", &fault.to_string())?;
     if cli.json {
         say(reply)
@@ -345,6 +352,9 @@ fn line(entry: &Value) -> String {
     }
     if let Some(file) = entry["file"].as_u64() {
         line += &format!(" {file}");
+    }
+    if let Some(segment) = entry["segment"].as_u64() {
+        line += &format!(" segment {segment}");
     }
     let options: Vec<_> = entry["unknown_options"]
         .as_array()

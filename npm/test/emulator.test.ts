@@ -61,6 +61,25 @@ test("a fault ends after its times, and a reset ends all", async () => {
   assert.equal((await list(world)).status, 200);
 });
 
+test("a fault breaks one folder and leaves the others alone", async () => {
+  await using world = await putemu.openWorld();
+  await world.fault("files.list", { status: 503 }, { file: 0, times: 1 });
+  await world.fault("files.list", { status: 500 }, { file: 101 });
+  assert.equal((await list(world)).status, 503);
+  assert.equal((await list(world)).status, 200);
+  assert.deepEqual(
+    (await world.log()).map(({ fault, file, segment }) => [file, segment, fault]),
+    [
+      [0, null, { status: 503 }],
+      [0, null, null],
+    ],
+  );
+  assert.deepEqual(
+    (await world.faults()).map(({ acted, file, segment }) => [file, segment, acted]),
+    [[101, null, 0]],
+  );
+});
+
 test("a held request goes on after its release", async () => {
   await using world = await putemu.openWorld();
   await world.fault("files.list", "hold");

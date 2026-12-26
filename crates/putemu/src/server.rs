@@ -27,7 +27,7 @@ use crate::control::{self, Running};
 use crate::fault::{self, Chosen, Mark};
 use crate::log::{Entry, Record};
 use crate::media::{Range, byte_range};
-use crate::operation::{self, Method, Operation, PathValues, Values};
+use crate::operation::{self, Method, Operation, PathValues, Target, Values};
 use crate::updates::Source;
 use crate::upload::{self, Stopped, Unfinished};
 use crate::visitor;
@@ -230,9 +230,13 @@ async fn reply(
     let path = parts.uri.path();
     let method = Method::of_request(parts.method.as_str());
     let found = method.and_then(|method| operation::find(method, path));
-    let mut open = Open::new(host, life, parts, found.as_ref());
-    let mut body = body.into_data_stream();
     let query = pairs(parts.uri.query().unwrap_or_default().as_bytes());
+    let target = found
+        .as_ref()
+        .map(|(operation, values)| Target::of(operation, values, &query))
+        .unwrap_or_default();
+    let mut open = Open::new(host, life, parts, (found.as_ref(), target));
+    let mut body = body.into_data_stream();
     let address = parts.uri.path_and_query().map_or("", PathAndQuery::as_str);
     let is_upload = found
         .as_ref()
@@ -275,7 +279,8 @@ async fn reply(
     };
     open.entry.unknown_options = operation::unknown_options(operation, &query, &form);
     let token = token(&parts.headers, &query);
-    let mut fault = Chosen::new(host, life, operation.name, &open.entry.fault);
+    let wanted = (operation.name, target);
+    let mut fault = Chosen::new(host, life, wanted, &open.entry.fault);
     let work = async {
         if let Some(reply) = fault::before(&mut fault, operation).await {
             return Some(reply);
@@ -404,7 +409,7 @@ impl<'a> Open<'a> {
         host: &'a Host,
         life: &'a Life,
         parts: &Parts,
-        found: Option<&(&'static Operation, PathValues)>,
+        (found, target): (Option<&(&'static Operation, PathValues)>, Target),
     ) -> Self {
         let path = found.map_or(parts.uri.path(), |(operation, _)| operation.path);
         let entry = Entry {
@@ -412,7 +417,8 @@ impl<'a> Open<'a> {
             method: parts.method.to_string(),
             path: path.to_owned(),
             operation: found.map(|(operation, _)| operation.name),
-            file: found.and_then(|(_, values)| values.id),
+            file: target.file,
+            segment: target.segment,
             status: None,
             unknown: false,
             unknown_options: Vec::new(),

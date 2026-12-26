@@ -54,10 +54,15 @@ export type StartOptions = Options & {
   situation?: SituationName | (string & {});
 };
 
+/** Where a fault acts and how often. A number is `times`. */
+export type FaultOptions = Pick<Fault, "file" | "segment" | "times">;
+
 export type ActiveFault = {
   /** How many requests it changed. */
   readonly acted: number;
+  readonly file: number | null;
   readonly operation: string;
+  readonly segment: number | null;
   readonly times: number | null;
   /** How many requests it holds now. */
   readonly waiting: number;
@@ -67,11 +72,13 @@ export type ActiveFault = {
 export type LoggedRequest = {
   /** What a fault did to it so far. A cut can come after the entry. */
   readonly fault: FaultEffect | null;
+  /** What the address names: a file, a folder or something else with an ID. */
   readonly file: number | null;
   readonly method: string;
   readonly number: number;
   readonly operation: string | null;
   readonly path: string;
+  readonly segment: number | null;
   /** Nothing when no reply went out. A reply that a fault cut or lost has one. */
   readonly status: number | null;
   /** `putemu` could not answer it or ignored a part of it. */
@@ -102,8 +109,11 @@ export type World = {
   approve(code: string): Promise<void>;
   /** Stops the clock at this time. */
   setClock(now: Date | string): Promise<void>;
-  /** Breaks the replies of one operation. It replaces the fault that the operation has. */
-  fault(operation: string, effect: FaultEffect, times?: number): Promise<void>;
+  /**
+   * Breaks the replies of one operation, or only those for one file or segment. It replaces
+   * the faults that act only where this one acts too.
+   */
+  fault(operation: string, effect: FaultEffect, options?: number | FaultOptions): Promise<void>;
   faults(): Promise<ReadonlyArray<ActiveFault>>;
   /** Lets held requests go on and says how many there were. */
   release(operation: string): Promise<number>;
@@ -163,7 +173,12 @@ const control = (started: Started) => {
     approve: (code) => change("approve", { code }),
     setClock: (now) =>
       change("clock", { now: typeof now === "string" ? now : now.toISOString() }),
-    fault: (operation, effect, times) => change("fault", { effect, operation, times }),
+    fault: (operation, effect, options) =>
+      change("fault", {
+        ...(typeof options === "number" ? { times: options } : options),
+        effect,
+        operation,
+      }),
     faults: () =>
       run(call(started, Faults, "fault").pipe(Effect.map(({ faults }) => faults))),
     release: (operation) =>

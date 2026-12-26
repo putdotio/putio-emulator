@@ -135,6 +135,10 @@ pub fn subtitle_playlist(srt: &str, url: &str) -> String {
     )
 }
 
+pub fn segment_count() -> usize {
+    CLIP.segments.len()
+}
+
 pub fn segment(name: &str) -> Option<&'static [u8]> {
     let number: usize = name
         .strip_prefix("seg-")?
