@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::mem;
 use std::net::SocketAddr;
 
 use clap::Args;
@@ -64,8 +65,8 @@ pub struct Setup {
     pub token: String,
     /// Signs the links to files. Only this one can change before a reset.
     pub download_token: String,
-    /// How often the links expired.
-    pub expiries: u32,
+    /// What signed the links that expired.
+    pub expired_tokens: Vec<String>,
     pub options: Options,
 }
 
@@ -111,8 +112,10 @@ impl World {
     /// Refuses every link to a file so far. The account finds the new token in its info.
     pub fn expire_links(&mut self) {
         let first = Setup::name(self.setup.number);
-        self.setup.expiries += 1;
-        self.setup.download_token = format!("{first}-download-token-{}", self.setup.expiries + 1);
+        let number = self.setup.expired_tokens.len() + 2;
+        let new = format!("{first}-download-token-{number}");
+        let old = mem::replace(&mut self.setup.download_token, new);
+        self.setup.expired_tokens.push(old);
     }
 
     /// Ends everything, and no new life begins.
@@ -169,7 +172,7 @@ impl Setup {
             address,
             token: format!("{name}-token"),
             download_token: format!("{name}-download-token"),
-            expiries: 0,
+            expired_tokens: Vec::new(),
             options,
         }
     }

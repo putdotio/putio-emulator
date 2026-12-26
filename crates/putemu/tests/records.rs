@@ -112,6 +112,23 @@ fn a_token_from_elsewhere_stays_secret() {
 }
 
 #[test]
+fn a_record_shows_which_link_a_client_used() {
+    let putemu = Putemu::start(&["--record"]);
+    let path = putemu.video.strip_prefix(&putemu.url).unwrap();
+    putemu.control("POST", "links/expire", &Value::Null);
+    assert_eq!(putemu.get(path).0, 401);
+    let new = putemu.read("/v2/account/info?download_token=1").1;
+    let new = &new["info"]["download_token"];
+    putemu.get(&format!(
+        "/v2/files/1001/stream?oauth_token={}",
+        new.as_str().unwrap()
+    ));
+    let records = records(&putemu)["requests"].clone();
+    assert_eq!(records[0]["query"]["oauth_token"], "putemu-download-token");
+    assert_eq!(&records[2]["query"]["oauth_token"], new);
+}
+
+#[test]
 fn a_record_says_why_its_body_is_missing() {
     let putemu = Putemu::start(&["--record"]);
     let large = format!("time={}", "9".repeat(1024 * 1024));
