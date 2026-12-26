@@ -392,7 +392,10 @@ fn keep(host: &Host, life: &Life, parts: &Parts, query: &Values, read: &Read) {
             .get(header::AUTHORIZATION)
             .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned()),
     };
-    record.hide_tokens(|token| state.auth.session(setup, token).is_some());
+    record.hide_tokens(|token| {
+        state.auth.session(setup, token).is_some()
+            || setup.expired_tokens.iter().any(|expired| expired == token)
+    });
     records.add(record);
 }
 

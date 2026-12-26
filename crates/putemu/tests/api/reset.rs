@@ -96,6 +96,7 @@ fn a_control_that_began_before_the_reset_changes_nothing() {
         ("fault/clear", json!({})),
         ("fault/release", release),
         ("approve", approve),
+        ("links/expire", json!({})),
         ("reset", json!({})),
     ] {
         let body = body.to_string();

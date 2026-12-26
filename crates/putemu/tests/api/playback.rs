@@ -1,4 +1,6 @@
-use crate::common::Putemu;
+use std::io::Read;
+
+use crate::common::{Putemu, VIDEO};
 use serde_json::{Value, json};
 
 const VIDEO_PATH: &str = "/v2/files/1001";
@@ -7,6 +9,7 @@ const VIDEO_PATH: &str = "/v2/files/1001";
 fn read(url: &str) -> (u16, String, String) {
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .max_redirects(0)
+        .http_status_as_error(false)
         .build()
         .into();
     let mut reply = agent.get(url).call().unwrap();
@@ -28,15 +31,15 @@ fn every_link_to_a_video_gives_the_video() {
     let link = |name: &str| format!("{}{VIDEO_PATH}/{name}?oauth_token=putemu-token", putemu.url);
     let (status, download, _) = read(&link("download"));
     assert_eq!(status, 302);
-    assert_eq!(length(&download), crate::common::VIDEO.len());
+    assert_eq!(length(&download), VIDEO.len());
 
     let url = putemu.read(&format!("{VIDEO_PATH}/url")).1["url"].clone();
-    assert_eq!(length(url.as_str().unwrap()), crate::common::VIDEO.len());
+    assert_eq!(length(url.as_str().unwrap()), VIDEO.len());
 
     let (status, _, playlist) = read(&link("xspf"));
     assert_eq!(status, 200);
     assert_eq!(locations(&playlist).len(), 1);
-    assert_eq!(length(&locations(&playlist)[0]), crate::common::VIDEO.len());
+    assert_eq!(length(&locations(&playlist)[0]), VIDEO.len());
 }
 
 fn locations(playlist: &str) -> Vec<String> {
@@ -53,7 +56,7 @@ fn the_playlist_of_a_folder_has_its_own_videos() {
     let videos = locations(&playlist);
     assert_eq!(videos.len(), 2);
     for video in videos {
-        assert_eq!(length(&video), crate::common::VIDEO.len());
+        assert_eq!(length(&video), VIDEO.len());
     }
     assert_eq!(putemu.get(&path(102)).0, 404);
 }
@@ -133,6 +136,87 @@ fn a_watched_video_keeps_its_position() {
         }
         assert_eq!(position(), json!(0));
     }
+}
+
+/// The links in an HLS playlist.
+fn urls(playlist: &str) -> Vec<String> {
+    let parts = playlist.split(['"', '\n']);
+    let urls = parts.filter(|part| part.starts_with("http"));
+    urls.map(str::to_owned).collect()
+}
+
+/// The links to a video with this download token, and those that they lead to.
+fn links(world: &Putemu, token: &str) -> Vec<String> {
+    let names = [
+        "hls/media.m3u8",
+        "stream",
+        "subtitles/download-1002",
+        "xspf",
+    ];
+    let mut links = names.map(|name| signed(world, name, token)).to_vec();
+    let playlists = urls(&read(&links[0]).2);
+    for playlist in &playlists {
+        links.push(urls(&read(playlist).2).remove(0));
+    }
+    links.push(read(&links[1]).1);
+    links.push(locations(&read(&links[3]).2).remove(0));
+    [links, playlists].concat()
+}
+
+fn signed(world: &Putemu, name: &str, token: &str) -> String {
+    format!("{}{VIDEO_PATH}/{name}?oauth_token={token}", world.url)
+}
+
+fn answer(url: &str) -> u16 {
+    read(url).0
+}
+
+#[test]
+fn an_expired_link_answers_401_until_the_client_asks_for_a_new_token() {
+    let putemu = Putemu::start(&[]);
+    let other = putemu.world(&json!({}));
+    let token = || {
+        let info = putemu.read("/v2/account/info?download_token=1").1;
+        info["info"]["download_token"].as_str().unwrap().to_owned()
+    };
+    let first = token();
+    let mut known = vec![first.clone()];
+    for _ in 0..2 {
+        let old = links(&putemu, known.last().unwrap());
+        assert!(old.iter().all(|url| answer(url) < 400), "{old:?}");
+        assert_eq!(putemu.control("POST", "links/expire", &Value::Null).0, 200);
+        for url in &old {
+            assert_eq!(answer(url), 401, "{url}");
+        }
+        let new = token();
+        assert!(!known.contains(&new), "{new}");
+        let new_links = links(&putemu, &new);
+        assert!(
+            new_links.iter().all(|url| answer(url) < 400),
+            "{new_links:?}"
+        );
+        known.push(new);
+    }
+    assert_eq!(answer(&putemu.video), 401);
+    assert_eq!(answer(&other.video), 200);
+    putemu.control("POST", "reset", &Value::Null);
+    assert_eq!(token(), first);
+    assert_eq!(answer(&putemu.video), 200);
+}
+
+#[test]
+fn a_video_that_plays_goes_on_when_its_link_expires() {
+    let putemu = Putemu::start(&[]);
+    let effect = json!({ "bytes_per_second": 1_000_000 });
+    putemu.fault(&json!({ "operation": "media.content", "effect": effect }));
+    let mut video = putemu.open_video();
+    let mut bytes = vec![0; VIDEO.len()];
+    let (first, others) = bytes.split_at_mut(1000);
+    video.read_exact(first).unwrap();
+    putemu.control("POST", "links/expire", &Value::Null);
+    assert_eq!(answer(&putemu.video), 401);
+    video.read_exact(others).unwrap();
+    assert!(bytes == VIDEO);
 }
 
 #[test]

@@ -88,6 +88,7 @@ async fn control(
                 );
             }
         }
+        ("POST", "links/expire") => enter()?.expire_links(),
         ("POST", "fault/clear") => enter()?.faults.clear(),
         ("POST", "fault/release") => {
             let operation = text(body, "operation")?;
