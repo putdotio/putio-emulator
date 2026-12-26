@@ -2,13 +2,14 @@ use std::future::pending;
 use std::io;
 use std::num::NonZeroU32;
 use std::panic::resume_unwind;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::response::Response;
 use futures_util::stream;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{Value, json};
 use tokio::sync::watch;
 use tokio::time::sleep;
@@ -16,7 +17,7 @@ use tokio::time::sleep;
 use crate::api::ApiError;
 use crate::area::operations;
 use crate::area::updates::Connection;
-use crate::operation::Operation;
+use crate::operation::{Operation, Target};
 use crate::server::{Host, error_reply};
 use crate::updates::Source;
 use crate::world::Life;
@@ -25,12 +26,19 @@ const CHUNK: usize = 64 * 1024;
 /// Lets the bytes before a cut leave this machine first.
 const FLUSH: Duration = Duration::from_millis(50);
 
-/// Something that goes wrong on purpose, for one operation.
+/// Something that goes wrong on purpose, for one operation. With a file or a segment, it
+/// leaves the other requests of the operation alone.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Fault {
     pub operation: String,
+    /// A file, or the folder that a request lists.
+    pub file: Option<u64>,
+    /// Counts from 1, as in the playlist.
+    pub segment: Option<usize>,
     pub effect: Effect,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry_after_seconds: Option<u32>,
     /// How many requests it still acts on. Without it, all of them.
     pub times: Option<u32>,
 }
@@ -46,7 +54,7 @@ pub enum Moment {
 }
 
 /// Bytes count from the start of the reply, also when it is a part of a file.
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Effect {
     Status(u16),
@@ -82,76 +90,145 @@ impl Effect {
             _ => false,
         }
     }
+
+    /// The others act on a byte, which can come late or never.
+    fn acts_at_once(self) -> bool {
+        matches!(
+            self,
+            Self::Status(_) | Self::DelayMs(_) | Self::Hold | Self::LoseReply | Self::HoldReply
+        )
+    }
+}
+
+/// What a fault did to a request. The log shares it, because a fault can act after the
+/// request has its entry.
+pub type Mark = Arc<OnceLock<Effect>>;
+
+pub fn write_mark<S: Serializer>(mark: &Mark, serializer: S) -> Result<S::Ok, S::Error> {
+    mark.get().serialize(serializer)
 }
 
 #[derive(Debug, Default)]
-pub struct Faults(Vec<Active>);
+pub struct Faults {
+    active: Vec<Active>,
+    count: u64,
+}
 
 #[derive(Debug)]
 struct Active {
+    number: u64,
     fault: Fault,
     /// How many requests it changed.
     acted: u64,
+    /// How many requests are on their way to its byte. They can still end before it.
+    under_way: u32,
     /// Held requests listen here. A release sends, and without a sender they go on.
     gate: watch::Sender<()>,
 }
 
 impl Fault {
-    pub fn check(&self) -> Result<(), &'static str> {
+    pub fn check(&self) -> Result<(), String> {
         let operation = operations()
             .find(|known| known.name == self.operation)
             .ok_or("a fault needs an operation from `putemu operations`")?;
         if matches!(self.effect, Effect::StopUploadAfter(_)) && !operation.is_upload() {
-            return Err("only an upload can stop on its way");
+            return Err("only an upload can stop on its way".to_owned());
         }
         if matches!(self.effect, Effect::Status(status) if !(400..600).contains(&status)) {
-            return Err("the status of a fault is from 400 to 599");
+            return Err("the status of a fault is from 400 to 599".to_owned());
+        }
+        if self.retry_after_seconds.is_some() && !matches!(self.effect, Effect::Status(_)) {
+            return Err("retry_after_seconds requires a status fault".to_owned());
+        }
+        let name = operation.name;
+        if self.file.is_some() && !operation.has_file() {
+            return Err(format!("a request for {name} does not name one file"));
+        }
+        let last = operation.segments();
+        if self.segment.is_some() && last == 0 {
+            return Err(format!("{name} has no segments"));
+        }
+        if self.segment.is_some_and(|it| it == 0 || it > last) {
+            return Err(format!("{name} has only the segments from 1 to {last}"));
         }
         Ok(())
+    }
+
+    /// Whether it acts on everything that the target names.
+    fn covers(&self, operation: &str, target: Target) -> bool {
+        self.operation == operation
+            && (self.file.is_none() || self.file == target.file)
+            && (self.segment.is_none() || self.segment == target.segment)
+    }
+
+    fn target(&self) -> Target {
+        Target {
+            file: self.file,
+            segment: self.segment,
+        }
     }
 }
 
 impl Active {
-    fn new(fault: Fault) -> Self {
-        Self {
-            fault,
-            acted: 0,
-            gate: watch::Sender::new(()),
-        }
-    }
-
     fn is_spent(&self) -> bool {
         self.fault.times == Some(0)
+    }
+
+    fn is_free(&self) -> bool {
+        self.fault.times.is_none_or(|times| times > self.under_way)
+    }
+
+    fn act(&mut self) {
+        self.acted += 1;
+        if let Some(times) = &mut self.fault.times {
+            *times = times.saturating_sub(1);
+        }
     }
 }
 
 impl Faults {
     /// The faults have passed their check.
     pub fn new(faults: &[Fault]) -> Self {
-        Self(faults.iter().cloned().map(Active::new).collect())
+        let mut new = Self::default();
+        for fault in faults {
+            new.push(fault.clone());
+        }
+        new
     }
 
-    /// Replaces the fault that the operation has. A request that it holds stays held.
-    pub fn add(&mut self, fault: Fault) -> Result<(), &'static str> {
+    fn push(&mut self, fault: Fault) {
+        self.count += 1;
+        self.active.push(Active {
+            number: self.count,
+            fault,
+            acted: 0,
+            under_way: 0,
+            gate: watch::Sender::new(()),
+        });
+    }
+
+    /// Replaces the faults that act only where this one acts too. A request that they hold
+    /// stays held.
+    pub fn add(&mut self, fault: Fault) -> Result<(), String> {
         fault.check()?;
-        for active in &mut self.0 {
-            if active.fault.operation == fault.operation {
+        for active in &mut self.active {
+            if fault.covers(&active.fault.operation, active.fault.target()) {
                 active.fault.times = Some(0);
             }
         }
         self.remove_spent();
-        self.0.push(Active::new(fault));
+        self.push(fault);
         Ok(())
     }
 
     /// Held requests go on.
     pub fn clear(&mut self) {
-        self.0.clear();
+        self.active.clear();
     }
 
     /// Lets the held requests go on and says how many there were.
     pub fn release(&self, operation: &str) -> usize {
-        self.0
+        self.active
             .iter()
             .filter(|active| active.fault.operation == operation)
             .map(|active| {
@@ -164,7 +241,7 @@ impl Faults {
     }
 
     pub fn list(&self) -> Vec<Value> {
-        self.0
+        self.active
             .iter()
             .map(|active| {
                 let mut fault = json!(active.fault);
@@ -176,39 +253,124 @@ impl Faults {
     }
 
     fn remove_spent(&mut self) {
-        self.0
+        self.active
             .retain(|active| !active.is_spent() || active.gate.receiver_count() > 0);
     }
 
-    /// Uses the fault of the operation once, if it has something to do now.
-    fn claim(
-        &mut self,
-        operation: &str,
-        moment: Moment,
-    ) -> Option<(Effect, Option<watch::Receiver<()>>)> {
+    /// The one that names the most comes first, and then the oldest one.
+    fn choose(&mut self, operation: &str, target: Target) -> Option<&Active> {
         self.remove_spent();
-        let active = self
-            .0
-            .iter_mut()
-            .find(|active| !active.is_spent() && active.fault.operation == operation)?;
-        if !active.fault.effect.acts(moment) {
-            return None;
-        }
-        active.acted += 1;
-        if let Some(times) = &mut active.fault.times {
-            *times -= 1;
-        }
-        let effect = active.fault.effect;
-        let gate =
-            matches!(effect, Effect::Hold | Effect::HoldReply).then(|| active.gate.subscribe());
-        Some((effect, gate))
+        self.active
+            .iter()
+            .filter(|active| active.is_free() && active.fault.covers(operation, target))
+            .min_by_key(|active| {
+                let Target { file, segment } = active.fault.target();
+                u8::from(file.is_none()) + u8::from(segment.is_none())
+            })
     }
 
-    /// Where the bytes of an upload end too early, if a fault wants that.
-    pub fn end_of_upload(&mut self, operation: &str, length: Option<usize>) -> Option<usize> {
-        match self.claim(operation, Moment::Upload(length))? {
-            (Effect::StopUploadAfter(place), _) => Some(place),
-            _ => None,
+    /// A chosen fault, unless a test ended it since.
+    fn find(&mut self, number: u64) -> Option<&mut Active> {
+        self.active
+            .iter_mut()
+            .find(|active| active.number == number && !active.is_spent())
+    }
+}
+
+/// The one fault of a request. It counts when it acts. Until then, only a request that has
+/// its byte keeps it from the others.
+pub struct Chosen {
+    host: Arc<Host>,
+    life: Life,
+    number: u64,
+    effect: Effect,
+    retry_after_seconds: Option<u32>,
+    gate: Option<watch::Receiver<()>>,
+    mark: Mark,
+    is_under_way: bool,
+}
+
+impl Chosen {
+    pub fn new(
+        host: &Arc<Host>,
+        life: &Life,
+        (operation, target): (&str, Target),
+        mark: &Mark,
+    ) -> Option<Self> {
+        let mut world = host.enter(life)?;
+        let active = world.faults.choose(operation, target)?;
+        Some(Self {
+            host: Arc::clone(host),
+            life: life.clone(),
+            number: active.number,
+            effect: active.fault.effect,
+            retry_after_seconds: active.fault.retry_after_seconds,
+            gate: None,
+            mark: Arc::clone(mark),
+            is_under_way: false,
+        })
+    }
+
+    /// Whether it does something now, or at one of the bytes that come now.
+    fn starts(&mut self, moment: Moment) -> bool {
+        if !self.effect.acts(moment) {
+            return false;
+        }
+        let Some(mut world) = self.host.enter(&self.life) else {
+            return false;
+        };
+        let Some(active) = world.faults.find(self.number).filter(|it| it.is_free()) else {
+            return false;
+        };
+        if self.effect.acts_at_once() {
+            active.act();
+            let _ = self.mark.set(self.effect);
+            if matches!(self.effect, Effect::Hold | Effect::HoldReply) {
+                self.gate = Some(active.gate.subscribe());
+            }
+        } else {
+            active.under_way += 1;
+            self.is_under_way = true;
+        }
+        true
+    }
+
+    /// Where the bytes of an upload end too early, if it wants that.
+    pub fn end_of_upload(&mut self, length: Option<usize>) -> Option<usize> {
+        let Effect::StopUploadAfter(place) = self.effect else {
+            return None;
+        };
+        self.starts(Moment::Upload(length)).then_some(place)
+    }
+
+    /// Its byte is here.
+    pub fn act(&mut self) {
+        if !std::mem::take(&mut self.is_under_way) {
+            return;
+        }
+        let _ = self.mark.set(self.effect);
+        if let Some(mut world) = self.host.enter(&self.life)
+            && let Some(active) = world.faults.find(self.number)
+        {
+            active.under_way -= 1;
+            active.act();
+        }
+    }
+
+    async fn released(&mut self) {
+        if let Some(mut gate) = self.gate.take() {
+            let _ = gate.changed().await;
+        }
+    }
+}
+
+impl Drop for Chosen {
+    fn drop(&mut self) {
+        if self.is_under_way
+            && let Some(mut world) = self.host.enter(&self.life)
+            && let Some(active) = world.faults.find(self.number)
+        {
+            active.under_way -= 1;
         }
     }
 }
@@ -219,52 +381,55 @@ pub fn end_connection() -> ! {
     resume_unwind(Box::new("a fault ended this connection"));
 }
 
-/// Acts around the answer of a known operation. `send` does the rest. There is no answer
-/// when the client left.
-pub async fn around(
-    host: &Host,
-    life: &Life,
-    operation: &Operation,
-    method: &Method,
-    answer: impl Future<Output = Option<Response<Bytes>>>,
-) -> Option<(Response<Bytes>, Option<Effect>)> {
-    let claim = |moment| host.enter(life)?.faults.claim(operation.name, moment);
-    if let Some((effect, gate)) = claim(Moment::Before) {
-        if let Some(mut gate) = gate {
-            let _ = gate.changed().await;
-        }
-        match effect {
-            Effect::Status(status) => {
-                let message = format!("A fault for {} is on", operation.name);
-                let error = ApiError::new(status, "PUTEMU_FAULT", message);
-                return Some((error_reply(&error), None));
-            }
-            Effect::DelayMs(time) => sleep(Duration::from_millis(time.into())).await,
-            _ => {}
-        }
-        return Some((answer.await?, None));
+/// Acts before the request does its work. An error replaces the work.
+pub async fn before(fault: &mut Option<Chosen>, operation: &Operation) -> Option<Response<Bytes>> {
+    let chosen = fault.as_mut()?;
+    if !chosen.starts(Moment::Before) {
+        return None;
     }
-    let reply = answer.await?;
+    chosen.released().await;
+    match chosen.effect {
+        Effect::Status(status) => {
+            let message = format!("A fault for {} is on", operation.name);
+            let mut reply = error_reply(&ApiError::new(status, "PUTEMU_FAULT", message));
+            if let Some(seconds) = chosen.retry_after_seconds {
+                reply
+                    .headers_mut()
+                    .insert(header::RETRY_AFTER, seconds.into());
+            }
+            return Some(reply);
+        }
+        Effect::DelayMs(time) => sleep(Duration::from_millis(time.into())).await,
+        _ => {}
+    }
+    None
+}
+
+/// Acts on the reply of the finished work. `send` does the rest. A fault that finds nothing
+/// to do is free for the next request.
+pub async fn after(fault: &mut Option<Chosen>, method: &Method, reply: &Response<Bytes>) {
     let has_body = method != Method::HEAD
         && ![StatusCode::NO_CONTENT, StatusCode::NOT_MODIFIED].contains(&reply.status());
     let is_open = reply.extensions().get::<Connection>().is_some();
     let length = (!is_open).then(|| if has_body { reply.body().len() } else { 0 });
-    let Some((effect, gate)) = claim(Moment::Reply(length)) else {
-        return Some((reply, None));
+    let Some(chosen) = fault else {
+        return;
     };
-    if let Some(mut gate) = gate {
-        let _ = gate.changed().await;
+    if chosen.starts(Moment::Reply(length)) {
+        chosen.released().await;
+    } else {
+        *fault = None;
     }
-    Some((reply, Some(effect)))
 }
 
 /// Sends a reply piece by piece, so a fault or a reset can end it.
 pub fn send(
     reply: Response<Bytes>,
     updates: Option<Source>,
-    effect: Option<Effect>,
+    fault: Option<Chosen>,
     life: Life,
 ) -> Response {
+    let effect = fault.as_ref().map(|fault| fault.effect);
     if matches!(effect, Some(Effect::LoseReply)) {
         end_connection();
     }
@@ -277,7 +442,7 @@ pub fn send(
         source: updates.unwrap_or(Source::Whole(Some(bytes))),
         ready: Bytes::new(),
         sent: 0,
-        effect,
+        fault,
     };
     let pieces = stream::unfold(Some((start, life)), |sending| async move {
         let (mut sending, mut life) = sending?;
@@ -298,14 +463,15 @@ struct Sending {
     /// Bytes that did not go out so far.
     ready: Bytes,
     sent: usize,
-    effect: Option<Effect>,
+    fault: Option<Chosen>,
 }
 
 impl Sending {
     /// The next bytes, nothing after the last ones, or an error when a fault ends it.
     async fn next(&mut self) -> io::Result<Option<Bytes>> {
+        let effect = self.fault.as_ref().map(|fault| fault.effect);
         let is_stopped = matches!(
-            self.effect,
+            effect,
             Some(Effect::CutAfter(limit) | Effect::StallAfter(limit)) if self.sent >= limit
         );
         if self.ready.is_empty() && !is_stopped {
@@ -315,10 +481,19 @@ impl Sending {
             }
         }
         let start = self.sent;
-        let end = next_piece(self.effect, start, start + self.ready.len()).await;
+        let length = start + self.ready.len();
+        let acts = match effect {
+            Some(Effect::ChangeByte(place)) => (start..length.min(start + CHUNK)).contains(&place),
+            Some(Effect::BytesPerSecond(_)) => true,
+            _ => is_stopped,
+        };
+        if acts && let Some(fault) = &mut self.fault {
+            fault.act();
+        }
+        let end = next_piece(effect, start, length).await;
         let end = end.ok_or_else(|| io::Error::other("putemu ended this reply"))?;
         let mut piece = self.ready.split_to(end - start);
-        if let Some(Effect::ChangeByte(place)) = self.effect
+        if let Some(Effect::ChangeByte(place)) = effect
             && (start..end).contains(&place)
         {
             let mut changed = piece.to_vec();
@@ -361,16 +536,39 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
+    use crate::server::lock;
+
+    const LIST: (&str, Target) = (
+        "files.list",
+        Target {
+            file: None,
+            segment: None,
+        },
+    );
+
+    fn fault(effect: Effect) -> Fault {
+        Fault {
+            operation: "files.list".to_owned(),
+            file: None,
+            segment: None,
+            effect,
+            retry_after_seconds: None,
+            times: None,
+        }
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn an_empty_reply_gets_lost_too() {
         for status in [200, 204, 304] {
-            let life = watch::Sender::new(());
-            let receiver = life.subscribe();
+            let host = Host::for_test();
+            lock(&host.world).faults.push(fault(Effect::LoseReply));
             let router = Router::new().fallback(move || async move {
+                let life = lock(&host.world).life();
+                let mut fault = Chosen::new(&host, &life, LIST, &Mark::default());
                 let mut reply = Response::new(Bytes::new());
                 *reply.status_mut() = StatusCode::from_u16(status).unwrap();
-                send(reply, None, Some(Effect::LoseReply), Life::new(receiver))
+                after(&mut fault, &Method::GET, &reply).await;
+                send(reply, None, fault, life)
             });
             let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
             let address = listener.local_addr().unwrap();
@@ -385,26 +583,43 @@ mod tests {
     }
 
     #[test]
-    fn a_release_counts_every_held_request() {
-        let fault = Fault {
-            operation: "files.list".to_owned(),
-            effect: Effect::Hold,
-            times: None,
+    fn only_a_request_with_the_byte_takes_the_fault() {
+        let host = Host::for_test();
+        let cut = Fault {
+            times: Some(1),
+            ..fault(Effect::CutAfter(9))
         };
-        let mut faults = Faults::new(&[fault]);
+        lock(&host.world).faults.push(cut);
+        let life = lock(&host.world).life();
+        let choose = || Chosen::new(&host, &life, LIST, &Mark::default());
+        let (mut short, mut long, mut later) =
+            (choose().unwrap(), choose().unwrap(), choose().unwrap());
+        assert!(!short.starts(Moment::Reply(Some(0))));
+        assert!(long.starts(Moment::Reply(Some(10))));
+        assert!(!later.starts(Moment::Reply(Some(10))));
+        drop(long);
+        assert!(later.starts(Moment::Reply(Some(10))));
+        later.act();
+        assert!(choose().is_none());
+    }
+
+    #[test]
+    fn a_release_counts_every_held_request() {
+        let host = Host::for_test();
+        lock(&host.world).faults.push(fault(Effect::Hold));
+        let life = lock(&host.world).life();
         let runtime = tokio::runtime::Runtime::new().unwrap();
         for _ in 0..500 {
             let held: Vec<_> = (0..8)
                 .map(|_| {
-                    let mut gate = faults
-                        .claim("files.list", Moment::Before)
-                        .unwrap()
-                        .1
-                        .unwrap();
+                    let mark = Mark::default();
+                    let mut fault = Chosen::new(&host, &life, LIST, &mark).unwrap();
+                    assert!(fault.starts(Moment::Before));
+                    let mut gate = fault.gate.take().unwrap();
                     runtime.spawn(async move { gate.changed().await.is_ok() })
                 })
                 .collect();
-            assert_eq!(faults.release("files.list"), 8);
+            assert_eq!(lock(&host.world).faults.release("files.list"), 8);
             for request in held {
                 assert!(runtime.block_on(request).unwrap());
             }

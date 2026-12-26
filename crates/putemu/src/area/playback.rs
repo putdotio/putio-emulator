@@ -180,16 +180,22 @@ pub const OPERATIONS: &[Operation] = &[
 
 fn subtitles(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     let file = any_file(state, call)?;
-    let tracks: Vec<_> = state
-        .files
-        .subtitles(file)
+    let found = state.files.subtitles(file);
+    let tracks: Vec<_> = found
         .iter()
         .map(|track| subtitle(call, file, track))
         .collect();
     let default = tracks
-        .first()
+        .get(default_track(&found).unwrap_or(0))
         .map_or(Value::Null, |track| track["key"].clone());
     ok(json!({ "default": default, "subtitles": tracks }))
+}
+
+/// The first one that wants it, because a stream can have only one.
+fn default_track(tracks: &[&File]) -> Option<usize> {
+    tracks
+        .iter()
+        .position(|track| track.language.as_ref().is_some_and(|known| known.default))
 }
 
 fn subtitle_download(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
@@ -294,17 +300,26 @@ fn hls_master(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
         ));
     }
     can_stream(state, file)?;
+    let default_limit = if state.account.is_on("hide_subtitles") {
+        "0"
+    } else {
+        "-1"
+    };
     let limit = call
         .query
         .get("max_subtitle_count")
-        .and_then(|value| value.parse().ok())
+        .map_or(default_limit, String::as_str)
+        .parse()
         .unwrap_or(usize::MAX);
-    let tracks: Vec<_> = state
-        .files
-        .subtitles(file)
-        .into_iter()
-        .take(limit)
-        .map(|track| SubtitleLink {
+    let mut found = state.files.subtitles(file);
+    found.truncate(limit);
+    let default = default_track(&found);
+    let tracks: Vec<_> = found
+        .iter()
+        .enumerate()
+        .map(|(place, track)| SubtitleLink {
+            language: track.language.clone(),
+            is_default: default == Some(place),
             name: track.stem().to_owned(),
             url: signed(
                 call,
@@ -388,11 +403,15 @@ fn content(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
 
 fn subtitle(call: &Call<'_>, file: &File, track: &File) -> Value {
     let key = subtitle_key(track);
+    let (language, code) = track
+        .language
+        .as_ref()
+        .map_or(("Undetermined", "und"), |known| (&known.name, &known.code));
     json!({
         "format": "srt",
         "key": key,
-        "language": "Undetermined",
-        "language_code": "und",
+        "language": language,
+        "language_code": code,
         "name": track.name,
         "source": "folder",
         "url": signed(call, &format!("/v2/files/{}/subtitles/download-{}", file.id, track.id)),

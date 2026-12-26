@@ -1,0 +1,51 @@
+/** A file of a situation. One with `files` is a folder. */
+export type OwnFile = {
+  id: number;
+  name: string;
+  files?: ReadonlyArray<OwnFile>;
+  created_at?: string;
+  updated_at?: string;
+  sort_by?: string;
+  start_from?: number;
+  shared_by?: string;
+  text?: string;
+  language?: { code: string; name: string; default?: boolean };
+};
+
+/** What goes wrong. Bytes count from the start of the reply. */
+export type Effect =
+  | "hold"
+  | "hold_reply"
+  | "lose_reply"
+  | { status: number }
+  | { delay_ms: number }
+  | { bytes_per_second: number }
+  | { cut_after: number }
+  | { stall_after: number }
+  | { change_byte: number }
+  | { stop_upload_after: number };
+
+export type Fault = {
+  /** A name from `putemu operations`. */
+  operation: string;
+  effect: Effect;
+  /** Send Retry-After with a status fault, in whole seconds (0 or more). */
+  retry_after_seconds?: number;
+  /** Acts only on this file, or on the list of this folder. */
+  file?: number;
+  /** Acts only on this segment of a stream. The first one is 1. */
+  segment?: number;
+  /** How many requests it acts on. Without it, all of them. */
+  times?: number;
+};
+
+export type SituationName = "expired-account" | "lost-file" | "one-503";
+
+export type Situation = {
+  account?: { status?: "active" | "inactive" | "stranger"; days_until_files_are_deleted?: number };
+  /** They replace the sample files. */
+  files?: ReadonlyArray<OwnFile>;
+  /** These videos show in lists, but do not play. */
+  lost_files?: ReadonlyArray<number>;
+  faults?: ReadonlyArray<Fault>;
+};

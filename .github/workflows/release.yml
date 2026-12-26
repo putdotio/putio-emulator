@@ -212,7 +212,7 @@ jobs:
         run: .github/install.sh "$VERSION"
       - name: Install the formula on Linux
         if: runner.os == 'Linux'
-        run: docker run --rm --platform "$PLATFORM" --volume "$PWD:/work:ro" --workdir /work ghcr.io/homebrew/brew .github/install.sh "$VERSION"
+        run: docker run --rm --platform "$PLATFORM" --volume "$PWD:/work:ro" --workdir /work debian:13-slim .github/install.sh "$VERSION"
 
   # Holds the bot key, so it runs no code from this repository.
   publish:

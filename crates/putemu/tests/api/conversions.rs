@@ -1,6 +1,4 @@
-mod common;
-
-use common::{Putemu, VIDEO};
+use crate::common::{Putemu, VIDEO};
 use serde_json::{Value, json};
 
 /// Downloads a video that put.io converts before it plays.
@@ -86,6 +84,30 @@ fn a_conversion_can_fail_and_start_again() {
     assert_eq!(queue(&putemu), json!([]));
     let again = json!({ "id": id, "status": "IN_QUEUE" });
     assert_eq!(putemu.post(&mp4, &json!({})).1["mp4"], again);
+}
+
+#[test]
+fn a_conversion_can_fail_in_the_start_reply() {
+    let putemu = Putemu::start(&[]);
+    let id = add_video(&putemu, "Fail-start.mkv");
+    let mp4 = format!("/v2/files/{id}/mp4");
+    let start = || putemu.post(&mp4, &json!({}));
+    let failed = json!({ "id": id, "status": "ERROR" });
+    let reply = json!({ "status": "OK", "mp4": failed });
+    assert_eq!(start(), (200, reply.clone()));
+    assert_eq!(queue(&putemu), json!([]));
+    putemu.at("10:01:00");
+    assert_eq!(putemu.read(&mp4).1, reply);
+    assert_eq!(file(&putemu, id)["is_mp4_available"], false);
+    assert_eq!(start().1, reply);
+
+    let rename = json!({ "file_id": id, "name": "Tide.mkv" });
+    assert_eq!(putemu.post("/v2/files/rename", &rename).0, 200);
+    assert_eq!(putemu.read(&mp4).1["mp4"], failed);
+    assert_eq!(start().1["mp4"]["status"], "IN_QUEUE");
+    assert_eq!(queue(&putemu)[0]["id"], id);
+    putemu.at("10:01:12");
+    assert_eq!(putemu.read(&mp4).1["mp4"]["status"], "COMPLETED");
 }
 
 #[test]

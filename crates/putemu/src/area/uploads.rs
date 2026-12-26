@@ -13,7 +13,7 @@ use crate::world::State;
 
 /// All uploaded bytes of one world. This keeps the memory small and is not a
 /// limit of put.io.
-const STORED_BYTES: usize = 64 * 1024 * 1024;
+pub const STORED_BYTES: usize = 64 * 1024 * 1024;
 
 /// The protocol of these requests. Each reply names its version.
 pub const TUS: (&str, &str) = ("/files/", "tus-resumable");

@@ -1,11 +1,9 @@
-mod common;
-
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::thread::sleep;
 use std::time::Duration;
 
-use common::{Putemu, VIDEO, rest, wait_for};
+use crate::common::{Putemu, VIDEO, rest, wait_for};
 use serde_json::{Value, json};
 
 const MB: usize = 1024 * 1024;
@@ -208,6 +206,19 @@ fn a_fault_stops_an_upload_after_some_bytes() {
     let effect = json!({ "stop_upload_after": 1 });
     let wrong = json!({ "operation": "files.list", "effect": effect });
     assert_eq!(putemu.control("POST", "fault", &wrong).0, 400);
+}
+
+#[test]
+fn a_form_that_never_begins_has_a_limit() {
+    let putemu = Putemu::start(&[]);
+    let body = vec![0; 70 * MB];
+    let mut stream = begin(&putemu, &putemu.token, body.len());
+    stream.write_all(&body).unwrap();
+    let (status, error) = reply(stream);
+    assert_eq!(
+        (status, &error["error_type"]),
+        (413, &json!("PUTEMU_TOO_LARGE"))
+    );
 }
 
 #[test]

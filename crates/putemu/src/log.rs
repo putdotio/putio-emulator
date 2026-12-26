@@ -3,6 +3,7 @@ use std::collections::VecDeque;
 use serde::Serialize;
 use serde_json::{Value, json};
 
+use crate::fault::{Mark, write_mark};
 use crate::operation::Values;
 
 const LIMIT: usize = 10_000;
@@ -30,7 +31,8 @@ fn shown(text: &str) -> String {
     shown
 }
 
-/// What one request did. It has no token, header, body or option value.
+/// What one request did. It has no token, header or body, and no option value except the
+/// number of a folder.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Entry {
     pub number: u64,
@@ -38,12 +40,18 @@ pub struct Entry {
     /// The shape of the path for a known operation, or the path itself.
     pub path: String,
     pub operation: Option<&'static str>,
+    /// What the address names: a file, a folder or something else with an ID.
     pub file: Option<u64>,
+    pub segment: Option<usize>,
     /// Nothing when no reply went out: the client left, or a fault ended the upload.
     pub status: Option<u16>,
     pub unknown_options: Vec<String>,
     /// `putemu` could not answer the request or ignored a part of it.
     pub unknown: bool,
+    /// What a fault did so far. `status` is the reply that the request had without a cut or
+    /// a loss.
+    #[serde(serialize_with = "write_mark")]
+    pub fault: Mark,
 }
 
 #[derive(Debug, Default)]
@@ -241,9 +249,11 @@ mod tests {
                 path: "/".to_owned(),
                 operation: None,
                 file: None,
+                segment: None,
                 status: Some(501),
                 unknown_options: Vec::new(),
                 unknown: true,
+                fault: Mark::default(),
             });
         }
         assert_eq!(log.dropped(), 3);

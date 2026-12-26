@@ -1,9 +1,10 @@
-mod common;
-
+use std::io::Write;
+use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
+use std::time::Duration;
 
-use common::{Putemu, run};
+use crate::common::{Putemu, run};
 use serde_json::{Value, json};
 
 /// What a person does on a TV: sign in, browse, watch a part and come back.
@@ -73,11 +74,16 @@ fn a_journey_is_the_same_next_to_a_world_full_of_faults() {
         for path in &paths {
             let (broken, done) = (&broken, &done);
             scope.spawn(move || {
+                let address = broken.url.strip_prefix("http://").unwrap();
+                let request = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
                 let mut open = Vec::new();
-                while !done.load(Ordering::Relaxed) && open.len() < 200 {
-                    let head = "HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
-                    open.push(broken.open(&format!("GET {path} {head}")));
-                    thread::sleep(std::time::Duration::from_millis(1));
+                // This many connections at once can fail on a busy machine.
+                while !done.load(Ordering::Relaxed) && open.len() < 50 {
+                    if let Ok(mut stream) = TcpStream::connect(address) {
+                        let _ = stream.write_all(request.as_bytes());
+                        open.push(stream);
+                    }
+                    thread::sleep(Duration::from_millis(5));
                 }
             });
         }

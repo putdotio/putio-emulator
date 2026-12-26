@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use jiff::Timestamp;
+use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 
 use super::account::{MADE_UP_DATE, USER_ID};
@@ -9,6 +9,9 @@ use super::organize::post;
 use crate::api::{ApiError, Call, Reply, ok};
 use crate::operation::{Access, Evidence, Method, Operation, OptionKind, get};
 use crate::world::{Setup, State};
+
+/// The public API documentation names this time.
+const CODE_LIFE: SignedDuration = SignedDuration::from_mins(60);
 
 pub const PASSWORD: &str = "putemu-password";
 pub const TWO_FACTOR_CODE: &str = "123456";
@@ -211,6 +214,8 @@ pub struct Auth {
     /// the token that the world starts with.
     logins: Vec<Login>,
     codes: BTreeMap<String, Code>,
+    /// How many codes there were, so that no later one repeats a used one.
+    codes_given: u64,
     recovery: RecoveryCodes,
 }
 
@@ -281,6 +286,7 @@ enum LoginState {
 
 #[derive(Debug)]
 struct Code {
+    given_at: Timestamp,
     app_id: u64,
     client_name: String,
     token: Option<String>,
@@ -311,6 +317,7 @@ impl Default for Auth {
                 state: LoginState::Active,
             }],
             codes: BTreeMap::new(),
+            codes_given: 0,
             recovery: RecoveryCodes::new(0, MADE_UP_DATE.to_owned()),
         }
     }
@@ -324,8 +331,10 @@ impl Auth {
         app_id: u64,
         client_name: &str,
     ) -> String {
-        let code = code_text(setup.number * 1_000_000 + self.codes.len() as u64);
+        let code = code_text(setup.number * 1_000_000 + self.codes_given);
+        self.codes_given += 1;
         let waiting = Code {
+            given_at: now,
             app_id,
             client_name: client_name.to_owned(),
             token: None,
@@ -339,7 +348,7 @@ impl Auth {
 
     /// Does what the link page does. Returns false for a code it never gave out.
     pub fn approve(&mut self, setup: &Setup, now: Timestamp, code: &str) -> bool {
-        let Some(waiting) = self.codes.get(code) else {
+        let Some(waiting) = self.waiting(code, now) else {
             return false;
         };
         if waiting.token.is_none() {
@@ -372,9 +381,20 @@ impl Auth {
         token
     }
 
-    /// `None` for an unknown code, `Some(None)` while nobody approved it.
-    pub fn code_token(&self, code: &str) -> Option<Option<&str>> {
-        self.codes.get(code).map(|code| code.token.as_deref())
+    fn waiting(&self, code: &str, now: Timestamp) -> Option<&Code> {
+        self.codes
+            .get(code)
+            .filter(|code| now.duration_since(code.given_at) < CODE_LIFE)
+    }
+
+    /// `None` for a code that is unknown, old or used, `Some(None)` while nobody approved
+    /// it. The token comes once, also when its reply gets lost.
+    fn take_token(&mut self, code: &str, now: Timestamp) -> Option<Option<String>> {
+        let token = self.waiting(code, now)?.token.clone();
+        if token.is_some() {
+            self.codes.remove(code);
+        }
+        Some(token)
     }
 
     pub fn session(&self, setup: &Setup, token: &str) -> Option<Session> {
@@ -420,11 +440,6 @@ impl Auth {
     }
 }
 
-fn app_id(call: &Call<'_>, text: Option<&str>) -> u64 {
-    let number = text.or(call.query.get("app_id").map(String::as_str));
-    number.and_then(|id| id.parse().ok()).unwrap_or(1)
-}
-
 fn client_name<'a>(call: &'a Call<'_>) -> &'a str {
     call.query
         .get("client_name")
@@ -443,9 +458,13 @@ fn field<'a>(call: &'a Call<'_>, name: &str) -> &'a str {
 }
 
 fn create_code(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let app_id = call.query.get("app_id").and_then(|id| id.parse().ok());
+    let app_id = app_id
+        .filter(|id| *id > 0)
+        .ok_or_else(|| ApiError::invalid_value("app_id"))?;
     let code = state
         .auth
-        .create_code(call.setup, call.now, app_id(call, None), client_name(call));
+        .create_code(call.setup, call.now, app_id, client_name(call));
     let qr_code_url = format!("{}/v2/oauth2/oob/qr/{code}", call.base);
     ok(json!({ "code": code, "qr_code_url": qr_code_url }))
 }
@@ -453,14 +472,14 @@ fn create_code(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
 fn check_code(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     let token = state
         .auth
-        .code_token(call.key())
+        .take_token(call.key(), call.now)
         .ok_or_else(ApiError::not_found)?;
     ok(json!({ "oauth_token": token }))
 }
 
 fn link_device(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     let code = field(call, "code").to_uppercase();
-    let waiting = state.auth.codes.get(&code);
+    let waiting = state.auth.waiting(&code, call.now);
     let waiting = waiting.ok_or_else(ApiError::not_found)?;
     let app = app_json(waiting.app_id, &waiting.client_name);
     state.auth.approve(call.setup, call.now, &code);
@@ -495,7 +514,7 @@ fn login(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     } else {
         LoginState::Active
     };
-    let app = app_id(call, Some(call.key()));
+    let app = call.key().parse().unwrap_or(1);
     let token = state
         .auth
         .sign_in(call.setup, call.now, app, client_name(call), next);
@@ -585,11 +604,9 @@ fn refresh_recovery_codes(state: &mut State, call: &Call<'_>) -> Result<Reply, A
     recovery_codes(state, call)
 }
 
-/// `putemu` sends no mail. The key of the link is always `RESET_KEY`.
-fn forgot_password(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
-    if field(call, "mail") != state.account.mail {
-        return Err(ApiError::not_found());
-    }
+/// `putemu` sends no mail and answers every address the same way. The key of the link is
+/// always `RESET_KEY`.
+fn forgot_password(_: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
     ok(json!({}))
 }
 
@@ -714,16 +731,29 @@ mod tests {
         let setup = Setup::new(1, ([127, 0, 0, 1], 1).into(), Options::default());
         let mut auth = Auth::default();
         let code = auth.create_code(&setup, Timestamp::UNIX_EPOCH, 1, "TV");
-        assert_eq!(auth.code_token(&code), Some(None));
-        assert!(auth.approve(&setup, Timestamp::UNIX_EPOCH, &code));
-        let token = auth.code_token(&code).flatten().map(str::to_owned).unwrap();
-        assert!(auth.approve(&setup, Timestamp::UNIX_EPOCH, &code));
-        assert_eq!(auth.code_token(&code).flatten(), Some(token.as_str()));
+        let now = Timestamp::UNIX_EPOCH;
+        assert_eq!(auth.take_token(&code, now), Some(None));
+        assert!(auth.approve(&setup, now, &code));
+        assert!(auth.approve(&setup, now, &code));
+        let token = auth.take_token(&code, now).flatten().unwrap();
         assert_eq!(
             auth.session(&setup, &token),
             Some(Session::Account { token_id: 2 })
         );
-        assert!(!auth.approve(&setup, Timestamp::UNIX_EPOCH, "NOPE"));
-        assert_eq!(auth.code_token("NOPE"), None);
+        assert_eq!(auth.take_token(&code, now), None);
+        assert!(!auth.approve(&setup, now, "NOPE"));
+    }
+
+    #[test]
+    fn a_new_code_never_repeats_a_used_one() {
+        let setup = Setup::new(1, ([127, 0, 0, 1], 1).into(), Options::default());
+        let mut auth = Auth::default();
+        let now = Timestamp::UNIX_EPOCH;
+        let first = auth.create_code(&setup, now, 1, "TV");
+        let second = auth.create_code(&setup, now, 2, "Phone");
+        assert!(auth.approve(&setup, now, &first));
+        assert!(auth.take_token(&first, now).flatten().is_some());
+        let third = auth.create_code(&setup, now, 3, "Web");
+        assert_eq!(BTreeSet::from([&first, &second, &third]).len(), 3);
     }
 }

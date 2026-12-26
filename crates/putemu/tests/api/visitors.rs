@@ -1,8 +1,6 @@
-mod common;
-
 use std::io::Read;
 
-use common::Putemu;
+use crate::common::{Putemu, STEADY};
 use serde_json::{Value, json};
 
 const TOKEN: &str = "oauth_token=putemu-token";
@@ -95,7 +93,13 @@ fn a_config_has_an_end() {
     let set = |key: &str, value: &str| {
         let body = json!({ "value": value }).to_string();
         putemu
-            .send("PUT", &format!("/v2/config/{key}?{TOKEN}"), &[], &body)
+            .send_by(
+                &STEADY,
+                "PUT",
+                &format!("/v2/config/{key}?{TOKEN}"),
+                &[],
+                &body,
+            )
             .0
     };
     assert_eq!(set("large", &"x".repeat(100_000)), 413);
@@ -112,7 +116,7 @@ fn a_request_cannot_write_to_the_terminal() {
     assert_eq!(putemu.get(&path).0, 200);
     let port = putemu.url.rsplit(':').next().unwrap();
     for json in [&["--json"][..], &[]] {
-        let output = common::run(&[json, &["--port", port, "log"]].concat()).stdout;
+        let output = crate::common::run(&[json, &["--port", port, "log"]].concat()).stdout;
         let text = String::from_utf8(output).unwrap();
         assert_eq!(text.lines().count(), 1, "{text}");
         assert!(!text.trim_end().contains(char::is_control), "{text:?}");

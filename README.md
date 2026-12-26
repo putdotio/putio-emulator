@@ -9,7 +9,7 @@
 </div>
 
 > [!NOTE]
-> In development. You can sign in, manage and upload files, add transfers and play a video. There is no release yet.
+> In development. You can sign in, manage and upload files, add transfers and play a video.
 
 `putemu` is one program that behaves like the put.io API, so you can build and
 test a put.io client without an account or a network connection.
@@ -17,9 +17,11 @@ test a put.io client without an account or a network connection.
 ## Use it
 
 ```bash
-cargo install --git https://github.com/putdotio/putio-emulator putemu
+brew install putdotio/tap/putemu
 putemu start
 ```
+
+It runs on Linux and on Macs with Apple silicon.
 
 It prints a link to a video that plays in your browser. Point your client at
 `http://127.0.0.1:7888`. You can sign in with a device
@@ -36,7 +38,8 @@ code, use the token `putemu-token`, or type these made-up values:
 | --- | --- |
 | `putemu start` | Starts put.io and shows each request |
 | `putemu world` | Makes another put.io in the running `putemu`, with its own port, token and data |
-| `putemu fault OPERATION EFFECT` | Breaks the replies of one operation |
+| `putemu fault OPERATION EFFECT` | Breaks the replies of one operation. `--file` and `--segment` choose one file, folder or HLS segment |
+| `putemu expire-links` | Refuses every link to a file so far. A client must get new ones |
 | `putemu reset` | Starts this put.io again with the same address and token. Devices sign in again |
 | `putemu close --port PORT` | Ends a put.io that `putemu world` made, and frees its port |
 | `putemu approve CODE` | Signs in the device that shows this code |
@@ -52,6 +55,20 @@ code, use the token `putemu-token`, or type these made-up values:
 | `one-503` | The first request for an HLS stream fails |
 
 You can also write your own [JSON file](crates/putemu/situations) and use its path.
+`files` in it replaces the sample files. One with `files` of its own is a folder:
+
+```json
+{
+  "files": [
+    { "id": 10, "name": "Films", "files": [{ "id": 11, "name": "Dunes.mp4", "start_from": 30 }] },
+    { "id": 12, "name": "Tide.mp4", "shared_by": "kim", "created_at": "2026-01-02T12:00:00" }
+  ]
+}
+```
+
+A folder can have `sort_by`. A `.srt` file can have its own `text` and a `language`,
+such as `{ "code": "en", "name": "English", "default": true }`.
+
 Situations follow the put.io clients. Nobody compared their answers with put.io.
 
 - Every command has `--json` and `--port`. The port chooses the put.io.
@@ -70,6 +87,7 @@ a secret. A test sends the secret as `Authorization: Bearer SECRET`:
 | `GET /_putemu/fault` | | Lists the faults, how many requests each one changed (`acted`) and how many wait |
 | `POST /_putemu/fault/release` | `{"operation": "files.list"}` | Lets the requests go on that `"effect": "hold"` stopped, and the replies that `hold_reply` stopped after their work |
 | `POST /_putemu/fault/clear` | | Removes every fault |
+| `POST /_putemu/links/expire` | | Refuses every link to a file so far |
 | `POST /_putemu/clock` | `{"now": "2026-01-05T12:00:00Z"}` | Stops the clock at this time |
 | `POST /_putemu/reset` | | Starts this put.io again |
 | `POST /_putemu/close` | | Ends this put.io and frees its port. The first one ends only with `putemu` |
@@ -78,9 +96,22 @@ a secret. A test sends the secret as `Authorization: Bearer SECRET`:
 
 - A situation can give one operation several faults. They act in their order: the
   next one waits until the one before has used its `times`.
-- A fault that works on bytes does nothing to a reply without these bytes, such as
-  the reply to a `HEAD`. It does not count in `times` or `acted` then. `lose_reply`
-  works on every reply.
+- A `status` fault (400–599) can send `Retry-After`. Set `retry_after_seconds` to a
+  whole number of seconds, including zero. For example,
+  `{"operation": "files.list", "effect": {"status": 429}, "retry_after_seconds": 60, "times": 1}`
+  is `putemu fault files.list status=429 --retry-after-seconds 60 --times 1`.
+- A fault can name a `file` and a `segment`, and leaves the others alone. This breaks
+  one segment of a stream once:
+  `{"operation": "media.hls.segment", "file": 1001, "segment": 3, "effect": {"status": 404}, "times": 1}`.
+  For `files.list`, `file` is the folder. A fault that names more comes first.
+- A request uses at most one fault, chosen when it arrives. The fault counts in `times`
+  and `acted` only when it acts. A cut that the reply never reaches waits for the next
+  request.
+- `fault` in the log names what a fault did to a request. `status` is then the reply
+  that `putemu` had ready, also when it got lost.
+- After `expire-links`, old links to videos, streams, segments and subtitles answer
+  401. The account stays signed in and gets its new token from
+  `/v2/account/info?download_token=1`. A reply that already began goes on.
 - `stop_upload_after` counts the bytes of the whole request and ends the connection
   there. It works on uploads only.
 - A web app uploads with `tus` to `/files/`. A client that lost its connection asks
@@ -89,8 +120,13 @@ a secret. A test sends the secret as `Authorization: Bearer SECRET`:
   sample video has an HLS stream, also when you upload it.
 - A transfer ends after 14 seconds of the clock with a copy of the sample video.
   A link to `fail.example` fails after 7 seconds. Move the clock to skip the wait.
+- A public link of a file ends after 48 hours of the clock and stays in the list until
+  its owner revokes it. `putemu` has no page for guests yet.
 - A video that is not an MP4, such as `film.mkv`, needs a conversion first. It takes
-  12 seconds of the clock. A video whose name starts with `fail` fails after 7.
+  12 seconds of the clock. If the name starts with `fail-start`, the video stays
+  out of the queue. The start reply is HTTP 200 with `"status": "OK"` and
+  `mp4.status` set to `ERROR`. Other names starting with `fail` fail after 7
+  seconds. Remove the `fail` prefix and start again to get a copy.
 - The web app hears of changes to files, transfers and conversions over SockJS at
   `/socket/sockjs`, without a WebSocket. Two changes that come close together can
   arrive as one state. A cut or a stall of `updates.open` breaks its connection.

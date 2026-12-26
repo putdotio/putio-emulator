@@ -1,6 +1,4 @@
-mod common;
-
-use common::Putemu;
+use crate::common::Putemu;
 use serde_json::{Value, json};
 
 fn records(world: &Putemu) -> Value {
@@ -109,6 +107,23 @@ fn a_token_from_elsewhere_stays_secret() {
     assert_eq!(records[7]["form"], known);
     assert_eq!(records[6]["json"]["value"], json!([known]));
     assert_eq!(records[6]["form"]["value"], json!([known]).to_string());
+}
+
+#[test]
+fn a_record_shows_which_link_a_client_used() {
+    let putemu = Putemu::start(&["--record"]);
+    let path = putemu.video.strip_prefix(&putemu.url).unwrap();
+    putemu.control("POST", "links/expire", &Value::Null);
+    assert_eq!(putemu.get(path).0, 401);
+    let new = putemu.read("/v2/account/info?download_token=1").1;
+    let new = &new["info"]["download_token"];
+    putemu.get(&format!(
+        "/v2/files/1001/stream?oauth_token={}",
+        new.as_str().unwrap()
+    ));
+    let records = records(&putemu)["requests"].clone();
+    assert_eq!(records[0]["query"]["oauth_token"], "putemu-download-token");
+    assert_eq!(&records[2]["query"]["oauth_token"], new);
 }
 
 #[test]

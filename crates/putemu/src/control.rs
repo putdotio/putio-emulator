@@ -14,7 +14,7 @@ use axum::response::Response;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::area::files::SAMPLE_VIDEO;
+use crate::area::files::Kind;
 use crate::area::playback;
 use crate::server::{App, Host, STARTED_AGAIN, json_reply, lock};
 use crate::world::{Life, Options};
@@ -54,21 +54,25 @@ async fn control(
 ) -> Result<Value, Box<dyn Error>> {
     let enter = || host.enter(life).ok_or(STARTED_AGAIN);
     match (method, name) {
-        ("POST", "world") => return Ok(open(&host.app, 0, serde_json::from_slice(body)?)?),
+        ("POST", "world") => {
+            let options = serde_json::from_slice(body)?;
+            let _world = enter()?;
+            return Ok(open(&host.app, 0, options)?);
+        }
         ("GET", "log") => {
-            let log = &lock(&host.world).log;
+            let log = &enter()?.log;
             let requests: Vec<_> = log.entries().collect();
             return Ok(json!({ "dropped": log.dropped(), "requests": requests }));
         }
         ("GET", "records") => {
-            let world = lock(&host.world);
+            let world = enter()?;
             let records = world
                 .records
                 .as_ref()
                 .ok_or("this world does not record. Make one with `putemu world --record`")?;
             return Ok(json!({ "dropped": records.dropped(), "requests": records.entries() }));
         }
-        ("GET", "fault") => return Ok(json!({ "faults": lock(&host.world).faults.list() })),
+        ("GET", "fault") => return Ok(json!({ "faults": enter()?.faults.list() })),
         ("POST", "close") => host.close(life).await?,
         ("POST", "reset") => enter()?.reset(),
         ("POST", "fault") => {
@@ -78,9 +82,13 @@ async fn control(
         ("POST", "approve") => {
             let code = text(body, "code")?.trim().to_uppercase();
             if !enter()?.approve(&code) {
-                return Err("putemu did not give out this code".into());
+                return Err(
+                    "no device waits with this code. It can be wrong, used or older than an hour"
+                        .into(),
+                );
             }
         }
+        ("POST", "links/expire") => enter()?.expire_links(),
         ("POST", "fault/clear") => enter()?.faults.clear(),
         ("POST", "fault/release") => {
             let operation = text(body, "operation")?;
@@ -113,9 +121,12 @@ pub fn open(app: &Arc<App>, port: u16, options: Options) -> Result<Value, String
     let host = app
         .open(port, options)
         .map_err(|error| format!("cannot start on port {port}: {error}"))?;
-    let setup = &lock(&host.world).setup;
+    let world = lock(&host.world);
+    let setup = &world.setup;
     let url = setup.url();
-    let video = playback::content_url(&url, setup, SAMPLE_VIDEO);
+    let mut files = world.state.files.all();
+    let video = files.find(|file| matches!(file.kind, Kind::Video { .. }));
+    let video = video.map(|file| playback::content_url(&url, setup, file.id));
     Ok(json!({ "url": url, "token": setup.token, "secret": app.secret, "video": video }))
 }
 

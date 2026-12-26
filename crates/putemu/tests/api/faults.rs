@@ -1,10 +1,8 @@
-mod common;
-
 use std::io::{ErrorKind, Read};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{Putemu, VIDEO, names};
+use crate::common::{Putemu, STEADY, VIDEO, names, rest};
 use serde_json::{Value, json};
 
 const LIST: &str = "/v2/files/list?oauth_token=putemu-token";
@@ -42,6 +40,54 @@ fn an_error_acts_on_its_operation_as_often_as_asked() {
     assert_eq!((putemu.get(LIST).0, putemu.get(LIST).0), (502, 502));
     assert_eq!(putemu.control("POST", "fault/clear", &Value::Null).0, 200);
     assert_eq!(putemu.get(LIST).0, 200);
+}
+
+#[test]
+fn status_faults_can_send_retry_after() {
+    let putemu = Putemu::start(&[]);
+    let list = || STEADY.get(format!("{}{LIST}", putemu.url)).call().unwrap();
+    putemu.fault(&json!({
+        "operation": "files.list", "effect": {"status": 429}, "retry_after_seconds": 60, "times": 1
+    }));
+    let mut reply = list();
+    assert_eq!(reply.status(), 429);
+    assert_eq!(reply.headers()["retry-after"], "60");
+    let error: Value = serde_json::from_slice(&reply.body_mut().read_to_vec().unwrap()).unwrap();
+    assert_eq!(error["error_type"], "PUTEMU_FAULT");
+    assert_eq!(putemu.log(&[])[0]["fault"], json!({"status": 429}));
+    let next = list();
+    assert_eq!(next.status(), 200);
+    assert!(!next.headers().contains_key("retry-after"));
+
+    let output = putemu.run(&[
+        "fault",
+        "files.list",
+        "status=503",
+        "--retry-after-seconds",
+        "0",
+        "--times",
+        "1",
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(list().headers()["retry-after"], "0");
+    putemu.fault(&json!({"operation": "files.list", "effect": {"status": 429}}));
+    assert!(!list().headers().contains_key("retry-after"));
+}
+
+#[test]
+fn retry_after_needs_a_status_and_whole_seconds() {
+    let putemu = Putemu::start(&[]);
+    for (effect, seconds) in [
+        (json!("hold"), json!(0)),
+        (json!({"status": 200}), json!(1)),
+        (json!({"status": 429}), json!(-1)),
+        (json!({"status": 429}), json!(1.5)),
+        (json!({"status": 429}), json!("60")),
+    ] {
+        let fault =
+            json!({"operation": "files.list", "effect": effect, "retry_after_seconds": seconds});
+        assert_eq!(putemu.control("POST", "fault", &fault).0, 400, "{fault}");
+    }
 }
 
 #[test]
@@ -296,4 +342,197 @@ fn a_part_of_a_file_is_only_that_part() {
     assert_eq!(reply.headers()["content-range"], expected.as_str());
     let bytes = reply.body_mut().read_to_vec().unwrap();
     assert!(bytes == VIDEO[1000..2000]);
+}
+
+#[test]
+fn the_log_names_the_fault_that_acted() {
+    let putemu = Putemu::start(&[]);
+    for effect in [
+        json!("lose_reply"),
+        json!({ "status": 503 }),
+        json!({ "delay_ms": 1 }),
+        json!({ "cut_after": 9 }),
+        json!({ "change_byte": 9 }),
+        json!({ "bytes_per_second": 100_000_000 }),
+        json!({ "cut_after": VIDEO.len() }),
+    ] {
+        putemu.control("POST", "reset", &Value::Null);
+        let fault = json!({ "operation": "media.content", "effect": effect, "times": 1 });
+        putemu.fault(&fault);
+        let path = putemu.video.strip_prefix(&putemu.url).unwrap();
+        for _ in 0..2 {
+            let request =
+                format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+            rest(putemu.open(&request));
+        }
+        let named: Vec<_> = putemu
+            .log(&[])
+            .iter()
+            .map(|entry| entry["fault"].clone())
+            .collect();
+        let acts = effect != json!({ "cut_after": VIDEO.len() });
+        let first = if acts { effect } else { Value::Null };
+        assert_eq!(named, [first, Value::Null]);
+    }
+}
+
+#[test]
+fn a_cut_waits_for_a_request_that_reaches_it() {
+    let putemu = Putemu::start(&[]);
+    let effect = json!({ "cut_after": VIDEO.len() - 1 });
+    putemu.fault(&json!({ "operation": "media.content", "effect": "hold_reply", "times": 1 }));
+    thread::scope(|scope| {
+        let held = scope.spawn(|| head(&putemu));
+        putemu.wait_for_fault("waiting", 1);
+        putemu.fault(&json!({ "operation": "media.content", "effect": effect, "times": 1 }));
+        let release = json!({ "operation": "media.content" });
+        putemu.control("POST", "fault/release", &release);
+        assert!(held.join().unwrap().starts_with("HTTP/1.1 200"));
+    });
+    assert!(head(&putemu).starts_with("HTTP/1.1 200"));
+    assert_eq!(rest(putemu.open_video()).len(), VIDEO.len() - 1);
+    assert_eq!(putemu.log(&[]).last().unwrap()["fault"], effect);
+}
+
+#[test]
+fn a_fault_does_not_hide_an_unknown_field() {
+    let putemu = Putemu::start(&[]);
+    putemu.fault(&json!({ "operation": "files.delete", "effect": { "status": 500 } }));
+    let body = json!({ "file_ids": "1001", "invented": "1" });
+    assert_eq!(putemu.post("/v2/files/delete", &body).0, 500);
+    assert_eq!(putemu.log(&[])[0]["unknown_options"], json!(["invented"]));
+}
+
+/// Plays like a client: the stream, its playlist and then the segments.
+fn segments(world: &Putemu, file: u64) -> Vec<String> {
+    let token = &world.token;
+    let path = format!(
+        "{}/v2/files/{file}/hls/media.m3u8?oauth_token={token}",
+        world.url
+    );
+    let read = |url: &str| {
+        ureq::get(url)
+            .call()
+            .unwrap()
+            .body_mut()
+            .read_to_string()
+            .unwrap()
+    };
+    let addresses = |text: &str| -> Vec<String> {
+        let lines = text.lines().filter(|line| line.starts_with("http"));
+        lines.map(str::to_owned).collect()
+    };
+    addresses(&read(&addresses(&read(&path))[0]))
+}
+
+fn status_of(world: &Putemu, url: &str) -> u16 {
+    world.get(url.strip_prefix(&world.url).unwrap()).0
+}
+
+#[test]
+fn one_segment_fails_and_its_neighbors_play() {
+    let putemu = Putemu::start(&[]);
+    let output = putemu.run(&[
+        "fault",
+        "media.hls.segment",
+        "status=404",
+        "--file",
+        "1001",
+        "--segment",
+        "3",
+        "--times",
+        "1",
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    let urls = segments(&putemu, 1001);
+    let play = || -> Vec<u16> { urls.iter().map(|url| status_of(&putemu, url)).collect() };
+    let mut broken = vec![200; urls.len()];
+    broken[2] = 404;
+    assert_eq!(play(), broken);
+    assert_eq!(play(), vec![200; urls.len()]);
+    let log = putemu.log(&[]);
+    let named: Vec<_> = log
+        .iter()
+        .filter(|entry| !entry["fault"].is_null())
+        .collect();
+    assert_eq!(named.len(), 1);
+    assert_eq!(
+        (&named[0]["file"], &named[0]["segment"]),
+        (&json!(1001), &json!(3))
+    );
+}
+
+#[test]
+fn the_fault_that_names_more_comes_first() {
+    let putemu = Putemu::start(&[]);
+    let list = |folder: u64| putemu.read(&format!("/v2/files/list?parent_id={folder}")).0;
+    let break_list = |status: u16, more: Value| {
+        let mut fault = json!({ "operation": "files.list", "effect": { "status": status } });
+        fault
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        putemu.fault(&fault);
+    };
+    break_list(500, json!({}));
+    break_list(501, json!({ "file": 101, "times": 1 }));
+    break_list(502, json!({ "file": 102 }));
+    break_list(503, json!({ "file": 102 }));
+    assert_eq!(
+        [list(0), list(101), list(101), list(102)],
+        [500, 501, 500, 503]
+    );
+    for root in ["", "?parent_id=0", "?parent_id=", "?parent_id=films"] {
+        break_list(504, json!({ "file": 0, "times": 1 }));
+        assert_eq!(
+            putemu.read(&format!("/v2/files/list{root}")).0,
+            504,
+            "{root}"
+        );
+    }
+
+    break_list(504, json!({ "times": 1 }));
+    assert_eq!(
+        [list(102), list(102)],
+        [504, 200],
+        "it replaces all of them"
+    );
+}
+
+#[test]
+fn a_fault_names_only_what_a_request_can_name() {
+    let putemu = Putemu::start(&[]);
+    for (operation, more, reason) in [
+        (
+            "account.info",
+            json!({ "file": 1001 }),
+            "does not name one file",
+        ),
+        (
+            "transfers.details",
+            json!({ "file": 1 }),
+            "does not name one file",
+        ),
+        ("files.hls", json!({ "segment": 1 }), "has no segments"),
+        ("media.hls.segment", json!({ "segment": 0 }), "from 1 to"),
+        ("media.hls.segment", json!({ "segment": 999 }), "from 1 to"),
+        (
+            "media.hls.subtitle-segment",
+            json!({ "segment": 2 }),
+            "from 1 to 1",
+        ),
+    ] {
+        let mut fault = json!({ "operation": operation, "effect": "hold" });
+        fault
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let (status, reply) = putemu.control("POST", "fault", &fault);
+        assert_eq!(status, 400, "{operation}");
+        let error = reply["error"].as_str().unwrap();
+        assert!(error.contains(reason), "{operation}: {error}");
+    }
+    for operation in ["media.content", "files.details", "media.hls.subtitles"] {
+        putemu.fault(&json!({ "operation": operation, "effect": "hold", "file": 1001 }));
+    }
 }

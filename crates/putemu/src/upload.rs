@@ -1,11 +1,11 @@
 use axum::body::{BodyDataStream, Bytes};
 use axum::http::{HeaderMap, HeaderName, header};
 use futures_util::{Stream, StreamExt, stream};
-use multer::Multipart;
+use multer::{Constraints, Multipart, SizeLimit};
 
 use crate::api::{ApiError, check_access};
-use crate::area::uploads::{Turn, Uploads};
-use crate::fault::end_connection;
+use crate::area::uploads::{STORED_BYTES, Turn, Uploads};
+use crate::fault::{Chosen, end_connection};
 use crate::operation::{Method, Operation, PathValues, Values};
 use crate::server::{Host, Left};
 use crate::world::Life;
@@ -13,6 +13,8 @@ use crate::world::Life;
 /// For the names and texts around the file.
 const TEXT_LIMIT: usize = 16 * 1024;
 const FIELD_LIMIT: usize = 20;
+/// The parser keeps everything before a part starts, so a form without its boundary needs it.
+const FORM_LIMIT: u64 = STORED_BYTES as u64 + 1024 * 1024;
 /// After a refused upload, for a client that hears nothing until it has sent everything.
 const DISCARD_LIMIT: usize = 1024 * 1024 * 1024;
 
@@ -73,17 +75,18 @@ pub async fn receive<'a>(
     token: Option<&str>,
     headers: &HeaderMap,
     body: &mut BodyDataStream,
+    fault: &mut Option<Chosen>,
 ) -> Result<(Values, Unfinished<'a>), Stopped> {
     let text = |name| headers.get(name).and_then(|value| value.to_str().ok());
     let boundary = multer::parse_boundary(text(header::CONTENT_TYPE).unwrap_or_default());
     let length = text(header::CONTENT_LENGTH).and_then(|length| length.parse().ok());
-    let end = {
-        let mut world = host.enter(life).ok_or_else(reset)?;
+    {
+        let world = host.enter(life).ok_or_else(reset)?;
         let session = token.and_then(|token| world.session(token));
         check_access(operation, session.as_ref()).map_err(Stopped::Refused)?;
-        world.faults.end_of_upload(operation.name, length)
-    };
-    let mut pieces = std::pin::pin!(pieces(body, end).fuse());
+    }
+    let end = fault.as_mut().and_then(|fault| fault.end_of_upload(length));
+    let mut pieces = std::pin::pin!(pieces(body, end, fault).fuse());
     let is_tus = text(header::CONTENT_TYPE) == Some("application/offset+octet-stream");
     let received = match boundary {
         _ if operation.method == Method::Patch && is_tus => {
@@ -93,7 +96,10 @@ pub async fn receive<'a>(
             read_rest(host, life, (upload, offset), &mut pieces).await
         }
         Ok(boundary) if operation.method == Method::Post => {
-            read_form(host, life, Multipart::new(&mut pieces, boundary)).await
+            let limit = SizeLimit::new().whole_stream(FORM_LIMIT);
+            let limit = Constraints::new().size_limit(limit);
+            let form = Multipart::with_constraints(&mut pieces, boundary, limit);
+            read_form(host, life, form).await
         }
         _ => {
             let message = "putemu does not know this type of upload";
@@ -158,13 +164,14 @@ async fn read_form<'a>(
 }
 
 fn too_much() -> Stopped {
-    let message = "The fields of the upload are too large";
+    let message = "The form of the upload is too large";
     Stopped::Refused(ApiError::new(413, "PUTEMU_TOO_LARGE", message))
 }
 
 fn broken(error: multer::Error) -> Stopped {
     match error {
         multer::Error::StreamReadFailed(_) => Stopped::Left,
+        multer::Error::StreamSizeExceeded { .. } => too_much(),
         _ => Stopped::Refused(ApiError::not_understood(400, "BadRequest")),
     }
 }
@@ -173,20 +180,24 @@ fn broken(error: multer::Error) -> Stopped {
 fn pieces(
     body: &mut BodyDataStream,
     end: Option<usize>,
+    fault: &mut Option<Chosen>,
 ) -> impl Stream<Item = Result<Bytes, axum::Error>> + Send {
-    stream::unfold((body, end), |(body, end)| async move {
+    stream::unfold((body, end, fault), |(body, end, fault)| async move {
         if end == Some(0) {
+            if let Some(fault) = fault {
+                fault.act();
+            }
             end_connection();
         }
         let mut piece = match body.next().await? {
             Ok(piece) => piece,
-            Err(error) => return Some((Err(error), (body, end))),
+            Err(error) => return Some((Err(error), (body, end, fault))),
         };
         let end = end.map(|end| {
             piece.truncate(end);
             end - piece.len()
         });
-        Some((Ok(piece), (body, end)))
+        Some((Ok(piece), (body, end, fault)))
     })
 }
 

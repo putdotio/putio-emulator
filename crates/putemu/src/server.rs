@@ -24,10 +24,10 @@ use crate::api::{self, ApiError, Call, Reply};
 use crate::area::updates::Connection;
 use crate::area::uploads;
 use crate::control::{self, Running};
-use crate::fault::{self, Effect};
+use crate::fault::{self, Chosen, Mark};
 use crate::log::{Entry, Record};
 use crate::media::{Range, byte_range};
-use crate::operation::{self, Method, Operation, PathValues, Values};
+use crate::operation::{self, Method, Operation, PathValues, Target, Values};
 use crate::updates::Source;
 use crate::upload::{self, Stopped, Unfinished};
 use crate::visitor;
@@ -145,7 +145,7 @@ fn remove(file: &Path) {
     if let Err(error) = fs::remove_file(file)
         && error.kind() != io::ErrorKind::NotFound
     {
-        eprintln!("putemu: cannot remove {}: {error}", file.display());
+        crate::warn(format_args!("cannot remove {}: {error}", file.display()));
     }
 }
 
@@ -199,11 +199,11 @@ async fn handle(State(host): State<Arc<Host>>, request: Request<Body>) -> Respon
         reply = reply(&host, &life, &parts, body) => Some(reply),
     };
     let mut response = match reply {
-        Some((mut reply, effect)) if !life.is_over() => {
+        Some((mut reply, fault)) if !life.is_over() => {
             let connection = reply.extensions_mut().remove::<Connection>();
             let updates = connection
                 .map(|connection| Source::updates(Arc::clone(&host), life.clone(), connection));
-            fault::send(reply, updates, effect, life)
+            fault::send(reply, updates, fault, life)
         }
         _ => error_reply(&ApiError::reset()).map(Body::from),
     };
@@ -219,20 +219,24 @@ async fn handle(State(host): State<Arc<Host>>, request: Request<Body>) -> Respon
 
 /// Every step enters the world again, because a reset can come between them.
 async fn reply(
-    host: &Host,
+    host: &Arc<Host>,
     life: &Life,
     parts: &Parts,
     body: Body,
-) -> (Response<Bytes>, Option<Effect>) {
+) -> (Response<Bytes>, Option<Chosen>) {
     if parts.method == HttpMethod::OPTIONS {
         return (preflight(&parts.headers), None);
     }
     let path = parts.uri.path();
     let method = Method::of_request(parts.method.as_str());
     let found = method.and_then(|method| operation::find(method, path));
-    let mut open = Open::new(host, life, parts, found.as_ref());
-    let mut body = body.into_data_stream();
     let query = pairs(parts.uri.query().unwrap_or_default().as_bytes());
+    let target = found
+        .as_ref()
+        .map(|(operation, values)| Target::of(operation, values, &query))
+        .unwrap_or_default();
+    let mut open = Open::new(host, life, parts, (found.as_ref(), target));
+    let mut body = body.into_data_stream();
     let address = parts.uri.path_and_query().map_or("", PathAndQuery::as_str);
     let is_upload = found
         .as_ref()
@@ -273,19 +277,28 @@ async fn reply(
         }
         read => read.unwrap_or_default(),
     };
+    open.entry.unknown_options = operation::unknown_options(operation, &query, &form);
     let token = token(&parts.headers, &query);
-    let answered = fault::around(host, life, operation, &parts.method, async {
+    let wanted = (operation.name, target);
+    let mut fault = Chosen::new(host, life, wanted, &open.entry.fault);
+    let work = async {
+        if let Some(reply) = fault::before(&mut fault, operation).await {
+            return Some(reply);
+        }
         let mut upload = None;
         if is_upload {
             let headers = &parts.headers;
             let found = (operation, &values);
-            match upload::receive(host, life, found, token.as_deref(), headers, &mut body).await {
+            let token = token.as_deref();
+            let received =
+                upload::receive(host, life, found, token, headers, &mut body, &mut fault);
+            match received.await {
                 Ok((fields, unfinished)) => (form, upload) = (fields, Some(unfinished)),
                 Err(Stopped::Refused(error)) => return Some(error_reply(&error)),
                 Err(Stopped::Left) => return None,
             }
+            open.entry.unknown_options = operation::unknown_options(operation, &query, &form);
         }
-        open.entry.unknown_options = operation::unknown_options(operation, &query, &form);
         let Some(mut guard) = host.enter(life) else {
             return Some(error_reply(&ApiError::reset()));
         };
@@ -305,18 +318,22 @@ async fn reply(
         };
         let result = api::answer(&mut world.state, &call);
         drop(guard);
-        Some(match result {
+        let reply = match result {
             Ok(reply) => whole(reply, &parts.headers),
             Err(error) => error_reply(&error),
-        })
-    })
-    .await;
+        };
+        Some(reply)
+    };
+    let answered = work.await;
+    if let Some(reply) = &answered {
+        fault::after(&mut fault, &parts.method, reply).await;
+    }
     // A client can miss a reply that comes before it has sent everything.
     let has_left = is_upload && upload::discard(&mut body).await.is_err();
     match answered {
-        Some((response, effect)) if !has_left => {
+        Some(response) if !has_left => {
             open.close(&response);
-            (response, effect)
+            (response, fault)
         }
         _ => (too_large(), None),
     }
@@ -375,7 +392,10 @@ fn keep(host: &Host, life: &Life, parts: &Parts, query: &Values, read: &Read) {
             .get(header::AUTHORIZATION)
             .map(|value| String::from_utf8_lossy(value.as_bytes()).into_owned()),
     };
-    record.hide_tokens(|token| state.auth.session(setup, token).is_some());
+    record.hide_tokens(|token| {
+        state.auth.session(setup, token).is_some()
+            || setup.expired_tokens.iter().any(|expired| expired == token)
+    });
     records.add(record);
 }
 
@@ -392,7 +412,7 @@ impl<'a> Open<'a> {
         host: &'a Host,
         life: &'a Life,
         parts: &Parts,
-        found: Option<&(&'static Operation, PathValues)>,
+        (found, target): (Option<&(&'static Operation, PathValues)>, Target),
     ) -> Self {
         let path = found.map_or(parts.uri.path(), |(operation, _)| operation.path);
         let entry = Entry {
@@ -400,10 +420,12 @@ impl<'a> Open<'a> {
             method: parts.method.to_string(),
             path: path.to_owned(),
             operation: found.map(|(operation, _)| operation.name),
-            file: found.and_then(|(_, values)| values.id),
+            file: target.file,
+            segment: target.segment,
             status: None,
             unknown: false,
             unknown_options: Vec::new(),
+            fault: Mark::default(),
         };
         Self { host, life, entry }
     }
@@ -694,6 +716,12 @@ fn allow_origin(request: &HeaderMap, response: &mut HeaderMap) {
             header::ACCESS_CONTROL_EXPOSE_HEADERS,
             HeaderValue::from_static(exposed),
         );
+        if response.contains_key(header::RETRY_AFTER) {
+            response.append(
+                header::ACCESS_CONTROL_EXPOSE_HEADERS,
+                HeaderValue::from_static("Retry-After"),
+            );
+        }
     }
 }
 
@@ -702,17 +730,25 @@ mod tests {
     use super::*;
     use crate::area::files::Kind;
 
+    impl Host {
+        /// It records and has no port.
+        pub fn for_test() -> Arc<Self> {
+            let options = Options {
+                record: true,
+                ..Options::default()
+            };
+            let setup = Setup::new(1, ([127, 0, 0, 1], 1).into(), options);
+            Arc::new(Self {
+                app: App::new(String::new(), Box::new(|_, _| {})),
+                world: Mutex::new(World::new(setup)),
+                port: watch::Sender::new(false),
+            })
+        }
+    }
+
     #[tokio::test]
     async fn a_request_from_before_a_reset_finds_no_world() {
-        let app = App::new(String::new(), Box::new(|_, _| {}));
-        let options = Options {
-            record: true,
-            ..Options::default()
-        };
-        let setup = Setup::new(1, ([127, 0, 0, 1], 1).into(), options);
-        let world = Mutex::new(World::new(setup));
-        let port = watch::Sender::new(false);
-        let host = Host { app, world, port };
+        let host = Host::for_test();
         let old = lock(&host.world).life();
         lock(&host.world).reset();
         let new = lock(&host.world).life();

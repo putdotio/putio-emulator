@@ -1,6 +1,7 @@
-mod common;
+use std::io::{BufRead, BufReader, Read};
+use std::process::{Command, Stdio};
 
-use common::{Putemu, run};
+use crate::common::{CACHE, Putemu, STEADY, run, spawn, turn, wait_for};
 use serde_json::{Value, json};
 
 #[test]
@@ -17,7 +18,7 @@ fn starts_with_a_link_to_a_video() {
     let mut response = ureq::get(&putemu.video).call().unwrap();
     assert_eq!(response.headers()["content-type"], "video/mp4");
     let bytes = response.body_mut().read_to_vec().unwrap();
-    assert_eq!(bytes, include_bytes!("../assets/counter.mp4"));
+    assert_eq!(bytes, include_bytes!("../../assets/counter.mp4"));
 }
 
 #[test]
@@ -185,4 +186,100 @@ fn reports_a_body_that_it_does_not_read() {
     );
     assert_eq!(log[3]["unknown_options"], json!(["hidden"]));
     assert_eq!(putemu.log(&["--unknown"]), [log[0].clone(), log[3].clone()]);
+}
+
+fn port_of(putemu: &Putemu) -> &str {
+    putemu.url.rsplit(':').next().unwrap()
+}
+
+fn run_unread(cache: &str, args: &[&str]) {
+    let (reader, writer) = {
+        let _turn = turn();
+        std::io::pipe().unwrap()
+    };
+    drop(reader);
+    let mut command = Command::new(env!("CARGO_BIN_EXE_putemu"));
+    command.args(args).env("XDG_CACHE_HOME", cache);
+    command.stdin(Stdio::null()).stdout(writer);
+    let output = spawn(command.stderr(Stdio::piped()));
+    let output = output.wait_with_output().unwrap();
+    let errors = String::from_utf8(output.stderr).unwrap();
+    assert_eq!((output.status.code(), &*errors), (Some(0), ""), "{args:?}");
+}
+
+#[test]
+fn a_start_that_nobody_reads_leaves_nothing_behind() {
+    let cache = format!("{CACHE}/unread");
+    let _ = std::fs::remove_dir_all(&cache);
+    run_unread(&cache, &["--port", "0", "start"]);
+    let left = std::fs::read_dir(format!("{cache}/putemu")).unwrap();
+    assert_eq!(left.count(), 0);
+}
+
+#[test]
+fn every_command_ends_quietly_when_nobody_reads_its_output() {
+    let putemu = Putemu::start(&[]);
+    putemu.read("/v2/files/list");
+    let (_, code) = putemu.get("/v2/oauth2/oob/code?app_id=1");
+    let code = code["code"].as_str().unwrap();
+    let port = port_of(&putemu);
+    let commands: [(&str, &[&str]); 9] = [
+        ("0", &["start"]),
+        (port, &["--help"]),
+        (port, &["operations"]),
+        (port, &["log"]),
+        (port, &["world"]),
+        (port, &["approve", code]),
+        (port, &["fault", "files.list", "status=503"]),
+        (port, &["reset"]),
+        (port, &["close"]),
+    ];
+    for (port, command) in commands {
+        for json in [&[][..], &["--json"]] {
+            let other = putemu.world(&json!({}));
+            let port = if command == ["close"] {
+                port_of(&other)
+            } else {
+                port
+            };
+            run_unread(CACHE, &[&["--port", port], json, command].concat());
+        }
+    }
+}
+
+#[test]
+fn start_answers_and_ends_when_its_reader_leaves() {
+    let mut child = spawn(
+        Command::new(env!("CARGO_BIN_EXE_putemu"))
+            .args(["--json", "--port", "0", "start"])
+            .env("XDG_CACHE_HOME", CACHE)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    );
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let started: Value = serde_json::from_str(&line).unwrap();
+    let url = started["url"].as_str().unwrap();
+    let list = format!("{url}/v2/files/list?oauth_token=putemu-token");
+    assert_eq!(ureq::get(&list).call().unwrap().status(), 200);
+    let status = wait_for(|| {
+        // A program that another test starts at this moment can keep the pipe open for a while.
+        let _ = ureq::get(&list).call();
+        child.try_wait().unwrap()
+    });
+    let mut errors = String::new();
+    child.stderr.unwrap().read_to_string(&mut errors).unwrap();
+    assert_eq!((status.code(), &*errors), (Some(0), ""));
+}
+
+#[test]
+fn answers_when_nobody_reads_its_output() {
+    let (mut putemu, output) = Putemu::start_unread();
+    for _ in 0..1500 {
+        assert_eq!(putemu.send_by(&STEADY, "GET", "/v2/config", &[], "").0, 401);
+    }
+    putemu.stop();
+    drop(output);
 }

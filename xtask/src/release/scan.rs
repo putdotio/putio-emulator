@@ -12,10 +12,11 @@ const PRIVATE_HOSTS: [&str; 3] = [".corp", ".lan", ".local"];
 const LONG_PRIVATE_HOSTS: [&str; 4] = [".home.arpa", ".internal", ".intranet", ".ts.net"];
 const PUBLIC_HOSTS: [&str; 2] = ["api.put.io", "app.put.io"];
 /// Public text may name these repositories and no other one.
-const PUBLIC_REPOSITORIES: [&str; 12] = [
+const PUBLIC_REPOSITORIES: [&str; 13] = [
     "homebrew-tap",
     "putio-android",
     "putio-cli",
+    "putio-emulator",
     "putio-ios",
     "putio-kodi",
     "putio-roku",
@@ -102,7 +103,7 @@ pub fn machine(name: &str, content: &[u8], traces: &[String]) -> Result<()> {
 
 /// Checks text that people read: the formula, the notes and a title.
 pub fn text(name: &str, text: &str) -> Result<()> {
-    bytes(name, text.as_bytes())?;
+    refuse(name, text, text)?;
     let lower = text.to_lowercase();
     let private = ["putio-", "putdotio/"].into_iter().any(|start| {
         lower.match_indices(start).any(|(at, _)| {
@@ -124,11 +125,12 @@ pub fn text(name: &str, text: &str) -> Result<()> {
 
 /// Checks one title, which also has no link and names no person.
 pub fn title(title: &str) -> Result<()> {
-    let link = ["://", "www.", "]("]
-        .iter()
-        .any(|part| title.contains(part));
-    if title.is_empty() || link || title.contains('@') {
-        return Err("it is empty or has a link, a mention or an address".into());
+    let link = ["://", "www."];
+    let link = link.iter().any(|part| title.to_lowercase().contains(part));
+    // `<`, `&` and `[` start a tag, a hidden letter and a link.
+    let markup = |letter: char| "<>&[]@".contains(letter) || letter.is_control();
+    if title.is_empty() || link || title.contains(markup) {
+        return Err("it is empty or has a link, a mention, an address or HTML".into());
     }
     text("it", title)
 }
@@ -143,14 +145,19 @@ fn program(target: Target, name: &str, content: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn bytes(name: &str, content: &[u8]) -> Result<()> {
+/// Checks any file for a home folder, a private host or a token.
+pub fn bytes(name: &str, content: &[u8]) -> Result<()> {
     // A program stores its messages without a gap: `the router.internal error`.
-    let text = String::from_utf8_lossy(content).replace("internal error", " ");
+    let text = String::from_utf8_lossy(content);
+    refuse(name, &text, &text.replace("internal error", " "))
+}
+
+fn refuse(name: &str, text: &str, hosts: &str) -> Result<()> {
     let found = HOMES
         .iter()
-        .find(|home| contains(content, home.as_bytes()))
+        .find(|home| text.contains(**home))
         .map(|_| "a home folder".to_owned())
-        .or_else(|| words(&text).find_map(private));
+        .or_else(|| words(hosts).find_map(private));
     match found {
         Some(what) => Err(format!("{name} has {what}").into()),
         None => Ok(()),
@@ -175,9 +182,6 @@ fn private(word: &str) -> Option<String> {
         || host.ends_with(".put.io") && !PUBLIC_HOSTS.contains(&host)
     {
         return Some(format!("a private host: {word}"));
-    }
-    if lower.contains("putio-emulator") {
-        return Some("the name of this repository".to_owned());
     }
     let prefixed = TOKENS.iter().any(|start| {
         word.match_indices(start).any(|(at, _)| {
@@ -267,10 +271,9 @@ mod tests {
             ("/srv/_work/putemu/src/main.rs", "a home folder"),
             ("http://build.example.internal/", "a private host"),
             ("connect to 192.168.1.20:80", "a private host"),
-            ("https://staging.put.io", "a private host"),
+            ("https://secret.put.io", "a private host"),
             ("ghp_abcdefghijklmnopqrstuvwxyz0123456789", "a token"),
             ("token=ABCDEFGHIJ0123456789&x", "a token"),
-            ("see putdotio/putio-emulator", "this repository"),
             ("build.example.internalfailed", "a private host"),
             ("closedABCDEFGHIJ0123456789failed", "a token"),
             ("xeyJhbGciOi.eyJzdWIi.c2lnbmF0dXJl", "a token"),
@@ -313,11 +316,12 @@ mod tests {
     }
 
     #[test]
-    fn stops_text_with_a_link_into_this_repository() {
+    fn stops_text_that_names_a_private_repository_or_host() {
         assert!(text("x", "Play a video with putio-cli or #tags").is_ok());
+        assert!(text("x", "See putdotio/putio-emulator").is_ok());
         for bad in [
-            "See https://github.com/putdotio/putio-emulator/pull/12",
-            "see putdotio/putio-emulator",
+            "Read from build.example.internal error pages",
+            "see putdotio/putio-secret",
             "Play a video in putio-secret",
             "Play a video in putio-cli-something",
         ] {

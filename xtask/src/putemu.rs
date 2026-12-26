@@ -22,9 +22,7 @@ impl Putemu {
         if !build(root).status()?.success() {
             return Err("cannot build putemu".into());
         }
-        let binary = target(root)
-            .join("debug")
-            .join(format!("putemu{}", std::env::consts::EXE_SUFFIX));
+        let binary = program(root);
         let mut child = command(&binary, "0", "start")
             .stdout(Stdio::piped())
             .spawn()?;
@@ -45,11 +43,6 @@ impl Putemu {
         })
     }
 
-    /// The folder with the `putemu` program.
-    pub fn folder(&self) -> &Path {
-        self.binary.parent().unwrap_or(Path::new("."))
-    }
-
     pub fn run(&self, name: &str) -> Result<Vec<Value>, Box<dyn Error>> {
         let port = self.base.rsplit(':').next().ok_or("no port")?;
         let output = command(&self.binary, port, name)
@@ -64,6 +57,13 @@ impl Putemu {
             .map(serde_json::from_str)
             .collect::<Result<_, _>>()?)
     }
+}
+
+/// The program that a debug build makes.
+pub fn program(root: &Path) -> PathBuf {
+    target(root)
+        .join("debug")
+        .join(format!("putemu{}", std::env::consts::EXE_SUFFIX))
 }
 
 pub fn target(root: &Path) -> PathBuf {

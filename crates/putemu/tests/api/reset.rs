@@ -1,9 +1,7 @@
-mod common;
-
 use std::io::{Read, Write};
 use std::thread;
 
-use common::{Putemu, VIDEO, status};
+use crate::common::{Putemu, VIDEO, status};
 use serde_json::{Value, json};
 
 fn reset(world: &Putemu) {
@@ -98,6 +96,7 @@ fn a_control_that_began_before_the_reset_changes_nothing() {
         ("fault/clear", json!({})),
         ("fault/release", release),
         ("approve", approve),
+        ("links/expire", json!({})),
         ("reset", json!({})),
     ] {
         let body = body.to_string();
@@ -116,5 +115,27 @@ fn a_control_that_began_before_the_reset_changes_nothing() {
             putemu.control("POST", "fault/clear", &Value::Null);
             assert_eq!(held.join().unwrap(), 200, "{name}");
         });
+    }
+}
+
+#[test]
+fn a_question_from_before_the_reset_hears_nothing_new() {
+    let putemu = Putemu::start(&["--record"]);
+    for (method, name) in [
+        ("GET", "log"),
+        ("GET", "records"),
+        ("GET", "fault"),
+        ("POST", "world"),
+    ] {
+        let mut late = putemu.open(&format!(
+            "{method} /_putemu/{name} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: {}\r\n\
+             Content-Length: 2\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n",
+            putemu.secret()
+        ));
+        let mut ready = [0; 25];
+        late.read_exact(&mut ready).unwrap();
+        reset(&putemu);
+        late.write_all(b"{}").unwrap();
+        assert_eq!(status(late), 400, "{name}");
     }
 }

@@ -1,9 +1,7 @@
-mod common;
-
 use std::io::{BufRead, BufReader};
 use std::time::{Duration, Instant};
 
-use common::{DEADLINE, Putemu};
+use crate::common::{DEADLINE, Putemu};
 use serde_json::{Value, json};
 
 /// The live updates of one client, read like SockJS reads them.
@@ -185,6 +183,19 @@ fn a_reset_and_faults_end_updates() {
     let start = Instant::now();
     assert_eq!(stalled.next(), None);
     assert!(start.elapsed() > Duration::from_secs(2));
+}
+
+#[test]
+fn a_fault_on_a_byte_that_never_comes_does_not_count() {
+    let putemu = Putemu::start(&[]);
+    let effect = json!({ "change_byte": 1_000_000 });
+    putemu.fault(&json!({ "operation": "updates.open", "effect": effect, "times": 1 }));
+    drop(Client::signed_in(&putemu, "one"));
+    let faults = putemu.control("GET", "fault", &Value::Null).1["faults"].clone();
+    assert_eq!(
+        (&faults[0]["times"], &faults[0]["acted"]),
+        (&json!(1), &json!(0))
+    );
 }
 
 #[test]

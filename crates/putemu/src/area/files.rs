@@ -4,17 +4,21 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use axum::body::Bytes;
 use jiff::Timestamp;
+use jiff::civil::DateTime;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use super::account::MADE_UP_DATE;
 use super::playback::{content_url, signed};
 use crate::api::{ApiError, Call, Reply, ok};
-use crate::media::{self, CLIP};
-use crate::operation::{Access, Evidence, Method, Operation, OptionKind, Options, get};
+use crate::media::{self, CLIP, Language};
+use crate::operation::{Access, Evidence, Method, Operation, OptionKind, Options, Values, get};
 use crate::world::State;
 
 pub const ROOT: u64 = 0;
 const SHARED_WITH_YOU: i64 = -2;
-pub const SAMPLE_VIDEO: u64 = 1001;
+/// JavaScript reads larger numbers wrong, and new files need IDs after it.
+const LAST_OWN_ID: u64 = 1 << 52;
 const DEFAULT_PAGE: usize = 777;
 /// For a name and for a search.
 pub const MADE_UP_TEXT_LIMIT: usize = 222;
@@ -197,6 +201,10 @@ pub struct File {
     pub sort_by: Option<&'static str>,
     pub kind: Kind,
     pub content: Content,
+    /// The friend that it belongs to.
+    pub shared_by: Option<String>,
+    /// What a subtitle file says about itself.
+    pub language: Option<Language>,
 }
 
 #[derive(Clone, Debug)]
@@ -356,6 +364,85 @@ impl File {
     }
 }
 
+/// A file that a situation describes. One with `files` is a folder.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct OwnFile {
+    id: u64,
+    name: String,
+    files: Option<Vec<OwnFile>>,
+    created_at: Option<String>,
+    updated_at: Option<String>,
+    sort_by: Option<String>,
+    start_from: Option<u64>,
+    shared_by: Option<String>,
+    text: Option<String>,
+    language: Option<Language>,
+}
+
+impl OwnFile {
+    fn file(&self, parent: u64) -> Result<File, String> {
+        let name = &self.name;
+        let mut kind = match self.files {
+            Some(_) => Kind::Folder,
+            None => Kind::of_name(name),
+        };
+        if let Kind::Video { start_from } = &mut kind {
+            *start_from = self.start_from.unwrap_or(0);
+        }
+        let is_video = matches!(kind, Kind::Video { .. });
+        for (field, is_there, fits) in [
+            ("start_from", self.start_from.is_some(), is_video),
+            ("sort_by", self.sort_by.is_some(), kind == Kind::Folder),
+            ("text", self.text.is_some(), kind == Kind::Text),
+            ("language", self.language.is_some(), kind == Kind::Text),
+        ] {
+            if is_there && !fits {
+                return Err(format!("{name} cannot have {field}"));
+            }
+        }
+        let sort_by = match self.sort_by.as_deref() {
+            None => None,
+            Some(wanted) => Some(
+                SORTS
+                    .into_iter()
+                    .find(|known| *known == wanted)
+                    .ok_or_else(|| format!("{name} cannot sort by {wanted}"))?,
+            ),
+        };
+        let time = |time: &Option<String>| match time {
+            None => Ok(MADE_UP_DATE.to_owned()),
+            Some(time) => time
+                .parse::<DateTime>()
+                .map(|time| time.strftime("%Y-%m-%dT%H:%M:%S").to_string())
+                .map_err(|_| format!("{name} has a wrong date: {time}")),
+        };
+        let content = match (&self.text, &kind) {
+            (Some(text), _) => Content::uploaded(name, text.clone().into_bytes()),
+            (None, Kind::Text) => Content::sample(name, media::SUBTITLE.as_bytes()),
+            (None, Kind::Video { .. }) => Content::sample(name, media::VIDEO),
+            (None, _) => Content::sample(name, &[]),
+        };
+        let created_at = time(&self.created_at)?;
+        Ok(File {
+            id: self.id,
+            parent: Some(parent),
+            name: name.clone(),
+            updated_at: match self.updated_at {
+                None => created_at.clone(),
+                Some(_) => time(&self.updated_at)?,
+            },
+            created_at,
+            first_accessed_at: None,
+            sort_by,
+            kind,
+            content,
+            shared_by: self.shared_by.clone(),
+            language: self.language.clone(),
+        })
+    }
+}
+
 impl Files {
     pub fn sample() -> Self {
         let video = Kind::Video { start_from: 0 };
@@ -364,12 +451,7 @@ impl Files {
             (101, Some(ROOT), "Films", Kind::Folder),
             (102, Some(ROOT), "Shows", Kind::Folder),
             (103, Some(102), "Low Tide", Kind::Folder),
-            (
-                SAMPLE_VIDEO,
-                Some(101),
-                "Northbound (2019).mp4",
-                video.clone(),
-            ),
+            (1001, Some(101), "Northbound (2019).mp4", video.clone()),
             (1002, Some(101), "Northbound (2019).en.srt", Kind::Text),
             (1003, Some(103), "Low Tide – Episode 1.mp4", video.clone()),
             (1004, Some(103), "Low Tide – Episode 2.mp4", video),
@@ -393,6 +475,8 @@ impl Files {
                     },
                 ),
                 kind,
+                shared_by: None,
+                language: None,
             };
             (id, file)
         })
@@ -402,6 +486,30 @@ impl Files {
             trash: Vec::new(),
             next_id: 2001,
         }
+    }
+
+    /// The files of a situation in place of the sample.
+    pub fn own(files: &[OwnFile]) -> Result<Self, String> {
+        let mut own = Self::sample();
+        own.files.retain(|id, _| *id == ROOT);
+        own.add(ROOT, files)?;
+        let last = own.files.keys().next_back().copied().unwrap_or(ROOT);
+        own.next_id = own.next_id.max(last.saturating_add(1));
+        Ok(own)
+    }
+
+    fn add(&mut self, parent: u64, files: &[OwnFile]) -> Result<(), String> {
+        for own in files {
+            if own.id > LAST_OWN_ID {
+                return Err(format!("the ID {} is larger than {LAST_OWN_ID}", own.id));
+            }
+            let file = own.file(parent)?;
+            if self.files.insert(own.id, file).is_some() {
+                return Err(format!("two files have the ID {}", own.id));
+            }
+            self.add(own.id, own.files.as_deref().unwrap_or_default())?;
+        }
+        Ok(())
     }
 
     pub fn get(&self, id: u64) -> Option<&File> {
@@ -435,6 +543,8 @@ impl Files {
             sort_by,
             kind: Kind::Folder,
             content: Content::sample(name, &[]),
+            shared_by: None,
+            language: None,
         };
         self.files.insert(id, file);
         id
@@ -573,15 +683,17 @@ impl Files {
         });
     }
 
+    /// The size of a file, or of everything below a folder.
     pub fn size(&self, file: &File) -> u64 {
-        match file.kind {
-            Kind::Folder => self
-                .children(file.id)
-                .into_iter()
-                .map(|child| self.size(child))
-                .sum(),
-            _ => file.content.bytes.len() as u64,
+        let mut size = 0;
+        let mut next = vec![file];
+        while let Some(file) = next.pop() {
+            match file.kind {
+                Kind::Folder => next.extend(self.children(file.id)),
+                _ => size += file.content.bytes.len() as u64,
+            }
         }
+        size
     }
 
     /// The folders above a file, from the root down.
@@ -668,20 +780,23 @@ fn details(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     ok(json!({ "file": detailed_json(state, call, file, "") }))
 }
 
+/// The folder that a list is for. The root also stands for one that is no number.
+pub fn listed_folder(query: &Values) -> i128 {
+    let folder = query.get("parent_id").and_then(|id| id.parse().ok());
+    folder.unwrap_or(ROOT.into())
+}
+
 fn list(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
-    let wanted = call.query.get("parent_id");
-    match wanted.and_then(|id| id.parse::<i64>().ok()) {
-        Some(SHARED_WITH_YOU) => return list_shared(state, call),
-        Some(id) if id < 0 => {
-            return Err(ApiError::unknown(format!("putemu has no folder {id}")));
-        }
-        _ => {}
+    let folder = listed_folder(&call.query);
+    if folder == i128::from(SHARED_WITH_YOU) {
+        return list_shared(state, call);
     }
-    let parent = call
-        .query
-        .get("parent_id")
-        .and_then(|value| value.parse().ok())
-        .map_or(state.files.get(ROOT), |id| state.files.get(id))
+    if folder < 0 {
+        return Err(ApiError::unknown(format!("putemu has no folder {folder}")));
+    }
+    let parent = u64::try_from(folder)
+        .ok()
+        .and_then(|id| state.files.get(id))
         .ok_or_else(ApiError::not_found)?;
     let sort_by = call.query.get("sort_by").cloned();
     let listing = Listing {
@@ -711,16 +826,29 @@ fn list(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     ok(body)
 }
 
-/// Nobody shares files with the sample account.
+/// Only a situation has files that a friend shared.
 fn list_shared(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
-    file_types(call)?;
     let root = state.files.get(ROOT).ok_or_else(ApiError::not_found)?;
+    let sort_by = call.query.get("sort_by");
+    let listing = Listing {
+        start: 0,
+        size: page_size(call).unwrap_or(DEFAULT_PAGE),
+        sort_by: sort_by.map_or_else(|| "NAME_ASC".to_owned(), Clone::clone),
+        types: file_types(call)?,
+        content_type: call.query.get("content_type").cloned().unwrap_or_default(),
+        source: Source::Shared,
+    };
     let mut parent = file_json(state, call.base, root);
     parent.insert("id".to_owned(), json!(SHARED_WITH_YOU));
     parent.insert("name".to_owned(), json!("Items shared with you"));
     parent.insert("parent_id".to_owned(), json!(ROOT));
     parent.insert("folder_type".to_owned(), json!("SHARED_ROOT"));
-    let mut body = json!({ "cursor": null, "files": [], "parent": parent, "total": 0 });
+    let mut body = page(state, call, &listing);
+    if call.flag("no_cursor") {
+        body["cursor"] = Value::Null;
+    }
+    body["parent"] = json!(parent);
+    body["total"] = json!(listing.files(state).len());
     if call.flag("breadcrumbs") {
         body["breadcrumbs"] = json!([[ROOT, root.name]]);
     }
@@ -784,6 +912,7 @@ pub struct Listing {
 #[derive(Debug, PartialEq, Eq)]
 enum Source {
     Folder(u64),
+    Shared,
     Search(String),
 }
 
@@ -791,6 +920,7 @@ impl Listing {
     fn cursor(&self, start: usize) -> String {
         let (name, value) = match &self.source {
             Source::Folder(id) => ("folder", id.to_string()),
+            Source::Shared => ("shared", String::new()),
             Source::Search(text) => ("search", text.clone()),
         };
         let Self {
@@ -814,6 +944,7 @@ impl Listing {
             content_type: next()?.to_owned(),
             source: match (next()?, next()?) {
                 ("folder", id) => Source::Folder(id.parse().ok()?),
+                ("shared", _) => Source::Shared,
                 ("search", text) => Source::Search(text.to_owned()),
                 _ => return None,
             },
@@ -835,6 +966,7 @@ impl Listing {
             .all()
             .filter(|file| match &self.source {
                 Source::Folder(id) => file.parent == Some(*id),
+                Source::Shared => file.shared_by.is_some(),
                 Source::Search(text) => {
                     let name = file.stem().to_lowercase();
                     let names: Vec<_> = name.split(|sign: char| !sign.is_alphanumeric()).collect();
@@ -951,7 +1083,7 @@ pub fn file_json(state: &State, base: &str, file: &File) -> Map<String, Value> {
         "is_mp4_available",
         json!(state.conversions.is_completed(file.id)),
     );
-    put("is_shared", json!(false));
+    put("is_shared", json!(file.shared_by.is_some()));
     put("name", json!(file.name));
     put("opensubtitles_hash", Value::Null);
     put("parent_id", json!(file.parent));
@@ -1079,5 +1211,26 @@ fn content_type(name: &str) -> &'static str {
         "txt" => "text/plain",
         "zip" => "application/zip",
         _ => "application/octet-stream",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deep_folders_have_a_size() {
+        let size = || {
+            let mut files = Files::sample();
+            let mut folder = ROOT;
+            for _ in 0..2000 {
+                folder = files.create_folder(folder, "Deep", None, Timestamp::UNIX_EPOCH);
+            }
+            let before = files.size(files.get(ROOT).unwrap());
+            files.create(folder, "a.txt", b"12345".to_vec(), Timestamp::UNIX_EPOCH);
+            assert_eq!(files.size(files.get(ROOT).unwrap()), before + 5);
+        };
+        let small = std::thread::Builder::new().stack_size(64 * 1024);
+        small.spawn(size).unwrap().join().unwrap();
     }
 }

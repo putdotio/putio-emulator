@@ -2,9 +2,10 @@
 
 ## Setup
 
-Install [rustup](https://rustup.rs/) and a native linker (macOS: Xcode Command
-Line Tools, Ubuntu: `build-essential`, Windows: MSVC Build Tools). Then install
-the [pinned toolchain](rust-toolchain.toml) from the repository root:
+Install [rustup](https://rustup.rs/), a native linker (macOS: Xcode Command
+Line Tools, Ubuntu: `build-essential`, Windows: MSVC Build Tools) and
+[Node.js](https://nodejs.org/) 24 or newer. Then install the
+[pinned toolchain](rust-toolchain.toml) from the repository root:
 
 ```sh
 rustup toolchain install --no-self-update
@@ -33,9 +34,11 @@ script can read the token:
 
 ```sh
 cargo build --package xtask
-PUTIO_TEST_TOKEN=... target/debug/xtask compare
+read -rs PUTIO_TEST_TOKEN && export PUTIO_TEST_TOKEN
+target/debug/xtask compare
 ```
 
+Paste the token after the second line, so it stays out of the history of your shell.
 With `CARGO_TARGET_DIR`, the program is in that folder.
 
 Use a test account. The command keeps copies of the sample files there, in a
@@ -50,19 +53,6 @@ An option of a `Live` answer needs a question too, or its reason in `NOT_SENT`.
 The command prints that list.
 After you change or remove a sample file, the command stops at the old one.
 Move it out of the folder by hand, then run the command again.
-
-## Check the web apps
-
-These need a checkout of the web repository with its dependencies installed.
-The first runs its browser tests on `putemu` and stops every request to another
-host. For the web app it also builds the commits before and after a real bug fix.
-The test has to fail on the first and pass on the second. The other command
-builds two commits and compares the production files:
-
-```sh
-cargo xtask e2e --web <checkout>
-cargo xtask web-files --web <checkout> --before origin/main tv
-```
 
 ## Releases
 
@@ -102,12 +92,20 @@ To take a bad version back:
    change of `Cargo.lock` alone makes no version.
 4. Set the variable to `on` and run the workflow again.
 
-The program has its own [MIT license](crates/putemu/LICENSE). The repository
-keeps [its own](LICENSE).
+## The npm package
+
+[`npm/`](npm) holds `@putdotio/emulator`. It starts the program and calls the
+[controls](README.md#use-it-in-tests). A change of a control changes this package too.
+This packs the archives of a release and uses the packages in an empty folder:
+
+```sh
+npm --prefix npm ci && npm --prefix npm run build
+cargo xtask release npm <version> <folder>
+```
 
 ## Sample files
 
-`cargo xtask clips` makes the sample files again. It needs `ffmpeg`.
+`cargo xtask clips` makes the sample video again. It needs `ffmpeg`.
 
 ## Pull requests
 
