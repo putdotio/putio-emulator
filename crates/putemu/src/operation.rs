@@ -141,6 +141,7 @@ impl Operation {
     pub fn segments(&self) -> usize {
         match self.path {
             "/hls/stream-new/{key}/{segment}" => media::segment_count(),
+            "/hls/stream-audio/{key}/{segment}" => media::audio_segment_count(),
             "/hls/stream/{key}/{segment}" => 1,
             _ => 0,
         }

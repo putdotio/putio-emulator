@@ -49,7 +49,7 @@ pub struct Options {
     /// Keep whole requests for tests, with passwords and other fields
     #[arg(long)]
     pub record: bool,
-    /// Start with a problem: expired-account, lost-file, one-503 or a JSON file
+    /// Start with expired-account, lost-file, multi-audio, one-503 or a JSON file
     #[arg(long, value_name = "NAME", value_parser = Situation::load)]
     #[serde(deserialize_with = "situation::from_test")]
     pub situation: Option<Situation>,
@@ -83,6 +83,7 @@ pub struct State {
     pub uploads: Uploads,
     pub updates: Updates,
     pub lost_files: BTreeSet<u64>,
+    pub multi_audio: bool,
 }
 
 impl World {
@@ -207,6 +208,7 @@ impl State {
             uploads: Uploads::default(),
             updates: Updates::default(),
             lost_files: situation.lost_files.clone(),
+            multi_audio: situation.multi_audio,
         }
     }
 }

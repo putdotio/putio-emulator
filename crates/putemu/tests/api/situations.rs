@@ -42,6 +42,9 @@ fn a_lost_file_shows_in_lists_but_has_no_content() {
         "/stream/1001",
         "/hls/playlist/video-1001/index-v1-a1.m3u8",
         "/hls/playlist/video-1001/iframes-v1-a1.m3u8",
+        "/hls/playlist/audio-1001/index-a1.m3u8",
+        "/hls/playlist/audio-1001/index-a2.m3u8",
+        "/hls/stream-audio/audio-1001/seg-1-a1.ts",
     ] {
         let (status, error) = world.get(&format!("{path}?oauth_token={}", world.token));
         assert_eq!(status, 410, "{path}");
@@ -74,7 +77,10 @@ fn a_situation_comes_from_a_file_or_from_a_test() {
     assert_eq!(status(&world, HLS), 200);
 
     for (wrong, reason) in [
-        (json!("nothing"), "expired-account, lost-file, one-503"),
+        (
+            json!("nothing"),
+            "expired-account, lost-file, multi-audio, one-503",
+        ),
         (json!("Cargo.toml"), "is not a file or a situation"),
         (json!({ "lost_file": [1001] }), "unknown field"),
     ] {

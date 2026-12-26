@@ -20,9 +20,13 @@ fn read(url: &str) -> (u16, String, String) {
     (status, location, String::from_utf8_lossy(&bytes).into())
 }
 
-fn length(url: &str) -> usize {
+fn bytes(url: &str) -> Vec<u8> {
     let mut reply = ureq::get(url).call().unwrap();
-    reply.body_mut().read_to_vec().unwrap().len()
+    reply.body_mut().read_to_vec().unwrap()
+}
+
+fn length(url: &str) -> usize {
+    bytes(url).len()
 }
 
 #[test]
@@ -143,6 +147,97 @@ fn urls(playlist: &str) -> Vec<String> {
     let parts = playlist.split(['"', '\n']);
     let urls = parts.filter(|part| part.starts_with("http"));
     urls.map(str::to_owned).collect()
+}
+
+/// The lengths in an HLS playlist, in order.
+fn durations(playlist: &str) -> Vec<String> {
+    let lines = playlist.lines();
+    let lengths = lines.filter(|line| line.starts_with("#EXTINF:"));
+    lengths.map(str::to_owned).collect()
+}
+
+fn master(world: &Putemu) -> String {
+    read(&format!(
+        "{}{VIDEO_PATH}/hls/media.m3u8?oauth_token={}",
+        world.url, world.token
+    ))
+    .2
+}
+
+#[test]
+fn the_default_master_has_no_second_audio_track() {
+    let putemu = Putemu::start(&[]);
+    let master = master(&putemu);
+    assert!(!master.contains("TYPE=AUDIO"), "{master}");
+    assert!(!master.contains("AUDIO=\"aud0\""), "{master}");
+    assert_eq!(urls(&master).len(), 3, "{master}");
+    let audio = format!(
+        "{}/hls/playlist/audio-1001/index-a1.m3u8?oauth_token={}",
+        putemu.url, putemu.token
+    );
+    assert_eq!(read(&audio).0, 404);
+}
+
+#[test]
+fn a_world_can_offer_two_audio_tracks_that_sound_different() {
+    let putemu = Putemu::start(&[]);
+    let multi = putemu.world(&json!({ "situation": { "multi_audio": true } }));
+    let master = master(&multi);
+    let tracks: Vec<_> = master
+        .lines()
+        .filter(|line| line.starts_with("#EXT-X-MEDIA:TYPE=AUDIO"))
+        .collect();
+    assert_eq!(tracks.len(), 2, "{master}");
+    assert!(master.contains("AUDIO=\"aud0\""));
+    assert!(master.contains("TYPE=SUBTITLES"));
+    assert!(tracks[0].contains("LANGUAGE=\"en\""), "{tracks:?}");
+    assert!(tracks[0].contains("NAME=\"English\""), "{tracks:?}");
+    assert!(tracks[1].contains("LANGUAGE=\"tr\""), "{tracks:?}");
+    assert!(tracks[1].contains("NAME=\"Turkish\""), "{tracks:?}");
+    let defaults: Vec<_> = tracks
+        .iter()
+        .filter(|line| line.contains("DEFAULT=YES"))
+        .collect();
+    assert_eq!(defaults.len(), 1, "{tracks:?}");
+    assert!(defaults[0].contains("index-a1.m3u8"), "{tracks:?}");
+    assert!(tracks.iter().all(|line| line.contains("GROUP-ID=\"aud0\"")));
+    assert!(tracks.iter().all(|line| line.contains("AUTOSELECT=YES")));
+
+    let playlists: Vec<_> = urls(&master)
+        .into_iter()
+        .filter(|url| url.contains("/index-a"))
+        .collect();
+    assert_eq!(playlists.len(), 2, "{master}");
+    let played = |url: &str| {
+        let text = read(url).2;
+        let segments = urls(&text);
+        assert!(!segments.is_empty(), "{text}");
+        let first = bytes(&segments[0]);
+        assert_eq!(first.first(), Some(&0x47), "{url}");
+        (text, segments, first)
+    };
+    let (first_playlist, first_segments, first_tone) = played(&playlists[0]);
+    let (second_playlist, second_segments, second_tone) = played(&playlists[1]);
+    assert_eq!(durations(&first_playlist), durations(&second_playlist));
+    assert_eq!(first_segments.len(), second_segments.len());
+    assert!(first_tone != second_tone);
+    assert!(first_segments[2] != second_segments[2]);
+    assert_eq!(bytes(&first_segments[2]).first(), Some(&0x47));
+    assert_eq!(bytes(&second_segments[2]).first(), Some(&0x47));
+    assert!(first_segments[0].contains("/hls/stream-audio/"));
+    assert!(!second_segments[0].contains("/hls/stream-new/"));
+
+    let video = urls(&master)
+        .into_iter()
+        .find(|url| url.contains("/index-v1-a1.m3u8"))
+        .unwrap();
+    let video_playlist = read(&video).2;
+    for text in [&video_playlist, &first_playlist, &second_playlist] {
+        assert!(text.lines().any(|line| line == "#EXT-X-TARGETDURATION:10"));
+    }
+    let video = urls(&video_playlist);
+    assert_eq!(video.len(), first_segments.len());
+    assert!(video.iter().all(|segment| read(segment).0 == 200));
 }
 
 /// The links to a video with this download token, and those that they lead to.

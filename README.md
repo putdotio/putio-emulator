@@ -46,15 +46,17 @@ code, use the token `putemu-token`, or type these made-up values:
 | `putemu log --unknown` | Shows requests and options that `putemu` does not know |
 | `putemu operations` | Lists what it can answer and how each answer was checked |
 
-`putemu start --situation NAME` starts with a problem, and a reset brings it back:
+`putemu start --situation NAME` chooses a starting state. A reset restores it:
 
-| Situation | What is wrong |
+| Situation | What to expect |
 | --- | --- |
 | `expired-account` | The account is not active. Its files go away on a made-up date |
 | `lost-file` | The video of the link above shows in lists, but does not play |
+| `multi-audio` | Switch HLS audio from English (330 Hz) to Turkish (660 Hz). Both play test tones |
 | `one-503` | The first request for an HLS stream fails |
 
 You can also write your own [JSON file](crates/putemu/situations) and use its path.
+Set `"multi_audio": true` to include both audio tracks in HLS streams.
 `files` in it replaces the sample files. One with `files` of its own is a folder:
 
 ```json

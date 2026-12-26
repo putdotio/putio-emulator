@@ -403,26 +403,43 @@ fn a_fault_does_not_hide_an_unknown_field() {
     assert_eq!(putemu.log(&[])[0]["unknown_options"], json!(["invented"]));
 }
 
-/// Plays like a client: the stream, its playlist and then the segments.
-fn segments(world: &Putemu, file: u64) -> Vec<String> {
+fn body(url: &str) -> String {
+    ureq::get(url)
+        .call()
+        .unwrap()
+        .body_mut()
+        .read_to_string()
+        .unwrap()
+}
+
+fn addresses(text: &str) -> Vec<String> {
+    let parts = text.split(['"', '\n']);
+    parts
+        .filter(|part| part.starts_with("http"))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn master(world: &Putemu, file: u64) -> String {
     let token = &world.token;
     let path = format!(
         "{}/v2/files/{file}/hls/media.m3u8?oauth_token={token}",
         world.url
     );
-    let read = |url: &str| {
-        ureq::get(url)
-            .call()
-            .unwrap()
-            .body_mut()
-            .read_to_string()
-            .unwrap()
-    };
-    let addresses = |text: &str| -> Vec<String> {
-        let lines = text.lines().filter(|line| line.starts_with("http"));
-        lines.map(str::to_owned).collect()
-    };
-    addresses(&read(&addresses(&read(&path))[0]))
+    body(&path)
+}
+
+/// Plays like a client: the stream, its playlist and then the segments.
+fn segments(world: &Putemu, file: u64) -> Vec<String> {
+    addresses(&body(&addresses(&master(world, file))[0]))
+}
+
+fn audio_segments(world: &Putemu, file: u64, track: usize) -> Vec<String> {
+    let playlist = addresses(&master(world, file))
+        .into_iter()
+        .find(|url| url.contains(&format!("/index-a{track}.m3u8")))
+        .unwrap();
+    addresses(&body(&playlist))
 }
 
 fn status_of(world: &Putemu, url: &str) -> u16 {
@@ -460,6 +477,29 @@ fn one_segment_fails_and_its_neighbors_play() {
         (&named[0]["file"], &named[0]["segment"]),
         (&json!(1001), &json!(3))
     );
+}
+
+#[test]
+fn a_video_segment_fault_does_not_touch_the_audio_track() {
+    let putemu = Putemu::start(&["--situation", "multi-audio"]);
+    let video = segments(&putemu, 1001);
+    let audio = audio_segments(&putemu, 1001, 1);
+    assert!(audio[0].contains("/hls/stream-audio/"));
+    let output = putemu.run(&[
+        "fault",
+        "media.hls.segment",
+        "status=404",
+        "--file",
+        "1001",
+        "--segment",
+        "1",
+        "--times",
+        "1",
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(status_of(&putemu, &audio[0]), 200);
+    assert_eq!(status_of(&putemu, &video[0]), 404);
+    assert_eq!(status_of(&putemu, &video[0]), 200);
 }
 
 #[test]
@@ -517,6 +557,11 @@ fn a_fault_names_only_what_a_request_can_name() {
         ("media.hls.segment", json!({ "segment": 0 }), "from 1 to"),
         ("media.hls.segment", json!({ "segment": 999 }), "from 1 to"),
         (
+            "media.hls.audio-segment",
+            json!({ "segment": 999 }),
+            "from 1 to",
+        ),
+        (
             "media.hls.subtitle-segment",
             json!({ "segment": 2 }),
             "from 1 to 1",
@@ -532,7 +577,13 @@ fn a_fault_names_only_what_a_request_can_name() {
         let error = reply["error"].as_str().unwrap();
         assert!(error.contains(reason), "{operation}: {error}");
     }
-    for operation in ["media.content", "files.details", "media.hls.subtitles"] {
+    for operation in [
+        "media.content",
+        "files.details",
+        "media.hls.subtitles",
+        "media.hls.audio",
+        "media.hls.audio-segment",
+    ] {
         putemu.fault(&json!({ "operation": operation, "effect": "hold", "file": 1001 }));
     }
 }
