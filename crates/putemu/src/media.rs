@@ -4,6 +4,11 @@ use serde::{Deserialize, Serialize};
 
 pub static VIDEO: &[u8] = include_bytes!("../assets/counter.mp4");
 pub static SEGMENTS: &[u8] = include_bytes!("../assets/counter.ts");
+pub static VIDEO_ONLY: &[u8] = include_bytes!("../assets/counter-video.ts");
+pub static AUDIO_TRACKS: [&[u8]; 2] = [
+    include_bytes!("../assets/counter-a1.ts"),
+    include_bytes!("../assets/counter-a2.ts"),
+];
 pub static SUBTITLE: &str = include_str!("../assets/counter.srt");
 pub static FRAME: &[u8] = include_bytes!("../assets/counter.jpg");
 pub static ICON: &[u8] = include_bytes!("../assets/icon.png");
@@ -11,6 +16,11 @@ pub static ICON: &[u8] = include_bytes!("../assets/icon.png");
 pub static CLIP: LazyLock<Clip> = LazyLock::new(|| {
     serde_json::from_str(include_str!("../assets/counter.json"))
         .expect("cargo xtask clips writes counter.json")
+});
+
+pub static MULTI: LazyLock<Multi> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../assets/counter-video.json"))
+        .expect("cargo xtask clips writes counter-video.json")
 });
 
 #[derive(Debug, Deserialize)]
@@ -21,6 +31,22 @@ pub struct Clip {
     pub audio_bit_rate: u64,
     pub segments: Vec<Segment>,
     pub keyframes: Vec<Keyframe>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Multi {
+    pub segments: Vec<Segment>,
+    pub keyframes: Vec<Keyframe>,
+    pub audio: Vec<AudioTrack>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AudioTrack {
+    pub name: String,
+    pub language: String,
+    #[serde(default)]
+    pub default: bool,
+    pub segments: Vec<Segment>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -58,27 +84,48 @@ pub struct Language {
     pub default: bool,
 }
 
-pub fn master_playlist(video: &str, keyframes: &str, subtitles: &[SubtitleLink]) -> String {
+pub fn master_playlist(
+    video: &str,
+    keyframes: &str,
+    audio: &[String],
+    subtitles: &[SubtitleLink],
+) -> String {
     let clip = &*CLIP;
-    let largest = clip
-        .keyframes
-        .iter()
-        .map(|frame| frame.length)
-        .max()
-        .unwrap_or(0);
-    let group = if subtitles.is_empty() {
+    let index = if audio.is_empty() {
+        &clip.keyframes
+    } else {
+        &MULTI.keyframes
+    };
+    let largest = index.iter().map(|frame| frame.length).max().unwrap_or(0);
+    let audio_group = if audio.is_empty() {
+        ""
+    } else {
+        ",AUDIO=\"aud0\""
+    };
+    let subtitle_group = if subtitles.is_empty() {
         ""
     } else {
         ",SUBTITLES=\"subs0\""
     };
     let mut text = format!(
         "#EXTM3U\n#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH={},RESOLUTION=640x360,\
-         FRAME-RATE=24.000,CODECS=\"avc1.64001f,mp4a.40.2\",CLOSED-CAPTIONS=NONE{group}\n\
+         FRAME-RATE=24.000,CODECS=\"avc1.64001f,mp4a.40.2\",CLOSED-CAPTIONS=NONE\
+         {audio_group}{subtitle_group}\n\
          {video}\n\n#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH={},RESOLUTION=640x360,\
          CODECS=\"avc1.64001f\",URI=\"{keyframes}\"\n",
         clip.video_bit_rate + clip.audio_bit_rate,
         largest * 8 / 2,
     );
+    if !audio.is_empty() {
+        for (track, url) in MULTI.audio.iter().zip(audio) {
+            let is_default = if track.default { "YES" } else { "NO" };
+            text += &format!(
+                "\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud0\",LANGUAGE=\"{}\",\
+                 NAME=\"{}\",AUTOSELECT=YES,DEFAULT={is_default},URI=\"{url}\"\n",
+                track.language, track.name,
+            );
+        }
+    }
     for link in subtitles {
         let (code, language) = link
             .language
@@ -94,15 +141,14 @@ pub fn master_playlist(video: &str, keyframes: &str, subtitles: &[SubtitleLink])
     text
 }
 
-pub fn video_playlist(segment_url: impl Fn(usize) -> String) -> String {
-    let longest = CLIP
-        .segments
+pub fn segment_playlist(segments: &[Segment], segment_url: impl Fn(usize) -> String) -> String {
+    let longest = segments
         .iter()
         .map(|segment| segment.seconds)
         .fold(0.0, f64::max)
         .ceil();
     let mut text = format!("#EXTM3U\n#EXT-X-TARGETDURATION:{longest}\n{VOD_HEADER}");
-    for (index, segment) in CLIP.segments.iter().enumerate() {
+    for (index, segment) in segments.iter().enumerate() {
         text += &format!(
             "#EXTINF:{:.3},\n{}\n",
             segment.seconds,
@@ -112,11 +158,11 @@ pub fn video_playlist(segment_url: impl Fn(usize) -> String) -> String {
     text + "#EXT-X-ENDLIST\n"
 }
 
-pub fn keyframe_playlist(segment_url: impl Fn(usize) -> String) -> String {
+pub fn keyframe_playlist(keyframes: &[Keyframe], segment_url: impl Fn(usize) -> String) -> String {
     let mut text = "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXT-X-VERSION:4\n\
                     #EXT-X-MEDIA-SEQUENCE:1\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-I-FRAMES-ONLY\n"
         .to_owned();
-    for frame in &CLIP.keyframes {
+    for frame in keyframes {
         text += &format!(
             "#EXTINF:{:.3},\n#EXT-X-BYTERANGE:{}@{}\n{}\n",
             frame.seconds,
@@ -140,13 +186,43 @@ pub fn segment_count() -> usize {
 }
 
 pub fn segment(name: &str) -> Option<&'static [u8]> {
+    part(SEGMENTS, &CLIP.segments, name)
+}
+
+pub fn video_segment(name: &str) -> Option<&'static [u8]> {
+    part(VIDEO_ONLY, &MULTI.segments, name)
+}
+
+fn part(bytes: &'static [u8], segments: &[Segment], name: &str) -> Option<&'static [u8]> {
     let number: usize = name
         .strip_prefix("seg-")?
         .strip_suffix("-v1-a1.ts")?
         .parse()
         .ok()?;
-    let segment = CLIP.segments.get(number.checked_sub(1)?)?;
-    SEGMENTS.get(segment.offset..segment.offset + segment.length)
+    let segment = segments.get(number.checked_sub(1)?)?;
+    bytes.get(segment.offset..segment.offset + segment.length)
+}
+
+/// The track that an audio segment belongs to, and its bytes.
+pub fn audio_segment(name: &str) -> Option<(usize, &'static [u8])> {
+    let (number, track) = name
+        .strip_prefix("seg-")?
+        .strip_suffix(".ts")?
+        .rsplit_once("-a")?;
+    let track = track.parse::<usize>().ok()?.checked_sub(1)?;
+    let number = number.parse::<usize>().ok()?.checked_sub(1)?;
+    let segment = MULTI.audio.get(track)?.segments.get(number)?;
+    let bytes = AUDIO_TRACKS[track].get(segment.offset..segment.offset + segment.length)?;
+    Some((track, bytes))
+}
+
+pub fn audio_segment_count() -> usize {
+    MULTI
+        .audio
+        .iter()
+        .map(|track| track.segments.len())
+        .max()
+        .unwrap_or(0)
 }
 
 pub fn webvtt(srt: &str) -> String {
@@ -250,6 +326,49 @@ mod tests {
         assert!((seconds - CLIP.seconds).abs() < 0.1, "{seconds}");
         assert!(segment("seg-0-v1-a1.ts").is_none());
         assert!(segment(&format!("seg-{}-v1-a1.ts", CLIP.segments.len() + 1)).is_none());
+    }
+
+    #[test]
+    fn multi_audio_has_its_own_video_stream_and_a_keyframe_index() {
+        assert_eq!(MULTI.segments.len(), segment_count());
+        assert_eq!(audio_segment_count(), MULTI.segments.len());
+        let mut total = 0;
+        for number in 1..=MULTI.segments.len() {
+            let bytes = video_segment(&format!("seg-{number}-v1-a1.ts")).unwrap();
+            assert_eq!(bytes[0], 0x47);
+            total += bytes.len();
+        }
+        assert_eq!(total, VIDEO_ONLY.len());
+        for frame in &MULTI.keyframes {
+            let bytes = video_segment(&format!("seg-{}-v1-a1.ts", frame.segment + 1)).unwrap();
+            assert_eq!(bytes[frame.offset], 0x47);
+            assert_eq!(frame.length % 188, 0);
+        }
+    }
+
+    #[test]
+    fn audio_tracks_cover_the_stream_and_sound_different() {
+        assert_eq!(MULTI.audio.len(), AUDIO_TRACKS.len());
+        assert_eq!(MULTI.audio.iter().filter(|track| track.default).count(), 1);
+        for (index, track) in MULTI.audio.iter().enumerate() {
+            assert_eq!(track.segments.len(), MULTI.segments.len());
+            let mut total = 0;
+            for number in 1..=track.segments.len() {
+                let name = format!("seg-{number}-a{}.ts", index + 1);
+                let (found, bytes) = audio_segment(&name).unwrap();
+                assert_eq!(found, index, "{name}");
+                assert_eq!(bytes[0], 0x47, "{name}");
+                total += bytes.len();
+            }
+            assert_eq!(total, AUDIO_TRACKS[index].len());
+            let seconds: f64 = track.segments.iter().map(|segment| segment.seconds).sum();
+            assert!((seconds - CLIP.seconds).abs() < 0.1, "{seconds}");
+        }
+        assert!(audio_segment("seg-1-a3.ts").is_none());
+        assert!(audio_segment("seg-99-a1.ts").is_none());
+        let first = audio_segment("seg-1-a1.ts").unwrap().1;
+        let second = audio_segment("seg-1-a2.ts").unwrap().1;
+        assert!(first != second);
     }
 
     #[test]

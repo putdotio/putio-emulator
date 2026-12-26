@@ -9,12 +9,16 @@ use crate::area::account::Plan;
 use crate::area::files::{Files, Kind, OwnFile};
 use crate::fault::Fault;
 
-const KNOWN: [(&str, &str); 3] = [
+const KNOWN: [(&str, &str); 4] = [
     (
         "expired-account",
         include_str!("../situations/expired-account.json"),
     ),
     ("lost-file", include_str!("../situations/lost-file.json")),
+    (
+        "multi-audio",
+        include_str!("../situations/multi-audio.json"),
+    ),
     ("one-503", include_str!("../situations/one-503.json")),
 ];
 
@@ -27,6 +31,8 @@ pub struct Situation {
     pub files: Option<Vec<OwnFile>>,
     /// These videos show in lists, but their content is gone.
     pub lost_files: BTreeSet<u64>,
+    /// The sample offers a second audio track that a player can choose.
+    pub multi_audio: bool,
     pub faults: Vec<Fault>,
 }
 

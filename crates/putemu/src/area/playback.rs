@@ -134,6 +134,22 @@ pub const OPERATIONS: &[Operation] = &[
         hls_keyframes,
     ),
     get(
+        "media.hls.audio",
+        "/hls/playlist/{key}/index-a1.m3u8",
+        Access::Media,
+        &[],
+        Evidence::Assumed,
+        hls_audio,
+    ),
+    get(
+        "media.hls.audio-second",
+        "/hls/playlist/{key}/index-a2.m3u8",
+        Access::Media,
+        &[],
+        Evidence::Assumed,
+        hls_audio_second,
+    ),
+    get(
         "media.hls.subtitles",
         "/hls/playlist/{key}/index.m3u8",
         Access::Media,
@@ -148,6 +164,14 @@ pub const OPERATIONS: &[Operation] = &[
         &[],
         Evidence::Live,
         hls_segment,
+    ),
+    get(
+        "media.hls.audio-segment",
+        "/hls/stream-audio/{key}/{segment}",
+        Access::Media,
+        &[],
+        Evidence::Assumed,
+        hls_audio_segment,
     ),
     get(
         "media.hls.subtitle-segment",
@@ -332,23 +356,64 @@ fn hls_master(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
         call,
         &format!("/hls/playlist/video-{id}/iframes-v1-a1.m3u8"),
     );
+    let audio: Vec<_> = if state.multi_audio {
+        (0..media::MULTI.audio.len())
+            .map(|track| {
+                signed(
+                    call,
+                    &format!("/hls/playlist/audio-{id}/index-a{}.m3u8", track + 1),
+                )
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     state.files.mark_accessed(id, call.now);
     Ok(playlist(media::master_playlist(
-        &video, &keyframes, &tracks,
+        &video, &keyframes, &audio, &tracks,
     )))
 }
 
 fn hls_video(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     let id = keyed_video(state, call.key())?;
-    Ok(playlist(media::video_playlist(|number| {
+    let segments = if state.multi_audio {
+        &media::MULTI.segments
+    } else {
+        &media::CLIP.segments
+    };
+    Ok(playlist(media::segment_playlist(segments, |number| {
         segment_url(call, id, number)
     })))
 }
 
 fn hls_keyframes(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     let id = keyed_video(state, call.key())?;
-    Ok(playlist(media::keyframe_playlist(|number| {
+    let keyframes = if state.multi_audio {
+        &media::MULTI.keyframes
+    } else {
+        &media::CLIP.keyframes
+    };
+    Ok(playlist(media::keyframe_playlist(keyframes, |number| {
         segment_url(call, id, number)
+    })))
+}
+
+fn hls_audio(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    hls_audio_track(state, call, 0)
+}
+
+fn hls_audio_second(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    hls_audio_track(state, call, 1)
+}
+
+fn hls_audio_track(state: &mut State, call: &Call<'_>, track: usize) -> Result<Reply, ApiError> {
+    let id = keyed_audio(state, call.key())?;
+    if !state.multi_audio {
+        return Err(ApiError::not_found());
+    }
+    let segments = &media::MULTI.audio[track].segments;
+    Ok(playlist(media::segment_playlist(segments, |number| {
+        audio_segment_url(call, id, track, number)
     })))
 }
 
@@ -362,18 +427,35 @@ fn hls_subtitles(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> 
 }
 
 fn hls_segment(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let name = call.path.text.get(1).ok_or_else(ApiError::not_found)?;
     keyed_video(state, call.key())?;
-    let bytes = call
-        .path
-        .text
-        .get(1)
-        .and_then(|name| media::segment(name))
+    let bytes = if state.multi_audio {
+        media::video_segment(name)
+    } else {
+        media::segment(name)
+    }
+    .ok_or_else(ApiError::not_found)?;
+    Ok(segment_reply(bytes))
+}
+
+fn hls_audio_segment(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let name = call.path.text.get(1).ok_or_else(ApiError::not_found)?;
+    keyed_audio(state, call.key())?;
+    if !state.multi_audio {
+        return Err(ApiError::not_found());
+    }
+    let bytes = media::audio_segment(name)
+        .map(|(_, bytes)| bytes)
         .ok_or_else(ApiError::not_found)?;
-    Ok(Reply::Content {
+    Ok(segment_reply(bytes))
+}
+
+fn segment_reply(bytes: &'static [u8]) -> Reply {
+    Reply::Content {
         content_type: "video/MP2T",
         bytes: Bytes::from_static(bytes),
         name: None,
-    })
+    }
 }
 
 fn hls_subtitle_segment(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
@@ -450,8 +532,16 @@ fn playlist(text: String) -> Reply {
 }
 
 fn keyed_video(state: &State, key: &str) -> Result<u64, ApiError> {
+    keyed_stream(state, key, "video-")
+}
+
+fn keyed_audio(state: &State, key: &str) -> Result<u64, ApiError> {
+    keyed_stream(state, key, "audio-")
+}
+
+fn keyed_stream(state: &State, key: &str, prefix: &str) -> Result<u64, ApiError> {
     let file = key
-        .strip_prefix("video-")
+        .strip_prefix(prefix)
         .and_then(|id| id.parse().ok())
         .and_then(|id| state.files.get(id))
         .filter(|file| matches!(file.kind, Kind::Video { .. }))
@@ -503,5 +593,15 @@ fn segment_url(call: &Call<'_>, id: u64, number: usize) -> String {
     signed(
         call,
         &format!("/hls/stream-new/video-{id}/seg-{number}-v1-a1.ts"),
+    )
+}
+
+fn audio_segment_url(call: &Call<'_>, id: u64, track: usize, number: usize) -> String {
+    signed(
+        call,
+        &format!(
+            "/hls/stream-audio/audio-{id}/seg-{number}-a{}.ts",
+            track + 1
+        ),
     )
 }

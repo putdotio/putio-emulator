@@ -39,7 +39,7 @@ export type Fault = {
   times?: number;
 };
 
-export type SituationName = "expired-account" | "lost-file" | "one-503";
+export type SituationName = "expired-account" | "lost-file" | "multi-audio" | "one-503";
 
 export type Situation = {
   account?: { status?: "active" | "inactive" | "stranger"; days_until_files_are_deleted?: number };
@@ -47,5 +47,7 @@ export type Situation = {
   files?: ReadonlyArray<OwnFile>;
   /** These videos show in lists, but do not play. */
   lost_files?: ReadonlyArray<number>;
+  /** Offer two HLS audio tracks with different test tones. */
+  multi_audio?: boolean;
   faults?: ReadonlyArray<Fault>;
 };

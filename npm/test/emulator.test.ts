@@ -40,6 +40,15 @@ test("every world has its own data", async () => {
   assert.deepEqual(await putemu.log(), []);
 });
 
+test("a world can offer two HLS audio tracks", async () => {
+  for (const situation of ["multi-audio", { multi_audio: true }] as const) {
+    await using world = await putemu.openWorld({ situation });
+    const reply = await fetch(`${world.url}/v2/files/1001/hls/media.m3u8?oauth_token=${world.token}`);
+    assert.equal(reply.status, 200);
+    assert.equal((await reply.text()).match(/#EXT-X-MEDIA:TYPE=AUDIO/g)?.length, 2);
+  }
+});
+
 test("a fault ends after its times, and a reset ends all", async () => {
   await using world = await putemu.openWorld({ situation: "one-503" });
   assert.deepEqual(
