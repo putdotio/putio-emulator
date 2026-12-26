@@ -231,7 +231,11 @@ fn a_world_can_offer_two_audio_tracks_that_sound_different() {
         .into_iter()
         .find(|url| url.contains("/index-v1-a1.m3u8"))
         .unwrap();
-    let video = urls(&read(&video).2);
+    let video_playlist = read(&video).2;
+    for text in [&video_playlist, &first_playlist, &second_playlist] {
+        assert!(text.lines().any(|line| line == "#EXT-X-TARGETDURATION:10"));
+    }
+    let video = urls(&video_playlist);
     assert_eq!(video.len(), first_segments.len());
     assert!(video.iter().all(|segment| read(segment).0 == 200));
 }

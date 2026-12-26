@@ -146,7 +146,7 @@ pub fn segment_playlist(segments: &[Segment], segment_url: impl Fn(usize) -> Str
         .iter()
         .map(|segment| segment.seconds)
         .fold(0.0, f64::max)
-        .ceil();
+        .round();
     let mut text = format!("#EXTM3U\n#EXT-X-TARGETDURATION:{longest}\n{VOD_HEADER}");
     for (index, segment) in segments.iter().enumerate() {
         text += &format!(
