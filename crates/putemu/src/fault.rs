@@ -113,8 +113,8 @@ struct Active {
     fault: Fault,
     /// How many requests it changed.
     acted: u64,
-    /// How many requests chose it and are not over. They can still end without it.
-    chosen: u32,
+    /// How many requests are on their way to its byte. They can still end before it.
+    under_way: u32,
     /// Held requests listen here. A release sends, and without a sender they go on.
     gate: watch::Sender<()>,
 }
@@ -140,7 +140,7 @@ impl Active {
     }
 
     fn is_free(&self) -> bool {
-        self.fault.times.is_none_or(|times| times > self.chosen)
+        self.fault.times.is_none_or(|times| times > self.under_way)
     }
 
     fn act(&mut self) {
@@ -148,7 +148,6 @@ impl Active {
         if let Some(times) = &mut self.fault.times {
             *times = times.saturating_sub(1);
         }
-        self.chosen -= 1;
     }
 }
 
@@ -168,7 +167,7 @@ impl Faults {
             number: self.count,
             fault,
             acted: 0,
-            chosen: 0,
+            under_way: 0,
             gate: watch::Sender::new(()),
         });
     }
@@ -226,9 +225,8 @@ impl Faults {
         self.remove_spent();
         let active = self
             .active
-            .iter_mut()
+            .iter()
             .find(|active| active.is_free() && active.fault.operation == operation)?;
-        active.chosen += 1;
         Some((active.number, active.fault.effect))
     }
 
@@ -240,8 +238,8 @@ impl Faults {
     }
 }
 
-/// The one fault of a request. It counts when it acts. If it never does, it waits for the
-/// next request.
+/// The one fault of a request. It counts when it acts. Until then, only a request that has
+/// its byte keeps it from the others.
 pub struct Chosen {
     host: Arc<Host>,
     life: Life,
@@ -249,7 +247,7 @@ pub struct Chosen {
     effect: Effect,
     gate: Option<watch::Receiver<()>>,
     mark: Mark,
-    is_over: bool,
+    is_under_way: bool,
 }
 
 impl Chosen {
@@ -262,7 +260,7 @@ impl Chosen {
             effect,
             gate: None,
             mark: Arc::clone(mark),
-            is_over: false,
+            is_under_way: false,
         })
     }
 
@@ -274,16 +272,18 @@ impl Chosen {
         let Some(mut world) = self.host.enter(&self.life) else {
             return false;
         };
-        let Some(active) = world.faults.find(self.number) else {
+        let Some(active) = world.faults.find(self.number).filter(|it| it.is_free()) else {
             return false;
         };
         if self.effect.acts_at_once() {
             active.act();
-            self.is_over = true;
             let _ = self.mark.set(self.effect);
             if matches!(self.effect, Effect::Hold | Effect::HoldReply) {
                 self.gate = Some(active.gate.subscribe());
             }
+        } else {
+            active.under_way += 1;
+            self.is_under_way = true;
         }
         true
     }
@@ -298,14 +298,14 @@ impl Chosen {
 
     /// Its byte is here.
     pub fn act(&mut self) {
-        if self.is_over {
+        if !std::mem::take(&mut self.is_under_way) {
             return;
         }
-        self.is_over = true;
         let _ = self.mark.set(self.effect);
         if let Some(mut world) = self.host.enter(&self.life)
             && let Some(active) = world.faults.find(self.number)
         {
+            active.under_way -= 1;
             active.act();
         }
     }
@@ -319,11 +319,11 @@ impl Chosen {
 
 impl Drop for Chosen {
     fn drop(&mut self) {
-        if !self.is_over
+        if self.is_under_way
             && let Some(mut world) = self.host.enter(&self.life)
             && let Some(active) = world.faults.find(self.number)
         {
-            active.chosen -= 1;
+            active.under_way -= 1;
         }
     }
 }
@@ -516,6 +516,27 @@ mod tests {
             stream.read_to_end(&mut reply).unwrap();
             assert_eq!(String::from_utf8(reply).unwrap(), "", "{status}");
         }
+    }
+
+    #[test]
+    fn only_a_request_with_the_byte_takes_the_fault() {
+        let host = Host::for_test();
+        let cut = Fault {
+            times: Some(1),
+            ..fault(Effect::CutAfter(9))
+        };
+        lock(&host.world).faults.push(cut);
+        let life = lock(&host.world).life();
+        let choose = || Chosen::new(&host, &life, "files.list", &Mark::default());
+        let (mut short, mut long, mut later) =
+            (choose().unwrap(), choose().unwrap(), choose().unwrap());
+        assert!(!short.starts(Moment::Reply(Some(0))));
+        assert!(long.starts(Moment::Reply(Some(10))));
+        assert!(!later.starts(Moment::Reply(Some(10))));
+        drop(long);
+        assert!(later.starts(Moment::Reply(Some(10))));
+        later.act();
+        assert!(choose().is_none());
     }
 
     #[test]
