@@ -78,7 +78,10 @@ async fn control(
         ("POST", "approve") => {
             let code = text(body, "code")?.trim().to_uppercase();
             if !enter()?.approve(&code) {
-                return Err("putemu did not give out this code".into());
+                return Err(
+                    "no device waits with this code. It can be wrong, used or older than an hour"
+                        .into(),
+                );
             }
         }
         ("POST", "fault/clear") => enter()?.faults.clear(),

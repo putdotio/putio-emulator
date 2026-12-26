@@ -1,5 +1,7 @@
 mod common;
 
+use std::io::Read;
+
 use common::Putemu;
 use serde_json::{Value, json};
 
@@ -243,5 +245,51 @@ fn refuses_a_setting_that_it_would_drop() {
     let (_, body) = putemu.get("/v2/payment/info?oauth_token=putemu-token");
     for name in ["extend_30", "extend_365", "pending_bitpay"] {
         assert_eq!(body[name], Value::Null, "{name}");
+    }
+}
+
+#[test]
+fn a_code_gives_its_token_once_also_when_the_reply_gets_lost() {
+    let putemu = Putemu::start(&["--approve-codes"]);
+    let new_code = || {
+        let (_, code) = putemu.get("/v2/oauth2/oob/code?app_id=1");
+        format!("/v2/oauth2/oob/code/{}", code["code"].as_str().unwrap())
+    };
+    let code = new_code();
+    assert!(putemu.get(&code).1["oauth_token"].is_string());
+    assert_eq!(putemu.get(&code).0, 404);
+
+    let code = new_code();
+    putemu.fault(&json!({ "operation": "auth.code.check", "effect": "lose_reply", "times": 1 }));
+    let request = format!("GET {code} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+    let mut reply = Vec::new();
+    putemu.open(&request).read_to_end(&mut reply).unwrap();
+    assert!(reply.is_empty());
+    assert_eq!(putemu.get(&code).0, 404);
+}
+
+#[test]
+fn a_code_ends_after_an_hour() {
+    let putemu = Putemu::start(&[]);
+    putemu.at("12:00:00");
+    let (_, code) = putemu.get("/v2/oauth2/oob/code?app_id=1");
+    let code = code["code"].as_str().unwrap();
+    let check = format!("/v2/oauth2/oob/code/{code}");
+    putemu.at("12:59:59");
+    assert_eq!(putemu.get(&check).0, 200);
+    putemu.at("13:00:00");
+    assert_eq!(putemu.get(&check).0, 404);
+    assert!(!putemu.run(&["approve", code]).status.success());
+}
+
+#[test]
+fn a_code_needs_an_app() {
+    let putemu = Putemu::start(&[]);
+    for app in ["", "?app_id=0", "?app_id=tv"] {
+        assert_eq!(
+            putemu.get(&format!("/v2/oauth2/oob/code{app}")).0,
+            400,
+            "{app}"
+        );
     }
 }
