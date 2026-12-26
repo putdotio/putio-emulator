@@ -263,8 +263,12 @@ fn start_answers_and_ends_when_its_reader_leaves() {
     let started: Value = serde_json::from_str(&line).unwrap();
     let url = started["url"].as_str().unwrap();
     let list = format!("{url}/v2/files/list?oauth_token=putemu-token");
-    assert_eq!(ureq::get(list).call().unwrap().status(), 200);
-    let status = wait_for(|| child.try_wait().unwrap());
+    assert_eq!(ureq::get(&list).call().unwrap().status(), 200);
+    let status = wait_for(|| {
+        // A program that another test starts at this moment can keep the pipe open for a while.
+        let _ = ureq::get(&list).call();
+        child.try_wait().unwrap()
+    });
     let mut errors = String::new();
     child.stderr.unwrap().read_to_string(&mut errors).unwrap();
     assert_eq!((status.code(), &*errors), (Some(0), ""));
