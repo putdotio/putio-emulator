@@ -135,9 +135,24 @@ fn a_watched_video_keeps_its_position() {
         }
         assert_eq!(position(), json!(0));
     }
+}
 
-    assert_eq!(set("hide_subtitles", true), 200);
-    let master = format!("{VIDEO_PATH}/hls/media.m3u8?oauth_token=putemu-token");
-    let (_, _, playlist) = read(&format!("{}{master}", putemu.url));
-    assert!(playlist.contains("DEFAULT=NO") && !playlist.contains("DEFAULT=YES"));
+#[test]
+fn hidden_subtitles_come_only_when_a_client_asks() {
+    let putemu = Putemu::start(&[]);
+    let subtitles = |option: &str| {
+        let master = format!("{VIDEO_PATH}/hls/media.m3u8?oauth_token=putemu-token{option}");
+        let (_, _, playlist) = read(&format!("{}{master}", putemu.url));
+        playlist.matches("TYPE=SUBTITLES").count()
+    };
+    let options = [
+        "",
+        "&subtitle_key=all",
+        "&max_subtitle_count=-1",
+        "&max_subtitle_count=0",
+    ];
+    assert_eq!(options.map(subtitles), [1, 1, 1, 0]);
+    let settings = json!({ "hide_subtitles": true });
+    assert_eq!(putemu.post("/v2/account/settings", &settings).0, 200);
+    assert_eq!(options.map(subtitles), [0, 0, 1, 0]);
 }
