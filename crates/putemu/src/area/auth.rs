@@ -302,6 +302,10 @@ pub enum Session {
         token_id: u64,
     },
     Download,
+    /// A public link that has not ended. It opens only what the link names.
+    Guest {
+        link: u64,
+    },
 }
 
 impl Default for Auth {

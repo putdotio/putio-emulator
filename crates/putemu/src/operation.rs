@@ -50,6 +50,8 @@ pub enum Access {
     Media,
     /// Like `Media`, with the error text that subtitles have.
     Subtitle,
+    /// A guest with a public link that has not ended.
+    Guest,
 }
 
 /// Where the reply of an operation comes from.

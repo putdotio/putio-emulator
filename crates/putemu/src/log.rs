@@ -109,7 +109,9 @@ impl Record {
     pub fn hide_tokens(&mut self, is_known: impl Fn(&str) -> bool) {
         for values in [&mut self.query, &mut self.form] {
             for (name, value) in values {
-                if TOKENS.contains(&name.as_str()) {
+                if TOKENS.contains(&name.as_str())
+                    || (self.path == "/v2/public_share" && name == "id")
+                {
                     if !is_known(value) {
                         UNKNOWN.clone_into(value);
                     }

@@ -278,7 +278,11 @@ async fn reply(
         read => read.unwrap_or_default(),
     };
     open.entry.unknown_options = operation::unknown_options(operation, &query, &form);
-    let token = token(&parts.headers, &query);
+    let token = token(&parts.headers, &query).or_else(|| match operation.name {
+        // The browser names the public link of a page with `id`.
+        "sharing.public" => query.get("id").cloned(),
+        _ => None,
+    });
     let wanted = (operation.name, target);
     let mut fault = Chosen::new(host, life, wanted, &open.entry.fault);
     let work = async {

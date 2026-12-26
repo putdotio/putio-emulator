@@ -151,7 +151,10 @@ impl World {
     }
 
     pub fn session(&self, token: &str) -> Option<Session> {
-        self.state.auth.session(&self.setup, token)
+        self.state
+            .auth
+            .session(&self.setup, token)
+            .or_else(|| self.state.guest(&self.setup, token, self.now()))
     }
 }
 

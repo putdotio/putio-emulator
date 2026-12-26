@@ -1,8 +1,26 @@
 use std::io::{ErrorKind, Read};
 use std::time::Duration;
 
-use crate::common::Putemu;
+use crate::common::{Putemu, STEADY, VIDEO, names};
 use serde_json::{Value, json};
+
+/// The status of a URL that may answer with an error.
+fn status(url: &str) -> u16 {
+    STEADY.get(url).call().unwrap().status().as_u16()
+}
+
+fn clock(putemu: &Putemu, time: &str) {
+    let now = json!({ "now": time });
+    assert_eq!(putemu.control("POST", "clock", &now).0, 200);
+}
+
+fn share(putemu: &Putemu, file: u64) -> Value {
+    create(putemu, file).1["public_share"].clone()
+}
+
+fn link_token(share: &Value) -> &str {
+    share["token"].as_str().unwrap()
+}
 
 fn create(putemu: &Putemu, file: u64) -> (u16, Value) {
     let path = format!("/v2/public_share/{file}?oauth_token={}", putemu.token);
@@ -121,4 +139,201 @@ fn a_fault_can_break_the_link_of_one_file() {
 
     let fault = json!({ "operation": "sharing.links.revoke", "file": 1001, "effect": effect });
     assert_eq!(putemu.control("POST", "fault", &fault).0, 400);
+}
+
+#[test]
+fn a_guest_sees_only_the_folder_that_the_link_opens() {
+    let putemu = Putemu::start(&[]);
+    putemu.at("12:00:00");
+    let link = share(&putemu, 102);
+    let token = link_token(&link);
+
+    let (status, page) = putemu.get(&format!("/v2/public_share?id={token}"));
+    assert_eq!(status, 200);
+    assert_eq!(page["public_share"], link);
+    for secret in ["putemu-token", "putemu-download-token"] {
+        assert!(!page.to_string().contains(secret), "{secret}: {page}");
+    }
+
+    let (status, list) = putemu.get(&format!("/v2/public_share/files/list?oauth_token={token}"));
+    assert_eq!(status, 200);
+    assert_eq!(names(&list), ["Low Tide"]);
+    assert_eq!(list["parent"]["id"], 102);
+    assert_eq!(list["parent"]["parent_id"], Value::Null);
+
+    let path =
+        format!("/v2/public_share/files/list?parent_id=103&breadcrumbs=1&oauth_token={token}");
+    let (status, list) = putemu.get(&path);
+    assert_eq!(status, 200);
+    let episodes = ["Low Tide – Episode 1.mp4", "Low Tide – Episode 2.mp4"];
+    assert_eq!(names(&list), episodes);
+    assert_eq!(list["breadcrumbs"], json!([[102, "Shows"]]));
+    assert!(!list.to_string().contains("Your Files"), "{list}");
+
+    let owner = putemu.read("/v2/files/list?parent_id=103").1;
+    assert_eq!(list["files"], owner["files"]);
+
+    let (status, url) = putemu.get(&format!(
+        "/v2/public_share/files/1003/url?oauth_token={token}"
+    ));
+    assert_eq!(status, 200);
+    let url = url["url"].as_str().unwrap();
+    let mut reply = ureq::get(url).call().unwrap();
+    assert!(reply.body_mut().read_to_vec().unwrap() == VIDEO);
+
+    let folder = format!("/v2/public_share/files/102/url?oauth_token={token}");
+    assert_eq!(putemu.get(&folder).0, 400, "a folder has no bytes");
+
+    let file = format!("/v2/public_share/files/list?parent_id=1003&oauth_token={token}");
+    let (status, list) = putemu.get(&file);
+    assert_eq!(status, 200);
+    assert_eq!(list["files"], json!([]));
+    assert_eq!(list["parent"]["id"], 1003);
+
+    for parent in [0, 101, 1001, 999_999] {
+        let path = format!("/v2/public_share/files/list?parent_id={parent}&oauth_token={token}");
+        assert_eq!(putemu.get(&path).0, 404, "{parent}");
+    }
+}
+
+#[test]
+fn a_guest_plays_the_file_that_the_link_opens() {
+    let putemu = Putemu::start(&[]);
+    putemu.at("12:00:00");
+    let link = share(&putemu, 1001);
+    let token = link_token(&link);
+    let query = "parent_id=1001&breadcrumbs=1&codecs_parent=1&media_info_parent=1&\
+                 mp4_status_parent=1&video_metadata_parent=1&stream_url_parent=1";
+    let (status, list) = putemu.get(&format!(
+        "/v2/public_share/files/list?{query}&oauth_token={token}"
+    ));
+    assert_eq!(status, 200);
+    assert_eq!(list["files"], json!([]));
+    assert_eq!(list["parent"]["id"], 1001);
+    assert_eq!(list["parent"]["parent_id"], Value::Null);
+    assert_eq!(list["breadcrumbs"], json!([]));
+    assert_eq!(
+        list["parent"]["content_type_and_codecs"],
+        "video/mp4; codecs=\"avc1.64001F, mp4a.40.2\""
+    );
+    assert_eq!(list["parent"]["video_metadata"]["width"], 640);
+    assert!(list["parent"]["media_info"]["streams"].is_array());
+    assert_eq!(list["parent"]["need_convert"], false);
+    assert_eq!(list["parent"]["mp4_size"], Value::Null);
+    let stream = list["parent"]["stream_url"].as_str().unwrap();
+    assert!(stream.starts_with(&putemu.url), "{stream}");
+    let body = list.to_string();
+    assert!(!body.contains("download-token"), "{body}");
+    assert!(!body.contains("putemu-token"), "{body}");
+
+    let (status, url) = putemu.get(&format!(
+        "/v2/public_share/files/1001/url?oauth_token={token}"
+    ));
+    assert_eq!(status, 200);
+    let url = url["url"].as_str().unwrap();
+    assert_eq!(url, stream);
+    let mut reply = ureq::get(url).call().unwrap();
+    assert!(reply.body_mut().read_to_vec().unwrap() == VIDEO);
+
+    for id in [101, 1003] {
+        let path = format!("/v2/public_share/files/{id}/url?oauth_token={token}");
+        assert_eq!(putemu.get(&path).0, 404, "{id} is not under the file");
+    }
+}
+
+#[test]
+fn a_guest_cannot_download_a_lost_file() {
+    let putemu = Putemu::start(&["--situation", "lost-file"]);
+    let link = share(&putemu, 1001);
+    let token = link_token(&link);
+    let path = format!("/v2/public_share/files/1001/url?oauth_token={token}");
+    assert_eq!(putemu.get(&path).0, 410);
+}
+
+#[test]
+fn expiry_and_revocation_end_guest_access_to_existing_urls() {
+    let putemu = Putemu::start(&[]);
+    putemu.at("12:00:00");
+    let link = share(&putemu, 101);
+    let token = link_token(&link).to_owned();
+    let url = putemu
+        .get(&format!(
+            "/v2/public_share/files/1001/url?oauth_token={token}"
+        ))
+        .1["url"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let asks = || {
+        [
+            putemu.get(&format!("/v2/public_share?id={token}")).0,
+            putemu
+                .get(&format!("/v2/public_share/files/list?oauth_token={token}"))
+                .0,
+            putemu
+                .get(&format!(
+                    "/v2/public_share/files/1001/url?oauth_token={token}"
+                ))
+                .0,
+            status(&url),
+        ]
+    };
+
+    clock(&putemu, "2030-01-03T11:59:59Z");
+    assert_eq!(asks(), [200, 200, 200, 200]);
+    clock(&putemu, "2030-01-03T12:00:00Z");
+    assert_eq!(asks(), [401, 401, 401, 401]);
+    let listed = links(&putemu);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0], link);
+    assert_eq!(revoke(&putemu, &link), 200);
+
+    let again = share(&putemu, 101);
+    let token = link_token(&again);
+    assert_eq!(putemu.get(&format!("/v2/public_share?id={token}")).0, 200);
+    let url = putemu
+        .get(&format!(
+            "/v2/public_share/files/1001/url?oauth_token={token}"
+        ))
+        .1["url"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(status(&url), 200);
+    assert_eq!(revoke(&putemu, &again), 200);
+    assert_eq!(putemu.get(&format!("/v2/public_share?id={token}")).0, 401);
+    assert_eq!(
+        putemu
+            .get(&format!("/v2/public_share/files/list?oauth_token={token}"))
+            .0,
+        401
+    );
+    assert_eq!(status(&url), 401);
+}
+
+#[test]
+fn a_guest_token_opens_only_the_link() {
+    let putemu = Putemu::start(&[]);
+    let link = share(&putemu, 1001);
+    let token = link_token(&link).to_owned();
+    for path in [
+        format!("/v2/public_share/list?oauth_token={token}"),
+        format!("/v2/public_share/list?id={token}"),
+        format!("/v2/files/list?oauth_token={token}"),
+        format!("/v2/account/info?oauth_token={token}"),
+    ] {
+        assert_eq!(putemu.get(&path).0, 401, "{path}");
+    }
+    for path in [
+        "/v2/public_share".to_owned(),
+        "/v2/public_share/files/list?parent_id=1001".to_owned(),
+    ] {
+        assert_eq!(putemu.read(&path).0, 401, "{path}");
+    }
+
+    let bearer = format!("Bearer {token}");
+    let headers = [("authorization", bearer.as_str())];
+    let (status, url) = putemu.send("GET", "/v2/public_share/files/1001/url", &headers, "");
+    assert_eq!(status, 200);
+    assert!(url["url"].as_str().unwrap().contains(&token));
 }
