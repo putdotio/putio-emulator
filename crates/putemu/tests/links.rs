@@ -110,3 +110,17 @@ fn only_a_file_or_folder_of_the_account_gets_a_link() {
     assert_ne!(own, create(&putemu, 1001).1["public_share"]["token"]);
     assert_eq!(links(&putemu).len(), 1);
 }
+
+#[test]
+fn a_fault_can_break_the_link_of_one_file() {
+    let putemu = Putemu::start(&[]);
+    let effect = json!({ "status": 503 });
+    putemu.fault(&json!({ "operation": "sharing.links.create", "file": 1001, "effect": effect }));
+    assert_eq!(
+        (create(&putemu, 101).0, create(&putemu, 1001).0),
+        (200, 503)
+    );
+
+    let fault = json!({ "operation": "sharing.links.revoke", "file": 1001, "effect": effect });
+    assert_eq!(putemu.control("POST", "fault", &fault).0, 400);
+}
