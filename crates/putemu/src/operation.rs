@@ -3,7 +3,9 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use crate::api::{ApiError, Call, Reply};
+use crate::area::files::ROOT;
 use crate::area::operations;
+use crate::media;
 use crate::world::State;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -121,6 +123,55 @@ impl Operation {
     pub fn is_upload(&self) -> bool {
         let mut kinds = self.form.iter().map(|(_, kind)| kind);
         kinds.any(|kind| matches!(kind, OptionKind::File))
+    }
+
+    /// Whether the address of a request names one file or folder.
+    pub fn has_file(&self) -> bool {
+        let paths = ["/v2/files/{id}", "/stream/{id}", "/download/{id}", "/hls/"];
+        self.lists_folder() || paths.iter().any(|path| self.path.starts_with(path))
+    }
+
+    fn lists_folder(&self) -> bool {
+        self.path == "/v2/files/list"
+    }
+
+    /// How many segments one stream has.
+    pub fn segments(&self) -> usize {
+        match self.path {
+            "/hls/stream-new/{key}/{segment}" => media::segment_count(),
+            "/hls/stream/{key}/{segment}" => 1,
+            _ => 0,
+        }
+    }
+}
+
+/// The file or folder that a request is about, and the segment of its stream.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Target {
+    pub file: Option<u64>,
+    pub segment: Option<usize>,
+}
+
+impl Target {
+    pub fn of(operation: &Operation, path: &PathValues, query: &Values) -> Self {
+        if operation.lists_folder() {
+            let folder = query.get("parent_id").map(|id| id.parse().ok());
+            return Self {
+                file: folder.unwrap_or(Some(ROOT)),
+                segment: None,
+            };
+        }
+        // The keys are `video-1001` and `subtitle-1002`, and a segment is `seg-5-v1-a1.ts`.
+        let key = path
+            .text
+            .first()
+            .filter(|_| operation.path.starts_with("/hls/"));
+        let file = key.and_then(|key| key.rsplit_once('-')?.1.parse().ok());
+        let name = path.text.get(1).and_then(|name| name.strip_prefix("seg-"));
+        Self {
+            file: path.id.or(file),
+            segment: name.and_then(|name| name.split(['-', '.']).next()?.parse().ok()),
+        }
     }
 }
 

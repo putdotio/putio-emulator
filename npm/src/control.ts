@@ -23,7 +23,9 @@ export const Faults = Schema.Struct({
   faults: Schema.Array(
     Schema.Struct({
       acted: Schema.Number,
+      file: Schema.NullOr(Schema.Number),
       operation: Schema.String,
+      segment: Schema.NullOr(Schema.Number),
       times: Schema.NullOr(Schema.Number),
       waiting: Schema.Number,
     }),
@@ -52,6 +54,7 @@ export const Log = Schema.Struct({
       number: Schema.Number,
       operation: Schema.NullOr(Schema.String),
       path: Schema.String,
+      segment: Schema.NullOr(Schema.Number),
       status: Schema.NullOr(Schema.Number),
       unknown: Schema.Boolean,
       unknown_options: Schema.Array(Schema.String),

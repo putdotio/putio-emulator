@@ -29,6 +29,10 @@ export type Fault = {
   /** A name from `putemu operations`. */
   operation: string;
   effect: Effect;
+  /** Acts only on this file, or on the list of this folder. */
+  file?: number;
+  /** Acts only on this segment of a stream. The first one is 1. */
+  segment?: number;
   /** How many requests it acts on. Without it, all of them. */
   times?: number;
 };

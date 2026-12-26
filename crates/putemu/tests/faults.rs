@@ -356,3 +356,130 @@ fn a_fault_does_not_hide_an_unknown_field() {
     assert_eq!(putemu.post("/v2/files/delete", &body).0, 500);
     assert_eq!(putemu.log(&[])[0]["unknown_options"], json!(["invented"]));
 }
+
+/// Plays like a client: the stream, its playlist and then the segments.
+fn segments(world: &Putemu, file: u64) -> Vec<String> {
+    let token = &world.token;
+    let path = format!(
+        "{}/v2/files/{file}/hls/media.m3u8?oauth_token={token}",
+        world.url
+    );
+    let read = |url: &str| {
+        ureq::get(url)
+            .call()
+            .unwrap()
+            .body_mut()
+            .read_to_string()
+            .unwrap()
+    };
+    let addresses = |text: &str| -> Vec<String> {
+        let lines = text.lines().filter(|line| line.starts_with("http"));
+        lines.map(str::to_owned).collect()
+    };
+    addresses(&read(&addresses(&read(&path))[0]))
+}
+
+fn status_of(world: &Putemu, url: &str) -> u16 {
+    world.get(url.strip_prefix(&world.url).unwrap()).0
+}
+
+#[test]
+fn one_segment_fails_and_its_neighbors_play() {
+    let putemu = Putemu::start(&[]);
+    let output = putemu.run(&[
+        "fault",
+        "media.hls.segment",
+        "status=404",
+        "--file",
+        "1001",
+        "--segment",
+        "3",
+        "--times",
+        "1",
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    let urls = segments(&putemu, 1001);
+    let play = || -> Vec<u16> { urls.iter().map(|url| status_of(&putemu, url)).collect() };
+    let mut broken = vec![200; urls.len()];
+    broken[2] = 404;
+    assert_eq!(play(), broken);
+    assert_eq!(play(), vec![200; urls.len()]);
+    let log = putemu.log(&[]);
+    let named: Vec<_> = log
+        .iter()
+        .filter(|entry| !entry["fault"].is_null())
+        .collect();
+    assert_eq!(named.len(), 1);
+    assert_eq!(
+        (&named[0]["file"], &named[0]["segment"]),
+        (&json!(1001), &json!(3))
+    );
+}
+
+#[test]
+fn the_fault_that_names_more_comes_first() {
+    let putemu = Putemu::start(&[]);
+    let list = |folder: u64| putemu.read(&format!("/v2/files/list?parent_id={folder}")).0;
+    let break_list = |status: u16, more: Value| {
+        let mut fault = json!({ "operation": "files.list", "effect": { "status": status } });
+        fault
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        putemu.fault(&fault);
+    };
+    break_list(500, json!({}));
+    break_list(501, json!({ "file": 101, "times": 1 }));
+    break_list(502, json!({ "file": 102 }));
+    break_list(503, json!({ "file": 102 }));
+    assert_eq!(
+        [list(0), list(101), list(101), list(102)],
+        [500, 501, 500, 503]
+    );
+    assert_eq!(putemu.read("/v2/files/list").0, 500);
+
+    break_list(504, json!({ "times": 1 }));
+    assert_eq!(
+        [list(102), list(102)],
+        [504, 200],
+        "it replaces all of them"
+    );
+}
+
+#[test]
+fn a_fault_names_only_what_a_request_can_name() {
+    let putemu = Putemu::start(&[]);
+    for (operation, more, reason) in [
+        (
+            "account.info",
+            json!({ "file": 1001 }),
+            "does not name one file",
+        ),
+        (
+            "transfers.details",
+            json!({ "file": 1 }),
+            "does not name one file",
+        ),
+        ("files.hls", json!({ "segment": 1 }), "has no segments"),
+        ("media.hls.segment", json!({ "segment": 0 }), "from 1 to"),
+        ("media.hls.segment", json!({ "segment": 999 }), "from 1 to"),
+        (
+            "media.hls.subtitle-segment",
+            json!({ "segment": 2 }),
+            "from 1 to 1",
+        ),
+    ] {
+        let mut fault = json!({ "operation": operation, "effect": "hold" });
+        fault
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let (status, reply) = putemu.control("POST", "fault", &fault);
+        assert_eq!(status, 400, "{operation}");
+        let error = reply["error"].as_str().unwrap();
+        assert!(error.contains(reason), "{operation}: {error}");
+    }
+    for operation in ["media.content", "files.details", "media.hls.subtitles"] {
+        putemu.fault(&json!({ "operation": operation, "effect": "hold", "file": 1001 }));
+    }
+}

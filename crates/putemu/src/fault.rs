@@ -17,7 +17,7 @@ use tokio::time::sleep;
 use crate::api::ApiError;
 use crate::area::operations;
 use crate::area::updates::Connection;
-use crate::operation::Operation;
+use crate::operation::{Operation, Target};
 use crate::server::{Host, error_reply};
 use crate::updates::Source;
 use crate::world::Life;
@@ -26,11 +26,16 @@ const CHUNK: usize = 64 * 1024;
 /// Lets the bytes before a cut leave this machine first.
 const FLUSH: Duration = Duration::from_millis(50);
 
-/// Something that goes wrong on purpose, for one operation.
+/// Something that goes wrong on purpose, for one operation. With a file or a segment, it
+/// leaves the other requests of the operation alone.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Fault {
     pub operation: String,
+    /// A file, or the folder that a request lists.
+    pub file: Option<u64>,
+    /// Counts from 1, as in the playlist.
+    pub segment: Option<usize>,
     pub effect: Effect,
     /// How many requests it still acts on. Without it, all of them.
     pub times: Option<u32>,
@@ -120,17 +125,42 @@ struct Active {
 }
 
 impl Fault {
-    pub fn check(&self) -> Result<(), &'static str> {
+    pub fn check(&self) -> Result<(), String> {
         let operation = operations()
             .find(|known| known.name == self.operation)
             .ok_or("a fault needs an operation from `putemu operations`")?;
         if matches!(self.effect, Effect::StopUploadAfter(_)) && !operation.is_upload() {
-            return Err("only an upload can stop on its way");
+            return Err("only an upload can stop on its way".to_owned());
         }
         if matches!(self.effect, Effect::Status(status) if !(400..600).contains(&status)) {
-            return Err("the status of a fault is from 400 to 599");
+            return Err("the status of a fault is from 400 to 599".to_owned());
+        }
+        let name = operation.name;
+        if self.file.is_some() && !operation.has_file() {
+            return Err(format!("a request for {name} does not name one file"));
+        }
+        let last = operation.segments();
+        if self.segment.is_some() && last == 0 {
+            return Err(format!("{name} has no segments"));
+        }
+        if self.segment.is_some_and(|it| it == 0 || it > last) {
+            return Err(format!("{name} has only the segments from 1 to {last}"));
         }
         Ok(())
+    }
+
+    /// Whether it acts on everything that the target names.
+    fn covers(&self, operation: &str, target: Target) -> bool {
+        self.operation == operation
+            && (self.file.is_none() || self.file == target.file)
+            && (self.segment.is_none() || self.segment == target.segment)
+    }
+
+    fn target(&self) -> Target {
+        Target {
+            file: self.file,
+            segment: self.segment,
+        }
     }
 }
 
@@ -172,11 +202,12 @@ impl Faults {
         });
     }
 
-    /// Replaces the fault that the operation has. A request that it holds stays held.
-    pub fn add(&mut self, fault: Fault) -> Result<(), &'static str> {
+    /// Replaces the faults that act only where this one acts too. A request that they hold
+    /// stays held.
+    pub fn add(&mut self, fault: Fault) -> Result<(), String> {
         fault.check()?;
         for active in &mut self.active {
-            if active.fault.operation == fault.operation {
+            if fault.covers(&active.fault.operation, active.fault.target()) {
                 active.fault.times = Some(0);
             }
         }
@@ -221,12 +252,17 @@ impl Faults {
             .retain(|active| !active.is_spent() || active.gate.receiver_count() > 0);
     }
 
-    fn choose(&mut self, operation: &str) -> Option<(u64, Effect)> {
+    /// The one that names the most comes first, and then the oldest one.
+    fn choose(&mut self, operation: &str, target: Target) -> Option<(u64, Effect)> {
         self.remove_spent();
         let active = self
             .active
             .iter()
-            .find(|active| active.is_free() && active.fault.operation == operation)?;
+            .filter(|active| active.is_free() && active.fault.covers(operation, target))
+            .min_by_key(|active| {
+                let Target { file, segment } = active.fault.target();
+                u8::from(file.is_none()) + u8::from(segment.is_none())
+            })?;
         Some((active.number, active.fault.effect))
     }
 
@@ -251,8 +287,13 @@ pub struct Chosen {
 }
 
 impl Chosen {
-    pub fn new(host: &Arc<Host>, life: &Life, operation: &str, mark: &Mark) -> Option<Self> {
-        let (number, effect) = host.enter(life)?.faults.choose(operation)?;
+    pub fn new(
+        host: &Arc<Host>,
+        life: &Life,
+        (operation, target): (&str, Target),
+        mark: &Mark,
+    ) -> Option<Self> {
+        let (number, effect) = host.enter(life)?.faults.choose(operation, target)?;
         Some(Self {
             host: Arc::clone(host),
             life: life.clone(),
@@ -485,9 +526,19 @@ mod tests {
     use super::*;
     use crate::server::lock;
 
+    const LIST: (&str, Target) = (
+        "files.list",
+        Target {
+            file: None,
+            segment: None,
+        },
+    );
+
     fn fault(effect: Effect) -> Fault {
         Fault {
             operation: "files.list".to_owned(),
+            file: None,
+            segment: None,
             effect,
             times: None,
         }
@@ -500,7 +551,7 @@ mod tests {
             lock(&host.world).faults.push(fault(Effect::LoseReply));
             let router = Router::new().fallback(move || async move {
                 let life = lock(&host.world).life();
-                let mut fault = Chosen::new(&host, &life, "files.list", &Mark::default());
+                let mut fault = Chosen::new(&host, &life, LIST, &Mark::default());
                 let mut reply = Response::new(Bytes::new());
                 *reply.status_mut() = StatusCode::from_u16(status).unwrap();
                 after(&mut fault, &Method::GET, &reply).await;
@@ -527,7 +578,7 @@ mod tests {
         };
         lock(&host.world).faults.push(cut);
         let life = lock(&host.world).life();
-        let choose = || Chosen::new(&host, &life, "files.list", &Mark::default());
+        let choose = || Chosen::new(&host, &life, LIST, &Mark::default());
         let (mut short, mut long, mut later) =
             (choose().unwrap(), choose().unwrap(), choose().unwrap());
         assert!(!short.starts(Moment::Reply(Some(0))));
@@ -549,7 +600,7 @@ mod tests {
             let held: Vec<_> = (0..8)
                 .map(|_| {
                     let mark = Mark::default();
-                    let mut fault = Chosen::new(&host, &life, "files.list", &mark).unwrap();
+                    let mut fault = Chosen::new(&host, &life, LIST, &mark).unwrap();
                     assert!(fault.starts(Moment::Before));
                     let mut gate = fault.gate.take().unwrap();
                     runtime.spawn(async move { gate.changed().await.is_ok() })
