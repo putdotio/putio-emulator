@@ -1,9 +1,7 @@
-mod common;
-
 use std::io::{BufRead, BufReader};
 use std::time::{Duration, Instant};
 
-use common::{DEADLINE, Putemu};
+use crate::common::{DEADLINE, Putemu};
 use serde_json::{Value, json};
 
 /// The live updates of one client, read like SockJS reads them.

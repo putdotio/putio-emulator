@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::path::PathBuf;
 use std::process::{Child, Command, Output, Stdio};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -35,6 +35,8 @@ pub fn wait_for<T>(mut ask: impl FnMut() -> Option<T>) -> T {
             return answer;
         }
         assert!(start.elapsed() < DEADLINE, "nothing came");
+        // Each question can take a port.
+        std::thread::sleep(Duration::from_millis(2));
     }
 }
 
@@ -47,14 +49,18 @@ pub fn names(list: &Value) -> Vec<String> {
 /// Long enough for a slow machine. Only a broken putemu needs all of it.
 pub const DEADLINE: Duration = Duration::from_secs(10);
 /// A connection for each request, because a fault can end one.
-static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
+static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| agent(0));
+/// Keeps its connection, for a test that asks many times. A system has few ports.
+pub static STEADY: LazyLock<ureq::Agent> = LazyLock::new(|| agent(1));
+
+fn agent(idle: usize) -> ureq::Agent {
     ureq::Agent::config_builder()
         .http_status_as_error(false)
         .timeout_global(Some(DEADLINE * 2))
-        .max_idle_connections(0)
+        .max_idle_connections(idle)
         .build()
         .into()
-});
+}
 pub const CACHE: &str = env!("CARGO_TARGET_TMPDIR");
 
 /// One world. The first one stops its `putemu` when this value goes away.
@@ -68,13 +74,13 @@ pub struct Putemu {
 
 impl Putemu {
     pub fn start(args: &[&str]) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_putemu"))
-            .args(["--json", "--port", "0", "start"])
-            .args(args)
-            .env("XDG_CACHE_HOME", CACHE)
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let mut child = spawn(
+            Command::new(env!("CARGO_BIN_EXE_putemu"))
+                .args(["--json", "--port", "0", "start"])
+                .args(args)
+                .env("XDG_CACHE_HOME", CACHE)
+                .stdout(Stdio::piped()),
+        );
         let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
         let line = lines.next().unwrap().unwrap();
         // putemu ends when nobody reads its output.
@@ -84,12 +90,12 @@ impl Putemu {
 
     /// Nobody reads its output after the first line, and the pipe stays open.
     pub fn start_unread() -> (Self, impl Sized) {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_putemu"))
-            .args(["--json", "--port", "0", "start"])
-            .env("XDG_CACHE_HOME", CACHE)
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
+        let mut child = spawn(
+            Command::new(env!("CARGO_BIN_EXE_putemu"))
+                .args(["--json", "--port", "0", "start"])
+                .env("XDG_CACHE_HOME", CACHE)
+                .stdout(Stdio::piped()),
+        );
         let mut output = BufReader::new(child.stdout.take().unwrap());
         let mut line = String::new();
         output.read_line(&mut line).unwrap();
@@ -221,10 +227,14 @@ impl Putemu {
 
     /// Everything that a client or a test can see, without what differs by design.
     pub fn view(&self) -> String {
-        let read = |path: &str| self.read(path).1;
+        let ask = |path: &str, secret: &str| {
+            let headers = [("authorization", &*format!("Bearer {secret}"))];
+            self.send_by(&STEADY, "GET", path, &headers, "").1
+        };
+        let read = |path: &str| ask(path, &self.token);
         let mut parts = vec![
-            self.control("GET", "log", &Value::Null).1,
-            self.control("GET", "fault", &Value::Null).1,
+            ask("/_putemu/log", &self.secret),
+            ask("/_putemu/fault", &self.secret),
             read("/v2/account/info?download_token=1"),
             read("/v2/config"),
             read("/v2/trash/list"),
@@ -241,13 +251,8 @@ impl Putemu {
     pub fn stop(&mut self) {
         let mut child = self.child.take().unwrap();
         let process = child.id().to_string();
-        assert!(
-            Command::new("kill")
-                .arg(process)
-                .status()
-                .unwrap()
-                .success()
-        );
+        let mut kill = spawn(Command::new("kill").arg(process));
+        assert!(kill.wait().unwrap().success());
         assert!(child.wait().unwrap().success());
     }
 
@@ -283,6 +288,17 @@ impl Putemu {
         headers: &[(&str, &str)],
         body: &str,
     ) -> (u16, Value) {
+        self.send_by(&AGENT, method, path, headers, body)
+    }
+
+    pub fn send_by(
+        &self,
+        agent: &ureq::Agent,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &str,
+    ) -> (u16, Value) {
         let mut request = ureq::http::Request::builder()
             .method(method)
             .uri(format!("{}{path}", self.url));
@@ -290,12 +306,12 @@ impl Putemu {
             request = request.header(*name, *value);
         }
         let mut response = if body.is_empty() {
-            AGENT.run(request.body(()).unwrap()).unwrap()
+            agent.run(request.body(()).unwrap()).unwrap()
         } else {
             if headers.iter().all(|(name, _)| *name != "content-type") {
                 request = request.header("content-type", "application/json");
             }
-            AGENT.run(request.body(body.to_owned()).unwrap()).unwrap()
+            agent.run(request.body(body.to_owned()).unwrap()).unwrap()
         };
         let body = response.body_mut().read_to_vec().unwrap();
         (
@@ -319,9 +335,21 @@ impl Drop for Putemu {
 }
 
 pub fn run(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_putemu"))
-        .env("XDG_CACHE_HOME", CACHE)
-        .args(args)
-        .output()
-        .unwrap()
+    let mut command = Command::new(env!("CARGO_BIN_EXE_putemu"));
+    command.env("XDG_CACHE_HOME", CACHE).args(args);
+    command.stdin(Stdio::null());
+    let child = spawn(command.stdout(Stdio::piped()).stderr(Stdio::piped()));
+    child.wait_with_output().unwrap()
+}
+
+/// On macOS a program that starts while a pipe opens can inherit it and keep it open.
+/// So everything that opens a pipe or starts a program takes turns.
+pub fn turn() -> MutexGuard<'static, ()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    TURN.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+pub fn spawn(command: &mut Command) -> Child {
+    let _turn = turn();
+    command.spawn().unwrap()
 }

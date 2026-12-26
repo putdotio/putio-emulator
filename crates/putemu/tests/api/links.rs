@@ -1,9 +1,7 @@
-mod common;
-
 use std::io::{ErrorKind, Read};
 use std::time::Duration;
 
-use common::Putemu;
+use crate::common::Putemu;
 use serde_json::{Value, json};
 
 fn create(putemu: &Putemu, file: u64) -> (u16, Value) {

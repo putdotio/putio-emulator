@@ -1,6 +1,4 @@
-mod common;
-
-use common::Putemu;
+use crate::common::Putemu;
 use serde_json::{Value, json};
 
 fn info(world: &Putemu) -> Value {

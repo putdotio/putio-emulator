@@ -1,8 +1,6 @@
-mod common;
-
 use std::io::Read;
 
-use common::Putemu;
+use crate::common::Putemu;
 use serde_json::{Value, json};
 
 const LOGIN: &str = "/v2/oauth2/authorizations/clients/7?client_secret=x&client_name=Web";

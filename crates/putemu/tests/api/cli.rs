@@ -1,9 +1,7 @@
-mod common;
-
 use std::io::{BufRead, BufReader, Read};
 use std::process::{Command, Stdio};
 
-use common::{CACHE, Putemu, run, wait_for};
+use crate::common::{CACHE, Putemu, STEADY, run, spawn, turn, wait_for};
 use serde_json::{Value, json};
 
 #[test]
@@ -20,7 +18,7 @@ fn starts_with_a_link_to_a_video() {
     let mut response = ureq::get(&putemu.video).call().unwrap();
     assert_eq!(response.headers()["content-type"], "video/mp4");
     let bytes = response.body_mut().read_to_vec().unwrap();
-    assert_eq!(bytes, include_bytes!("../assets/counter.mp4"));
+    assert_eq!(bytes, include_bytes!("../../assets/counter.mp4"));
 }
 
 #[test]
@@ -195,14 +193,16 @@ fn port_of(putemu: &Putemu) -> &str {
 }
 
 fn run_unread(cache: &str, args: &[&str]) {
-    let (reader, writer) = std::io::pipe().unwrap();
+    let (reader, writer) = {
+        let _turn = turn();
+        std::io::pipe().unwrap()
+    };
     drop(reader);
-    let output = Command::new(env!("CARGO_BIN_EXE_putemu"))
-        .args(args)
-        .env("XDG_CACHE_HOME", cache)
-        .stdout(writer)
-        .output()
-        .unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_putemu"));
+    command.args(args).env("XDG_CACHE_HOME", cache);
+    command.stdin(Stdio::null()).stdout(writer);
+    let output = spawn(command.stderr(Stdio::piped()));
+    let output = output.wait_with_output().unwrap();
     let errors = String::from_utf8(output.stderr).unwrap();
     assert_eq!((output.status.code(), &*errors), (Some(0), ""), "{args:?}");
 }
@@ -249,13 +249,13 @@ fn every_command_ends_quietly_when_nobody_reads_its_output() {
 
 #[test]
 fn start_answers_and_ends_when_its_reader_leaves() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_putemu"))
-        .args(["--json", "--port", "0", "start"])
-        .env("XDG_CACHE_HOME", CACHE)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child = spawn(
+        Command::new(env!("CARGO_BIN_EXE_putemu"))
+            .args(["--json", "--port", "0", "start"])
+            .env("XDG_CACHE_HOME", CACHE)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped()),
+    );
     let mut line = String::new();
     BufReader::new(child.stdout.take().unwrap())
         .read_line(&mut line)
@@ -278,7 +278,7 @@ fn start_answers_and_ends_when_its_reader_leaves() {
 fn answers_when_nobody_reads_its_output() {
     let (mut putemu, output) = Putemu::start_unread();
     for _ in 0..1500 {
-        assert_eq!(putemu.get("/v2/config").0, 401);
+        assert_eq!(putemu.send_by(&STEADY, "GET", "/v2/config", &[], "").0, 401);
     }
     putemu.stop();
     drop(output);
