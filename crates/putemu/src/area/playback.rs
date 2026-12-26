@@ -300,10 +300,16 @@ fn hls_master(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
         ));
     }
     can_stream(state, file)?;
+    let default_limit = if state.account.is_on("hide_subtitles") {
+        "0"
+    } else {
+        "-1"
+    };
     let limit = call
         .query
         .get("max_subtitle_count")
-        .and_then(|value| value.parse().ok())
+        .map_or(default_limit, String::as_str)
+        .parse()
         .unwrap_or(usize::MAX);
     let mut found = state.files.subtitles(file);
     found.truncate(limit);
