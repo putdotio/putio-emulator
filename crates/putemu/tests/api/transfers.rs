@@ -1,9 +1,7 @@
-mod common;
-
 use std::io::ErrorKind;
 use std::net::TcpListener;
 
-use common::{Putemu, VIDEO};
+use crate::common::{Putemu, VIDEO};
 use serde_json::{Value, json};
 
 const LINK: &str = "https://example.com/films/Tide%20Pools.mp4";

@@ -1,10 +1,8 @@
-mod common;
-
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::TcpStream;
 
-use common::{Putemu, rest, status, wait_for};
+use crate::common::{Putemu, rest, status, wait_for};
 use serde_json::{Value, json};
 use tear_pbt::prelude::*;
 

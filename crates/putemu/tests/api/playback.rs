@@ -1,8 +1,6 @@
-mod common;
-
 use std::io::Read;
 
-use common::{Putemu, VIDEO};
+use crate::common::{Putemu, VIDEO};
 use serde_json::{Value, json};
 
 const VIDEO_PATH: &str = "/v2/files/1001";

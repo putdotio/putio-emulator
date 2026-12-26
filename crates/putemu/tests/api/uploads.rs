@@ -1,11 +1,9 @@
-mod common;
-
 use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::thread::sleep;
 use std::time::Duration;
 
-use common::{Putemu, VIDEO, rest, wait_for};
+use crate::common::{Putemu, VIDEO, rest, wait_for};
 use serde_json::{Value, json};
 
 const MB: usize = 1024 * 1024;

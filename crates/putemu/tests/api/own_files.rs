@@ -1,6 +1,4 @@
-mod common;
-
-use common::{Putemu, names};
+use crate::common::{Putemu, names};
 use serde_json::{Value, json};
 
 fn situation() -> Value {

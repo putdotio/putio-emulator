@@ -1,9 +1,7 @@
-mod common;
-
 use std::io::{Read, Write};
 use std::thread;
 
-use common::{Putemu, VIDEO, status};
+use crate::common::{Putemu, VIDEO, status};
 use serde_json::{Value, json};
 
 fn reset(world: &Putemu) {

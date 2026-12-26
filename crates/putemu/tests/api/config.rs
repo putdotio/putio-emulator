@@ -1,6 +1,4 @@
-mod common;
-
-use common::Putemu;
+use crate::common::Putemu;
 use serde_json::json;
 
 #[test]

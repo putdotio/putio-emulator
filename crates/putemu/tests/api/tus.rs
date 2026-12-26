@@ -1,10 +1,8 @@
-mod common;
-
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::net::TcpStream;
 
-use common::{Putemu, rest, wait_for};
+use crate::common::{Putemu, rest, wait_for};
 use serde_json::{Value, json};
 
 const MB: usize = 1024 * 1024;
