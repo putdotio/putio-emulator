@@ -1,10 +1,8 @@
-mod common;
-
 use std::io::{ErrorKind, Read};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use common::{Putemu, VIDEO, names, rest};
+use crate::common::{Putemu, VIDEO, names, rest};
 use serde_json::{Value, json};
 
 const LIST: &str = "/v2/files/list?oauth_token=putemu-token";

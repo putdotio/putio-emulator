@@ -1,6 +1,4 @@
-mod common;
-
-use common::{Putemu, VIDEO};
+use crate::common::{Putemu, VIDEO};
 use serde_json::{Value, json};
 
 /// Downloads a video that put.io converts before it plays.

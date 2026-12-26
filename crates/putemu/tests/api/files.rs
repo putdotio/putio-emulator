@@ -1,6 +1,4 @@
-mod common;
-
-use common::Putemu;
+use crate::common::Putemu;
 use serde_json::json;
 
 const FILMS: u64 = 101;
@@ -9,7 +7,7 @@ const LOW_TIDE: u64 = 103;
 const VIDEO: u64 = 1001;
 
 fn names(putemu: &Putemu, path: &str) -> Vec<String> {
-    common::names(&putemu.read(path).1)
+    crate::common::names(&putemu.read(path).1)
 }
 
 #[test]

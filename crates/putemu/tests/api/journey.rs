@@ -1,12 +1,10 @@
-mod common;
-
 use std::io::Write;
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::Duration;
 
-use common::{Putemu, run};
+use crate::common::{Putemu, run};
 use serde_json::{Value, json};
 
 /// What a person does on a TV: sign in, browse, watch a part and come back.

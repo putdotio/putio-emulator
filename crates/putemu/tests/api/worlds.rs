@@ -1,10 +1,8 @@
-mod common;
-
 use std::collections::BTreeSet;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 
-use common::{Putemu, rest, status};
+use crate::common::{Putemu, rest, status};
 use serde_json::{Value, json};
 
 #[test]

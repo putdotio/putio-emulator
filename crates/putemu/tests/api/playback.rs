@@ -1,6 +1,4 @@
-mod common;
-
-use common::Putemu;
+use crate::common::Putemu;
 use serde_json::{Value, json};
 
 const VIDEO_PATH: &str = "/v2/files/1001";
@@ -30,15 +28,15 @@ fn every_link_to_a_video_gives_the_video() {
     let link = |name: &str| format!("{}{VIDEO_PATH}/{name}?oauth_token=putemu-token", putemu.url);
     let (status, download, _) = read(&link("download"));
     assert_eq!(status, 302);
-    assert_eq!(length(&download), common::VIDEO.len());
+    assert_eq!(length(&download), crate::common::VIDEO.len());
 
     let url = putemu.read(&format!("{VIDEO_PATH}/url")).1["url"].clone();
-    assert_eq!(length(url.as_str().unwrap()), common::VIDEO.len());
+    assert_eq!(length(url.as_str().unwrap()), crate::common::VIDEO.len());
 
     let (status, _, playlist) = read(&link("xspf"));
     assert_eq!(status, 200);
     assert_eq!(locations(&playlist).len(), 1);
-    assert_eq!(length(&locations(&playlist)[0]), common::VIDEO.len());
+    assert_eq!(length(&locations(&playlist)[0]), crate::common::VIDEO.len());
 }
 
 fn locations(playlist: &str) -> Vec<String> {
@@ -55,7 +53,7 @@ fn the_playlist_of_a_folder_has_its_own_videos() {
     let videos = locations(&playlist);
     assert_eq!(videos.len(), 2);
     for video in videos {
-        assert_eq!(length(&video), common::VIDEO.len());
+        assert_eq!(length(&video), crate::common::VIDEO.len());
     }
     assert_eq!(putemu.get(&path(102)).0, 404);
 }
