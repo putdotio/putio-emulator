@@ -7,6 +7,7 @@ pub const ALLOWED: &[Allowed] = &[
     ("GET", "/v2/friends/waiting-requests", Effect::Reads),
     ("GET", "/v2/friends/waiting-requests-count", Effect::Reads),
     ("GET", "/v2/files/shared", Effect::Reads),
+    ("GET", "/v2/files/{}/shared-with-v2", Effect::Reads),
     ("GET", "/v2/public_share/list", Effect::Reads),
 ];
 

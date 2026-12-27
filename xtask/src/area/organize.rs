@@ -45,8 +45,11 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
     let root = side.root.ok_or("there is no folder to work in")?;
     let scratch = ask.create("create a folder", root, SCRATCH)?;
     let gone = ask.create("create a folder in it", scratch, "Scratch/Gone")?;
+    let shared_with = format!("/v2/files/{gone}/shared-with-v2");
+    ask.get("who a new folder is shared with", &shared_with)?;
     let form = format!("file_ids={gone}");
     ask.post("delete for good", "/v2/files/delete?skip_trash=true", &form)?;
+    ask.get("who a missing folder is shared with", &shared_with)?;
     ask.get("list after a delete", &list(scratch))?;
 
     let alpha = ask.create("create Alpha", scratch, "Scratch/Alpha")?;
