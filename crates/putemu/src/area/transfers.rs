@@ -371,8 +371,13 @@ impl State {
 fn list(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     let total = state.transfers.transfers.len();
     let Some(size) = page_size(call) else {
-        let mut body = page(state, call, 0, total);
-        return ok(json!({ "transfers": body["transfers"].take() }));
+        let transfers: Vec<_> = state
+            .transfers
+            .transfers
+            .iter()
+            .map(|transfer| transfer.json(state, call.now))
+            .collect();
+        return ok(json!({ "transfers": transfers }));
     };
     let mut body = page(state, call, 0, size);
     body["total"] = json!(total);

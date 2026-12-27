@@ -330,6 +330,13 @@ fn save_settings(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> 
         if *name == "played_threshold_percent" && value.as_u64() > Some(100) {
             return Err(invalid());
         }
+        if *name == "callback_url" && !value.as_str().is_some_and(valid_callback) {
+            return Err(ApiError::new(
+                400,
+                "INVALID_CALLBACK_URL",
+                "Invalid callback URL",
+            ));
+        }
         changed.insert((*name).to_owned(), value);
     }
     if changed.get("start_from") == Some(&json!(false)) {
@@ -337,6 +344,14 @@ fn save_settings(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> 
     }
     state.account.settings.extend(changed);
     ok(json!({}))
+}
+
+fn valid_callback(text: &str) -> bool {
+    text.is_empty()
+        || text.parse::<axum::http::Uri>().is_ok_and(|url| {
+            matches!(url.scheme_str(), Some("http" | "https"))
+                && url.host().is_some_and(|host| !host.is_empty())
+        })
 }
 
 /// Changes only with a code. A client can also send the value back as it is.

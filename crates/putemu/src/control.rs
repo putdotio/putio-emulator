@@ -57,7 +57,8 @@ async fn control(
         ("POST", "world") => {
             let options = serde_json::from_slice(body)?;
             let _world = enter()?;
-            return Ok(open(&host.app, 0, options)?);
+            let (_, started) = open(&host.app, 0, options)?;
+            return Ok(started);
         }
         ("GET", "log") => {
             let log = &enter()?.log;
@@ -117,7 +118,7 @@ fn refuse(status: StatusCode, error: impl Display) -> Response<Bytes> {
 }
 
 /// Starts a world and says how to use it.
-pub fn open(app: &Arc<App>, port: u16, options: Options) -> Result<Value, String> {
+pub fn open(app: &Arc<App>, port: u16, options: Options) -> Result<(u16, Value), String> {
     let host = app
         .open(port, options)
         .map_err(|error| format!("cannot start on port {port}: {error}"))?;
@@ -127,7 +128,8 @@ pub fn open(app: &Arc<App>, port: u16, options: Options) -> Result<Value, String
     let mut files = world.state.files.all();
     let video = files.find(|file| matches!(file.kind, Kind::Video { .. }));
     let video = video.map(|file| playback::content_url(&url, setup, file.id));
-    Ok(json!({ "url": url, "token": setup.token, "secret": app.secret, "video": video }))
+    let started = json!({ "url": url, "token": setup.token, "secret": app.secret, "video": video });
+    Ok((setup.address.port(), started))
 }
 
 /// How the other commands find a running `putemu`.

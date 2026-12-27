@@ -27,6 +27,25 @@ fn post(putemu: &Putemu, path: &str, token: &str, body: &Value) -> (u16, Value) 
 }
 
 #[test]
+fn rejects_an_invalid_callback_without_changing_settings() {
+    let putemu = Putemu::start(&[]);
+    let path = "/v2/account/settings";
+    let valid = json!({"callback_url": "https://example.com/done", "dark_theme": false});
+    assert_eq!(putemu.post(path, &valid).0, 200);
+    let before = putemu.read(path).1;
+    assert_eq!(before["settings"]["callback_url"], valid["callback_url"]);
+    let invalid = json!({"callback_url": "not-a-url", "dark_theme": true});
+    let (status, error) = putemu.post(path, &invalid);
+    assert_eq!(
+        (status, &error["error_type"]),
+        (400, &json!("INVALID_CALLBACK_URL"))
+    );
+    assert_eq!(putemu.read(path).1, before);
+    assert_eq!(putemu.post(path, &json!({"callback_url": ""})).0, 200);
+    assert_eq!(putemu.read(path).1["settings"]["callback_url"], "");
+}
+
+#[test]
 fn signs_in_with_the_one_password() {
     let putemu = Putemu::start(&[]);
     let (status, token) = login(&putemu, GOOD);

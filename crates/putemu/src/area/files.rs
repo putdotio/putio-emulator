@@ -808,9 +808,6 @@ fn list(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
         source: Source::Folder(parent.id),
     };
     let mut body = page(state, call, &listing);
-    if call.flag("no_cursor") {
-        body["cursor"] = Value::Null;
-    }
     body["parent"] = detailed_json(state, call, parent, "_parent");
     if parent.kind == Kind::Folder {
         body["total"] = json!(listing.files(state).len());
@@ -844,9 +841,6 @@ fn list_shared(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     parent.insert("parent_id".to_owned(), json!(ROOT));
     parent.insert("folder_type".to_owned(), json!("SHARED_ROOT"));
     let mut body = page(state, call, &listing);
-    if call.flag("no_cursor") {
-        body["cursor"] = Value::Null;
-    }
     body["parent"] = json!(parent);
     body["total"] = json!(listing.files(state).len());
     if call.flag("breadcrumbs") {
@@ -1038,7 +1032,8 @@ pub fn page_size(call: &Call<'_>) -> Option<usize> {
 fn page(state: &State, call: &Call<'_>, listing: &Listing) -> Value {
     let all = listing.files(state);
     let end = listing.start.saturating_add(listing.size);
-    let cursor = (end < all.len()).then(|| listing.cursor(end));
+    let paged = listing.start > 0 || page_size(call).is_some();
+    let cursor = (end < all.len() && paged && !call.flag("no_cursor")).then(|| listing.cursor(end));
     let files: Vec<_> = all
         .into_iter()
         .skip(listing.start)

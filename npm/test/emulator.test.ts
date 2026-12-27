@@ -75,6 +75,10 @@ test("a player can distinguish an unreachable file from a service outage", async
   const url = `${world.url}/v2/files/1001/hls/media.m3u8?oauth_token=${world.token}`;
   await world.fault("files.hls", { status: 503 });
   await world.fault("files.hls", "file_not_reachable", { file: 1001, times: 1 });
+  assert.deepEqual(
+    (await world.faults()).map(({ effect }) => effect),
+    [{ status: 503 }, "file_not_reachable"],
+  );
   for (const error of ["FILE_NOT_REACHABLE", "PUTEMU_FAULT"]) {
     const reply = await fetch(url);
     assert.equal(reply.status, 503);
@@ -132,13 +136,16 @@ test("a held request goes on after its release", async () => {
   await world.fault("files.list", "hold");
   const reply = list(world);
 
-  while ((await world.faults())[0]?.waiting !== 1);
+  const deadline = Date.now() + 5000;
+  while ((await world.faults())[0]?.waiting !== 1) {
+    assert.ok(Date.now() < deadline, "the request never reached the hold");
+  }
 
   assert.equal(await world.release("files.list"), 1);
   assert.equal((await reply).status, 200);
 });
 
-test("putemu knows every effect", async () => {
+test("upload faults report their effects", async () => {
   await using world = await putemu.openWorld();
   const effects: Array<FaultEffect> = [
     "hold",
@@ -155,6 +162,7 @@ test("putemu knows every effect", async () => {
 
   for (const effect of effects) {
     await world.fault("files.upload", effect);
+    assert.deepEqual((await world.faults())[0]?.effect, effect);
   }
 });
 

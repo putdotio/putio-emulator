@@ -60,6 +60,8 @@ export type FaultOptions = Pick<Fault, "file" | "segment" | "times" | "retry_aft
 export type ActiveFault = {
   /** How many requests it changed. */
   readonly acted: number;
+  /** What the fault does. */
+  readonly effect: FaultEffect;
   readonly file: number | null;
   readonly operation: string;
   readonly retry_after_seconds?: number;

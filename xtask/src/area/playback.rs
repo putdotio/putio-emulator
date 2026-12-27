@@ -215,6 +215,7 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
         )?;
     }
     ask.get("conversion", &file(video, "mp4"))?;
+    ask.get("conversion of a folder", &file(films, "mp4"))?;
     ask.send(
         "converted video",
         "GET",
