@@ -97,6 +97,8 @@ fn shared_with_distinguishes_a_new_folder_from_a_missing_one() {
     let (status, error) = putemu.read(&path);
     assert_eq!(status, 404);
     assert_eq!(error["status"], "ERROR");
+    assert_eq!(error["error_type"], "NotFound");
+    assert_eq!(error["extra"], json!({}));
     assert!(error.get("shares").is_none());
 }
 

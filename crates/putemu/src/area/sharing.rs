@@ -58,7 +58,7 @@ pub const OPERATIONS: &[Operation] = &[
     read(
         "sharing.shared-with-v2",
         "/v2/files/{id}/shared-with-v2",
-        Evidence::Documented,
+        Evidence::Live,
         shared_with,
     ),
     read(
@@ -231,7 +231,8 @@ fn shared_files(_: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
 }
 
 fn shared_with(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
-    let file = any_file(state, call)?;
+    let id = call.path.id.unwrap_or(ROOT);
+    let file = state.files.get(id).ok_or_else(ApiError::not_found)?;
     let mut path = state.files.ancestors(file);
     path.push(file);
     if file.id == ROOT || file.kind != Kind::Folder || path.iter().any(|f| f.shared_by.is_some()) {
