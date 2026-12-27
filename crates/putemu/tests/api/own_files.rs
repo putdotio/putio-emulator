@@ -1,6 +1,22 @@
 use crate::common::{Putemu, names};
 use serde_json::{Value, json};
 
+#[test]
+fn only_explicit_pages_have_cursors() {
+    let putemu = Putemu::start(&[]);
+    let files: Vec<_> = (1..=778)
+        .map(|id| json!({"id": id, "name": format!("Tide {id}.mp4")}))
+        .collect();
+    let world = putemu.world(&json!({"situation": {"files": files}}));
+    for path in ["/v2/files/list?parent_id=0", "/v2/files/search?query=tide"] {
+        let body = world.read(path).1;
+        assert_eq!(body["total"], 778);
+        assert_eq!(body.get("cursor"), Some(&Value::Null));
+        let first = world.read(&format!("{path}&per_page=1")).1;
+        assert!(first["cursor"].is_string());
+    }
+}
+
 fn situation() -> Value {
     json!({ "situation": { "files": [
         { "id": 10, "name": "Films", "sort_by": "DATE_DESC", "files": [

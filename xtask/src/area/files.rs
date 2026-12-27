@@ -216,6 +216,11 @@ pub fn ask(ask: &mut Questions<'_>) -> Result<()> {
         )?;
     }
 
+    ask.part(
+        "search without a page size",
+        "/v2/files/search?query=northbound",
+        own_files,
+    )?;
     for query in [
         "northbound",
         "Low+Tide",

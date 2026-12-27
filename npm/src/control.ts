@@ -1,6 +1,7 @@
 import { Effect, Schema } from "effect";
 
 import { PutemuError } from "./error.ts";
+import type { Effect as FaultEffectInput } from "./situation.ts";
 
 const Started = Schema.Struct({
   secret: Schema.String,
@@ -19,10 +20,23 @@ export const Done = Schema.Struct({ done: Schema.Literal(true) });
 
 export const Released = Schema.Struct({ released: Schema.Number });
 
+/** How a fault list and a log entry name an effect. */
+const FaultEffect = Schema.Union([
+  Schema.Literals(["hold", "hold_reply", "lose_reply", "file_not_reachable"]),
+  Schema.Struct({ status: Schema.Number }),
+  Schema.Struct({ delay_ms: Schema.Number }),
+  Schema.Struct({ bytes_per_second: Schema.Number }),
+  Schema.Struct({ cut_after: Schema.Number }),
+  Schema.Struct({ stall_after: Schema.Number }),
+  Schema.Struct({ change_byte: Schema.Number }),
+  Schema.Struct({ stop_upload_after: Schema.Number }),
+]) satisfies Schema.Schema<FaultEffectInput>;
+
 export const Faults = Schema.Struct({
   faults: Schema.Array(
     Schema.Struct({
       acted: Schema.Number,
+      effect: FaultEffect,
       file: Schema.NullOr(Schema.Number),
       operation: Schema.String,
       retry_after_seconds: Schema.optionalKey(Schema.Number),
@@ -33,23 +47,11 @@ export const Faults = Schema.Struct({
   ),
 });
 
-/** How the log names an effect. */
-const LoggedEffect = Schema.Union([
-  Schema.Literals(["hold", "hold_reply", "lose_reply", "file_not_reachable"]),
-  Schema.Struct({ status: Schema.Number }),
-  Schema.Struct({ delay_ms: Schema.Number }),
-  Schema.Struct({ bytes_per_second: Schema.Number }),
-  Schema.Struct({ cut_after: Schema.Number }),
-  Schema.Struct({ stall_after: Schema.Number }),
-  Schema.Struct({ change_byte: Schema.Number }),
-  Schema.Struct({ stop_upload_after: Schema.Number }),
-]);
-
 export const Log = Schema.Struct({
   dropped: Schema.Number,
   requests: Schema.Array(
     Schema.Struct({
-      fault: Schema.NullOr(LoggedEffect),
+      fault: Schema.NullOr(FaultEffect),
       file: Schema.NullOr(Schema.Number),
       method: Schema.String,
       number: Schema.Number,

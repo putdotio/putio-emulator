@@ -1,6 +1,13 @@
 use crate::common::{Putemu, VIDEO};
 use serde_json::{Value, json};
 
+#[test]
+fn rejects_mp4_status_for_a_folder() {
+    let putemu = Putemu::start(&[]);
+    let (status, error) = putemu.read("/v2/files/101/mp4");
+    assert_eq!((status, &error["error_type"]), (400, &json!("NotFile")));
+}
+
 /// Downloads a video that put.io converts before it plays.
 fn add_video(putemu: &Putemu, name: &str) -> u64 {
     putemu.at("09:00:00");

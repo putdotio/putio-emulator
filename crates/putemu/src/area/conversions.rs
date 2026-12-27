@@ -203,7 +203,7 @@ fn not_found(status: u16) -> ApiError {
 }
 
 fn status(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
-    let id = any_file(state, call)?.id;
+    let id = content_file(state, call)?.id;
     ok(json!({ "mp4": state.conversions.json(id, call.now) }))
 }
 

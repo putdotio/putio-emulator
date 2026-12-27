@@ -51,7 +51,7 @@ code, use the token `putemu-token`, or type these made-up values:
 | Situation | What to expect |
 | --- | --- |
 | `expired-account` | The account is not active. Its files go away on a made-up date |
-| `lost-file` | The video of the link above shows in lists, but does not play |
+| `lost-file` | The video stays in lists, but playback returns 410 Gone |
 | `multi-audio` | Switch between HLS test tones labeled English (330 Hz) and Turkish (660 Hz) |
 | `one-503` | The first request for an HLS stream fails |
 
@@ -85,6 +85,7 @@ a secret. A test sends the secret as `Authorization: Bearer SECRET`:
 | Request | JSON body | What it does |
 | --- | --- | --- |
 | `POST /_putemu/world` | `{"situation": "one-503"}` or `{}` | Makes another put.io. A situation is a name or the JSON of your file |
+| `POST /_putemu/approve` | `{"code": "ABCDEF"}` | Signs in the device that shows this code |
 | `POST /_putemu/fault` | `{"operation": "files.list", "effect": {"status": 503}, "times": 1}` | Breaks replies. `putemu fault --help` lists the effects |
 | `GET /_putemu/fault` | | Lists the faults, how many requests each one changed (`acted`) and how many wait |
 | `POST /_putemu/fault/release` | `{"operation": "files.list"}` | Lets the requests go on that `"effect": "hold"` stopped, and the replies that `hold_reply` stopped after their work |

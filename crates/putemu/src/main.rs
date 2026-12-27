@@ -77,7 +77,7 @@ enum Command {
         /// Act only on this file, or on the list of this folder
         #[arg(long)]
         file: Option<u64>,
-        /// Act only on this segment of a stream, for media.hls.segment. The first one is 1
+        /// Act only on this HLS video, audio or subtitle segment. The first one is 1
         #[arg(long)]
         segment: Option<usize>,
         /// How many requests it acts on. Without it, all of them
@@ -179,8 +179,8 @@ async fn start(cli: &Cli, options: &world::Options) -> Result<(), Box<dyn Error>
         secret,
         watcher(cli.json, Arc::clone(&unknown), lines.clone()),
     );
-    let started = control::open(&app, cli.port, options.clone())?;
-    let shown = show_start(cli, options, &started);
+    let (port, started) = control::open(&app, cli.port, options.clone())?;
+    let shown = show_start(cli, options, port, &started);
     let mut printed = print_all(waiting);
     let mut has_reader = shown.is_ok();
     if has_reader {
@@ -204,13 +204,20 @@ async fn start(cli: &Cli, options: &world::Options) -> Result<(), Box<dyn Error>
     Ok(())
 }
 
-fn show_start(cli: &Cli, options: &world::Options, started: &Value) -> Result<(), Box<dyn Error>> {
+fn show_start(
+    cli: &Cli,
+    options: &world::Options,
+    port: u16,
+    started: &Value,
+) -> Result<(), Box<dyn Error>> {
     if cli.json {
         return say(started);
     }
     show_world(started)?;
     if !options.approve_codes {
-        say("Sign in a device with: putemu approve CODE")?;
+        say(format_args!(
+            "Sign in a device with: putemu approve CODE --port {port}"
+        ))?;
     }
     say("")
 }
@@ -294,7 +301,8 @@ fn fault(cli: &Cli, operation: &str, effect: &str, mut fault: Value) -> Result<(
         say(reply)
     } else {
         say(format_args!(
-            "{operation} is broken now. End it with: putemu reset"
+            "{operation} is broken now. End it with: putemu reset --port {}",
+            cli.port
         ))
     }
 }

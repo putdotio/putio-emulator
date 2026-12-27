@@ -643,14 +643,16 @@ pub fn path_shape(path: &str) -> String {
     parts.join("/")
 }
 
-/// `{…}` in the shape stands for any name.
+/// Operation IDs are numbers. Other placeholders accept any name.
 pub fn fits(shape: &str, path: &str) -> bool {
     shape.split('/').count() == path.split('/').count()
         && shape
             .split('/')
             .zip(path.split('/'))
-            .all(|(expected, part)| {
-                expected == part || (expected.starts_with('{') && is_name(part))
+            .all(|(expected, part)| match expected {
+                "{id}" => part.parse::<u64>().is_ok(),
+                name if name.starts_with('{') => is_name(part),
+                literal => literal == part,
             })
 }
 

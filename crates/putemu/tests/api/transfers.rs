@@ -135,9 +135,9 @@ fn a_failed_transfer_says_the_reason_that_its_link_gives() {
 fn lists_the_newest_first_in_pages() {
     let putemu = Putemu::start(&[]);
     let mut added: Vec<_> = (0..5).map(|_| add(&putemu, MAGNET)).collect();
-    added.reverse();
     let all = putemu.read("/v2/transfers/list").1;
     assert_eq!((ids(&all), &all["total"]), (added.clone(), &Value::Null));
+    assert_eq!(putemu.read("/v2/transfers/list?per_page=0").1, all);
     assert_eq!(all["transfers"][0]["name"], "Night Train");
     assert_eq!(all["transfers"][0]["type"], "TORRENT");
 
@@ -150,6 +150,7 @@ fn lists_the_newest_first_in_pages() {
         assert!(ids(&page).len() <= 2, "{page}");
         found.extend(ids(&page));
     }
+    added.reverse();
     assert_eq!(found, added);
     let wrong = json!({ "cursor": "nope" });
     assert_eq!(putemu.post("/v2/transfers/list/continue", &wrong).0, 400);
@@ -265,10 +266,10 @@ fn keeps_a_callback_address_and_never_calls_it() {
         json!([transfer["status"], transfer["callback_url"]])
     });
     let expected = [
-        json!(["COMPLETED", null]),
+        json!(["COMPLETED", callback]),
+        json!(["COMPLETED", callback]),
         json!(["ERROR", callback]),
-        json!(["COMPLETED", callback]),
-        json!(["COMPLETED", callback]),
+        json!(["COMPLETED", null]),
     ];
     assert_eq!(found, expected);
     let wrong = json!({ "urls": json!([{ "url": LINK, "callback_url": 1 }]).to_string() });

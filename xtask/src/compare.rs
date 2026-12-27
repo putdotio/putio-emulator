@@ -103,10 +103,12 @@ fn reason(difference: &Difference) -> Option<&'static str> {
 
 /// A question proves something only when both sides answered it.
 fn keep_answered(asked: &mut [Asked], live: &[Asked]) {
+    let mut remaining: Vec<_> = live.iter().collect();
     for ours in asked {
-        ours.answered &= live
+        let matching = remaining
             .iter()
-            .any(|live| live.question == ours.question && live.answered);
+            .position(|live| live.question == ours.question && live.method == ours.method);
+        ours.answered &= matching.is_some_and(|index| remaining.remove(index).answered);
     }
 }
 
@@ -215,7 +217,15 @@ fn is_excused(question: &str, reply: &Value) -> bool {
 
 fn differences(live: &Snapshots, ours: &Snapshots) -> Vec<Difference> {
     let mut found = Vec::new();
-    for ((question, live), (_, ours)) in live.iter().zip(ours) {
+    for ((question, live), (other, ours)) in live.iter().zip(ours) {
+        if question != other {
+            found.push(Difference {
+                question: question.clone(),
+                field: "question".to_owned(),
+                what: "is not the same on both sides".to_owned(),
+            });
+            continue;
+        }
         let mut fields = Vec::new();
         compare("", live, ours, &mut fields);
         found.extend(fields.into_iter().map(|(field, what)| Difference {
@@ -583,6 +593,15 @@ mod tests {
                 "account.info without pas",
             ),
             (|asked| asked.path == "/v2/config", "config"),
+            (
+                |asked| {
+                    asked
+                        .path
+                        .strip_prefix("/v2/files/")
+                        .is_some_and(|id| id.parse::<u64>().is_ok())
+                },
+                "files.details",
+            ),
         ] {
             let mut fewer = asked.clone();
             for asked in fewer.iter_mut().filter(|asked| drop(asked)) {
@@ -602,6 +621,10 @@ mod tests {
         live.insert(0, asked[0].clone());
         live[0].question = "another page".to_owned();
         live.retain(|live| live.question != "config");
+        let config = asked.iter().find(|item| item.question == "config").unwrap();
+        let mut other = config.clone();
+        other.method = "DELETE".to_owned();
+        live.push(other);
         let mut both = asked;
         keep_answered(&mut both, &live);
         assert_eq!(unproven(&operations, &both), ["no question covers config"]);
@@ -627,6 +650,10 @@ mod tests {
     fn finds_a_wrong_answer() {
         let good = snapshots();
         assert_eq!(lines(&good, &snapshots()), Vec::<String>::new());
+
+        let mut renamed = good.clone();
+        renamed[0].0 = "another question".to_owned();
+        assert_eq!(differences(&good, &renamed)[0].field, "question");
 
         let mut value = good.clone();
         answer(&mut value, "list a folder")["body"]["files"][0]["file_type"] = json!("FILE");

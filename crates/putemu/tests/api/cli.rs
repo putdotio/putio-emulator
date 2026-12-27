@@ -223,7 +223,7 @@ fn every_command_ends_quietly_when_nobody_reads_its_output() {
     let (_, code) = putemu.get("/v2/oauth2/oob/code?app_id=1");
     let code = code["code"].as_str().unwrap();
     let port = port_of(&putemu);
-    let commands: [(&str, &[&str]); 9] = [
+    let commands: [(&str, &[&str]); 10] = [
         ("0", &["start"]),
         (port, &["--help"]),
         (port, &["operations"]),
@@ -231,6 +231,7 @@ fn every_command_ends_quietly_when_nobody_reads_its_output() {
         (port, &["world"]),
         (port, &["approve", code]),
         (port, &["fault", "files.list", "status=503"]),
+        (port, &["expire-links"]),
         (port, &["reset"]),
         (port, &["close"]),
     ];
