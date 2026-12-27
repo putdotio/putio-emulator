@@ -71,6 +71,54 @@ fn own_files_replace_the_sample_and_come_back_after_a_reset() {
 }
 
 #[test]
+fn shared_with_distinguishes_a_new_folder_from_a_missing_one() {
+    let putemu = Putemu::start(&[]);
+    let folder = json!({ "name": "Archive", "parent_id": 0 });
+    let made = putemu.post("/v2/files/create-folder", &folder).1;
+    let id = made["file"]["id"].as_u64().unwrap();
+    let path = format!("/v2/files/{id}/shared-with-v2");
+    let empty = json!({ "status": "OK", "share_type": "friends", "shares": [] });
+    assert_eq!(putemu.read(&path), (200, empty.clone()));
+    assert_eq!(putemu.get(&path).0, 401);
+    putemu.read(&format!("{path}?invented=1"));
+    let unknown = putemu.log(&["--unknown"]);
+    assert_eq!(unknown.len(), 1);
+    assert_eq!(unknown[0]["unknown_options"], json!(["invented"]));
+
+    putemu.fault(&json!({
+        "operation": "sharing.shared-with-v2", "file": id, "effect": { "status": 503 }, "times": 1
+    }));
+    assert_eq!(putemu.read(&path).0, 503);
+    assert_eq!(putemu.read(&path), (200, empty));
+
+    let delete = json!({ "file_ids": id.to_string() });
+    let deleted = putemu.post("/v2/files/delete?skip_trash=true", &delete);
+    assert_eq!(deleted.0, 200);
+    let (status, error) = putemu.read(&path);
+    assert_eq!(status, 404);
+    assert_eq!(error["status"], "ERROR");
+    assert_eq!(error["error_type"], "NotFound");
+    assert_eq!(error["extra"], json!({}));
+    assert!(error.get("shares").is_none());
+}
+
+#[test]
+fn shared_with_only_answers_for_owned_folders_below_the_root() {
+    let putemu = Putemu::start(&[]);
+    let world = putemu.world(&json!({ "situation": { "files": [
+        { "id": 1, "name": "Notes.txt" },
+        { "id": 2, "name": "Albums", "shared_by": "kim", "files": [
+            { "id": 3, "name": "Summer", "files": [] }
+        ] }
+    ] } }));
+    for id in [0, 1, 2, 3] {
+        let (status, error) = world.read(&format!("/v2/files/{id}/shared-with-v2"));
+        assert_eq!(status, 501);
+        assert_eq!(error["error_type"], "PUTEMU_UNKNOWN_REQUEST");
+    }
+}
+
+#[test]
 fn a_shared_file_is_in_the_shared_list() {
     let putemu = Putemu::start(&[]);
     let world = putemu.world(&situation());

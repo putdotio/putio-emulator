@@ -56,6 +56,12 @@ pub const OPERATIONS: &[Operation] = &[
         shared_files,
     ),
     read(
+        "sharing.shared-with-v2",
+        "/v2/files/{id}/shared-with-v2",
+        Evidence::Live,
+        shared_with,
+    ),
+    read(
         "sharing.links",
         "/v2/public_share/list",
         Evidence::Live,
@@ -222,6 +228,19 @@ fn count_requests(_: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
 
 fn shared_files(_: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {
     ok(json!({ "shared": [] }))
+}
+
+fn shared_with(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let id = call.path.id.unwrap_or(ROOT);
+    let file = state.files.get(id).ok_or_else(ApiError::not_found)?;
+    let mut path = state.files.ancestors(file);
+    path.push(file);
+    if file.id == ROOT || file.kind != Kind::Folder || path.iter().any(|f| f.shared_by.is_some()) {
+        return Err(ApiError::unknown(
+            "putemu only knows shared-with-v2 for owned folders below the root".to_owned(),
+        ));
+    }
+    ok(json!({ "share_type": "friends", "shares": [] }))
 }
 
 /// A link that has ended stays in the list until its owner revokes it.
