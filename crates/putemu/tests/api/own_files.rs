@@ -80,7 +80,10 @@ fn shared_with_distinguishes_a_new_folder_from_a_missing_one() {
     let empty = json!({ "status": "OK", "share_type": "friends", "shares": [] });
     assert_eq!(putemu.read(&path), (200, empty.clone()));
     assert_eq!(putemu.get(&path).0, 401);
-    assert_eq!(putemu.read(&format!("{path}?unknown=1")).0, 501);
+    putemu.read(&format!("{path}?invented=1"));
+    let unknown = putemu.log(&["--unknown"]);
+    assert_eq!(unknown.len(), 1);
+    assert_eq!(unknown[0]["unknown_options"], json!(["invented"]));
 
     putemu.fault(&json!({
         "operation": "sharing.shared-with-v2", "file": id, "effect": { "status": 503 }, "times": 1
