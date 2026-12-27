@@ -58,6 +58,7 @@ pub enum Moment {
 #[serde(rename_all = "snake_case")]
 pub enum Effect {
     Status(u16),
+    FileNotReachable,
     DelayMs(u32),
     BytesPerSecond(NonZeroU32),
     CutAfter(usize),
@@ -77,7 +78,10 @@ impl Effect {
     /// A request or a reply without the bytes of the fault stays as it is.
     fn acts(self, moment: Moment) -> bool {
         match (self, moment) {
-            (Self::Status(_) | Self::DelayMs(_) | Self::Hold, Moment::Before)
+            (
+                Self::Status(_) | Self::FileNotReachable | Self::DelayMs(_) | Self::Hold,
+                Moment::Before,
+            )
             | (Self::LoseReply | Self::HoldReply, Moment::Reply(_)) => true,
             (Self::StopUploadAfter(place), Moment::Upload(length)) => {
                 length.is_none_or(|length| place < length)
@@ -93,10 +97,7 @@ impl Effect {
 
     /// The others act on a byte, which can come late or never.
     fn acts_at_once(self) -> bool {
-        matches!(
-            self,
-            Self::Status(_) | Self::DelayMs(_) | Self::Hold | Self::LoseReply | Self::HoldReply
-        )
+        self.acts(Moment::Before) || matches!(self, Self::LoseReply | Self::HoldReply)
     }
 }
 
@@ -141,6 +142,9 @@ impl Fault {
             return Err("retry_after_seconds requires a status fault".to_owned());
         }
         let name = operation.name;
+        if self.effect == Effect::FileNotReachable && name != "files.hls" {
+            return Err("file_not_reachable requires files.hls".to_owned());
+        }
         if self.file.is_some() && !operation.has_file() {
             return Err(format!("a request for {name} does not name one file"));
         }
@@ -389,6 +393,13 @@ pub async fn before(fault: &mut Option<Chosen>, operation: &Operation) -> Option
     }
     chosen.released().await;
     match chosen.effect {
+        Effect::FileNotReachable => {
+            return Some(error_reply(&ApiError::new(
+                503,
+                "FILE_NOT_REACHABLE",
+                "This file is temporarily unavailable.",
+            )));
+        }
         Effect::Status(status) => {
             let message = format!("A fault for {} is on", operation.name);
             let mut reply = error_reply(&ApiError::new(status, "PUTEMU_FAULT", message));

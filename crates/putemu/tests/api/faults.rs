@@ -43,6 +43,29 @@ fn an_error_acts_on_its_operation_as_often_as_asked() {
 }
 
 #[test]
+fn an_unreachable_file_has_its_own_hls_error() {
+    let world = Putemu::start(&[]);
+    let output = world.run(&[
+        "fault",
+        "files.hls",
+        "file_not_reachable",
+        "--file",
+        "1001",
+        "--times",
+        "1",
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    let (status, error) = world.get("/v2/files/1001/hls/media.m3u8?oauth_token=putemu-token");
+    assert_eq!(status, 503);
+    assert_eq!(error["status"], "ERROR");
+    assert_eq!(error["status_code"], 503);
+    assert_eq!(error["error_type"], "FILE_NOT_REACHABLE");
+    assert!(master(&world, 1001).starts_with("#EXTM3U"));
+    let invalid = json!({"operation": "files.list", "effect": "file_not_reachable"});
+    assert_eq!(world.control("POST", "fault", &invalid).0, 400);
+}
+
+#[test]
 fn status_faults_can_send_retry_after() {
     let putemu = Putemu::start(&[]);
     let list = || STEADY.get(format!("{}{LIST}", putemu.url)).call().unwrap();

@@ -98,6 +98,10 @@ a secret. A test sends the secret as `Authorization: Bearer SECRET`:
 
 - A situation can give one operation several faults. They act in their order: the
   next one waits until the one before has used its `times`.
+- To test a player when one file is unavailable, run
+  `putemu fault files.hls file_not_reachable --file 1001`.
+  The HLS request returns 503 with `FILE_NOT_REACHABLE`. Use `status=503`
+  for a generic outage.
 - A `status` fault (400–599) can send `Retry-After`. Set `retry_after_seconds` to a
   whole number of seconds, including zero. For example,
   `{"operation": "files.list", "effect": {"status": 429}, "retry_after_seconds": 60, "times": 1}`

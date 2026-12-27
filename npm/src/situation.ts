@@ -17,6 +17,7 @@ export type Effect =
   | "hold"
   | "hold_reply"
   | "lose_reply"
+  | "file_not_reachable"
   | { status: number }
   | { delay_ms: number }
   | { bytes_per_second: number }

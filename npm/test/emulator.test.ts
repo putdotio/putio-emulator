@@ -70,6 +70,22 @@ test("a fault ends after its times, and a reset ends all", async () => {
   assert.equal((await list(world)).status, 200);
 });
 
+test("a player can distinguish an unreachable file from a service outage", async () => {
+  await using world = await putemu.openWorld();
+  const url = `${world.url}/v2/files/1001/hls/media.m3u8?oauth_token=${world.token}`;
+  await world.fault("files.hls", { status: 503 });
+  await world.fault("files.hls", "file_not_reachable", { file: 1001, times: 1 });
+  for (const error of ["FILE_NOT_REACHABLE", "PUTEMU_FAULT"]) {
+    const reply = await fetch(url);
+    assert.equal(reply.status, 503);
+    assert.partialDeepStrictEqual(await reply.json(), { error_type: error });
+  }
+  assert.deepEqual((await world.log()).map(({ fault }) => fault), [
+    "file_not_reachable",
+    { status: 503 },
+  ]);
+});
+
 test("a status fault exposes Retry-After to a web client", async () => {
   await using world = await putemu.openWorld();
   await world.fault("files.list", { status: 429 }, { retry_after_seconds: 0, times: 1 });

@@ -35,7 +35,7 @@ export const Faults = Schema.Struct({
 
 /** How the log names an effect. */
 const LoggedEffect = Schema.Union([
-  Schema.Literals(["hold", "hold_reply", "lose_reply"]),
+  Schema.Literals(["hold", "hold_reply", "lose_reply", "file_not_reachable"]),
   Schema.Struct({ status: Schema.Number }),
   Schema.Struct({ delay_ms: Schema.Number }),
   Schema.Struct({ bytes_per_second: Schema.Number }),

@@ -67,6 +67,7 @@ enum Command {
         operation: String,
         /// status=503, delay_ms=500, bytes_per_second=50000, cut_after=1000,
         /// stall_after=1000, change_byte=1000, lose_reply, hold or hold_reply.
+        /// For files.hls, file_not_reachable returns 503 with FILE_NOT_REACHABLE.
         /// For an upload also stop_upload_after=1000
         #[arg(verbatim_doc_comment)]
         effect: String,
