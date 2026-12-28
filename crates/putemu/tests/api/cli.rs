@@ -52,7 +52,12 @@ fn a_device_signs_in_after_approval() {
             .success()
     );
 
-    let (_, checked) = putemu.get(&check);
+    assert_device_can_browse(&putemu, &check);
+}
+
+fn assert_device_can_browse(putemu: &Putemu, check: &str) {
+    let (status, checked) = putemu.get(check);
+    assert_eq!(status, 200);
     let token = checked["oauth_token"].as_str().unwrap();
     let (status, list) = putemu.get(&format!("/v2/files/list?oauth_token={token}"));
     assert_eq!(
@@ -65,11 +70,8 @@ fn a_device_signs_in_after_approval() {
 fn can_approve_every_device_by_itself() {
     let putemu = Putemu::start(&["--approve-codes"]);
     let (_, code) = putemu.get("/v2/oauth2/oob/code?app_id=1");
-    let (_, checked) = putemu.get(&format!(
-        "/v2/oauth2/oob/code/{}",
-        code["code"].as_str().unwrap()
-    ));
-    assert!(checked["oauth_token"].is_string());
+    let code = code["code"].as_str().unwrap();
+    assert_device_can_browse(&putemu, &format!("/v2/oauth2/oob/code/{code}"));
 }
 
 #[test]
