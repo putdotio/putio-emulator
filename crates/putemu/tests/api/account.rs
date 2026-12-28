@@ -212,6 +212,32 @@ fn lists_and_ends_sessions() {
 }
 
 #[test]
+fn history_pages_survive_removing_the_boundary_event() {
+    let putemu = Putemu::start(&[]);
+    let page = |query: &str| {
+        let (status, body) = putemu.read(&format!("/v2/events/list?{query}"));
+        assert_eq!(status, 200);
+        let events = body["events"].as_array().unwrap();
+        let ids: Vec<_> = events
+            .iter()
+            .map(|event| event["id"].as_u64().unwrap())
+            .collect();
+        (ids, body["has_more"].as_bool().unwrap())
+    };
+    assert_eq!(page("per_page=2"), (vec![3, 2], true));
+    assert_eq!(page("before=2&per_page=1"), (vec![1], false));
+
+    assert_eq!(putemu.post("/v2/events/delete/2", &json!({})).0, 200);
+    assert_eq!(page("before=2&per_page=1"), (vec![1], false));
+    assert_eq!(page("per_page=2"), (vec![3, 1], false));
+
+    let (status, reply) = putemu.post("/v2/events/delete", &json!({}));
+    assert_eq!(status, 200);
+    assert_eq!(reply["success"], "OK");
+    assert_eq!(page("per_page=2"), (vec![], false));
+}
+
+#[test]
 fn clears_only_what_the_client_names() {
     let putemu = Putemu::start(&[]);
     let count = |path: &str, list: &str| {
