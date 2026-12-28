@@ -27,15 +27,22 @@ fn a_folder_never_moves_into_itself() {
 #[test]
 fn a_cursor_selects_all_files_except_some() {
     let putemu = Putemu::start(&[]);
+    let folder = json!({ "name": "Zulu", "parent_id": FILMS });
+    assert_eq!(putemu.post("/v2/files/create-folder", &folder).0, 200);
     let list = format!("/v2/files/list?parent_id={FILMS}&per_page=1");
-    let cursor = putemu.read(&list).1["cursor"].clone();
+    let (_, page) = putemu.read(&list);
+    assert_eq!(crate::common::names(&page), ["Northbound (2019).en.srt"]);
+    let cursor = page["cursor"].clone();
     let form = json!({ "cursor": cursor, "exclude_ids": VIDEO.to_string(), "parent_id": SHOWS });
     assert_eq!(putemu.post("/v2/files/move", &form).1["errors"], json!([]));
     let films = format!("/v2/files/list?parent_id={FILMS}");
     assert_eq!(names(&putemu, &films), ["Northbound (2019).mp4"]);
     let shows = format!("/v2/files/list?parent_id={SHOWS}");
-    let moved = ["Low Tide", "Northbound (2019).en.srt"];
+    let moved = ["Low Tide", "Northbound (2019).en.srt", "Zulu"];
     assert_eq!(names(&putemu, &shows), moved);
+    let low_tide = format!("/v2/files/list?parent_id={LOW_TIDE}");
+    let episodes = ["Low Tide – Episode 1.mp4", "Low Tide – Episode 2.mp4"];
+    assert_eq!(names(&putemu, &low_tide), episodes);
 }
 
 #[test]
@@ -70,13 +77,23 @@ fn a_file_goes_to_the_trash_and_comes_back() {
 #[test]
 fn the_trash_keeps_what_a_client_excludes() {
     let putemu = Putemu::start(&[]);
-    for id in [FILMS, SHOWS] {
-        putemu.post("/v2/files/delete", &json!({ "file_ids": id.to_string() }));
+    let folder = json!({ "name": "Zulu", "parent_id": 0 });
+    let (status, created) = putemu.post("/v2/files/create-folder", &folder);
+    assert_eq!(status, 200);
+    let extra = created["file"]["id"].as_u64().unwrap();
+    for id in [FILMS, SHOWS, extra] {
+        let form = json!({ "file_ids": id.to_string() });
+        assert_eq!(putemu.post("/v2/files/delete", &form).0, 200);
     }
     let (_, page) = putemu.read("/v2/trash/list?per_page=1");
+    assert_eq!(crate::common::names(&page), ["Zulu"]);
     let form = json!({ "cursor": page["cursor"], "exclude_ids": SHOWS.to_string() });
     assert_eq!(putemu.post("/v2/trash/delete", &form).0, 200);
     assert_eq!(names(&putemu, "/v2/trash/list?per_page=50"), ["Shows"]);
+    assert_eq!(
+        names(&putemu, "/v2/files/list?parent_id=0"),
+        Vec::<String>::new()
+    );
 }
 
 #[test]
