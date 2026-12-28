@@ -309,11 +309,15 @@ fn expiry_and_revocation_end_guest_access_to_existing_urls() {
     assert_eq!(links(&putemu), std::slice::from_ref(&link));
     assert_eq!(revoke(&putemu, &link), 200);
 
+    let other = share(&putemu, 101);
+    let other_urls = endpoints(&other);
     let again = share(&putemu, 101);
     let urls = endpoints(&again);
     assert_eq!(statuses(&urls), [200; 4]);
     assert_eq!(revoke(&putemu, &again), 200);
     assert_eq!(statuses(&urls), [401; 4]);
+    assert_eq!(links(&putemu), [other]);
+    assert_eq!(statuses(&other_urls), [200; 4]);
 }
 
 #[test]
