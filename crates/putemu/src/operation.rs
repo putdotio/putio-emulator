@@ -81,7 +81,7 @@ pub enum OptionKind {
 }
 
 impl OptionKind {
-    fn accepts(self, value: &str) -> bool {
+    pub fn accepts(self, value: &str) -> bool {
         match self {
             Self::Flag | Self::StrictFlag => ON.contains(&value) || OFF.contains(&value),
             Self::Number => value.parse::<u64>().is_ok(),

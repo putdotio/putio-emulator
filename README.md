@@ -129,6 +129,11 @@ a secret. A test sends the secret as `Authorization: Bearer SECRET`:
   A link to `fail.example` fails after 7 seconds. Move the clock to skip the wait.
   Use `https://fail.example/sample.mkv?reason=Source%20offline` to set
   `error_message` to `Source offline`. A retry clears it until the next failure.
+- Each successful transfer adds one `transfer_completed` event to `GET /v2/events/list`
+  if `history_enabled` is on when it finishes. Turning history off clears past events.
+  Turning it back on records only future completions. These rules are assumptions.
+  For an uploaded `.torrent`, the event gives a local source URL. Downloading the
+  torrent from that URL still returns 501.
 - Public links expire after 48 hours on the emulator clock. They stay listed
   until the owner revokes them. To test a guest page, send the link's `token`
   as a bearer token to `GET /v2/public_share` and `GET /v2/public_share/files/list`.

@@ -240,6 +240,7 @@ fn an_empty_file_needs_no_bytes() {
 #[test]
 fn a_torrent_file_starts_a_transfer() {
     let putemu = Putemu::start(&[]);
+    putemu.at("10:00:00");
     // Tide.torrent
     let created = create(&putemu, "VGlkZS50b3JyZW50", FILMS, 3);
     let done = patch(&putemu, created.header("location"), 0, b"abc");
@@ -255,6 +256,13 @@ fn a_torrent_file_starts_a_transfer() {
         json!(["Tide.torrent", "TORRENT", 101])
     );
     assert_eq!(done.header("putio-file-id"), "");
+
+    putemu.at("10:00:14");
+    let history = putemu.read("/v2/events/list?per_page=1").1;
+    let event = &history["events"][0];
+    assert_eq!(event["transfer_name"], "Tide.torrent");
+    let url = format!("{}/v2/events/{}/torrent", putemu.url, event["id"]);
+    assert_eq!(event["source"], url);
 }
 
 #[test]

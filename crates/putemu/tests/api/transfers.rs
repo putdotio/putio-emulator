@@ -31,6 +31,12 @@ fn count(putemu: &Putemu) -> Value {
     putemu.read("/v2/transfers/count").1["count"].clone()
 }
 
+fn history(putemu: &Putemu) -> Vec<Value> {
+    let (status, body) = putemu.read("/v2/events/list");
+    assert_eq!(status, 200, "{body}");
+    body["events"].as_array().unwrap().clone()
+}
+
 fn ids(body: &Value) -> Vec<Value> {
     let transfers = body["transfers"].as_array().unwrap();
     transfers.iter().map(|one| one["id"].clone()).collect()
@@ -40,6 +46,7 @@ fn ids(body: &Value) -> Vec<Value> {
 fn the_clock_finishes_a_transfer_and_its_file_plays() {
     let putemu = Putemu::start(&[]);
     putemu.at("10:00:00");
+    let original = history(&putemu);
     let id = add(&putemu, LINK);
     for (time, expected) in [
         ("10:00:00", json!(["IN_QUEUE", 0, 0])),
@@ -62,6 +69,22 @@ fn the_clock_finishes_a_transfer_and_its_file_plays() {
         json!([details["name"], details["parent_id"], details["size"]]),
         json!(["Tide Pools.mp4", 101, VIDEO.len()])
     );
+    let events = history(&putemu);
+    assert_eq!(events.len(), original.len() + 1);
+    assert_eq!(&events[1..], original);
+    assert_eq!(
+        events[0],
+        json!({
+            "type": "transfer_completed",
+            "id": 4,
+            "user_id": 1,
+            "created_at": "2030-01-01T10:00:14",
+            "file_id": file,
+            "source": LINK,
+            "transfer_name": "Tide Pools.mp4",
+            "transfer_size": VIDEO.len(),
+        })
+    );
     let playlist = format!("/v2/files/{file}/hls/media.m3u8");
     assert_eq!(putemu.read(&playlist).0, 200);
 
@@ -69,6 +92,51 @@ fn the_clock_finishes_a_transfer_and_its_file_plays() {
     assert_eq!(progress(&putemu, &id), json!(["COMPLETED", 100, 100]));
     putemu.post("/v2/files/delete", &json!({ "file_ids": file.to_string() }));
     assert_eq!(transfer(&putemu, &id)["userfile_exists"], false);
+    assert_eq!(history(&putemu), events);
+}
+
+#[test]
+fn history_records_only_transfers_that_finish_while_it_is_on() {
+    let putemu = Putemu::start(&[]);
+    putemu.at("10:00:00");
+    let original = history(&putemu);
+    let first = add(&putemu, LINK);
+    let settings = "/v2/account/settings";
+    let save = |enabled: bool| {
+        let body = json!({ "history_enabled": enabled });
+        assert_eq!(putemu.post(settings, &body).0, 200);
+    };
+
+    putemu.at("10:00:13");
+    let invalid = json!({ "history_enabled": false, "played_threshold_percent": 101 });
+    let (status, error) = putemu.post(settings, &invalid);
+    assert_eq!(status, 400);
+    assert_eq!(error["error_type"], "INVALID_VALUE");
+    assert_eq!(putemu.read(settings).1["settings"]["history_enabled"], true);
+    assert_eq!(history(&putemu), original);
+    save(false);
+    assert!(history(&putemu).is_empty());
+
+    putemu.at("10:00:14");
+    assert_eq!(transfer(&putemu, &first)["status"], "COMPLETED");
+    assert!(history(&putemu).is_empty());
+    let second = add(&putemu, MAGNET);
+    putemu.at("10:00:27");
+    save(true);
+    assert!(history(&putemu).is_empty());
+
+    putemu.at("10:00:28");
+    let events = history(&putemu);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["file_id"], transfer(&putemu, &second)["file_id"]);
+    assert_eq!(events[0]["source"], MAGNET);
+    assert_eq!(events[0]["transfer_name"], "Night Train");
+    assert!(events[0]["id"].as_u64().unwrap() > original[0]["id"].as_u64().unwrap());
+    save(true);
+    assert_eq!(history(&putemu), events);
+
+    assert_eq!(putemu.control("POST", "reset", &Value::Null).0, 200);
+    assert_eq!(history(&putemu), original);
 }
 
 #[test]
@@ -160,10 +228,12 @@ fn lists_the_newest_first_in_pages() {
 fn cancels_and_cleans() {
     let putemu = Putemu::start(&[]);
     putemu.at("10:00:00");
+    assert_eq!(putemu.post("/v2/events/delete", &json!({})).0, 200);
     let (first, second) = (add(&putemu, LINK), add(&putemu, LINK));
     let failed = add(&putemu, "https://fail.example/");
     putemu.at("11:00:00");
     let active = add(&putemu, LINK);
+    let files = [&second, &first].map(|id| transfer(&putemu, id)["file_id"].clone());
     let clean = |body: &Value| putemu.post("/v2/transfers/clean", body).1["deleted_ids"].clone();
     let both = json!({ "transfer_ids": format!("{first},{active}") });
     assert_eq!(clean(&both), json!([first]));
@@ -176,6 +246,13 @@ fn cancels_and_cleans() {
     let names = putemu.names(101);
     let is_new = |name: &&String| name.starts_with("Tide Pools");
     assert_eq!(names.iter().filter(is_new).count(), 2, "{names:?}");
+    let events = history(&putemu);
+    let completed: Vec<_> = events
+        .iter()
+        .filter(|event| event["type"] == "transfer_completed")
+        .map(|event| event["file_id"].clone())
+        .collect();
+    assert_eq!(completed, files);
 }
 
 #[test]
