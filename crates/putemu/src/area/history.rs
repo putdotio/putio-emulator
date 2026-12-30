@@ -1,11 +1,13 @@
 use std::collections::BTreeMap;
 
+use axum::body::Bytes;
 use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use super::account::{MADE_UP_DATE, USER_ID};
 use super::files::{Files, Kind, time_text};
 use super::organize::post;
+use super::playback::signed;
 use crate::api::{ApiError, Call, Reply, ok};
 use crate::media;
 use crate::operation::{Access, Evidence, Operation, OptionKind, get};
@@ -24,6 +26,14 @@ pub const OPERATIONS: &[Operation] = &[
         ],
         Evidence::Live,
         list,
+    ),
+    get(
+        "history.torrent",
+        "/v2/events/{id}/torrent",
+        Access::Download,
+        &[],
+        Evidence::Documented,
+        torrent,
     ),
     post(
         "history.clear",
@@ -63,7 +73,7 @@ struct Event {
 enum Source {
     Friend(String),
     Link(String),
-    UploadedTorrent,
+    UploadedTorrent(Bytes),
 }
 
 impl History {
@@ -93,17 +103,31 @@ impl History {
         self.events.insert(self.last_id, event);
     }
 
-    pub fn completed(&mut self, file: u64, name: &str, source: &str, at: Timestamp) {
+    pub fn completed(
+        &mut self,
+        file: u64,
+        name: &str,
+        link: &str,
+        torrent: Option<Bytes>,
+        at: Timestamp,
+    ) {
         self.add(Event {
             file,
             name: name.to_owned(),
             created_at: time_text(at),
-            source: if source.is_empty() {
-                Source::UploadedTorrent
-            } else {
-                Source::Link(source.to_owned())
+            source: match torrent {
+                Some(bytes) => Source::UploadedTorrent(bytes),
+                None => Source::Link(link.to_owned()),
             },
         });
+    }
+
+    pub fn stored(&self) -> usize {
+        self.events
+            .values()
+            .filter_map(Event::torrent)
+            .map(Bytes::len)
+            .sum()
     }
 
     pub fn clear(&mut self) {
@@ -112,7 +136,14 @@ impl History {
 }
 
 impl Event {
-    fn json(&self, id: u64, base: &str) -> Value {
+    fn torrent(&self) -> Option<&Bytes> {
+        match &self.source {
+            Source::UploadedTorrent(bytes) => Some(bytes),
+            _ => None,
+        }
+    }
+
+    fn json(&self, id: u64, call: &Call<'_>) -> Value {
         let source = match &self.source {
             Source::Friend(friend) => {
                 return json!({
@@ -127,7 +158,7 @@ impl Event {
                 });
             }
             Source::Link(link) => link,
-            Source::UploadedTorrent => &format!("{base}/v2/events/{id}/torrent"),
+            Source::UploadedTorrent(_) => &signed(call, &format!("/v2/events/{id}/torrent")),
         };
         json!({
             "created_at": self.created_at,
@@ -150,10 +181,25 @@ fn list(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
     let events: Vec<_> = older
         .by_ref()
         .take(size)
-        .map(|(&id, event)| event.json(id, call.base))
+        .map(|(&id, event)| event.json(id, call))
         .collect();
     let has_more = older.next().is_some();
     ok(json!({ "events": events, "has_more": has_more }))
+}
+
+fn torrent(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> {
+    let id = call.path.id.ok_or_else(ApiError::not_found)?;
+    let event = state
+        .history
+        .events
+        .get(&id)
+        .ok_or_else(ApiError::not_found)?;
+    let bytes = event.torrent().ok_or_else(ApiError::not_found)?;
+    Ok(Reply::Content {
+        content_type: "application/x-bittorrent",
+        bytes: bytes.clone(),
+        name: Some(event.name.clone()),
+    })
 }
 
 fn clear(state: &mut State, _: &Call<'_>) -> Result<Reply, ApiError> {

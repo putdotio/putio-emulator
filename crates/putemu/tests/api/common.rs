@@ -178,6 +178,32 @@ impl Putemu {
         reply.body_mut().read_to_vec().unwrap()
     }
 
+    pub fn download_token(&self) -> String {
+        let info = self.read("/v2/account/info?download_token=1").1;
+        let token = info["info"]["download_token"].as_str().unwrap();
+        assert_ne!(token, self.token);
+        token.to_owned()
+    }
+
+    pub fn latest_event(&self) -> Value {
+        let (status, body) = self.read("/v2/events/list?per_page=1");
+        assert_eq!(status, 200);
+        body["events"][0].clone()
+    }
+
+    /// Opens the event's source like a browser, with only the token in the link.
+    #[track_caller]
+    pub fn download_torrent(&self, event: &Value) -> Vec<u8> {
+        let token = self.download_token();
+        let id = &event["id"];
+        let url = format!("{}/v2/events/{id}/torrent?oauth_token={token}", self.url);
+        let source = event["source"].as_str().unwrap();
+        assert_eq!(source, url);
+        let mut reply = STEADY.get(source).call().unwrap();
+        assert_eq!(reply.status(), 200);
+        reply.body_mut().read_to_vec().unwrap()
+    }
+
     /// Sends the first part of a request and leaves the connection open.
     pub fn open(&self, request: &str) -> TcpStream {
         let mut stream = TcpStream::connect(self.url.strip_prefix("http://").unwrap()).unwrap();

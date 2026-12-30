@@ -184,7 +184,10 @@ impl Resumable {
 impl State {
     /// Whether the memory has room for more bytes.
     fn has_room(&self, length: usize) -> Result<(), ApiError> {
-        let stored = self.uploads.stored() + self.files.stored();
+        let stored = self.uploads.stored()
+            + self.files.stored()
+            + self.transfers.stored()
+            + self.history.stored();
         if length <= STORED_BYTES.saturating_sub(stored) {
             return Ok(());
         }
@@ -216,9 +219,10 @@ impl State {
     }
 
     /// Makes the file or the transfer of an upload that has all its bytes.
-    fn keep(&mut self, name: &str, parent: u64, bytes: Vec<u8>, now: Timestamp) -> Made {
+    fn keep(&mut self, name: &str, parent: u64, mut bytes: Vec<u8>, now: Timestamp) -> Made {
         if name.to_lowercase().ends_with(".torrent") {
-            Made::Transfer(self.add_torrent(name, parent, now))
+            bytes.shrink_to_fit();
+            Made::Transfer(self.add_torrent(name, parent, bytes.into(), now))
         } else {
             Made::File(self.files.create(parent, name, bytes, now))
         }

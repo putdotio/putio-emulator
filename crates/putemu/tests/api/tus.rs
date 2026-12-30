@@ -8,6 +8,8 @@ use serde_json::{Value, json};
 const MB: usize = 1024 * 1024;
 /// `Tide.bin`
 const NAME: &str = "VGlkZS5iaW4=";
+/// `Tide.torrent`
+const TORRENT: &str = "VGlkZS50b3JyZW50";
 /// 101
 const FILMS: &str = "MTAx";
 
@@ -108,6 +110,24 @@ fn has_content(putemu: &Putemu, id: &str, content: &[u8]) -> bool {
         (&json!("Tide.bin"), &json!(101))
     );
     putemu.download(&file["id"]) == content
+}
+
+/// Uploads a torrent file and returns the ID of its transfer.
+fn add_torrent(putemu: &Putemu, bytes: &[u8]) -> String {
+    let created = create(putemu, TORRENT, FILMS, bytes.len());
+    assert_eq!(created.status, 201);
+    let done = patch(putemu, created.header("location"), 0, bytes);
+    assert_eq!(done.status, 204);
+    assert_eq!(done.header("putio-file-id"), "");
+    done.header("putio-transfer-id").to_owned()
+}
+
+/// Checks how many bytes the world keeps. An upload that only names its length takes no room.
+#[track_caller]
+fn assert_stored(putemu: &Putemu, bytes: usize) {
+    let room = 64 * MB - bytes;
+    let answers = [room, room + 1].map(|length| create(putemu, NAME, FILMS, length).status);
+    assert_eq!(answers, [201, 413], "not {bytes} bytes");
 }
 
 fn content() -> Vec<u8> {
@@ -239,12 +259,11 @@ fn an_empty_file_needs_no_bytes() {
 
 #[test]
 fn a_torrent_file_starts_a_transfer() {
-    let putemu = Putemu::start(&[]);
+    let parent = Putemu::start(&[]);
+    let putemu = parent.world(&json!({}));
     putemu.at("10:00:00");
-    // Tide.torrent
-    let created = create(&putemu, "VGlkZS50b3JyZW50", FILMS, 3);
-    let done = patch(&putemu, created.header("location"), 0, b"abc");
-    let id = done.header("putio-transfer-id");
+    let original = b"d\0\xff\r\ne";
+    let id = add_torrent(&putemu, original);
     let transfer = putemu.read(&format!("/v2/transfers/{id}"));
     let transfer = &transfer.1["transfer"];
     assert_eq!(
@@ -255,14 +274,111 @@ fn a_torrent_file_starts_a_transfer() {
         ]),
         json!(["Tide.torrent", "TORRENT", 101])
     );
-    assert_eq!(done.header("putio-file-id"), "");
-
     putemu.at("10:00:14");
-    let history = putemu.read("/v2/events/list?per_page=1").1;
-    let event = &history["events"][0];
+    let event = putemu.latest_event();
     assert_eq!(event["transfer_name"], "Tide.torrent");
-    let url = format!("{}/v2/events/{}/torrent", putemu.url, event["id"]);
-    assert_eq!(event["source"], url);
+    assert_eq!(putemu.download_torrent(&event), original);
+}
+
+#[test]
+fn torrent_bytes_count_once_until_the_event_is_removed() {
+    let putemu = Putemu::start(&[]);
+    putemu.at("10:00:00");
+    assert_stored(&putemu, 0);
+    let first = add_torrent(&putemu, b"abc");
+    putemu.at("10:00:01");
+    let second = add_torrent(&putemu, b"\0\xffcde");
+    assert_stored(&putemu, 8);
+
+    // Only the first transfer has finished.
+    putemu.at("10:00:14");
+    assert_stored(&putemu, 8);
+    putemu.at("10:00:15");
+    assert_stored(&putemu, 8);
+    for (action, id) in [("clean", first), ("cancel", second)] {
+        let ids = json!({ "transfer_ids": id });
+        let path = format!("/v2/transfers/{action}");
+        assert_eq!(putemu.post(&path, &ids).0, 200);
+        assert_eq!(putemu.read(&format!("/v2/transfers/{id}")).0, 404);
+        assert_stored(&putemu, 8);
+    }
+    let newest = putemu.latest_event();
+    let page = format!("/v2/events/list?per_page=1&before={}", newest["id"]);
+    let older = &putemu.read(&page).1["events"][0];
+    assert_eq!(putemu.download_torrent(&newest), b"\0\xffcde");
+    assert_eq!(putemu.download_torrent(older), b"abc");
+
+    let delete = format!("/v2/events/delete/{}", older["id"]);
+    assert_eq!(putemu.post(&delete, &json!({})).0, 200);
+    assert_stored(&putemu, 5);
+    assert_eq!(putemu.download_torrent(&newest), b"\0\xffcde");
+    assert_eq!(putemu.post("/v2/events/delete", &json!({})).0, 200);
+    assert_stored(&putemu, 0);
+}
+
+#[test]
+fn removing_an_active_transfer_frees_its_torrent_bytes() {
+    let putemu = Putemu::start(&[]);
+    putemu.at("10:00:00");
+    let cancel = json!({ "transfer_ids": add_torrent(&putemu, b"abc") });
+    assert_stored(&putemu, 3);
+    assert_eq!(putemu.post("/v2/transfers/cancel", &cancel).0, 200);
+    assert_stored(&putemu, 0);
+
+    add_torrent(&putemu, b"abc");
+    assert_stored(&putemu, 3);
+    let clear = json!({ "active_transfers": true });
+    assert_eq!(putemu.post("/v2/account/clear", &clear).0, 200);
+    assert_stored(&putemu, 0);
+
+    add_torrent(&putemu, b"abc");
+    assert_stored(&putemu, 3);
+    let file = begin(&putemu, 2);
+    assert_eq!(patch(&putemu, &file, 0, b"xy").status, 204);
+    assert_stored(&putemu, 5);
+    assert_eq!(putemu.control("POST", "reset", &Value::Null).0, 200);
+    assert_stored(&putemu, 0);
+}
+
+#[test]
+fn history_keeps_the_torrent_only_if_enabled_at_completion() {
+    let putemu = Putemu::start(&[]);
+    putemu.at("10:00:00");
+    let history = |enabled: bool| {
+        let body = json!({ "history_enabled": enabled });
+        assert_eq!(putemu.post("/v2/account/settings", &body).0, 200);
+    };
+    let id = add_torrent(&putemu, b"abc");
+    history(false);
+    assert_stored(&putemu, 3);
+    putemu.at("10:00:14");
+    let transfer = putemu.read(&format!("/v2/transfers/{id}")).1;
+    assert_eq!(transfer["transfer"]["status"], "COMPLETED");
+    assert_eq!(putemu.read("/v2/events/list").1["events"], json!([]));
+    assert_stored(&putemu, 0);
+
+    add_torrent(&putemu, b"abc");
+    assert_stored(&putemu, 3);
+    history(true);
+    putemu.at("10:00:28");
+    assert_stored(&putemu, 3);
+    assert_eq!(putemu.download_torrent(&putemu.latest_event()), b"abc");
+    history(false);
+    assert_stored(&putemu, 0);
+
+    history(true);
+    add_torrent(&putemu, b"abc");
+    putemu.at("10:00:42");
+    assert_stored(&putemu, 3);
+    let clear = json!({ "history": true });
+    assert_eq!(putemu.post("/v2/account/clear", &clear).0, 200);
+    assert_stored(&putemu, 0);
+
+    add_torrent(&putemu, b"abc");
+    putemu.at("10:00:56");
+    assert_stored(&putemu, 3);
+    assert_eq!(putemu.control("POST", "reset", &Value::Null).0, 200);
+    assert_stored(&putemu, 0);
 }
 
 #[test]

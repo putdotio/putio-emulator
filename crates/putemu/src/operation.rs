@@ -48,8 +48,8 @@ pub enum Access {
     Public,
     Account,
     Media,
-    /// Like `Media`, with the error text that subtitles have.
-    Subtitle,
+    /// Accepts a download token without checking a video's availability.
+    Download,
     Guest,
 }
 

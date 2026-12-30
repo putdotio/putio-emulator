@@ -116,8 +116,8 @@ a secret. A test sends the secret as `Authorization: Bearer SECRET`:
   request.
 - `fault` in the log names what a fault did to a request. `status` is then the reply
   that `putemu` had ready, also when it got lost.
-- After `expire-links`, old links to videos, streams, segments and subtitles answer
-  401. The account stays signed in and gets its new token from
+- After `expire-links`, old links to videos, streams, segments, subtitles and uploaded
+  torrents answer 401. The account stays signed in and gets its new token from
   `/v2/account/info?download_token=1`. A reply that already began goes on.
 - `stop_upload_after` counts the bytes of the whole request and ends the connection
   there. It works on uploads only.
@@ -132,8 +132,10 @@ a secret. A test sends the secret as `Authorization: Bearer SECRET`:
 - Each successful transfer adds one `transfer_completed` event to `GET /v2/events/list`
   if `history_enabled` is on when it finishes. Turning history off clears past events.
   Turning it back on records only future completions. These rules are assumptions.
-  For an uploaded `.torrent`, the event gives a local source URL. Downloading the
-  torrent from that URL still returns 501.
+- For an uploaded `.torrent`, `GET /v2/events/{id}/torrent` returns the original
+  bytes with an account or download token. `putemu` assumes the event's `source`
+  URL includes the current download token. Read History again for a fresh link.
+  Clearing finished transfers keeps the torrent. Removing the event frees its bytes.
 - Public links expire after 48 hours on the emulator clock. They stay listed
   until the owner revokes them. To test a guest page, send the link's `token`
   as a bearer token to `GET /v2/public_share` and `GET /v2/public_share/files/list`.
