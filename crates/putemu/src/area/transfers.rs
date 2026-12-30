@@ -362,6 +362,10 @@ impl State {
             } else {
                 let parent = self.files.get(transfer.parent).map_or(ROOT, |file| file.id);
                 let id = self.files.create_video(parent, &transfer.file_name(), at);
+                if self.account.is_on("history_enabled") {
+                    self.history
+                        .completed(id, &transfer.name, &transfer.source, at);
+                }
                 End::File { id, at }
             });
         }

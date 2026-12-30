@@ -314,6 +314,10 @@ fn save_settings(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> 
             continue;
         };
         let invalid = || ApiError::new(400, "INVALID_VALUE", format!("Invalid value for {name}"));
+        // An unrecognized flag must not erase history.
+        if *name == "history_enabled" && !kind.accepts(text) {
+            return Err(invalid());
+        }
         let value = match (kind, call.json.get(*name)) {
             (OptionKind::Flag, Some(value)) if value.is_boolean() => value.clone(),
             (OptionKind::Flag, None) => json!(kind.is_on(text)),
@@ -341,6 +345,9 @@ fn save_settings(state: &mut State, call: &Call<'_>) -> Result<Reply, ApiError> 
     }
     if changed.get("start_from") == Some(&json!(false)) {
         state.files.clear_positions();
+    }
+    if changed.get("history_enabled") == Some(&json!(false)) {
+        state.history.clear();
     }
     state.account.settings.extend(changed);
     ok(json!({}))

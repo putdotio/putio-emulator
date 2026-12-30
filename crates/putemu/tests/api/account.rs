@@ -212,8 +212,34 @@ fn lists_and_ends_sessions() {
 }
 
 #[test]
+fn an_invalid_history_flag_does_not_erase_events() {
+    let putemu = Putemu::start(&[]);
+    let history = || putemu.read("/v2/events/list").1;
+    let original = history();
+    let headers = [
+        ("authorization", "Bearer putemu-token"),
+        ("content-type", "application/x-www-form-urlencoded"),
+    ];
+    let path = "/v2/account/settings";
+    let save = |body| putemu.send("POST", path, &headers, body);
+    let (status, error) = save("history_enabled=typo");
+    assert_eq!(status, 400);
+    assert_eq!(error["error_type"], "INVALID_VALUE");
+    assert_eq!(putemu.read(path).1["settings"]["history_enabled"], true);
+    assert_eq!(history(), original);
+    assert_eq!(save("history_enabled=0").0, 200);
+    assert_eq!(history()["events"], json!([]));
+}
+
+#[test]
 fn history_pages_survive_removing_the_boundary_event() {
     let putemu = Putemu::start(&[]);
+    putemu.at("10:00:00");
+    let finish_transfer = |time| {
+        let body = json!({ "url": "https://example.com/film.mp4" });
+        assert_eq!(putemu.post("/v2/transfers/add", &body).0, 200);
+        putemu.at(time);
+    };
     let page = |query: &str| {
         let (status, body) = putemu.read(&format!("/v2/events/list?{query}"));
         assert_eq!(status, 200);
@@ -231,10 +257,18 @@ fn history_pages_survive_removing_the_boundary_event() {
     assert_eq!(page("before=2&per_page=1"), (vec![1], false));
     assert_eq!(page("per_page=2"), (vec![3, 1], false));
 
+    assert_eq!(putemu.post("/v2/events/delete/3", &json!({})).0, 200);
+    finish_transfer("10:00:14");
+    assert_eq!(page("per_page=2"), (vec![4, 1], false));
+    assert_eq!(page("before=3"), (vec![1], false));
+
     let (status, reply) = putemu.post("/v2/events/delete", &json!({}));
     assert_eq!(status, 200);
     assert_eq!(reply["success"], "OK");
     assert_eq!(page("per_page=2"), (vec![], false));
+    finish_transfer("10:00:28");
+    assert_eq!(page("per_page=2"), (vec![5], false));
+    assert_eq!(page("before=4"), (vec![], false));
 }
 
 #[test]
