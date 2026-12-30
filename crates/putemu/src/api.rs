@@ -145,14 +145,14 @@ pub fn check_access(operation: &Operation, session: Option<&Session>) -> Result<
     match (operation.access, session) {
         (Access::Public, _)
         | (Access::Account, Some(Session::Account { .. }))
-        | (Access::Media | Access::Subtitle, Some(Session::Account { .. } | Session::Download))
+        | (Access::Media | Access::Download, Some(Session::Account { .. } | Session::Download))
         | (Access::Guest, Some(Session::Guest { .. })) => Ok(()),
         (_, Some(_)) => Err(ApiError::not_understood(401, "invalid_scope")),
         (Access::Media, None) => {
             let message = "You have to login with proper credentials";
             Err(ApiError::new(401, "Unauthorized", message))
         }
-        (Access::Account | Access::Subtitle | Access::Guest, None) => Err(ApiError::unauthorized()),
+        (Access::Account | Access::Download | Access::Guest, None) => Err(ApiError::unauthorized()),
     }
 }
 

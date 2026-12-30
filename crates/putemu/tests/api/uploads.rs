@@ -3,7 +3,7 @@ use std::net::TcpStream;
 use std::thread::sleep;
 use std::time::Duration;
 
-use crate::common::{Putemu, VIDEO, rest, wait_for};
+use crate::common::{Putemu, STEADY, VIDEO, rest, wait_for};
 use serde_json::{Value, json};
 
 const MB: usize = 1024 * 1024;
@@ -82,6 +82,110 @@ fn a_guest_can_choose_the_original_upload_or_its_mp4_copy() {
     let mut copy = read("mp4_stream_url");
     assert_eq!(copy.headers()["content-type"], "video/mp4");
     assert!(copy.body_mut().read_to_vec().unwrap() == VIDEO);
+}
+
+#[test]
+fn same_named_torrents_keep_their_own_bytes_in_history() {
+    let putemu = Putemu::start(&[]);
+    // The first upload gets event 2. File 2 has lost its content.
+    let world = putemu.world(&json!({ "situation": {
+        "files": [
+            { "id": FILMS, "name": "Films", "files": [] },
+            { "id": 2, "name": "Lost.mp4" }
+        ],
+        "lost_files": [2]
+    }}));
+    world.at("10:00:00");
+    let uploads = [b"abc\0\xff", b"abc\0\xfe"];
+    let transfers = uploads.map(|bytes| {
+        let (status, sent) = upload(&world, "Tide.torrent", bytes);
+        assert_eq!(status, 200);
+        sent["transfer"]["id"].clone()
+    });
+    let link = "https://example.com/Tide.torrent";
+    assert_eq!(
+        world.post("/v2/transfers/add", &json!({ "url": link })).0,
+        200
+    );
+    world.at("10:00:14");
+    let files = transfers.map(|id| {
+        let done = world.read(&format!("/v2/transfers/{id}")).1;
+        done["transfer"]["file_id"].clone()
+    });
+    assert_ne!(files[0], files[1]);
+    assert_eq!(world.post("/v2/transfers/clean", &json!({})).0, 200);
+    let remove = json!({ "file_ids": files[0].to_string() });
+    assert_eq!(world.post("/v2/files/delete?skip_trash=1", &remove).0, 200);
+    assert_eq!(world.read(&format!("/v2/files/{}", files[0])).0, 404);
+    let history = world.read("/v2/events/list").1;
+    let events = history["events"].as_array().unwrap();
+    assert_eq!(events.len(), 4);
+    assert_eq!(events[0]["source"], link);
+    for (file, bytes) in files.iter().zip(uploads) {
+        let event = events.iter().find(|e| e["file_id"] == *file).unwrap();
+        let id = &event["id"];
+        let path = format!("/v2/events/{id}/torrent");
+        let mut reply = STEADY
+            .get(format!("{}{path}", world.url))
+            .header("authorization", format!("Bearer {}", world.token))
+            .call()
+            .unwrap();
+        assert_eq!(reply.status(), 200);
+        assert_eq!(reply.headers()["content-type"], "application/x-bittorrent");
+        assert_eq!(
+            reply.headers()["content-disposition"],
+            "inline; filename=\"Tide.torrent\""
+        );
+        assert_eq!(reply.body_mut().read_to_vec().unwrap(), bytes);
+        let delete = format!("/v2/events/delete/{id}");
+        assert_eq!(world.post(&delete, &json!({})).0, 200);
+        let (status, error) = world.read(&path);
+        assert_eq!((status, &error["error_type"]), (404, &json!("NotFound")));
+    }
+    for event in [&events[0], &events[3]] {
+        let path = format!("/v2/events/{}/torrent", event["id"]);
+        let (status, error) = world.read(&path);
+        assert_eq!((status, &error["error_type"]), (404, &json!("NotFound")));
+    }
+}
+
+#[test]
+fn an_expired_torrent_link_can_be_replaced_from_history() {
+    let putemu = Putemu::start(&[]);
+    putemu.at("10:00:00");
+    let content = b"tide";
+    assert_eq!(upload(&putemu, "Tide.TORRENT", content).0, 200);
+    putemu.at("10:00:14");
+    let event = putemu.latest_event();
+    assert_eq!(event["transfer_name"], "Tide.TORRENT");
+    let path = format!("/v2/events/{}/torrent", event["id"]);
+    let share = putemu.post("/v2/public_share/101", &json!({})).1;
+    let guest = share["public_share"]["token"].as_str().unwrap();
+    let (status, error) = putemu.get(&format!("{path}?oauth_token={guest}"));
+    assert_eq!(
+        (status, &error["error_type"]),
+        (401, &json!("invalid_scope"))
+    );
+    let source = event["source"].as_str().unwrap();
+    let old = source.strip_prefix(&putemu.url).unwrap();
+    assert_eq!(putemu.get(old).0, 200);
+    assert_eq!(putemu.control("POST", "links/expire", &Value::Null).0, 200);
+    for link in [&*path, old] {
+        let (status, error) = putemu.get(link);
+        assert_eq!(
+            (status, &error["error_type"]),
+            (401, &json!("Unauthorized"))
+        );
+    }
+    let fresh = putemu.latest_event();
+    assert_eq!(fresh["id"], event["id"]);
+    assert_eq!(putemu.download_torrent(&fresh), content);
+    for token in [&putemu.token, &putemu.download_token()] {
+        let auth = format!("Bearer {token}");
+        let headers = [("authorization", auth.as_str())];
+        assert_eq!(putemu.send("GET", &path, &headers, "").0, 200);
+    }
+    assert!(putemu.log(&["--unknown"]).is_empty());
 }
 
 #[test]

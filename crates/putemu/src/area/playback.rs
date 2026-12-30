@@ -21,7 +21,7 @@ pub const OPERATIONS: &[Operation] = &[
     get(
         "files.subtitles.download",
         "/v2/files/{id}/subtitles/{key}",
-        Access::Subtitle,
+        Access::Download,
         &[("format", OptionKind::OneOf(&["webvtt"]))],
         Evidence::Live,
         subtitle_download,

@@ -1,3 +1,4 @@
+use axum::body::Bytes;
 use jiff::{SignedDuration, Timestamp};
 use serde_json::{Value, json};
 
@@ -121,6 +122,8 @@ pub struct Transfers {
 struct Transfer {
     id: u64,
     source: String,
+    /// An uploaded torrent file, until the transfer ends.
+    torrent: Option<Bytes>,
     name: String,
     is_torrent: bool,
     parent: u64,
@@ -285,6 +288,7 @@ impl Transfers {
     fn add(
         &mut self,
         source: &str,
+        torrent: Option<Bytes>,
         name: &str,
         parent: u64,
         callback_url: Option<&str>,
@@ -295,6 +299,7 @@ impl Transfers {
         self.transfers.push(Transfer {
             id,
             source: source.to_owned(),
+            torrent,
             name: name.to_owned(),
             is_torrent: !source.contains("://"),
             parent,
@@ -311,6 +316,15 @@ impl Transfers {
         transfers
             .find(|transfer| transfer.id == id)
             .ok_or_else(ApiError::not_found)
+    }
+
+    /// The bytes of the uploaded torrent files.
+    pub fn stored(&self) -> usize {
+        let torrents = self
+            .transfers
+            .iter()
+            .filter_map(|transfer| transfer.torrent.as_ref());
+        torrents.map(Bytes::len).sum()
     }
 
     pub fn clear(&mut self, active: bool, finished: bool) {
@@ -333,8 +347,9 @@ impl Transfers {
 
 impl State {
     /// Starts a transfer from an uploaded torrent file.
-    pub fn add_torrent(&mut self, name: &str, parent: u64, now: Timestamp) -> u64 {
-        self.transfers.add("", name, parent, None, now)
+    pub fn add_torrent(&mut self, name: &str, parent: u64, torrent: Bytes, now: Timestamp) -> u64 {
+        self.transfers
+            .add("", Some(torrent), name, parent, None, now)
     }
 
     pub fn transfers_json(&self, now: Timestamp) -> impl Iterator<Item = (u64, Value)> {
@@ -362,9 +377,10 @@ impl State {
             } else {
                 let parent = self.files.get(transfer.parent).map_or(ROOT, |file| file.id);
                 let id = self.files.create_video(parent, &transfer.file_name(), at);
+                let torrent = transfer.torrent.take();
                 if self.account.is_on("history_enabled") {
                     self.history
-                        .completed(id, &transfer.name, &transfer.source, at);
+                        .completed(id, &transfer.name, &transfer.source, torrent, at);
                 }
                 End::File { id, at }
             });
@@ -500,7 +516,9 @@ fn start(state: &mut State, wanted: &Wanted<'_>, now: Timestamp) -> Result<u64, 
     })?;
     let parent = parent.id;
     let callback_url = wanted.callback_url.filter(|url| !url.is_empty());
-    Ok(state.transfers.add(url, &name, parent, callback_url, now))
+    Ok(state
+        .transfers
+        .add(url, None, &name, parent, callback_url, now))
 }
 
 /// The last part of the path, or the name in a magnet link.
