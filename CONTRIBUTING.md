@@ -31,6 +31,15 @@ Run the gate before you open or update a pull request. CI runs the same command:
 tools/verify.sh
 ```
 
+For a focused check against the local build:
+
+```sh
+PUTILATOR="$PWD/target/putilator" node --test --test-name-pattern=cli::prints_its_version tests/contracts/cli.test.mjs
+```
+
+`PUTILATOR` expects version `0.0.0` unless you set `PUTILATOR_VERSION`.
+`PUTEMU` always selects the frozen `0.12.0` baseline.
+
 To check that the tests catch specific regressions, run these after the gate:
 
 ```sh

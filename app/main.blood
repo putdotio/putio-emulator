@@ -21,15 +21,104 @@ priv struct Server {
     lines: std.bytes.Bytes = std.bytes.Bytes.new(),
 }
 
-/// A full output pipe must not block an API reply. Limit each write to POSIX PIPE_BUF's minimum.
-priv fn print_ready(mut lines: std.bytes.Bytes, mut poller: std.sys.Poller, watched: bool) -> bool needs { std.sys.Poll, std.sys.Stdio } {
+@derive(Copy)
+priv enum OutputMode { Unknown, Socket, Stream, Terminal }
+
+@derive(Copy)
+priv enum OutputStep {
+    Wrote { count: u64 },
+    Busy,
+    Closed,
+    Failed,
+    NotSocket,
+}
+
+/// Switches standard output to non-blocking so a full pipe cannot stall an API reply.
+priv fn set_stdout_nonblocking() -> bool needs { std.sys.Net } {
+    let out = std.os.from_raw(1)
+    let ok: bool = try {
+        std.sys.Net.set_nonblocking(out, true)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    let _ = std.os.into_raw(move out)
+    ok
+}
+
+/// One write to a socket stdout. The count lets a partial write resume without losing bytes.
+priv fn send_socket(lines: std.bytes.Bytes) -> OutputStep needs { std.sys.Net } {
+    let out = std.os.from_raw(1)
+    let step: OutputStep = try {
+        let count = std.sys.Net.send_from(out, lines, 0)?
+        .Wrote { count }
+    } catch {
+        std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. } => .Busy,
+        std.sys.IoError { kind: std.sys.IoKind.BrokenPipe, .. } => .Closed,
+        std.sys.IoError { kind: std.sys.IoKind.Other { code }, .. } if code == std.os.ENOTSOCK => .NotSocket,
+        std.sys.IoError { .. } => .Failed,
+    }
+    let _ = std.os.into_raw(move out)
+    step
+}
+
+/// One write to a pipe or file. The chunk is at most POSIX PIPE_BUF's minimum so a
+/// non-blocking pipe either takes all of it or reports WouldBlock.
+priv fn write_stream(lines: std.bytes.Bytes, limit: u64) -> OutputStep needs { std.sys.Stdio } {
+    let count = std.num.min(lines.len(), limit)
+    let step: OutputStep = try {
+        std.sys.Stdio.write_out_no_sigpipe(lines.view_range(0, count))?
+        .Wrote { count }
+    } catch {
+        std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. } => .Busy,
+        std.sys.IoError { kind: std.sys.IoKind.BrokenPipe, .. } => .Closed,
+        std.sys.IoError { .. } => .Failed,
+    }
+    step
+}
+
+priv fn stdout_step(lines: std.bytes.Bytes, mut mode: OutputMode) -> OutputStep
+    needs { std.sys.Net, std.sys.Stdio } {
+    if mode is .Socket { return send_socket(lines) }
+    // A writable terminal may only have room for one byte.
+    if mode is .Terminal { return write_stream(lines, 1) }
+    if mode is .Stream { return write_stream(lines, 512) }
+    let step = send_socket(lines)
+    match step {
+        .NotSocket => {
+            mode = .Stream
+            write_stream(lines, 512)
+        },
+        .Wrote { count } => {
+            mode = .Socket
+            .Wrote { count }
+        },
+        .Busy => {
+            mode = .Socket
+            .Busy
+        },
+        .Closed => .Closed,
+        .Failed => .Failed,
+    }
+}
+
+/// A full output pipe must not block an API reply. Leave the rest for the next turn.
+priv fn print_ready(mut lines: std.bytes.Bytes, mut mode: OutputMode, mut poller: std.sys.Poller) -> bool
+    needs { std.sys.Net, std.sys.Stdio, std.sys.Poll } {
     let events: Vec<std.sys.PollEvent> = []
-    for _ in 0..16 {
+    let budget = if mode is .Terminal { 512u64 } else { 16u64 }
+    for _ in 0..budget {
         if lines.len() == 0 { break }
-        if watched && (std.sys.Poll.wait(mut poller, mut events, .Some(0)) ?? 0) == 0 { break }
-        let count = std.num.min(lines.len(), 512u64)
-        std.sys.Stdio.write_out_no_sigpipe(lines.view_range(0, count)) ?? { return false }
-        lines.consume(count)
+        if mode is .Terminal && (std.sys.Poll.wait(mut poller, mut events, .Some(0)) ?? 0) == 0 { break }
+        let step = stdout_step(lines, mut mode)
+        if step is .Wrote { count } {
+            if count == 0 { break }
+            lines.consume(count)
+        } else if step is .Busy {
+            break
+        } else {
+            return false
+        }
     }
     true
 }
@@ -167,17 +256,21 @@ priv fn service_clients(mut s: Server, mut listeners: Vec<std.os.Fd>, mut socket
     progress
 }
 
+// With 2>&1 the log reader may already be gone. Keep cleaning up even if
+// the diagnostic cannot be delivered.
+priv fn server_error(message: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_err_bytes_no_sigpipe("$message\n") ?? ()
+}
+
 priv fn serve(port: u16, json: bool, options: str) -> u8
     needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Random, std.sys.Signals, std.sys.Poll } {
         let poller = std.sys.Poll.open() ?? { return 1 }
         defer std.sys.Poll.close(mut poller) ?? ()
-        // Linux refuses epoll on regular output files.
-        let watched = try {
-            std.sys.Poll.register(mut poller, 1, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Writable))?
-            true
-        } catch {
-            std.sys.IoError { kind: std.sys.IoKind.NotPermitted, .. } => false,
-            std.sys.IoError { .. } => return 1,
+        // A terminal may share its file status flags with the parent shell.
+        let mode = OutputMode.Unknown
+        if std.sys.Stdio.is_tty(1) {
+            std.sys.Poll.register(mut poller, 1, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Writable)) ?? { return 1 }
+            mode = .Terminal
         }
         let signals = std.sys.Signals.open([.Int, .Term]) ?? { return 1 }
         defer std.sys.Signals.close(move signals) ?? ()
@@ -193,6 +286,9 @@ priv fn serve(port: u16, json: bool, options: str) -> u8
                 text.push("Sign in a device with: putemu approve CODE --port ${s.worlds[0].port}\n")
             }
             if cli_write(text)? {
+                if !(mode is .Terminal) && !set_stdout_nonblocking() {
+                    fail CliError { message: "cannot make the output non-blocking" }
+                }
                 let end: Option<u64> = .None
                 let reader = true
                 loop {
@@ -204,18 +300,18 @@ priv fn serve(port: u16, json: bool, options: str) -> u8
                         if std.sys.Clock.now() >= deadline || (s.requests.is_empty() && (!reader || s.lines.len() == 0)) { break }
                     } else { accept_clients(mut s, listeners, mut sockets) }
                     let progress = service_clients(mut s, mut listeners, mut sockets)
-                    if reader { reader = print_ready(mut s.lines, mut poller, watched) }
+                    if reader { reader = print_ready(mut s.lines, mut mode, mut poller) }
                     // Yield on idle or blocked sockets, not between every pair of packets.
                     if !progress { std.sys.Clock.sleep(std.time.millis(1)) }
                 }
             }
             0
         } catch {
-            CliError { message } => { std.sys.Stdio.eprintln(message); 1 },
+            CliError { message } => { server_error(message); 1 },
         }
         for w in s.worlds {
             try { remove_running(w.port, s.secret)? } catch {
-                CliError { message } => { std.sys.Stdio.eprintln(message); result = 1 },
+                CliError { message } => { server_error(message); result = 1 },
             }
         }
         for listener in move listeners { std.sys.Net.close_quiet(move listener) }

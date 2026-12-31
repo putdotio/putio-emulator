@@ -1,5 +1,5 @@
 #!/bin/sh
-# Extract the verified upstream toolchain into a fresh directory for this job only.
+# Cache only the download. Verify it before every extraction.
 set -eu
 version=0.0.28
 case "$(uname -s)-$(uname -m)" in
@@ -15,10 +15,13 @@ case "$(uname -s)-$(uname -m)" in
   *) echo 'Unsupported Blood host' >&2; exit 1 ;;
 esac
 dir=$(mktemp -d "$RUNNER_TEMP/blood.XXXXXXXX")
-curl --proto '=https' -fsSL --retry 3 \
-  "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-$system.tar.gz" \
-  -o "$dir/blood.tar.gz"
-echo "$sha  $dir/blood.tar.gz" | shasum -a 256 -c -
-tar -xzf "$dir/blood.tar.gz" -C "$dir"
+archive=${BLOOD_ARCHIVE:-"$dir/blood.tar.gz"}
+if [ ! -f "$archive" ]; then
+  curl --proto '=https' -fsSL --retry 3 \
+    "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-$system.tar.gz" \
+    -o "$archive"
+fi
+echo "$sha  $archive" | shasum -a 256 -c -
+tar -xzf "$archive" -C "$dir"
 "$dir/blood" --version
 echo "$dir" >>"$GITHUB_PATH"

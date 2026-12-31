@@ -1,9 +1,10 @@
 // Black-box harness for the emulator's HTTP contract. It needs only Node.
 //
-//   PUTEMU=/absolute/path/to/putemu node --test tests/contracts/*.test.mjs
+//   PUTEMU=/absolute/path/to/frozen-0.12.0/putemu node --test tests/contracts/*.test.mjs
 //   PUTILATOR=/absolute/path/to/putilator node --test tests/contracts/*.test.mjs
 //
-// Set exactly one of them. Nothing is searched on PATH, built or downloaded.
+// PUTILATOR_VERSION applies only to PUTILATOR. PUTEMU selects the frozen baseline.
+// Set exactly one binary. Nothing is searched on PATH, built or downloaded.
 
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'

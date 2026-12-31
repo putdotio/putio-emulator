@@ -123,6 +123,8 @@ jobs:
           node-version: 26
           package-manager-cache: false
       - run: sh .github/blood.sh
+      - if: runner.os == 'Linux'
+        run: sh .github/llvm.sh
       - name: Prepare locked packages and native musl files
         run: |
           (cd app && blood pkg fetch)
