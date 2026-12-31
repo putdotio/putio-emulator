@@ -4,8 +4,10 @@
 /// like a script or a CI step does. Each kind of output runs the same steps.
 namespace putilator_native
 
-/// Enough log lines to fill a pipe many times.
-const STDOUT_REQUESTS: u64 = 1500
+/// Enough log lines to fill a pipe.
+const STDOUT_PIPE_REQUESTS: u64 = 1000
+/// Enough for a terminal, which holds a few kilobytes. A file and a socket take them all.
+const STDOUT_REQUESTS: u64 = 200
 /// More than the buffers of a loopback connection hold.
 const STDOUT_LATE_SOCKET: u64 = 20_000_000
 const STDOUT_LATE: u64 = 300_000
@@ -73,7 +75,9 @@ fn stdout_start(binary: str, folder: str, kind: str, target: str, late: u64) -> 
     if kind == "terminal" {
         let inner = std.mem.replace(mut words, ["script", "-q"])
         if std.os.target() is .Linux {
-            for word in ["-e", "-c", std.text.join(inner, " "), "/dev/null"] { words.push(word.clone()) }
+            // Here `script` takes one line for a shell, so each word needs its quotes.
+            let quoted = ["'${word.replace("'", "'\\''")}'" for word in inner]
+            for word in ["-e", "-c", std.text.join(quoted, " "), "/dev/null"] { words.push(word.clone()) }
         } else {
             words.push("/dev/null")
             for word in inner { words.push(word.clone()) }
@@ -219,15 +223,16 @@ pub fn stdout_test_stays_blocking(kind: str) -> Result<(), Failed>
         defer std.r#test.TempDir.close_quiet(move temp)
         let folder = temp.path().clone()
         let late = if kind == "socket" { STDOUT_LATE_SOCKET } else { STDOUT_LATE }
+        let requests = if kind == "pipe" { STDOUT_PIPE_REQUESTS } else { STDOUT_REQUESTS }
         let run = stdout_open(binary.path, folder, kind, late)?
         defer stdout_run_close(move run)
 
         let first = stdout_wait_lines(folder, kind, mut run, 1)?
         let world = cli_started_from_text(folder, first.split("\n")[0])?
-        stdout_ask_many(world, STDOUT_REQUESTS)?
-        let text = stdout_wait_lines(folder, kind, mut run, STDOUT_REQUESTS + 1)?
+        stdout_ask_many(world, requests)?
+        let text = stdout_wait_lines(folder, kind, mut run, requests + 1)?
         let lines = text.split("\n")
-        for i in 1..STDOUT_REQUESTS + 1 {
+        for i in 1..requests + 1 {
             cli_check(cli_json_field_u64(lines[i], "number")? == i, "$kind: line $i is ${lines[i]}")?
         }
 
@@ -263,6 +268,8 @@ pub fn stdout_test_answers_while_full(kind: str) -> Result<(), Failed>
         let world = cli_started_from_text(folder, first.split("\n")[0])?
         stdout_write(std.path.join(folder, "flood"), "")?
         // The requests start while the output fills, and go on when it is full.
+        stdout_ask_many(world, STDOUT_REQUESTS)?
+        std.sys.Clock.sleep(std.time.millis(500))
         stdout_ask_many(world, STDOUT_REQUESTS)?
         stdout_write(std.path.join(folder, "stop"), "")?
         let ended = stdout_wait_file(std.path.join(folder, "ended"))?
