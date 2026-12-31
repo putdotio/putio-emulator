@@ -10,17 +10,21 @@ From the repository root:
 (cd tools/clips && blood run clips.main --release --offline --frozen)
 ```
 
-That replaces the tracked files in `assets/`. To regenerate in disposable
-scratch and compare without touching tracked assets:
+That replaces the tracked files in `assets/`. To check regenerated streams
+without changing tracked assets, run the packet tests in a temporary copy.
+The tests read JSON numbers by value, so `2` and `2.0` compare equally.
 
 ```sh
-scratch=$(mktemp -d "${TMPDIR:-/tmp}/putilator-clips.XXXXXX")
-mkdir -p "$scratch/assets"
-(cd tools/clips && blood run clips.main --release --offline --frozen -- "$scratch/assets")
-for file in counter.mp4 counter.ts counter-video.ts counter-a1.ts counter-a2.ts counter.json counter-video.json counter.jpg icon.png; do
-    cmp "assets/$file" "$scratch/assets/$file"
-done
-rm -rf -- "$scratch"
+(
+    set -e
+    scratch=$(mktemp -d "${TMPDIR:-/tmp}/putilator-clips.XXXXXX")
+    trap 'rm -rf -- "$scratch"' EXIT
+    mkdir -p "$scratch/tools/clips"
+    cp tools/clips/*.blood "$scratch/tools/clips/"
+    cd "$scratch/tools/clips"
+    blood run clips.main --release --offline --frozen
+    blood test --release --offline --frozen
+)
 ```
 
 `clips.main [OUTPUT]` defaults to `../../assets` and creates `OUTPUT` when it is
