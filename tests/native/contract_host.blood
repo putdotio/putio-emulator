@@ -1,0 +1,21 @@
+namespace putilator_native
+
+/// The host layers that a native contract scenario needs.
+pub layer ContractHost = {
+    std.sys.SystemEnv,
+    std.sys.SystemFs,
+    std.sys.SystemStdio,
+    std.sys.SystemProcess,
+    std.sys.Clock.Live,
+    std.sys.Net.Live,
+}
+
+pub fn check_scenario(result: Result<(), Failed>) needs { std.sys.Stdio } {
+    match result {
+        .Ok(_) => {},
+        .Err(Failed { message }) => {
+            std.sys.Stdio.eprintln("native contract failed: $message")
+            assert false
+        },
+    }
+}

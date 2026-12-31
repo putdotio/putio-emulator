@@ -19,5 +19,10 @@ test "$("$dir/putemu" --version)" = "putemu $version"
 if [ "$system" = macos-arm64 ]; then codesign --verify --strict "$dir/putilator"; fi
 node tools/release/main.mjs licenses "$system" >"$work/expected"
 cmp "$work/expected" "$dir/LIBRARY-LICENSES.txt"
+(
+  cd tests/native
+  unset PUTEMU
+  PUTILATOR_VERSION="$version" PUTILATOR="$dir/putilator" "${BLOOD:-blood}" test --release --offline --frozen
+)
 PUTILATOR_VERSION="$version" PUTILATOR="$dir/putemu" node --test --test-concurrency=1 \
   tests/wire/tus.test.mjs tests/contracts/*.test.mjs

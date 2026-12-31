@@ -1,0 +1,1882 @@
+/// Native contract cases for playback and conversions.
+namespace putilator_native
+
+const PLAY_VIDEO_ID: u64 = 1001
+const PLAY_VIDEO_PATH: str = "/v2/files/1001"
+const PLAY_SAFE_INTEGER: u64 = 9_007_199_254_740_991
+const PLAY_REDIRECT_STEPS: u64 = 10
+const PLAY_REPLY_LIMIT: u64 = 16_777_216
+
+priv struct PlayCase {
+    world: World
+    folder: std.r#test.TempDir
+}
+
+priv struct PlayOutcome {
+    status: u64
+    error_type: str
+}
+
+priv struct PlayRead {
+    status: u64
+    location: str
+    text: str
+}
+
+priv struct PlayFile {
+    need_convert: bool
+    is_mp4_available: bool
+    mp4_size: Option<u64>
+    has_mp4_stream_url: bool
+    mp4_stream_url: str
+}
+
+priv struct PlayMp4 {
+    id: u64 = 0
+    has_id: bool = false
+    status: str = ""
+    has_status: bool = false
+    percent: Option<u64> = .None
+    has_percent: bool = false
+    size: Option<u64> = .None
+    has_size: bool = false
+    name: Option<str> = .None
+    has_name: bool = false
+    extra: bool = false
+    duplicate: bool = false
+}
+
+priv struct PlayMp4Reply {
+    status: Option<str> = .None
+    has_status: bool = false
+    mp4: PlayMp4 = PlayMp4 {}
+    has_mp4: bool = false
+    extra: bool = false
+    duplicate: bool = false
+}
+
+priv struct PlayTransfer {
+    status: str
+    percent: u64
+    completion: u64
+    raw: str
+}
+
+priv fn play_fail(message: str) fails { Failed } {
+    fail Failed { message: message.clone() }
+}
+
+priv fn play_expect(ok: bool, message: str) fails { Failed } {
+    if !ok { fail Failed { message: message.clone() } }
+}
+
+priv fn play_quote(text: str) -> str {
+    std.json.encode(text)
+}
+
+priv fn play_asset(name: str) -> Vec<u8> needs { std.sys.Fs } fails { Failed } {
+    let candidates = ["../../assets/$name", "../assets/$name", "assets/$name"]
+    for path in candidates {
+        let exists = try { std.sys.Fs.exists(path)? } catch {
+            std.sys.IoError { kind, .. } => fail Failed { message: "cannot look for $path: $kind" },
+        }
+        if exists {
+            let bytes = try { std.sys.Fs.read(path)? } catch {
+                std.sys.IoError { kind, .. } => fail Failed { message: "cannot read $path: $kind" },
+            }
+            return bytes
+        }
+    }
+    fail Failed { message: "cannot find asset $name" }
+}
+
+priv fn play_case_start(prefix: str) -> Result<PlayCase, Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let binary = try { binary_from_env()? } catch {
+        Failed { message } => return .Err(Failed { message: message.clone() }),
+    }
+    let folder = try { std.r#test.TempDir.with_prefix(prefix)? } catch {
+        std.sys.IoError { kind, .. } => return .Err(Failed { message: "cannot make a temporary directory: $kind" }),
+    }
+    let world = try { start(binary, folder.path())? } catch {
+        Failed { message } => {
+            std.r#test.TempDir.close_quiet(move folder)
+            return .Err(Failed { message: message.clone() })
+        },
+    }
+    .Ok(PlayCase { world, folder })
+}
+
+priv fn play_case_finish(move case: PlayCase, move outcome: Result<(), Failed>) -> Result<(), Failed>
+    needs { std.sys.Process, std.sys.Fs } {
+    stop(move case.world)
+    std.r#test.TempDir.close_quiet(move case.folder)
+    outcome
+}
+
+priv fn play_send(
+    world: World,
+    method: str,
+    path: str,
+    token: Option<str>,
+    body: Option<str>,
+) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let headers: Vec<(str, str)> = []
+    if token is .Some(value) {
+        headers.push(("authorization", "Bearer $value"))
+    }
+    let bytes = std.bytes.Bytes.new()
+    if body is .Some(text) {
+        if !text.is_empty() {
+            headers.push(("content-type", "application/json"))
+            bytes.push_str(text)
+        }
+    }
+    request(world, method, path, headers, bytes.view_of())?
+}
+
+priv fn play_get(world: World, path: str, token: Option<str>) -> Reply
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    play_send(world, "GET", path, token, .None)?
+}
+
+priv fn play_post(world: World, path: str, body: str, token: Option<str>) -> Reply
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    play_send(world, "POST", path, token, .Some(body.clone()))?
+}
+
+priv fn play_query_path(world: World, path: str) -> str {
+    if path.contains("?") {
+        "${path}&oauth_token=${world.token}"
+    } else {
+        "${path}?oauth_token=${world.token}"
+    }
+}
+
+priv fn play_query(world: World, path: str) -> Reply
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    play_get(world, play_query_path(world, path), .None)?
+}
+
+priv fn play_at_full(world: World, stamp: str) -> () needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let body = "{\"now\":${play_quote(stamp)}}"
+    let reply = control(world, "POST", "clock", body)?
+    play_expect(reply.status == 200, "setting the clock to $stamp returned ${reply.status}")?
+}
+
+priv fn play_at(world: World, time: str) -> () needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    play_at_full(world, "2030-01-01T${time}Z")?
+}
+
+priv fn play_at_10(world: World, time: str) -> () needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    play_at_full(world, "2030-01-01T10:00:${time}Z")?
+}
+
+priv fn play_error_type(text: str) -> str {
+    let c = std.json.Cursor.new(text)
+    let found = try { c.get_field("error_type")? } catch {
+        std.json.Bad { .. } => return "",
+    }
+    let .Some(field) = found else { return "" }
+    let kind = try { field.kind()? } catch { std.json.Bad { .. } => return "" }
+    if !(kind is .Str) { return "" }
+    field.as_str() ?? ""
+}
+
+priv fn play_outcome(reply: Reply) -> PlayOutcome {
+    PlayOutcome { status: reply.status, error_type: play_error_type(reply_text(reply)) }
+}
+
+priv fn play_expect_outcome(outcome: PlayOutcome, status: u64, error_type: str, label: str) fails { Failed } {
+    play_expect(
+        outcome.status == status && outcome.error_type == error_type,
+        "$label: expected [$status, $error_type], got [${outcome.status}, ${outcome.error_type}]",
+    )?
+}
+
+priv fn play_expect_fine(outcome: PlayOutcome, label: str) fails { Failed } {
+    play_expect_outcome(outcome, 200, "", label)?
+}
+
+priv fn play_signed(world: World, name: str, token: str) -> str {
+    "${world.url}${PLAY_VIDEO_PATH}/${name}?oauth_token=${token}"
+}
+
+priv fn play_path_of(world: World, link: str) -> str fails { Failed } {
+    play_expect(link.starts_with("http://127.0.0.1:"), "a link to another host: $link")?
+    play_expect(link.starts_with("${world.url}/"), "a link to another world: $link")?
+    link[world.url.len()..link.len()].clone()
+}
+
+priv fn play_ask(world: World, url: str) -> Reply
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let path = play_path_of(world, url)?
+    play_get(world, path, .None)?
+}
+
+priv fn play_read(world: World, url: str) -> PlayRead
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = play_ask(world, url)?
+    PlayRead {
+        status: reply.status,
+        location: reply_header(reply, "location"),
+        text: reply_text(reply),
+    }
+}
+
+priv fn play_resolve(world: World, base: str, location: str) -> str {
+    if location.starts_with("http://") || location.starts_with("https://") {
+        return location.clone()
+    }
+    if location.starts_with("/") {
+        return "${world.url}${location}"
+    }
+    let slash = try { base.rfind("/")? } catch { NotFound { .. } => world.url.len() }
+    "${base[0..slash]}/${location}"
+}
+
+priv fn play_bytes(world: World, url: str) -> std.bytes.Bytes
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let next = url.clone()
+    for _ in 0..=PLAY_REDIRECT_STEPS {
+        let reply = play_ask(world, next)?
+        play_expect(reply.status < 400, "${reply.status} from $next")?
+        if reply.status < 300 {
+            return reply.body
+        }
+        let location = reply_header(reply, "location")
+        play_expect(!location.is_empty(), "no location from $next")?
+        next = play_resolve(world, next, location)
+    }
+    fail Failed { message: "too many redirects from $url" }
+}
+
+priv fn play_length(world: World, url: str) -> u64
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    play_bytes(world, url)?.len()
+}
+
+priv fn play_answer(world: World, url: str) -> u64
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    play_ask(world, url)?.status
+}
+
+priv fn play_lines(text: str) -> Vec<str> {
+    text.replace("\r\n", "\n").split("\n")
+}
+
+priv fn play_locations(playlist: str) -> Vec<str> fails { Failed } {
+    let found: Vec<str> = []
+    let parts = playlist.split("<location>")
+    for i in 1..parts.len() {
+        let part = parts[i].clone()
+        let end = std.text.find_sub_in(part, 0, part.len(), "</location>") ?? {
+            fail Failed { message: "a location has no end: $part" }
+        }
+        let slice: str = part[0..end].clone()
+        let piece = slice.replace("&amp;", "&").clone()
+        found.push(piece)
+    }
+    found
+}
+
+priv fn play_urls(playlist: str) -> Vec<str> {
+    let found: Vec<str> = []
+    for part in playlist.replace("\"", "\n").split("\n") {
+        if part.starts_with("http") { found.push(part.clone()) }
+    }
+    found
+}
+
+priv fn play_position(world: World) -> u64
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = play_query(world, "${PLAY_VIDEO_PATH}/start-from")?
+    play_expect(reply.status == 200, "reading start-from returned ${reply.status}")?
+    json_u64_field(reply_text(reply), "start_from")?
+}
+
+priv fn play_master(world: World) -> str
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    play_read(world, play_signed(world, "hls/media.m3u8", world.token))?.text
+}
+
+priv fn play_links(world: World, token: str) -> Vec<str>
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let found: Vec<str> = [
+        play_signed(world, "hls/media.m3u8", token),
+        play_signed(world, "stream", token),
+        play_signed(world, "subtitles/download-1002", token),
+        play_signed(world, "xspf", token),
+    ]
+    let hls = found[0].clone()
+    let stream = found[1].clone()
+    let xspf = found[3].clone()
+    let playlists = play_urls(play_read(world, hls)?.text)
+    for playlist in playlists {
+        let first = play_urls(play_read(world, playlist)?.text)
+        play_expect(first.len() > 0, "an empty playlist: $playlist")?
+        found.push(first[0].clone())
+    }
+    let stream_reply = play_read(world, stream)?
+    found.push(stream_reply.location)
+    let xspf_locations = play_locations(play_read(world, xspf)?.text)?
+    play_expect(xspf_locations.len() > 0, "an empty xspf")?
+    found.push(xspf_locations[0].clone())
+    for playlist in playlists { found.push(playlist.clone()) }
+    found
+}
+
+priv fn play_all_answer(world: World, links: Vec<str>) -> ()
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    for url in links {
+        let status = play_answer(world, url)?
+        play_expect(status < 400, "$status from $url")?
+    }
+}
+
+priv fn play_json_file_id(text: str) -> u64 fails { Failed } {
+    let c = std.json.Cursor.new(text)
+    let file = try { c.field("file")? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the reply has no file object" },
+    }
+    try { file.field("id")?.as_u64()? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the file has no id" },
+    }
+}
+
+priv fn play_json_list_file_ids(text: str) -> Vec<u64> fails { Failed } {
+    let c = std.json.Cursor.new(text)
+    let files = try { c.field("files")? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the reply has no files array" },
+    }
+    let ids: Vec<u64> = []
+    let items = files
+    while true {
+        let next = try { items.next_elem()? } catch {
+            std.json.Bad { .. } => fail Failed { message: "the files array is not JSON" },
+        }
+        let .Some(item) = next else { break }
+        ids.push(try { item.field("id")?.as_u64()? } catch {
+            std.json.Bad { .. } => fail Failed { message: "a listed file has no id" },
+        })
+    }
+    ids
+}
+
+priv fn play_json_list_names(text: str) -> Vec<str> fails { Failed } {
+    let c = std.json.Cursor.new(text)
+    let files = try { c.field("files")? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the reply has no files array" },
+    }
+    let names: Vec<str> = []
+    let items = files
+    while true {
+        let next = try { items.next_elem()? } catch {
+            std.json.Bad { .. } => fail Failed { message: "the files array is not JSON" },
+        }
+        let .Some(item) = next else { break }
+        let name = try { item.field("name")?.as_str()? } catch {
+            std.json.Bad { .. } => fail Failed { message: "a listed file has no name" },
+        }
+        names.push(name.clone())
+    }
+    names
+}
+
+priv fn play_optional_string(text: str, key: str) -> Option<str> fails { Failed } {
+    let c = std.json.Cursor.new(text)
+    let found = try { c.get_field(key)? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the reply is not a JSON object" },
+    }
+    let .Some(field) = found else { return .None }
+    let kind = try { field.kind()? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the field $key is not JSON" },
+    }
+    if kind is .Null { return .None }
+    let value = try { field.as_str()? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the field $key is not a string" },
+    }
+    .Some(value.clone())
+}
+
+priv fn play_json_cursor_field_u64(text: str, outer: str, inner: str) -> u64 fails { Failed } {
+    let c = std.json.Cursor.new(text)
+    let object = try { c.field(outer)? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the reply has no $outer object" },
+    }
+    try { object.field(inner)?.as_u64()? } catch {
+        std.json.Bad { .. } => fail Failed { message: "$outer has no whole number $inner" },
+    }
+}
+
+priv fn play_json_cursor_field_str(text: str, outer: str, inner: str) -> str fails { Failed } {
+    let c = std.json.Cursor.new(text)
+    let object = try { c.field(outer)? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the reply has no $outer object" },
+    }
+    let value = try { object.field(inner)?.as_str()? } catch {
+        std.json.Bad { .. } => fail Failed { message: "$outer has no string $inner" },
+    }
+    value.clone()
+}
+
+priv fn play_download_token(world: World) -> str
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = play_query(world, "/v2/account/info?download_token=1")?
+    play_expect(reply.status == 200, "account info returned ${reply.status}")?
+    let text = reply_text(reply)
+    let c = std.json.Cursor.new(text)
+    let info = try { c.field("info")? } catch {
+        std.json.Bad { .. } => fail Failed { message: "account info has no info object" },
+    }
+    let field = try { info.get_field("download_token")? } catch {
+        std.json.Bad { .. } => fail Failed { message: "account info is not JSON" },
+    }
+    let .Some(value) = field else { fail Failed { message: "account info has no download_token" } }
+    let kind = try { value.kind()? } catch {
+        std.json.Bad { .. } => fail Failed { message: "download_token is not JSON" },
+    }
+    play_expect(kind is .Str, "download_token is not a string")?
+    let token = try { value.as_str()? } catch {
+        std.json.Bad { .. } => fail Failed { message: "download_token is not a string" },
+    }
+    token.clone()
+}
+
+priv fn play_new_world_fields(world: World, options: str) -> Result<PlayFields, Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    let reply = try { control(world, "POST", "world", options)? } catch {
+        Failed { message } => return .Err(Failed { message: message.clone() }),
+    }
+    let text = reply_text(reply)
+    let url = try { json_str_field(text, "url")? } catch {
+        Failed { message } => return .Err(Failed { message: message.clone() }),
+    }
+    let token = try { json_str_field(text, "token")? } catch {
+        Failed { message } => return .Err(Failed { message: message.clone() }),
+    }
+    let secret = try { json_str_field(text, "secret")? } catch {
+        Failed { message } => return .Err(Failed { message: message.clone() }),
+    }
+    let video = try { json_str_field(text, "video")? } catch {
+        Failed { message } => return .Err(Failed { message: message.clone() }),
+    }
+    let prefix = "http://127.0.0.1:"
+    if !url.starts_with(prefix) {
+        return .Err(Failed { message: "a new world names another host" })
+    }
+    let port = try { std.num.parse_u16(url[prefix.len()..].clone())? } catch {
+        std.Malformed { .. } => return .Err(Failed { message: "a new world has a malformed port" }),
+        std.Overflow { .. } => return .Err(Failed { message: "a new world has an out-of-range port" }),
+    }
+    .Ok(PlayFields { url, port, token, secret, video })
+}
+
+priv struct PlayFields {
+    url: str
+    port: u16
+    token: str
+    secret: str
+    video: str
+}
+
+priv fn play_snapshot(world: World) -> PlayFields {
+    PlayFields {
+        url: world.url.clone(),
+        port: world.port,
+        token: world.token.clone(),
+        secret: world.secret.clone(),
+        video: world.video.clone(),
+    }
+}
+
+priv fn play_apply_fields(mut world: World, fields: PlayFields) {
+    world.url = fields.url.clone()
+    world.port = fields.port
+    world.token = fields.token.clone()
+    world.secret = fields.secret.clone()
+    world.video = fields.video.clone()
+}
+
+priv fn play_read_mp4(c: std.json.Cursor) -> PlayMp4 fails { Failed } {
+    let result = PlayMp4 {}
+    let members = c
+    while true {
+        let next = try { members.next_field()? } catch {
+            std.json.Bad { .. } => fail Failed { message: "an mp4 object is not JSON" },
+        }
+        let .Some(member) = next else { break }
+        let key = try { std.text.from_utf8_slice(member.key_raw)? } catch {
+            std.Malformed { .. } => fail Failed { message: "an mp4 key is not UTF-8" },
+        }
+        match key {
+            "id" => {
+                if result.has_id { result.duplicate = true }
+                result.has_id = true
+                result.id = try { member.value.as_u64()? } catch {
+                    std.json.Bad { .. } => fail Failed { message: "mp4 id is not a whole number" },
+                }
+            },
+            "status" => {
+                if result.has_status { result.duplicate = true }
+                result.has_status = true
+                let value = try { member.value.as_str()? } catch {
+                    std.json.Bad { .. } => fail Failed { message: "mp4 status is not a string" },
+                }
+                result.status = value.clone()
+            },
+            "percent_done" => {
+                if result.has_percent { result.duplicate = true }
+                result.has_percent = true
+                result.percent = .Some(try { member.value.as_u64()? } catch {
+                    std.json.Bad { .. } => fail Failed { message: "mp4 percent_done is not a whole number" },
+                })
+            },
+            "size" => {
+                if result.has_size { result.duplicate = true }
+                result.has_size = true
+                result.size = .Some(try { member.value.as_u64()? } catch {
+                    std.json.Bad { .. } => fail Failed { message: "mp4 size is not a whole number" },
+                })
+            },
+            "name" => {
+                if result.has_name { result.duplicate = true }
+                result.has_name = true
+                let value = try { member.value.as_str()? } catch {
+                    std.json.Bad { .. } => fail Failed { message: "mp4 name is not a string" },
+                }
+                result.name = .Some(value.clone())
+            },
+            _ => { result.extra = true },
+        }
+    }
+    result
+}
+
+priv fn play_read_mp4_reply(text: str) -> PlayMp4Reply fails { Failed } {
+    let c = std.json.Cursor.new(text)
+    let result = PlayMp4Reply {}
+    let members = c
+    while true {
+        let next = try { members.next_field()? } catch {
+            std.json.Bad { .. } => fail Failed { message: "an mp4 reply is not JSON" },
+        }
+        let .Some(member) = next else { break }
+        let key = try { std.text.from_utf8_slice(member.key_raw)? } catch {
+            std.Malformed { .. } => fail Failed { message: "an mp4 reply key is not UTF-8" },
+        }
+        match key {
+            "status" => {
+                if result.has_status { result.duplicate = true }
+                result.has_status = true
+                let value = try { member.value.as_str()? } catch {
+                    std.json.Bad { .. } => fail Failed { message: "reply status is not a string" },
+                }
+                result.status = .Some(value.clone())
+            },
+            "mp4" => {
+                if result.has_mp4 { result.duplicate = true }
+                result.has_mp4 = true
+                result.mp4 = play_read_mp4(member.value)?
+            },
+            _ => { result.extra = true },
+        }
+    }
+    result
+}
+
+priv fn play_expect_mp4_simple(view: PlayMp4, id: u64, status: str, label: str) fails { Failed } {
+    play_expect(
+        view.has_id && view.id == id && view.has_status && view.status == status
+            && !view.has_percent && !view.has_size && !view.has_name && !view.extra && !view.duplicate,
+        "$label: expected mp4 {$id, $status}",
+    )?
+}
+
+priv fn play_expect_mp4_converting(view: PlayMp4, id: u64, percent: u64, label: str) fails { Failed } {
+    let good_percent = if view.percent is .Some(value) { value == percent } else { false }
+    play_expect(
+        view.has_id && view.id == id && view.has_status && view.status == "CONVERTING"
+            && view.has_percent && good_percent && !view.has_size && !view.has_name
+            && !view.extra && !view.duplicate,
+        "$label: expected mp4 converting at $percent",
+    )?
+}
+
+priv fn play_expect_mp4_completed(view: PlayMp4, id: u64, size: u64, label: str) fails { Failed } {
+    let good_percent = if view.percent is .Some(value) { value == 100 } else { false }
+    let good_size = if view.size is .Some(value) { value == size } else { false }
+    play_expect(
+        view.has_id && view.id == id && view.has_status && view.status == "COMPLETED"
+            && view.has_percent && good_percent && view.has_size && good_size
+            && !view.has_name && !view.extra && !view.duplicate,
+        "$label: expected mp4 completed with size $size",
+    )?
+}
+
+priv fn play_expect_mp4_queue(
+    view: PlayMp4,
+    id: u64,
+    percent: u64,
+    status: str,
+    name: str,
+    label: str,
+) fails { Failed } {
+    let good_percent = if view.percent is .Some(value) { value == percent } else { false }
+    let good_name = if view.name is .Some(value) { value == name } else { false }
+    play_expect(
+        view.has_id && view.id == id && view.has_status && view.status == status
+            && view.has_percent && good_percent && view.has_name && good_name
+            && !view.has_size && !view.extra && !view.duplicate,
+        "$label: expected queue mp4 {$id, $percent, $status, $name}",
+    )?
+}
+
+priv fn play_queue_items(world: World) -> Vec<PlayMp4>
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = play_query(world, "/v2/mp4/queue")?
+    play_expect(reply.status == 200, "mp4 queue returned ${reply.status}")?
+    let text = reply_text(reply)
+    let c = std.json.Cursor.new(text)
+    let list = try { c.field("mp4s")? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the queue reply has no mp4s array" },
+    }
+    let result: Vec<PlayMp4> = []
+    let items = list
+    while true {
+        let next = try { items.next_elem()? } catch {
+            std.json.Bad { .. } => fail Failed { message: "the mp4s array is not JSON" },
+        }
+        let .Some(item) = next else { break }
+        result.push(play_read_mp4(item)?)
+    }
+    result
+}
+
+priv fn play_state(world: World, id: u64) -> PlayMp4Reply
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = play_query(world, "/v2/files/${id}/mp4")?
+    play_expect(reply.status == 200, "reading conversion state returned ${reply.status}")?
+    play_read_mp4_reply(reply_text(reply))?
+}
+
+priv fn play_begin_conversion(world: World, id: u64) -> Reply
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    play_post(world, "/v2/files/${id}/mp4", "{}", .Some(world.token.clone()))?
+}
+
+priv fn play_file(world: World, id: u64) -> PlayFile
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = play_query(world, "/v2/files/${id}?mp4_status=1&mp4_stream_url=1")?
+    play_expect(reply.status == 200, "reading file $id returned ${reply.status}")?
+    let text = reply_text(reply)
+    let c = std.json.Cursor.new(text)
+    let file = try { c.field("file")? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the file reply has no file object" },
+    }
+    let need_convert = try { file.field("need_convert")?.as_bool()? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the file has no need_convert flag" },
+    }
+    let is_mp4_available = try { file.field("is_mp4_available")?.as_bool()? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the file has no is_mp4_available flag" },
+    }
+    let mp4_size: Option<u64> = .None
+    let size_field = try { file.get_field("mp4_size")? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the file reply is not JSON" },
+    }
+    if size_field is .Some(field) {
+        let kind = try { field.kind()? } catch {
+            std.json.Bad { .. } => fail Failed { message: "mp4_size is not JSON" },
+        }
+        if !(kind is .Null) {
+            mp4_size = .Some(try { field.as_u64()? } catch {
+                std.json.Bad { .. } => fail Failed { message: "mp4_size is not a whole number" },
+            })
+        }
+    }
+    let url_field = try { file.get_field("mp4_stream_url")? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the file reply is not JSON" },
+    }
+    let has_mp4_stream_url = url_field is .Some(_)
+    let mp4_stream_url = ""
+    if url_field is .Some(field) {
+        let value = try { field.as_str()? } catch {
+            std.json.Bad { .. } => fail Failed { message: "mp4_stream_url is not a string" },
+        }
+        mp4_stream_url = value.clone()
+    }
+    PlayFile {
+        need_convert,
+        is_mp4_available,
+        mp4_size,
+        has_mp4_stream_url,
+        mp4_stream_url,
+    }
+}
+
+priv fn play_add_video(world: World, name: str) -> u64
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    play_at(world, "09:00:00")?
+    let url = "https://example.com/$name"
+    let body = "{\"url\":${play_quote(url)},\"save_parent_id\":102}"
+    let added = play_post(world, "/v2/transfers/add", body, .Some(world.token.clone()))?
+    play_expect(added.status == 200, "adding transfer $name returned ${added.status}: ${reply_text(added)}")?
+    play_at(world, "10:00:00")?
+    let id = play_json_cursor_field_u64(reply_text(added), "transfer", "id")?
+    let reply = play_query(world, "/v2/transfers/${id}")?
+    play_expect(reply.status == 200, "reading transfer $id returned ${reply.status}")?
+    let file_id = play_json_cursor_field_u64(reply_text(reply), "transfer", "file_id")?
+    play_expect(file_id <= PLAY_SAFE_INTEGER, "transfer file_id is not a safe integer")?
+    file_id
+}
+
+// Cases
+
+pub fn playback_every_link_to_a_video_gives_the_video() -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let case = play_case_start("putilator-native-playback")?
+    let outcome: Result<(), Failed> = try {
+        let world = case.world
+        let video = play_asset("counter.mp4")?
+        let download = play_read(world, play_signed(world, "download", "putemu-token"))?
+        play_expect(download.status == 302, "download returned ${download.status}")?
+        play_expect(play_length(world, download.location)? == video.len(), "download link length differs")?
+        let url_reply = play_query(world, "${PLAY_VIDEO_PATH}/url")?
+        let url = json_str_field(reply_text(url_reply), "url")?
+        play_expect(play_length(world, url)? == video.len(), "url link length differs")?
+        let playlist = play_read(world, play_signed(world, "xspf", "putemu-token"))?
+        play_expect(playlist.status == 200, "xspf returned ${playlist.status}")?
+        let locations = play_locations(playlist.text)?
+        play_expect(locations.len() == 1, "xspf has ${locations.len()} locations")?
+        play_expect(play_length(world, locations[0])? == video.len(), "xspf location length differs")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    play_case_finish(move case, move outcome)
+}
+
+pub fn playback_the_playlist_of_a_folder_has_its_own_videos() -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let case = play_case_start("putilator-native-playback")?
+    let outcome: Result<(), Failed> = try {
+        let world = case.world
+        let video = play_asset("counter.mp4")?
+        let path = "/v2/files/103/xspf?oauth_token=putemu-token"
+        let videos = play_locations(play_read(world, "${world.url}${path}")?.text)?
+        play_expect(videos.len() == 2, "folder playlist has ${videos.len()} videos")?
+        for item in videos {
+            play_expect(play_length(world, item)? == video.len(), "folder playlist video length differs")?
+        }
+        let missing = play_get(world, "/v2/files/102/xspf?oauth_token=putemu-token", .None)?
+        play_expect(missing.status == 404, "folder 102 playlist returned ${missing.status}")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    play_case_finish(move case, move outcome)
+}
+
+pub fn playback_a_form_saves_and_clears_the_position() -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let case = play_case_start("putilator-native-playback")?
+    let outcome: Result<(), Failed> = try {
+        let world = case.world
+        let path = "${PLAY_VIDEO_PATH}/start-from"
+        let saved = play_post(world, path, "{\"time\":42}", .Some(world.token.clone()))?
+        play_expect(saved.status == 200, "saving position returned ${saved.status}")?
+        play_expect(play_position(world)? == 42, "saved position is not 42")?
+        let refused = play_post(world, path, "{\"time\":-1}", .Some(world.token.clone()))?
+        play_expect(refused.status == 400, "negative position returned ${refused.status}")?
+        play_expect(play_position(world)? == 42, "negative position changed the saved position")?
+        let cleared = play_post(world, "${path}/delete", "{}", .Some(world.token.clone()))?
+        play_expect(cleared.status == 200, "clearing position returned ${cleared.status}")?
+        play_expect(play_position(world)? == 0, "cleared position is not 0")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    play_case_finish(move case, move outcome)
+}
+
+pub fn playback_a_list_keeps_its_content_type_on_the_next_page() -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let case = play_case_start("putilator-native-playback")?
+    let outcome: Result<(), Failed> = try {
+        let world = case.world
+        let created = play_post(
+            world,
+            "/v2/files/create-folder",
+            "{\"name\":\"Extras\",\"parent_id\":103}",
+            .Some(world.token.clone()),
+        )?
+        play_expect(created.status == 200, "creating folder returned ${created.status}")?
+        let list = "/v2/files/list?parent_id=103&per_page=1&content_type=video/mp4"
+        let one_reply = play_query(world, list)?
+        let one_text = reply_text(one_reply)
+        let one_ids = play_json_list_file_ids(one_text)?
+        play_expect(one_ids.len() == 1, "first page has ${one_ids.len()} files")?
+        let cursor_option = play_optional_string(one_text, "cursor")?
+        let .Some(cursor) = cursor_option else {
+            fail Failed { message: "the first page has no cursor" }
+        }
+        let two_reply = play_post(
+            world,
+            "/v2/files/list/continue",
+            "{\"cursor\":${play_quote(cursor)}}",
+            .Some(world.token.clone()),
+        )?
+        let two_text = reply_text(two_reply)
+        let two_ids = play_json_list_file_ids(two_text)?
+        play_expect(two_ids.len() == 1, "second page has ${two_ids.len()} files")?
+        play_expect(one_ids[0] == 1003 && two_ids[0] == 1004, "pages are not [1003, 1004]")?
+        play_expect(play_optional_string(two_text, "cursor")? is .None, "second page has a cursor")?
+        let plain_reply = play_query(world, "${list}&no_cursor=1")?
+        play_expect(
+            play_optional_string(reply_text(plain_reply), "cursor")? is .None,
+            "plain list has a cursor",
+        )?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    play_case_finish(move case, move outcome)
+}
+
+pub fn playback_a_watched_video_keeps_its_position() -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let case = play_case_start("putilator-native-playback")?
+    let outcome: Result<(), Failed> = try {
+        let world = case.world
+        let start_from = "${PLAY_VIDEO_PATH}/start-from"
+        let mark_body = "{\"file_ids\":\"1001\",\"watched\":true}"
+        let unmark_body = "{\"file_ids\":\"1001\",\"watched\":false}"
+        let mark = play_outcome(play_post(
+            world,
+            "/v2/files/watch-status",
+            mark_body,
+            .Some(world.token.clone()),
+        )?)
+        play_expect_fine(mark, "mark watched")?
+        play_expect(play_position(world)? == 1, "watched video position is not 1")?
+
+        let save = play_outcome(play_post(world, start_from, "{\"time\":42}", .Some(world.token.clone()))?)
+        play_expect_fine(save, "save position")?
+        let mark_again = play_outcome(play_post(
+            world,
+            "/v2/files/watch-status",
+            mark_body,
+            .Some(world.token.clone()),
+        )?)
+        play_expect_fine(mark_again, "mark watched again")?
+        play_expect(play_position(world)? == 42, "watched video lost its position")?
+
+        let unmark = play_outcome(play_post(
+            world,
+            "/v2/files/watch-status",
+            unmark_body,
+            .Some(world.token.clone()),
+        )?)
+        play_expect_fine(unmark, "unmark watched")?
+        play_expect(play_position(world)? == 0, "unwatched video kept its position")?
+
+        play_expect_fine(
+            play_outcome(play_post(world, start_from, "{\"time\":42}", .Some(world.token.clone()))?),
+            "save before disabling",
+        )?
+        let disabled = play_post(
+            world,
+            "/v2/account/settings",
+            "{\"use_start_from\":false}",
+            .Some(world.token.clone()),
+        )?
+        play_expect(disabled.status == 200, "disabling use_start_from returned ${disabled.status}")?
+        let refused_save = play_outcome(play_post(world, start_from, "{\"time\":42}", .Some(world.token.clone()))?)
+        play_expect_outcome(refused_save, 400, "FEATURE_DISABLED", "save while disabled")?
+        let refused_mark = play_outcome(play_post(
+            world,
+            "/v2/files/watch-status",
+            mark_body,
+            .Some(world.token.clone()),
+        )?)
+        play_expect_outcome(refused_mark, 400, "FEATURE_DISABLED", "mark while disabled")?
+        let refused_unmark = play_outcome(play_post(
+            world,
+            "/v2/files/watch-status",
+            unmark_body,
+            .Some(world.token.clone()),
+        )?)
+        play_expect_outcome(refused_unmark, 400, "FEATURE_DISABLED", "unmark while disabled")?
+        play_expect(play_position(world)? == 42, "position changed while disabled")?
+        play_expect_fine(
+            play_outcome(play_post(world, "${start_from}/delete", "{}", .Some(world.token.clone()))?),
+            "clear while disabled",
+        )?
+        play_expect(play_position(world)? == 0, "clear while disabled left a position")?
+
+        let enabled = play_post(
+            world,
+            "/v2/account/settings",
+            "{\"use_start_from\":true}",
+            .Some(world.token.clone()),
+        )?
+        play_expect(enabled.status == 200, "enabling use_start_from returned ${enabled.status}")?
+        let ids = "{\"file_ids\":\"1001\"}"
+        for clears in [false, true] {
+            play_expect_fine(
+                play_outcome(play_post(world, start_from, "{\"time\":42}", .Some(world.token.clone()))?),
+                "save in settings loop",
+            )?
+            if clears {
+                play_expect_fine(
+                    play_outcome(play_post(world, "/v2/files/delete", ids, .Some(world.token.clone()))?),
+                    "delete in settings loop",
+                )?
+            }
+            let setting = play_post(
+                world,
+                "/v2/account/settings",
+                "{\"start_from\":false}",
+                .Some(world.token.clone()),
+            )?
+            play_expect(setting.status == 200, "turning start_from off returned ${setting.status}")?
+            if clears {
+                play_expect_fine(
+                    play_outcome(play_post(world, "/v2/trash/restore", ids, .Some(world.token.clone()))?),
+                    "restore in settings loop",
+                )?
+            }
+            play_expect(play_position(world)? == 0, "start_from setting left a position (clears=$clears)")?
+        }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    play_case_finish(move case, move outcome)
+}
+
+pub fn playback_the_default_master_has_no_second_audio_track() -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let case = play_case_start("putilator-native-playback")?
+    let outcome: Result<(), Failed> = try {
+        let world = case.world
+        let text = play_master(world)?
+        play_expect(!text.contains("TYPE=AUDIO"), "the default master has TYPE=AUDIO")?
+        play_expect(!text.contains("AUDIO=\"aud0\""), "the default master has an audio group")?
+        let links = play_urls(text)
+        play_expect(links.len() == 3, "the default master has ${links.len()} links")?
+        let audio = "${world.url}/hls/playlist/audio-1001/index-a1.m3u8?oauth_token=${world.token}"
+        play_expect(play_answer(world, audio)? == 404, "the default audio playlist is not 404")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    play_case_finish(move case, move outcome)
+}
+
+priv fn play_switch_world(mut world: World, options: str) -> ()
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let fields = match play_new_world_fields(world, options) {
+        .Ok(fields) => fields,
+        .Err(Failed { message }) => fail Failed { message: message.clone() },
+    }
+    play_apply_fields(mut world, fields)
+}
+
+priv fn play_checked_playlist(world: World, url: str) -> str
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let found = play_read(world, url)?.text
+    let has_target = play_lines(found).contains("#EXT-X-TARGETDURATION:10")
+    play_expect(has_target, "playlist has no #EXT-X-TARGETDURATION:10: $found")?
+    found
+}
+
+priv fn play_audio_track(
+    world: World,
+    track: str,
+    fixture: Vec<u8>,
+    video_count: u64,
+) -> Vec<str>
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let found = play_urls(track)
+    play_expect(found.len() == 1, "audio track has ${found.len()} links: $track")?
+    let list = play_checked_playlist(world, found[0].clone())?
+    let segments = play_urls(list)
+    play_expect(segments.len() == video_count, "audio track has ${segments.len()} segments")?
+    let played = std.bytes.Bytes.new()
+    for url in segments {
+        play_expect(url.contains("/hls/stream-audio/"), "audio segment URL is $url")?
+        let part = play_bytes(world, url)?
+        play_expect(part.len() > 0 && part.byte(0) == 0x47, "audio segment does not start with 0x47: $url")?
+        played.push_bytes(part.view_of())
+    }
+    play_expect(std.bytes.eq(played.view_of(), fixture.view_of()), "audio track bytes differ: $track")?
+    let durations: Vec<str> = []
+    for line in play_lines(list) {
+        if line.starts_with("#EXTINF:") { durations.push(line.clone()) }
+    }
+    play_expect(durations.len() == video_count, "audio track has ${durations.len()} durations")?
+    durations
+}
+
+priv fn play_subtitle_counts(world: World) -> Vec<u64>
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let found: Vec<u64> = []
+    let options = ["", "&subtitle_key=all", "&max_subtitle_count=-1", "&max_subtitle_count=0"]
+    for option in options {
+        let url = "${play_signed(world, "hls/media.m3u8", "putemu-token")}${option}"
+        let text = play_read(world, url)?.text
+        found.push(text.split("TYPE=SUBTITLES").len() - 1)
+    }
+    found
+}
+
+priv fn play_expect_u64s(got: Vec<u64>, expected: Vec<u64>, label: str) fails { Failed } {
+    play_expect(got.len() == expected.len(), "$label: expected ${expected.len()} numbers, got ${got.len()}")?
+    for i in 0..expected.len() {
+        play_expect(got[i] == expected[i], "$label: item $i is ${got[i]}, expected ${expected[i]}")?
+    }
+}
+
+priv fn play_expect_strings(got: Vec<str>, expected: Vec<str>, label: str) fails { Failed } {
+    play_expect(got.len() == expected.len(), "$label: expected ${expected.len()} strings, got ${got.len()}")?
+    for i in 0..expected.len() {
+        play_expect(got[i] == expected[i], "$label: item $i is `${got[i]}`, expected `${expected[i]}`")?
+    }
+}
+
+pub fn playback_a_world_can_offer_two_audio_tracks_that_sound_different() -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let binary = try { binary_from_env()? } catch {
+        Failed { message } => return .Err(Failed { message: message.clone() }),
+    }
+    let folder = try { std.r#test.TempDir.with_prefix("putilator-native-playback")? } catch {
+        std.sys.IoError { kind, .. } => return .Err(Failed { message: "cannot make a temporary directory: $kind" }),
+    }
+    let world = try { start(binary, folder.path())? } catch {
+        Failed { message } => {
+            std.r#test.TempDir.close_quiet(move folder)
+            return .Err(Failed { message: message.clone() })
+        },
+    }
+    let outcome: Result<(), Failed> = try {
+        play_switch_world(mut world, "{\"situation\":{\"multi_audio\":true}}")?
+        let text = play_master(world)?
+        let tracks: Vec<str> = []
+        for line in play_lines(text) {
+            if line.starts_with("#EXT-X-MEDIA:TYPE=AUDIO") { tracks.push(line.clone()) }
+        }
+        play_expect(tracks.len() == 2, "the master has ${tracks.len()} audio tracks: $text")?
+        play_expect(text.contains("AUDIO=\"aud0\""), "the master has no AUDIO=\"aud0\"")?
+        play_expect(text.contains("TYPE=SUBTITLES"), "the master has no subtitles")?
+        for i in 0..2 {
+            let track = tracks[i].clone()
+            let parts: Vec<str> = if i == 0 {
+                ["LANGUAGE=\"en\"", "NAME=\"English\"", "DEFAULT=YES", "index-a1.m3u8"]
+            } else {
+                ["LANGUAGE=\"tr\"", "NAME=\"Turkish\"", "DEFAULT=NO"]
+            }
+            for part in parts {
+                play_expect(track.contains(part), "$part is not in $track")?
+            }
+            play_expect(track.contains("GROUP-ID=\"aud0\""), "GROUP-ID is not in $track")?
+            play_expect(track.contains("AUTOSELECT=YES"), "AUTOSELECT is not in $track")?
+        }
+
+        let variant = ""
+        for url in play_urls(text) {
+            if url.contains("/index-v1-a1.m3u8") {
+                variant = url.clone()
+                break
+            }
+        }
+        play_expect(!variant.is_empty(), "the master has no video variant: $text")?
+        let video = play_urls(play_checked_playlist(world, variant)?)
+        let played_video = std.bytes.Bytes.new()
+        for segment in video {
+            play_expect(play_answer(world, segment)? == 200, "video segment is not 200: $segment")?
+            let part = play_bytes(world, segment)?
+            played_video.push_bytes(part.view_of())
+        }
+        let expected_video = play_asset("counter-video.ts")?
+        play_expect(
+            std.bytes.eq(played_video.view_of(), expected_video.view_of()),
+            "played video segments differ from counter-video.ts",
+        )?
+
+        let english = play_audio_track(
+            world,
+            tracks[0].clone(),
+            play_asset("counter-a1.ts")?,
+            video.len(),
+        )?
+        let turkish = play_audio_track(
+            world,
+            tracks[1].clone(),
+            play_asset("counter-a2.ts")?,
+            video.len(),
+        )?
+        play_expect_strings(english, turkish, "audio durations")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message: message.clone() }),
+    }
+    stop(move world)
+    std.r#test.TempDir.close_quiet(move folder)
+    outcome
+}
+
+pub fn playback_an_expired_link_answers_401_until_the_client_asks_for_a_new_token() -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let binary = try { binary_from_env()? } catch {
+        Failed { message } => return .Err(Failed { message: message.clone() }),
+    }
+    let folder = try { std.r#test.TempDir.with_prefix("putilator-native-playback")? } catch {
+        std.sys.IoError { kind, .. } => return .Err(Failed { message: "cannot make a temporary directory: $kind" }),
+    }
+    let world = try { start(binary, folder.path())? } catch {
+        Failed { message } => {
+            std.r#test.TempDir.close_quiet(move folder)
+            return .Err(Failed { message: message.clone() })
+        },
+    }
+    let outcome: Result<(), Failed> = try {
+        let original_fields = play_snapshot(world)
+        let other_fields = match play_new_world_fields(world, "{}") {
+            .Ok(fields) => fields,
+            .Err(Failed { message }) => fail Failed { message: message.clone() },
+        }
+        let original = play_download_token(world)?
+        let known: Vec<str> = [original.clone()]
+        for _round in 0..2 {
+            let last = known[known.len() - 1].clone()
+            let old = play_links(world, last)?
+            play_all_answer(world, old)?
+            let _ = control(world, "POST", "links/expire", "")?
+            for url in old {
+                let status = play_answer(world, url)?
+                play_expect(status == 401, "$url answered $status after expiry")?
+            }
+            let renewed = play_download_token(world)?
+            play_expect(!known.contains(renewed.clone()), "renewed token was already known: $renewed")?
+            play_all_answer(world, play_links(world, renewed)?)?
+            known.push(renewed)
+        }
+        play_expect(play_answer(world, world.video)? == 401, "the old world video link did not answer 401")?
+        play_apply_fields(mut world, other_fields)
+        play_expect(play_answer(world, world.video)? == 200, "the other world video link did not answer 200")?
+        play_apply_fields(mut world, original_fields)
+        reset(world)?
+        play_expect(play_download_token(world)? == original, "reset did not restore the original download token")?
+        play_expect(play_answer(world, world.video)? == 200, "the reset video link did not answer 200")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message: message.clone() }),
+    }
+    stop(move world)
+    std.r#test.TempDir.close_quiet(move folder)
+    outcome
+}
+
+pub fn playback_hidden_subtitles_come_only_when_a_client_asks() -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let case = play_case_start("putilator-native-playback")?
+    let outcome: Result<(), Failed> = try {
+        let world = case.world
+        play_expect_u64s(play_subtitle_counts(world)?, [1, 1, 1, 0], "visible subtitles")?
+        let hidden = play_post(
+            world,
+            "/v2/account/settings",
+            "{\"hide_subtitles\":true}",
+            .Some(world.token.clone()),
+        )?
+        play_expect(hidden.status == 200, "hiding subtitles returned ${hidden.status}")?
+        play_expect_u64s(play_subtitle_counts(world)?, [0, 0, 1, 0], "hidden subtitles")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    play_case_finish(move case, move outcome)
+}
+
+pub fn conversions_rejects_mp4_status_for_a_folder() -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let case = play_case_start("putilator-native-conversions")?
+    let outcome: Result<(), Failed> = try {
+        let world = case.world
+        let reply = play_query(world, "/v2/files/101/mp4")?
+        play_expect_outcome(play_outcome(reply), 400, "NotFile", "folder mp4 status")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    play_case_finish(move case, move outcome)
+}
+
+pub fn conversions_a_video_gets_a_copy_that_plays() -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let case = play_case_start("putilator-native-conversions")?
+    let outcome: Result<(), Failed> = try {
+        let world = case.world
+        let video = play_asset("counter.mp4")?
+        let id = play_add_video(world, "Tide.mkv")?
+        let before = play_file(world, id)?
+        play_expect(before.need_convert, "before.need_convert is not true")?
+        play_expect(!before.is_mp4_available, "before.is_mp4_available is not false")?
+        play_expect(before.mp4_size is .None, "before.mp4_size is not null")?
+        play_expect(!before.has_mp4_stream_url, "before has mp4_stream_url")?
+        let save = "/v2/files/${id}/put-mp4-to-my-folders"
+        let save_missing = play_query(world, save)?
+        play_expect(
+            play_error_type(reply_text(save_missing)) == "MP4_NOT_FOUND",
+            "saving a missing copy did not return MP4_NOT_FOUND",
+        )?
+
+        let started = play_begin_conversion(world, id)?
+        play_expect(started.status == 200, "starting conversion returned ${started.status}")?
+        let started_view = play_read_mp4_reply(reply_text(started))?
+        play_expect_mp4_simple(started_view.mp4, id, "IN_QUEUE", "begin")?
+
+        play_at(world, "10:00:07")?
+        let half = play_state(world, id)?
+        play_expect_mp4_converting(half.mp4, id, 50, "state half")?
+        let begin_half = play_read_mp4_reply(reply_text(play_begin_conversion(world, id)?))?
+        play_expect_mp4_converting(begin_half.mp4, id, 50, "begin half")?
+        let queue_half = play_queue_items(world)?
+        play_expect(queue_half.len() == 1, "queue has ${queue_half.len()} entries")?
+        play_expect_mp4_queue(queue_half[0], id, 50, "CONVERTING", "Tide.mkv", "queue half")?
+
+        play_at(world, "10:00:12")?
+        let done = play_state(world, id)?
+        play_expect_mp4_completed(done.mp4, id, video.len(), "state done")?
+        play_expect(play_queue_items(world)?.len() == 0, "queue is not empty after completion")?
+        let after = play_file(world, id)?
+        play_expect(after.is_mp4_available, "after.is_mp4_available is not true")?
+        let good_size = if after.mp4_size is .Some(value) { value == video.len() } else { false }
+        play_expect(good_size, "after.mp4_size is not the video length")?
+        play_expect(after.has_mp4_stream_url, "after has no mp4_stream_url")?
+        let downloaded = play_bytes(world, after.mp4_stream_url)?
+        play_expect(std.bytes.eq(downloaded.view_of(), video.view_of()), "converted copy bytes differ")?
+
+        let saved = play_query(world, save)?
+        play_expect(saved.status == 200, "saving the copy returned ${saved.status}")?
+        let listed = play_query(world, "/v2/files/list?parent_id=102")?
+        play_expect_strings(
+            play_json_list_names(reply_text(listed))?,
+            ["Low Tide", "Tide.mkv", "Tide.mp4"],
+            "folder 102 after saving copy",
+        )?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    play_case_finish(move case, move outcome)
+}
+
+pub fn conversions_a_conversion_can_fail_and_start_again() -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let case = play_case_start("putilator-native-conversions")?
+    let outcome: Result<(), Failed> = try {
+        let world = case.world
+        let id = play_add_video(world, "fail.mkv")?
+        let begun = play_begin_conversion(world, id)?
+        play_expect(begun.status == 200, "starting failing conversion returned ${begun.status}")?
+        play_at(world, "10:01:00")?
+        let state = play_state(world, id)?
+        play_expect_mp4_simple(state.mp4, id, "ERROR", "failed state")?
+        play_expect(!play_file(world, id)?.is_mp4_available, "failed conversion has a copy")?
+        play_expect(play_queue_items(world)?.len() == 0, "failed conversion is still queued")?
+        let again = play_read_mp4_reply(reply_text(play_begin_conversion(world, id)?))?
+        play_expect_mp4_simple(again.mp4, id, "IN_QUEUE", "restart after error")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    play_case_finish(move case, move outcome)
+}
+
+pub fn conversions_a_conversion_can_fail_in_the_start_reply() -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let case = play_case_start("putilator-native-conversions")?
+    let outcome: Result<(), Failed> = try {
+        let world = case.world
+        let id = play_add_video(world, "Fail-start.mkv")?
+        let started_reply = play_begin_conversion(world, id)?
+        play_expect(started_reply.status == 200, "fail-start begin returned ${started_reply.status}")?
+        let started = play_read_mp4_reply(reply_text(started_reply))?
+        let started_ok = if started.status is .Some(value) { value == "OK" } else { false }
+        play_expect(
+            started.has_status && started_ok && started.has_mp4 && !started.extra && !started.duplicate,
+            "fail-start begin reply has the wrong object shape",
+        )?
+        play_expect_mp4_simple(started.mp4, id, "ERROR", "fail-start begin")?
+        play_expect(play_queue_items(world)?.len() == 0, "fail-start conversion is queued")?
+
+        play_at(world, "10:01:00")?
+        let state = play_state(world, id)?
+        let state_ok = if state.status is .Some(value) { value == "OK" } else { false }
+        play_expect(
+            state.has_status && state_ok && state.has_mp4 && !state.extra && !state.duplicate,
+            "fail-start state reply has the wrong object shape",
+        )?
+        play_expect_mp4_simple(state.mp4, id, "ERROR", "fail-start state")?
+        play_expect(!play_file(world, id)?.is_mp4_available, "fail-start conversion has a copy")?
+        let begin_again = play_read_mp4_reply(reply_text(play_begin_conversion(world, id)?))?
+        let begin_ok = if begin_again.status is .Some(value) { value == "OK" } else { false }
+        play_expect(
+            begin_again.has_status && begin_ok && begin_again.has_mp4
+                && !begin_again.extra && !begin_again.duplicate,
+            "fail-start repeated begin reply has the wrong object shape",
+        )?
+        play_expect_mp4_simple(begin_again.mp4, id, "ERROR", "fail-start repeated begin")?
+
+        let rename_body = "{\"file_id\":${id},\"name\":\"Tide.mkv\"}"
+        let renamed = play_post(world, "/v2/files/rename", rename_body, .Some(world.token.clone()))?
+        play_expect(renamed.status == 200, "renaming fail-start returned ${renamed.status}")?
+        let after_rename = play_state(world, id)?
+        play_expect_mp4_simple(after_rename.mp4, id, "ERROR", "fail-start after rename")?
+        let restarted = play_read_mp4_reply(reply_text(play_begin_conversion(world, id)?))?
+        play_expect_mp4_simple(restarted.mp4, id, "IN_QUEUE", "fail-start restarted")?
+        let queue = play_queue_items(world)?
+        play_expect(queue.len() == 1 && queue[0].id == id, "restarted conversion is not the only queue entry")?
+        play_at(world, "10:01:12")?
+        let completed = play_state(world, id)?
+        play_expect(
+            completed.mp4.has_status && completed.mp4.status == "COMPLETED",
+            "restarted conversion is not COMPLETED",
+        )?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    play_case_finish(move case, move outcome)
+}
+
+priv fn play_convert(world: World, ids: str) -> u64
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let body = "{\"file_ids\":${play_quote(ids)}}"
+    let reply = play_post(world, "/v2/files/convert_mp4", body, .Some(world.token.clone()))?
+    play_expect(reply.status == 200, "convert_mp4 returned ${reply.status}")?
+    json_u64_field(reply_text(reply), "count")?
+}
+
+pub fn conversions_converts_the_videos_of_chosen_folders() -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let case = play_case_start("putilator-native-conversions")?
+    let outcome: Result<(), Failed> = try {
+        let world = case.world
+        let id = play_add_video(world, "Tide.mkv")?
+        play_expect(play_convert(world, "101,1001")? == 0, "convert 101,1001 count is not 0")?
+        play_expect(play_convert(world, "102")? == 1, "convert 102 count is not 1")?
+        play_expect(play_convert(world, "102,${id}")? == 0, "convert 102,id count is not 0")?
+        let queue = play_queue_items(world)?
+        play_expect(queue.len() > 0 && queue[0].id == id, "the chosen folder did not queue the video")?
+        let none = play_read_mp4_reply(reply_text(play_begin_conversion(world, 1001)?))?
+        play_expect_mp4_simple(none.mp4, 1001, "NOT_AVAILABLE", "mp4 video")?
+        let invalid = play_begin_conversion(world, 1002)?
+        play_expect_outcome(play_outcome(invalid), 400, "INVALID_MEDIA", "subtitle conversion")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    play_case_finish(move case, move outcome)
+}
+
+pub fn conversions_a_client_cancels_a_conversion() -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let case = play_case_start("putilator-native-conversions")?
+    let outcome: Result<(), Failed> = try {
+        let world = case.world
+        let id = play_add_video(world, "Tide.mkv")?
+        let path = "/v2/files/${id}/mp4"
+        let cancel = play_outcome(play_send(world, "DELETE", path, .Some(world.token.clone()), .None)?)
+        play_expect_outcome(cancel, 400, "MP4_NOT_FOUND", "cancel without conversion")?
+        for time in ["10:00:07", "11:00:00"] {
+            play_at(world, "10:00:00")?
+            let _ = play_begin_conversion(world, id)?
+            play_at(world, time)?
+            let cancelled = play_outcome(play_send(world, "DELETE", path, .Some(world.token.clone()), .None)?)
+            play_expect_fine(cancelled, "cancel at $time")?
+            play_at(world, "12:00:00")?
+            let state = play_state(world, id)?
+            play_expect_mp4_simple(state.mp4, id, "NOT_AVAILABLE", "state after cancel at $time")?
+            play_expect(play_queue_items(world)?.len() == 0, "queue is not empty after cancel at $time")?
+            play_expect(!play_file(world, id)?.is_mp4_available, "cancelled conversion has a copy at $time")?
+        }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    play_case_finish(move case, move outcome)
+}
+
+// Streaming
+
+priv struct PlayVideoStream {
+    fd: std.os.Fd
+    buffer: std.bytes.Bytes = std.bytes.Bytes.new()
+    eof: bool = false
+}
+
+priv fn play_header_end(raw: [u8]) -> Option<u64> {
+    if raw.len() < 4 { return .None }
+    for i in 0..(raw.len() - 3) {
+        if raw[i] == '\r' && raw[i + 1] == '\n' && raw[i + 2] == '\r' && raw[i + 3] == '\n' {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn play_video_more(mut stream: PlayVideoStream) -> ()
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let end = std.sys.Clock.now() + DEADLINE_NS
+    loop {
+        let got: Option<u64> = try {
+            Option.Some(std.sys.Net.recv_upto(stream.fd, mut stream.buffer, 65_536)?)
+        } catch {
+            std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. } => Option.None,
+            std.sys.IoError { kind, .. } => fail Failed { message: "reading the video: $kind" },
+        }
+        match got {
+            .Some(0) => {
+                stream.eof = true
+                fail Failed { message: "the video ended too early" }
+            },
+            .Some(_) => {
+                if stream.buffer.len() > PLAY_REPLY_LIMIT {
+                    fail Failed { message: "the video reply is too large" }
+                }
+                return
+            },
+            .None => {
+                if std.sys.Clock.now() >= end {
+                    fail Failed { message: "the video is silent" }
+                }
+                std.sys.Clock.sleep(std.time.nanos(5_000_000))
+            },
+        }
+    }
+}
+
+priv fn play_video_open(world: World, expected_len: u64) -> Result<PlayVideoStream, Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    let path = try { play_path_of(world, world.video)? } catch {
+        Failed { message } => return .Err(Failed { message: message.clone() }),
+    }
+    let patience = std.os.Timespec { sec: 10, nsec: 0 }
+    let fd = try {
+        std.sys.Net.connect(std.sys.SocketAddr.localhost(world.port), .Some(patience))?
+    } catch {
+        std.sys.IoError { kind, .. } => return .Err(Failed { message: "cannot connect to 127.0.0.1:${world.port}: $kind" }),
+    }
+    let request = "GET ${path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+    let request_bytes = std.bytes.of_str(request)
+    try {
+        std.sys.Net.send(fd, request_bytes.view_of())?
+        std.sys.Net.set_nonblocking(fd, true)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Net.close_quiet(move fd)
+            return .Err(Failed { message: "starting the video request: $kind" })
+        },
+    }
+    let stream = PlayVideoStream { fd, buffer: std.bytes.Bytes.new(), eof: false }
+    let checked: Result<(), Failed> = try {
+        loop {
+            let end = play_header_end(stream.buffer.view_of())
+            if end is .Some(index) {
+                let head_text = std.text.from_utf8_lossy(stream.buffer.view_range(0, index + 4))
+                let head = std.text.lower(head_text)
+                let wanted = "content-length: ${expected_len}\r\n"
+                play_expect(head.contains(wanted), head)?
+                stream.buffer.consume(index + 4)
+                break
+            }
+            play_video_more(mut stream)?
+        }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message: message.clone() }),
+    }
+    match checked {
+        .Ok(_) => .Ok(stream),
+        .Err(Failed { message }) => {
+            std.sys.Net.close_quiet(move stream.fd)
+            .Err(Failed { message })
+        },
+    }
+}
+priv fn play_video_take(mut stream: PlayVideoStream, size: u64) -> std.bytes.Bytes
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    while stream.buffer.len() < size {
+        play_video_more(mut stream)?
+    }
+    let taken = std.bytes.Bytes.with_capacity(size)
+    taken.push_bytes(stream.buffer.view_range(0, size))
+    stream.buffer.consume(size)
+    taken
+}
+
+priv fn play_video_close(move stream: PlayVideoStream) needs { std.sys.Net } {
+    std.sys.Net.close_quiet(move stream.fd)
+}
+
+pub fn playback_a_video_that_plays_goes_on_when_its_link_expires() -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let case = play_case_start("putilator-native-playback")?
+    let outcome: Result<(), Failed> = try {
+        let world = case.world
+        let video = play_asset("counter.mp4")?
+        set_fault(world, "media.content", "{\"bytes_per_second\":1000000}", .None)?
+        let stream = match play_video_open(world, video.len()) {
+            .Ok(stream) => stream,
+            .Err(Failed { message }) => fail Failed { message: message.clone() },
+        }
+        let streamed: Result<(), Failed> = try {
+            let beginning = play_video_take(mut stream, 1000)?
+            let _ = control(world, "POST", "links/expire", "")?
+            play_expect(play_answer(world, world.video)? == 401, "the expired video link is not 401")?
+            let others = play_video_take(mut stream, video.len() - 1000)?
+            let whole = std.bytes.Bytes.new()
+            whole.push_bytes(beginning.view_of())
+            whole.push_bytes(others.view_of())
+            play_expect(std.bytes.eq(whole.view_of(), video.view_of()), "the streamed video bytes differ")?
+            .Ok(())
+        } catch {
+            Failed { message } => .Err(Failed { message: message.clone() }),
+        }
+        play_video_close(move stream)
+        match streamed {
+            .Ok(_) => {},
+            .Err(Failed { message }) => fail Failed { message: message.clone() },
+        }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message: message.clone() }),
+    }
+    play_case_finish(move case, move outcome)
+}
+
+// Journey
+
+priv struct PlayOperation {
+    name: str
+    method: str
+    path: str
+}
+
+priv fn play_run_args(world: World, args: Vec<str>) -> str
+    needs { std.sys.Env, std.sys.Process } fails { Failed } {
+    let binary = binary_from_env()?
+    let cmd = std.sys.command(binary)
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    std.sys.in_dir(mut cmd, world.folder)
+    cmd.env = .Some(["HOME=${world.folder}", "XDG_CACHE_HOME=${world.folder}/cache", "TMPDIR=${world.folder}"])
+    std.sys.timeout(mut cmd, DEADLINE_NS * 2)
+    let out = try { std.sys.run_bytes(cmd, 4_194_304)? } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "cannot run ${std.text.join(args, " ")}: $kind" },
+    }
+    let stderr = std.text.from_utf8_lossy(out.stderr.view_of())
+    let ok = match out.status {
+        .Code { code } => code == 0 && !out.timed_out,
+        _ => false,
+    }
+    if !ok { fail Failed { message: "${std.text.join(args, " ")}: $stderr" } }
+    std.text.from_utf8_lossy(out.stdout.view_of())
+}
+
+priv fn play_command(world: World, extra: Vec<str>) -> str
+    needs { std.sys.Env, std.sys.Process } fails { Failed } {
+    let args: Vec<str> = ["--json", "--port", "${world.port}"]
+    for item in extra { args.push(item.clone()) }
+    play_run_args(world, args)?
+}
+
+priv fn play_records_count(output: str) -> u64 fails { Failed } {
+    let count: u64 = 0
+    for line in output.split("\n") {
+        if line.trim().is_empty() { continue }
+        let c = std.json.Cursor.new(line)
+        let rest = c
+        try { rest.skip_value()? } catch {
+            std.json.Bad { .. } => fail Failed { message: "a records line is not JSON: $line" },
+        }
+        if !rest.at_end() {
+            fail Failed { message: "a records line has extra text: $line" }
+        }
+        count += 1
+    }
+    count
+}
+
+priv fn play_operations_from(output: str) -> Vec<PlayOperation> fails { Failed } {
+    let result: Vec<PlayOperation> = []
+    for line in output.split("\n") {
+        if line.trim().is_empty() { continue }
+        let name = json_str_field(line, "name")?
+        let method = json_str_field(line, "method")?
+        let path = json_str_field(line, "path")?
+        result.push(PlayOperation { name, method, path })
+    }
+    result
+}
+
+priv fn play_effect_json(index: u64) -> str {
+    let i = index % 6
+    if i == 0 { "{\"status\":503}" }
+    else if i == 1 { "{\"delay_ms\":5}" }
+    else if i == 2 { "{\"cut_after\":10}" }
+    else if i == 3 { "{\"stall_after\":10}" }
+    else if i == 4 { "\"lose_reply\"" }
+    else { "\"hold\"" }
+}
+
+priv fn play_path_for_operation(path: str) -> str {
+    let replaced = path.replace("{id}", "1001").clone()
+    let opened = replaced.replace("{", "").clone()
+    opened.replace("}", "").clone()
+}
+
+priv fn play_crowd_loop(path: str, port: u16, done: std.sync.Atomic<bool>) -> ()
+    needs { std.sys.Net, std.tasks.Tasks } {
+    let open = Vec.new_linear<std.os.Fd>()
+    while open.len() < 50 && !std.sync.Atomic.load(done, std.sync.Ordering.Acquire) {
+        let patience = std.os.Timespec { sec: 10, nsec: 0 }
+        let connected: Option<std.os.Fd> = try {
+            Option.Some(std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(patience))?)
+        } catch {
+            std.sys.IoError { .. } => Option.None,
+        }
+        match move connected {
+            .Some(fd) => {
+                let request = "GET ${path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+                let bytes = std.bytes.of_str(request)
+                let sent = try {
+                    std.sys.Net.send(fd, bytes.view_of())?
+                    true
+                } catch {
+                    std.sys.IoError { .. } => false,
+                }
+                if sent {
+                    open.push_linear(move fd)
+                } else {
+                    std.sys.Net.close_quiet(move fd)
+                }
+            },
+            .None => {},
+        }
+        let slept = try {
+            std.tasks.sleep(std.time.millis(5))?
+            true
+        } catch {
+            std.tasks.Cancelled { .. } => false,
+        }
+        if !slept { break }
+    }
+    for fd in move open { std.sys.Net.close_quiet(move fd) }
+}
+
+priv fn play_crowd_all(paths: Vec<str>, port: u16, done: std.sync.Atomic<bool>) -> ()
+    needs { std.sys.Net, std.tasks.Tasks } {
+    std.tasks.par_for(paths, { path => play_crowd_loop(path, port, done) })
+}
+
+priv fn play_journey(world: World) -> ()
+    needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Process } fails { Failed } {
+    play_at_full(world, "2030-02-03T04:05:06Z")?
+    let code_reply = play_get(world, "/v2/oauth2/oob/code?app_id=1", .None)?
+    let code = json_str_field(reply_text(code_reply), "code")?
+    let _ = play_command(world, ["approve", code.clone()])?
+    let checked_reply = play_get(world, "/v2/oauth2/oob/code/${code}", .None)?
+    let oauth_token = json_str_field(reply_text(checked_reply), "oauth_token")?
+    let token = "oauth_token=${oauth_token}"
+
+    for folder in [0u64, 101u64] {
+        let status = play_send(world, "GET", "/v2/files/list?parent_id=${folder}&${token}", .None, .None)?.status
+        play_expect(status == 200, "folder $folder list returned $status")?
+    }
+    set_fault(world, "files.hls", "{\"status\":503}", .Some(1))?
+    let video = "${PLAY_VIDEO_PATH}/hls/media.m3u8?${token}"
+    let first = play_send(world, "GET", video, .None, .None)?.status
+    let second = play_send(world, "GET", video, .None, .None)?.status
+    play_expect(first == 503 && second == 200, "faulted hls answered $first then $second")?
+    let stream_status = play_send(world, "GET", "/stream/1001?${token}", .None, .None)?.status
+    play_expect(stream_status == 200, "stream returned $stream_status")?
+    let save_status = play_send(
+        world,
+        "POST",
+        "${PLAY_VIDEO_PATH}/start-from/set?${token}",
+        .None,
+        .Some("{\"time\":30}"),
+    )?.status
+    play_expect(save_status == 200, "start-from set returned $save_status")?
+    let config_status = play_send(
+        world,
+        "PUT",
+        "/v2/config/theme?${token}",
+        .None,
+        .Some("{\"value\":\"dark\"}"),
+    )?.status
+    play_expect(config_status == 200, "config theme returned $config_status")?
+    let unknown_status = play_send(world, "GET", "/v2/nothing", .None, .None)?.status
+    play_expect(unknown_status == 501, "unknown path returned $unknown_status")?
+}
+
+priv fn play_json_or_null(reply: Reply) -> str {
+    let text = reply_text(reply)
+    let c = std.json.Cursor.new(text)
+    let rest = c
+    let valid = try {
+        rest.skip_value()?
+        rest.at_end()
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+    if valid { text } else { "null" }
+}
+
+priv fn play_view(world: World) -> str
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let parts: Vec<str> = []
+    let log_reply = control(world, "GET", "log", "")?
+    parts.push(reply_text(log_reply))
+    let fault_reply = control(world, "GET", "fault", "")?
+    parts.push(reply_text(fault_reply))
+    let paths: Vec<str> = [
+        "/v2/account/info?download_token=1",
+        "/v2/config",
+        "/v2/trash/list",
+    ]
+    for folder in [0u64, 101u64, 102u64, 103u64] {
+        paths.push("/v2/files/list?parent_id=${folder}")
+    }
+    for path in paths {
+        let reply = play_get(world, path, .Some(world.token.clone()))?
+        parts.push(play_json_or_null(reply))
+    }
+    play_expect(world.token.ends_with("-token"), "the world token does not end with -token")?
+    let name = world.token[0..world.token.len() - 6].clone()
+    let joined = "[${std.text.join(parts, ",")}]"
+    joined.replace(world.url, "URL").clone().replace(name, "NAME").clone()
+}
+
+priv fn play_alone_view() -> Result<str, Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let binary = try { binary_from_env()? } catch {
+        Failed { message } => return .Err(Failed { message: message.clone() }),
+    }
+    let folder = try { std.r#test.TempDir.with_prefix("putilator-native-journey")? } catch {
+        std.sys.IoError { kind, .. } => return .Err(Failed { message: "cannot make a temporary directory: $kind" }),
+    }
+    let world = try { start(binary, folder.path())? } catch {
+        Failed { message } => {
+            std.r#test.TempDir.close_quiet(move folder)
+            return .Err(Failed { message: message.clone() })
+        },
+    }
+    let outcome: Result<str, Failed> = try {
+        let fields = match play_new_world_fields(world, "{}") {
+            .Ok(fields) => fields,
+            .Err(Failed { message }) => fail Failed { message: message.clone() },
+        }
+        play_apply_fields(mut world, fields)
+        play_journey(world)?
+        let view = play_view(world)?
+        play_expect(
+            view.contains("2030-02-03T04:05:06") && view.contains("dark"),
+            "the journey view has no date or theme",
+        )?
+        .Ok(view)
+    } catch {
+        Failed { message } => .Err(Failed { message: message.clone() }),
+    }
+    stop(move world)
+    std.r#test.TempDir.close_quiet(move folder)
+    outcome
+}
+
+priv fn play_broken_view() -> Result<str, Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let binary = try { binary_from_env()? } catch {
+        Failed { message } => return .Err(Failed { message: message.clone() }),
+    }
+    let folder = try { std.r#test.TempDir.with_prefix("putilator-native-journey")? } catch {
+        std.sys.IoError { kind, .. } => return .Err(Failed { message: "cannot make a temporary directory: $kind" }),
+    }
+    let world = try { start(binary, folder.path())? } catch {
+        Failed { message } => {
+            std.r#test.TempDir.close_quiet(move folder)
+            return .Err(Failed { message: message.clone() })
+        },
+    }
+    let outcome: Result<str, Failed> = try {
+        let original_fields = play_snapshot(world)
+        let operations = play_operations_from(play_run_args(world, ["--json", "operations"])?)?
+        let paths: Vec<str> = []
+        for index in 0..operations.len() {
+            let name = operations[index].name.clone()
+            let method = operations[index].method.clone()
+            let template = operations[index].path.clone()
+            set_fault(world, name, play_effect_json(index), .None)?
+            if method == "GET" {
+                let path = play_path_for_operation(template)
+                paths.push("${path}?oauth_token=${world.token}")
+            }
+        }
+        play_expect(paths.len() > 0, "no operation to break")?
+        let root_port = world.port
+        let done: std.sync.Atomic<bool> = std.sync.Atomic.new<bool>(false)
+        let view_result: Result<str, Failed> = scope {
+            let crowd: std.tasks.Task<(), std.tasks.NoError> = fork {
+                play_crowd_all(paths, root_port, done)
+            }
+            let second: Result<str, Failed> = try {
+                let child_fields = match play_new_world_fields(world, "{}") {
+                    .Ok(fields) => fields,
+                    .Err(Failed { message }) => fail Failed { message: message.clone() },
+                }
+                play_apply_fields(mut world, child_fields)
+                play_journey(world)?
+                .Ok(play_view(world)?)
+            } catch {
+                Failed { message } => .Err(Failed { message: message.clone() }),
+            }
+            std.sync.Atomic.store(done, true, std.sync.Ordering.Release)
+            let _ = std.tasks.Task.join(move crowd)
+            second
+        }
+        play_apply_fields(mut world, original_fields)
+        let view = match view_result {
+            .Ok(view) => view,
+            .Err(Failed { message }) => fail Failed { message: message.clone() },
+        }
+        let log_output = play_command(world, ["log"])?
+        play_expect(play_records_count(log_output)? > 0, "the broken world log is empty")?
+        .Ok(view)
+    } catch {
+        Failed { message } => .Err(Failed { message: message.clone() }),
+    }
+    stop(move world)
+    std.r#test.TempDir.close_quiet(move folder)
+    outcome
+}
+
+pub fn journey_a_journey_is_the_same_next_to_a_world_full_of_faults() -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock, std.tasks.Tasks } {
+    let alone = match play_alone_view() {
+        .Ok(view) => view,
+        .Err(Failed { message }) => return .Err(Failed { message: message.clone() }),
+    }
+    let broken = match play_broken_view() {
+        .Ok(view) => view,
+        .Err(Failed { message }) => return .Err(Failed { message: message.clone() }),
+    }
+    let outcome: Result<(), Failed> = try {
+        play_expect(broken == alone, "the journey view differs next to faults")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message: message.clone() }),
+    }
+    outcome
+}

@@ -1,0 +1,440 @@
+/// Native contract cases for exact ordering, clocks and numeric boundaries.
+namespace putilator_native
+
+priv struct PrecTransfer {
+    status: str
+    percent: u64
+    completion: u64
+    raw: str
+}
+
+priv struct PrecQueueEntry {
+    status: str
+    percent: Option<u64>
+}
+
+priv fn prec_nested_str(text: str, outer: str, inner: str) -> str fails { Failed } {
+    let c = std.json.Cursor.new(text)
+    let object = try { c.field(outer)? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the reply has no $outer object" },
+    }
+    let value = try { object.field(inner)?.as_str()? } catch {
+        std.json.Bad { .. } => fail Failed { message: "$outer has no string $inner" },
+    }
+    value.clone()
+}
+
+priv fn prec_nested_u64(text: str, outer: str, inner: str) -> u64 fails { Failed } {
+    let c = std.json.Cursor.new(text)
+    let object = try { c.field(outer)? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the reply has no $outer object" },
+    }
+    try { object.field(inner)?.as_u64()? } catch {
+        std.json.Bad { .. } => fail Failed { message: "$outer has no whole number $inner" },
+    }
+}
+
+priv fn prec_nested_optional_u64(text: str, outer: str, inner: str) -> Option<u64> fails { Failed } {
+    let c = std.json.Cursor.new(text)
+    let object = try { c.field(outer)? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the reply has no $outer object" },
+    }
+    let found = try { object.get_field(inner)? } catch {
+        std.json.Bad { .. } => fail Failed { message: "$outer is not JSON" },
+    }
+    let .Some(field) = found else { return .None }
+    let kind = try { field.kind()? } catch {
+        std.json.Bad { .. } => fail Failed { message: "$inner is not JSON" },
+    }
+    if kind is .Null {
+        fail Failed { message: "$outer.$inner is null, not absent" }
+    }
+    let value = try { field.as_u64()? } catch {
+        std.json.Bad { .. } => fail Failed { message: "$outer.$inner is not a whole number" },
+    }
+    .Some(value)
+}
+
+priv fn prec_list_names(text: str) -> Vec<str> fails { Failed } {
+    let c = std.json.Cursor.new(text)
+    let files = try { c.field("files")? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the reply has no files array" },
+    }
+    let names: Vec<str> = []
+    let items = files
+    while true {
+        let next = try { items.next_elem()? } catch {
+            std.json.Bad { .. } => fail Failed { message: "the files array is not JSON" },
+        }
+        let .Some(item) = next else { break }
+        let name = try { item.field("name")?.as_str()? } catch {
+            std.json.Bad { .. } => fail Failed { message: "a listed file has no name" },
+        }
+        names.push(name.clone())
+    }
+    names
+}
+
+priv fn prec_transfer_fields(text: str) -> PrecTransfer fails { Failed } {
+    let c = std.json.Cursor.new(text)
+    let transfer = try { c.field("transfer")? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the reply has no transfer object" },
+    }
+    let raw_bytes = try { transfer.raw()? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the transfer is not JSON" },
+    }
+    let raw = try { std.text.from_utf8_slice(raw_bytes)? } catch {
+        std.Malformed { .. } => fail Failed { message: "the transfer is not UTF-8" },
+    }
+    let status = try { transfer.field("status")?.as_str()? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the transfer has no status" },
+    }
+    let percent = try { transfer.field("percent_done")?.as_u64()? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the transfer has no percent_done" },
+    }
+    let completion = try { transfer.field("completion_percent")?.as_u64()? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the transfer has no completion_percent" },
+    }
+    PrecTransfer { status: status.clone(), percent, completion, raw: raw.clone() }
+}
+
+priv fn prec_find_transfer_raw(text: str, id: u64) -> str fails { Failed } {
+    let c = std.json.Cursor.new(text)
+    let list = try { c.field("transfers")? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the list reply has no transfers array" },
+    }
+    let items = list
+    while true {
+        let next = try { items.next_elem()? } catch {
+            std.json.Bad { .. } => fail Failed { message: "the transfers array is not JSON" },
+        }
+        let .Some(item) = next else { break }
+        let row_id = try { item.field("id")?.as_u64()? } catch {
+            std.json.Bad { .. } => fail Failed { message: "a transfer has no id" },
+        }
+        if row_id == id {
+            let raw_bytes = try { item.raw()? } catch {
+                std.json.Bad { .. } => fail Failed { message: "the transfer row is not JSON" },
+            }
+            let raw = try { std.text.from_utf8_slice(raw_bytes)? } catch {
+                std.Malformed { .. } => fail Failed { message: "the transfer row is not UTF-8" },
+            }
+            return raw.clone()
+        }
+    }
+    fail Failed { message: "transfer $id is not in the list" }
+}
+
+priv fn prec_parse_queue(text: str) -> Vec<PrecQueueEntry> fails { Failed } {
+    let c = std.json.Cursor.new(text)
+    let list = try { c.field("mp4s")? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the queue reply has no mp4s array" },
+    }
+    let result: Vec<PrecQueueEntry> = []
+    let items = list
+    while true {
+        let next = try { items.next_elem()? } catch {
+            std.json.Bad { .. } => fail Failed { message: "the mp4s array is not JSON" },
+        }
+        let .Some(item) = next else { break }
+        let status = try { item.field("status")?.as_str()? } catch {
+            std.json.Bad { .. } => fail Failed { message: "a queue entry has no status" },
+        }
+        let percent: Option<u64> = .None
+        let found = try { item.get_field("percent_done")? } catch {
+            std.json.Bad { .. } => fail Failed { message: "a queue entry is not JSON" },
+        }
+        if found is .Some(field) {
+            let kind = try { field.kind()? } catch {
+                std.json.Bad { .. } => fail Failed { message: "percent_done is not JSON" },
+            }
+            if kind is .Null {
+                fail Failed { message: "a queue entry has null percent_done" }
+            }
+            percent = .Some(try { field.as_u64()? } catch {
+                std.json.Bad { .. } => fail Failed { message: "a queue entry has no whole percent_done" },
+            })
+        }
+        result.push(PrecQueueEntry { status: status.clone(), percent })
+    }
+    result
+}
+
+priv fn prec_collect_durations(c: std.json.Cursor, mut out: Vec<str>) -> () fails { Failed } {
+    let kind = try { c.kind()? } catch {
+        std.json.Bad { .. } => fail Failed { message: "video metadata is not JSON" },
+    }
+    if kind is .Object {
+        let members = c
+        while true {
+            let next = try { members.next_field()? } catch {
+                std.json.Bad { .. } => fail Failed { message: "video metadata is not JSON" },
+            }
+            let .Some(member) = next else { break }
+            let key = try { std.text.from_utf8_slice(member.key_raw)? } catch {
+                std.Malformed { .. } => fail Failed { message: "a metadata key is not UTF-8" },
+            }
+            if key == "duration" {
+                let raw_bytes = try { member.value.raw()? } catch {
+                    std.json.Bad { .. } => fail Failed { message: "duration is not JSON" },
+                }
+                let raw = try { std.text.from_utf8_slice(raw_bytes)? } catch {
+                    std.Malformed { .. } => fail Failed { message: "duration is not UTF-8" },
+                }
+                out.push(raw.clone())
+            }
+            prec_collect_durations(member.value, mut out)?
+        }
+    } else if kind is .Array {
+        let items = c
+        while true {
+            let next = try { items.next_elem()? } catch {
+                std.json.Bad { .. } => fail Failed { message: "video metadata is not JSON" },
+            }
+            let .Some(item) = next else { break }
+            prec_collect_durations(item, mut out)?
+        }
+    }
+}
+
+// Cases
+
+pub fn precision_folder_names_use_context_sensitive_lowercase() -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let case = play_case_start("putilator-native-precision")?
+    let outcome: Result<(), Failed> = try {
+        let world = case.world
+        let parent_reply = play_post(
+            world,
+            "/v2/files/create-folder",
+            "{\"name\":\"Examples\",\"parent_id\":0}",
+            .Some(world.token.clone()),
+        )?
+        play_expect(parent_reply.status == 200, "creating Examples returned ${parent_reply.status}")?
+        let parent = prec_nested_u64(reply_text(parent_reply), "file", "id")?
+        let names = ["İzmir", "izmir", "Été 10", "été 2", "ΟΣ", "οσ", "ΟΣΑ", "中文 11", "中文 9"]
+        for name in names {
+            let body = "{\"name\":${play_quote(name)},\"parent_id\":${parent}}"
+            let created = play_post(
+                world,
+                "/v2/files/create-folder",
+                body,
+                .Some(world.token.clone()),
+            )?
+            play_expect(created.status == 200, "creating $name returned ${created.status}")?
+        }
+        let duplicate = play_post(
+            world,
+            "/v2/files/create-folder",
+            "{\"name\":\"ος\",\"parent_id\":${parent}}",
+            .Some(world.token.clone()),
+        )?
+        play_expect(duplicate.status != 200, "creating duplicate ος returned ${duplicate.status}")?
+        let list = play_get(
+            world,
+            "/v2/files/list?parent_id=${parent}&sort_by=NAME_ASC",
+            .Some(world.token.clone()),
+        )?
+        play_expect(list.status == 200, "listing folder returned ${list.status}")?
+        play_expect_strings(
+            prec_list_names(reply_text(list))?,
+            ["izmir", "İzmir", "été 2", "Été 10", "ΟΣ", "οσ", "ΟΣΑ", "中文 9", "中文 11"],
+            "folder order",
+        )?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message: message.clone() }),
+    }
+    play_case_finish(move case, move outcome)
+}
+
+pub fn precision_transfer_list_and_details_agree() -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let case = play_case_start("putilator-native-precision")?
+    let outcome: Result<(), Failed> = try {
+        let world = case.world
+        play_at_10(world, "00.750000")?
+        let added = play_post(
+            world,
+            "/v2/transfers/add",
+            "{\"url\":\"https://example.com/Tide.mkv\",\"save_parent_id\":102}",
+            .Some(world.token.clone()),
+        )?
+        play_expect(added.status == 200, "adding transfer returned ${added.status}")?
+        let id = prec_nested_u64(reply_text(added), "transfer", "id")?
+        let cases: Vec<(str, str, u64, u64)> = [
+            ("02.749999", "IN_QUEUE", 0, 0),
+            ("02.850000", "DOWNLOADING", 1, 0),
+            ("12.749999", "DOWNLOADING", 99, 0),
+            ("12.750000", "COMPLETING", 100, 0),
+            ("12.770000", "COMPLETING", 100, 1),
+            ("14.749999", "COMPLETING", 100, 99),
+            ("14.750000", "COMPLETED", 100, 100),
+        ]
+        for index in 0..cases.len() {
+            let time = cases[index].0.clone()
+            let status = cases[index].1.clone()
+            let percent = cases[index].2
+            let completion = cases[index].3
+            play_at_10(world, time)?
+            let details = play_get(world, "/v2/transfers/${id}", .Some(world.token.clone()))?
+            play_expect(details.status == 200, "transfer details at $time returned ${details.status}")?
+            let transfer = prec_transfer_fields(reply_text(details))?
+            play_expect(
+                transfer.status == status && transfer.percent == percent && transfer.completion == completion,
+                "$time: expected [$status, $percent, $completion], got [${transfer.status}, ${transfer.percent}, ${transfer.completion}]",
+            )?
+            let list = play_get(world, "/v2/transfers/list", .Some(world.token.clone()))?
+            play_expect(list.status == 200, "transfer list at $time returned ${list.status}")?
+            let row_raw = prec_find_transfer_raw(reply_text(list), id)?
+            play_expect(row_raw == transfer.raw, "$time: transfer list row differs from details")?
+        }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message: message.clone() }),
+    }
+    play_case_finish(move case, move outcome)
+}
+
+pub fn precision_conversion_progress_uses_elapsed_time() -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let case = play_case_start("putilator-native-precision")?
+    let outcome: Result<(), Failed> = try {
+        let world = case.world
+        play_at_full(world, "2030-01-01T09:00:00Z")?
+        let added = play_post(
+            world,
+            "/v2/transfers/add",
+            "{\"url\":\"https://example.com/Tide.mkv\",\"save_parent_id\":102}",
+            .Some(world.token.clone()),
+        )?
+        play_expect(added.status == 200, "adding transfer returned ${added.status}")?
+        let transfer_id = prec_nested_u64(reply_text(added), "transfer", "id")?
+        play_at_10(world, "00.750000")?
+        let transfer_reply = play_get(world, "/v2/transfers/${transfer_id}", .Some(world.token.clone()))?
+        play_expect(transfer_reply.status == 200, "reading transfer returned ${transfer_reply.status}")?
+        let file_id = prec_nested_u64(reply_text(transfer_reply), "transfer", "file_id")?
+        let path = "/v2/files/${file_id}/mp4"
+        let begun = play_post(world, path, "{}", .Some(world.token.clone()))?
+        play_expect(begun.status == 200, "starting conversion returned ${begun.status}")?
+        let begun_status = prec_nested_str(reply_text(begun), "mp4", "status")?
+        play_expect(begun_status == "IN_QUEUE", "begin status is $begun_status")?
+
+        let cases: Vec<(str, str, Option<u64>)> = [
+            ("02.749999", "IN_QUEUE", .None),
+            ("02.750000", "CONVERTING", .Some(0)),
+            ("02.849999", "CONVERTING", .Some(0)),
+            ("02.850000", "CONVERTING", .Some(1)),
+            ("12.749999", "CONVERTING", .Some(99)),
+            ("12.750000", "COMPLETED", .Some(100)),
+            ("00.000000", "COMPLETED", .Some(100)),
+        ]
+        for index in 0..cases.len() {
+            let time = cases[index].0.clone()
+            let status = cases[index].1.clone()
+            let expected_percent = cases[index].2
+            play_at_10(world, time)?
+            let state = play_get(world, path, .Some(world.token.clone()))?
+            play_expect(state.status == 200, "conversion state at $time returned ${state.status}")?
+            let state_text = reply_text(state)
+            let got_status = prec_nested_str(state_text, "mp4", "status")?
+            let got_percent = prec_nested_optional_u64(state_text, "mp4", "percent_done")?
+            play_expect(got_status == status, "$time: status is $got_status, expected $status")?
+            play_expect(
+                prec_same_optional(got_percent, expected_percent),
+                "$time: percent_done differs",
+            )?
+            let queue_reply = play_query(world, "/v2/mp4/queue")?
+            play_expect(queue_reply.status == 200, "mp4 queue at $time returned ${queue_reply.status}")?
+            let queue = prec_parse_queue(reply_text(queue_reply))?
+            if status == "COMPLETED" {
+                play_expect(queue.len() == 0, "$time: completed queue is not empty")?
+            } else {
+                play_expect(queue.len() > 0, "$time: queue is empty")?
+                play_expect(queue[0].status == status, "$time: queue status differs")?
+                play_expect(
+                    prec_same_optional(queue[0].percent, expected_percent),
+                    "$time: queue percent_done differs",
+                )?
+            }
+        }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message: message.clone() }),
+    }
+    play_case_finish(move case, move outcome)
+}
+
+priv fn prec_same_optional(a: Option<u64>, b: Option<u64>) -> bool {
+    if a is .None { return b is .None }
+    if a is .Some(x) {
+        if b is .Some(y) { return x == y }
+    }
+    false
+}
+
+pub fn precision_video_duration_stays_a_decimal() -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let case = play_case_start("putilator-native-precision")?
+    let outcome: Result<(), Failed> = try {
+        let world = case.world
+        let reply = play_get(
+            world,
+            "/v2/files/1001?video_metadata=1&media_info=1",
+            .Some(world.token.clone()),
+        )?
+        play_expect(reply.status == 200, "video metadata returned ${reply.status}")?
+        let text = reply_text(reply)
+        let durations: Vec<str> = []
+        let c = std.json.Cursor.new(text)
+        prec_collect_durations(c, mut durations)?
+        play_expect_strings(durations, ["60.0", "60.0"], "video durations")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message: message.clone() }),
+    }
+    play_case_finish(move case, move outcome)
+}
+
+pub fn precision_newest_first_uses_microseconds() -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let case = play_case_start("putilator-native-precision")?
+    let outcome: Result<(), Failed> = try {
+        let world = case.world
+        let cases: Vec<(str, str)> = [
+            ("Alpha", "000001"),
+            ("Zulu", "000002"),
+            ("Tide", "000002"),
+        ]
+        for index in 0..cases.len() {
+            let name = cases[index].0.clone()
+            let fraction = cases[index].1.clone()
+            play_at_full(world, "2030-01-01T12:00:00.${fraction}Z")?
+            let body = "{\"name\":${play_quote(name)},\"parent_id\":0}"
+            let created = play_post(
+                world,
+                "/v2/files/create-folder",
+                body,
+                .Some(world.token.clone()),
+            )?
+            play_expect(created.status == 200, "creating $name returned ${created.status}")?
+            let created_at = prec_nested_str(reply_text(created), "file", "created_at")?
+            let expected = "2030-01-01T12:00:00.${fraction}"
+            play_expect(created_at == expected, "$name created_at is $created_at, expected $expected")?
+        }
+        let list = play_get(
+            world,
+            "/v2/files/list?parent_id=0&sort_by=DATE_DESC",
+            .Some(world.token.clone()),
+        )?
+        play_expect(list.status == 200, "listing root returned ${list.status}")?
+        let names = prec_list_names(reply_text(list))?
+        play_expect(names.len() >= 3, "root has ${names.len()} files")?
+        let first: Vec<str> = [names[0].clone(), names[1].clone(), names[2].clone()]
+        play_expect_strings(first, ["Tide", "Zulu", "Alpha"], "newest first")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message: message.clone() }),
+    }
+    play_case_finish(move case, move outcome)
+}
