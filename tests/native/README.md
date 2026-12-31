@@ -7,6 +7,11 @@ Playback tests compare stream bytes with the sample files. The isolation test
 runs concurrent requests against a faulted world while another world plays a
 video. Precision tests check fractional deadlines and numeric fields on the wire.
 
+Upload tests check binary content, interrupted writes and the file ID and offset
+after a lost final reply. Transfer tests check completion against the file tree
+and History. A loopback listener checks that the emulator never calls a callback
+address during the test.
+
 ## Run
 
 Use Blood 0.0.28 offline. Set exactly one absolute reference binary path:

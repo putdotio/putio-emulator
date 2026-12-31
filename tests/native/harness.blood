@@ -139,6 +139,10 @@ pub fn stop(move world: World) needs { std.sys.Process } {
 }
 
 priv fn stop_child(move child: std.sys.IoChild) needs { std.sys.Process } {
+    let _ = stop_child_status(move child)
+}
+
+pub fn stop_child_status(move child: std.sys.IoChild) -> std.sys.Exit needs { std.sys.Process } {
     let running = child
     let pid = running.pid()
     if pid != 0 {
@@ -153,17 +157,23 @@ priv fn stop_child(move child: std.sys.IoChild) needs { std.sys.Process } {
         } catch {
             std.sys.IoError { .. } => .None,
         }
-        if waited is .None {
-            running.abort()
-        } else {
-            let _ = try {
-                running.close_exit()?
-            } catch {
-                std.sys.IoError { .. } => std.sys.Exit.Unknown,
-            }
+        match waited {
+            .None => {
+                running.abort()
+                .Unknown
+            },
+            .Some(exit) => {
+                let _ = try {
+                    running.close_exit()?
+                } catch {
+                    std.sys.IoError { .. } => std.sys.Exit.Unknown,
+                }
+                exit
+            },
         }
     } else {
         running.abort()
+        .Unknown
     }
 }
 

@@ -1,0 +1,1207 @@
+/// Native ports of tests/contracts/uploads.test.mjs, uploads and tus sections.
+namespace putilator_native
+
+priv const UPL_EVENT_PATH: str = "/v2/events/list"
+
+priv fn uploads_t_check_bytes(found: [u8], wanted: [u8], label: str) -> () fails { Failed } {
+    if found.len() != wanted.len() {
+        fail Failed { message: "${label}: the number of bytes is ${found.len()}, not ${wanted.len()}" }
+    }
+    for i in 0..found.len() {
+        if found[i] != wanted[i] {
+            fail Failed { message: "${label}: byte $i is wrong" }
+        }
+    }
+}
+
+priv fn uploads_t_names_equal(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn uploads_t_uploaded(site: UplSite, name: str, content: [u8]) -> std.json.Value needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = upl_upload(site, name, content)?
+    upl_check(reply.status == 200, "uploading $name returned ${reply.status}: ${std.json.encode(reply.json)}")?
+    reply.json
+}
+
+priv fn uploads_t_check_error_form(reply: UplFormReply, status: u64, kind: str) -> () fails { Failed } {
+    upl_check(reply.status == status, "status is ${reply.status}, not $status")?
+    let .Some(found) = reply.json.get_view("error_type") else {
+        fail Failed { message: "the reply has no error_type" }
+    }
+    upl_check(found.as_str() == .Some(kind.clone()), "error_type is not $kind")?
+}
+
+priv fn uploads_t_check_error_ans(ans: UplAnswer, status: u64, kind: str) -> () fails { Failed } {
+    upl_check(upl_is_error(ans, status, kind), "expected $status $kind, got ${ans.status} ${ans.text}")?
+}
+
+priv fn uploads_t_tricky() -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push('a')
+    out.push('b')
+    out.push('c')
+    out.push(0)
+    out.push(255)
+    out.push('d')
+    out.push('e')
+    out
+}
+
+priv fn uploads_t_torrent_bytes(fe: u8) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push('a')
+    out.push('b')
+    out.push('c')
+    out.push(0)
+    out.push(fe)
+    out
+}
+
+priv fn uploads_t_event_for(events: std.json.Value, file: u64) -> Option<std.json.Value> fails { Failed } {
+    for i in 0..events.len() {
+        let event = upl_vat(events, i)?
+        if upl_vu(event, "file_id")? == file {
+            return .Some(event)
+        }
+    }
+    .None
+}
+
+priv fn uploads_t_ask(site: UplSite, path: str, token: str) -> str needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let ans = upl_get_auth_ans(site, path, token)?
+    match ans.json {
+        .Some(_) => ans.text.clone(),
+        .None => "null",
+    }
+}
+
+/// Everything that a client or a test can see, without what differs by design.
+priv fn uploads_t_view(site: UplSite) -> str needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let out = ""
+    out.push(uploads_t_ask(site, "/_putemu/log", site.secret)?)
+    out.push("\u{1f}")
+    out.push(uploads_t_ask(site, "/_putemu/fault", site.secret)?)
+    out.push("\u{1f}")
+    for path in [
+        "/v2/account/info?download_token=1",
+        "/v2/config",
+        "/v2/trash/list",
+    ] {
+        out.push(uploads_t_ask(site, path, site.token)?)
+        out.push("\u{1f}")
+    }
+    for folder in [0u64, 101, 102, 103] {
+        out.push(uploads_t_ask(site, "/v2/files/list?parent_id=${folder}", site.token)?)
+        out.push("\u{1f}")
+    }
+    let suffix = "-token"
+    upl_check(site.token.ends_with(suffix), "the token does not end in -token")?
+    let name = site.token[0..site.token.len() - suffix.len()].clone()
+    let replaced = upl_replace_all(out, site.url, "URL")
+    upl_replace_all(replaced, name, "NAME")
+}
+
+priv fn uploads_t_header_u64(reply: UplRawReply, name: str) -> u64 fails { Failed } {
+    let value = upl_reply_header(reply, name)
+    upl_check(upl_is_digits(value), "the $name header is not a whole number: $value")?
+    try { std.num.parse_u64(value)? } catch {
+        std.Malformed { .. } => fail Failed { message: "the $name header is malformed" },
+        std.Overflow { .. } => fail Failed { message: "the $name header is too large" },
+    }
+}
+
+priv fn uploads_t_download_same(site: UplSite, id: u64, wanted: [u8], label: str) -> () needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let found = upl_download(site, id)?
+    uploads_t_check_bytes(found.view_of(), wanted, label)?
+}
+
+// Uploads
+
+priv fn uploads_case_guest_mp4(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Fs } fails { Failed } {
+    upl_at(site, "10:00:00")?
+    let original = std.bytes.of_str("uploaded video")
+    let body = uploads_t_uploaded(site, "Tide.mkv", original.view_of())?
+    let file = upl_vget(body, "file")?
+    let id = upl_vu(file, "id")?
+    let share = upl_post(site, "/v2/public_share/${id}", "{}")?
+    let public_share = upl_vget(share, "public_share")?
+    let token = upl_vstr(public_share, "token")?
+    let _ = upl_post(site, "/v2/files/${id}/mp4", "{}")?
+    upl_at(site, "10:00:12")?
+    let list = "/v2/public_share/files/list"
+    let parent_reply = upl_get_body(site, "${list}?oauth_token=${token}&stream_url_parent=1&mp4_status_parent=1")?
+    let parent = upl_vget(parent_reply, "parent")?
+    let stream_url = upl_vstr(parent, "stream_url")?
+    let mp4_stream_url = upl_vstr(parent, "mp4_stream_url")?
+    let streamed = upl_follow(site, stream_url)?
+    uploads_t_check_bytes(streamed.body.view_of(), original.view_of(), "original")?
+    let copy = upl_follow(site, mp4_stream_url)?
+    upl_check(reply_header(copy, "content-type") == "video/mp4", "the mp4 copy has another content type")?
+    let video = upl_video()?
+    uploads_t_check_bytes(copy.body.view_of(), video.view_of(), "mp4 copy")?
+}
+
+priv fn uploads_case_torrents_history(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let world = upl_new_world(site,
+        "{\"situation\":{\"files\":[{\"id\":101,\"name\":\"Films\",\"files\":[]},{\"id\":2,\"name\":\"Lost.mp4\"}],\"lost_files\":[2]}}")?
+    upl_at(world, "10:00:00")?
+    let uploads: Vec<Vec<u8>> = []
+    uploads.push(uploads_t_torrent_bytes(255))
+    uploads.push(uploads_t_torrent_bytes(254))
+    let transfers: Vec<u64> = []
+    for bytes in uploads {
+        let reply = upl_upload(world, "Tide.torrent", bytes.view_of())?
+        upl_check(reply.status == 200, "uploading a torrent returned ${reply.status}")?
+        let transfer = upl_vget(reply.json, "transfer")?
+        transfers.push(upl_vu(transfer, "id")?)
+    }
+    let link = "https://example.com/Tide.torrent"
+    let _ = upl_post(world, "/v2/transfers/add", "{\"url\":\"${link}\"}")?
+    upl_at(world, "10:00:14")?
+    let files: Vec<u64> = []
+    for id in transfers {
+        let body = upl_read_body(world, "/v2/transfers/${id}")?
+        let transfer = upl_vget(body, "transfer")?
+        files.push(upl_vu(transfer, "file_id")?)
+    }
+    upl_check(files[0] != files[1], "same-named torrents share a file")?
+    let _ = upl_post(world, "/v2/transfers/clean", "{}")?
+    let _ = upl_post(world, "/v2/files/delete?skip_trash=1", "{\"file_ids\":\"${files[0]}\"}")?
+    let gone = upl_read_ans(world, "/v2/files/${files[0]}")?
+    upl_check(gone.status == 404, "a deleted file is still there")?
+    let list = upl_read_body(world, UPL_EVENT_PATH)?
+    let events = upl_varr(list, "events")?
+    upl_check(events.len() == 4, "there are ${events.len()} events, not 4")?
+    let first_event = upl_vat(events, 0)?
+    upl_check(upl_vstr(first_event, "source")? == link, "the newest event is not the link")?
+    for place in 0..2 {
+        let file = files[place]
+        let .Some(event) = uploads_t_event_for(events, file)? else {
+            fail Failed { message: "file $file has no event" }
+        }
+        let event_id = upl_vu(event, "id")?
+        let path = "/v2/events/${event_id}/torrent"
+        let auth: Vec<(str, str)> = [("authorization", "Bearer ${world.token}")]
+        let reply = upl_request(world, "GET", path, auth, [])?
+        upl_check(reply.status == 200, "the torrent reply returned ${reply.status}")?
+        upl_check(reply_header(reply, "content-type") == "application/x-bittorrent", "the torrent content type is wrong")?
+        upl_check(reply_header(reply, "content-disposition") == "inline; filename=\"Tide.torrent\"",
+            "the torrent disposition is wrong")?
+        uploads_t_check_bytes(reply.body.view_of(), uploads[place].view_of(), "torrent bytes")?
+        let _ = upl_post(world, "/v2/events/delete/${event_id}", "{}")?
+        let after = upl_read_ans(world, path)?
+        uploads_t_check_error_ans(after, 404, "NotFound")?
+    }
+    for index in [0u64, 3] {
+        let event = upl_vat(events, index)?
+        let event_id = upl_vu(event, "id")?
+        let after = upl_read_ans(world, "/v2/events/${event_id}/torrent")?
+        uploads_t_check_error_ans(after, 404, "NotFound")?
+    }
+}
+
+priv fn uploads_case_expired_torrent(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Process } fails { Failed } {
+    upl_at(site, "10:00:00")?
+    let content = std.bytes.of_str("tide")
+    let sent = upl_upload(site, "Tide.TORRENT", content.view_of())?
+    upl_check(sent.status == 200, "uploading a torrent returned ${sent.status}")?
+    upl_at(site, "10:00:14")?
+    let event = upl_latest_event(site)?
+    upl_check(upl_vstr(event, "transfer_name")? == "Tide.TORRENT", "the transfer name is wrong")?
+    let event_id = upl_vu(event, "id")?
+    let path = "/v2/events/${event_id}/torrent"
+    let share = upl_post(site, "/v2/public_share/101", "{}")?
+    let public_share = upl_vget(share, "public_share")?
+    let guest = upl_vstr(public_share, "token")?
+    let guest_ans = upl_get_ans(site, "${path}?oauth_token=${guest}")?
+    uploads_t_check_error_ans(guest_ans, 401, "invalid_scope")?
+    let source = upl_vstr(event, "source")?
+    upl_check(source.starts_with(site.url), "the event source names another host")?
+    let old = source[site.url.len()..].clone()
+    upl_check(upl_get_ans(site, old)?.status == 200, "the old torrent link is not 200")?
+    let _ = upl_control(site, "POST", "links/expire", "")?
+    let path_ans = upl_get_ans(site, path)?
+    uploads_t_check_error_ans(path_ans, 401, "Unauthorized")?
+    let old_ans = upl_get_ans(site, old)?
+    uploads_t_check_error_ans(old_ans, 401, "Unauthorized")?
+    let fresh = upl_latest_event(site)?
+    upl_check(upl_vu(fresh, "id")? == event_id, "the fresh event has another id")?
+    let torrent = upl_download_torrent(site, fresh)?
+    uploads_t_check_bytes(torrent.view_of(), content.view_of(), "replaced torrent")?
+    let download_token = upl_download_token(site)?
+    let first = upl_get_auth_ans(site, path, site.token)?
+    upl_check(first.status == 200, "the account token cannot read the torrent")?
+    let second = upl_get_auth_ans(site, path, download_token)?
+    upl_check(second.status == 200, "the download token cannot read the torrent")?
+    let extra: Vec<str> = ["--unknown"]
+    let lines = upl_cli_log(site, extra)?
+    upl_check(lines.len() == 0, "the CLI printed log lines for --unknown")?
+}
+
+priv fn uploads_case_large_file(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Process } fails { Failed } {
+    let content = upl_pattern(5 * UPL_MB + 3)
+    let body = uploads_t_uploaded(site, "Tide.bin", content.view_of())?
+    let file = upl_vget(body, "file")?
+    upl_check(upl_vstr(file, "name")? == "Tide.bin", "the file name is wrong")?
+    upl_check(upl_vu(file, "parent_id")? == UPL_FILMS, "the parent is wrong")?
+    upl_check(upl_vu(file, "size")? == content.len(), "the size is wrong")?
+    upl_check(upl_vstr(file, "file_type")? == "FILE", "the file type is wrong")?
+    let crc = std.text.fmt_hex_u64(std.hash.crc32(content.view_of()).to_u64(), 8)
+    upl_check(upl_vstr(file, "crc32")? == crc, "the crc32 is wrong")?
+    let id = upl_vu(file, "id")?
+    uploads_t_download_same(site, id, content.view_of(), "large file")?
+    let entries = upl_cli_log(site, [])?
+    upl_check(entries.len() > 0, "the CLI printed no log entries")?
+    let .Some(entry) = entries.get_cloned(0) else {
+        fail Failed { message: "no first log entry" }
+    }
+    upl_check(entry.operation == .Some("files.upload"), "the first entry is not files.upload")?
+    upl_check(entry.status == .Some(200), "the upload status is not 200")?
+    upl_check(!entry.unknown, "the upload is marked unknown")?
+}
+
+priv fn uploads_t_stream_case(site: UplSite, content: [u8], expected: u64)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let body = uploads_t_uploaded(site, "New.mp4", content)?
+    let file = upl_vget(body, "file")?
+    let id = upl_vu(file, "id")?
+    uploads_t_download_same(site, id, content, "stream source")?
+    let hls = upl_read_ans(site, "/v2/files/${id}/hls/media.m3u8")?
+    upl_check(hls.status == expected, "the stream status is ${hls.status}, not $expected")?
+    let details_body = upl_read_body(site, "/v2/files/${id}?video_metadata=1")?
+    let details = upl_vget(details_body, "file")?
+    let absent = upl_vnull(details, "video_metadata")
+    upl_check(absent == (expected == 501), "the video_metadata presence is wrong")?
+}
+
+priv fn uploads_case_stream(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Fs } fails { Failed } {
+    let video = upl_video()?
+    uploads_t_stream_case(site, video.view_of(), 200)?
+    let other = upl_pattern(1000)
+    uploads_t_stream_case(site, other.view_of(), 501)?
+}
+
+priv fn uploads_case_left_upload(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let before = upl_names(site, UPL_FILMS)?
+    let content = upl_pattern(40 * UPL_MB)
+    let body = upl_form("Left.bin", UPL_FILMS, content.view_of())
+    for count in 0..2 {
+        upl_reset(site)?
+        let raw = upl_begin_form(site, site.token, body.len())?
+        let wrote: Result<(), Failed> = try {
+            upl_raw_write(mut raw, body.view_range(0, 39 * UPL_MB))?
+            .Ok(())
+        } catch {
+            Failed { message } => .Err(Failed { message }),
+        }
+        upl_raw_close(move raw)
+        match wrote {
+            .Ok(_) => {},
+            .Err(Failed { message }) => fail Failed { message },
+        }
+        let _ = upl_wait_left(site, "files.upload")?
+        let after = upl_names(site, UPL_FILMS)?
+        upl_check(uploads_t_names_equal(after, before), "a left upload left a file")?
+        let sent = upl_upload(site, "Kept.bin", body.view_range(0, 40 * UPL_MB))?
+        upl_check(sent.status == 200, "Kept.bin returned ${sent.status}: ${std.json.encode(sent.json)}")?
+    }
+}
+
+priv fn uploads_case_held_leaves(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Process } fails { Failed } {
+    upl_fault(site, "files.next", "\"hold\"")?
+    let path = "/v2/files/1003/next-file?oauth_token=${site.token}"
+    let held = upl_raw_open(site, "GET ${path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")?
+    let waited: Result<(), Failed> = try {
+        upl_wait_held(site)?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    upl_raw_close(move held)
+    waited?
+    let entry = upl_wait_left(site, "files.next")?
+    upl_check(entry.file == .Some(1003), "the entry file is not 1003")?
+    upl_check(!entry.unknown, "the entry is marked unknown")?
+    let args: Vec<str> = ["log"]
+    let _ = upl_cli_run(site, args)?
+}
+
+priv fn uploads_t_is_full(site: UplSite, content: [u8])
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = upl_upload(site, "More.bin", content)?
+    uploads_t_check_error_form(reply, 413, "PUTEMU_TOO_LARGE")?
+    let names = upl_names(site, UPL_FILMS)?
+    upl_check(!upl_has_name(names, "More.bin"), "More.bin was made")?
+}
+
+priv fn uploads_case_limit(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let content = upl_pattern(40 * UPL_MB)
+    let body = uploads_t_uploaded(site, "One.bin", content.view_of())?
+    let file = upl_vget(body, "file")?
+    let id = upl_vu(file, "id")?
+    uploads_t_is_full(site, content.view_of())?
+    let ids = "{\"file_ids\":\"${id}\"}"
+    let _ = upl_post(site, "/v2/files/delete", ids)?
+    uploads_t_is_full(site, content.view_of())?
+    let _ = upl_post(site, "/v2/trash/delete", ids)?
+    let second = upl_upload(site, "Two.bin", content.view_of())?
+    upl_check(second.status == 200, "Two.bin returned ${second.status}")?
+    uploads_t_is_full(site, content.view_of())?
+    upl_reset(site)?
+    let third = upl_upload(site, "Two.bin", content.view_of())?
+    upl_check(third.status == 200, "Two.bin after reset returned ${third.status}")?
+}
+
+priv fn uploads_case_reset_upload(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let fresh = uploads_t_view(site)?
+    let content = upl_pattern(2 * UPL_MB)
+    let body = upl_form("Late.bin", UPL_FILMS, content.view_of())
+    let raw = upl_begin_form(site, site.token, body.len())?
+    let wrote: Result<(), Failed> = try {
+        upl_raw_write(mut raw, body.view_range(0, UPL_MB))?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    match wrote {
+        .Err(Failed { message }) => {
+            upl_raw_close(move raw)
+            fail Failed { message }
+        },
+        .Ok(_) => {},
+    }
+    let reset_result: Result<(), Failed> = try {
+        upl_reset(site)?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    match reset_result {
+        .Err(Failed { message }) => {
+            upl_raw_close(move raw)
+            fail Failed { message }
+        },
+        .Ok(_) => {},
+    }
+    upl_raw_try_write(mut raw, body.view_range(UPL_MB, body.len()))
+    let reply = upl_raw_rest_text(move raw)?
+    upl_check(reply == "" || reply.contains("PUTEMU_RESET"), "the reset upload replied: $reply")?
+    let after = uploads_t_view(site)?
+    upl_check(after == fresh, "reset changed the world view")?
+}
+
+priv fn uploads_case_fault_stops(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let content = upl_pattern(3 * UPL_MB)
+    let body = upl_form("Cut.bin", UPL_FILMS, content.view_of())
+    let whole = body.len()
+    let places: Vec<u64> = [0, 1000, 2 * UPL_MB, whole - 1]
+    for place in places {
+        upl_set_fault(site, "files.upload", "{\"stop_upload_after\":${place}}", .Some(1))?
+        let raw = upl_begin_form(site, site.token, whole)?
+        upl_raw_try_write(mut raw, body.view_range(0, whole - 2))
+        std.sys.Clock.sleep(std.time.nanos(50_000_000))
+        upl_raw_try_write(mut raw, body.view_range(whole - 2, whole))
+        let reply = upl_raw_rest_text(move raw)?
+        upl_check(reply == "", "stopped after $place replied: $reply")?
+        let _ = upl_wait_left(site, "files.upload")?
+        let names = upl_names(site, UPL_FILMS)?
+        upl_check(!upl_has_name(names, "Cut.bin"), "a stopped upload made Cut.bin")?
+    }
+    upl_set_fault(site, "files.upload", "{\"stop_upload_after\":${4 * UPL_MB}}", .Some(1))?
+    let sent = upl_upload(site, "Cut.bin", content.view_of())?
+    upl_check(sent.status == 200, "the upload after the fault returned ${sent.status}")?
+    let faults = upl_faults(site)?
+    upl_check(faults.len() == 1, "there are ${faults.len()} faults, not 1")?
+    upl_check(faults[0].times == 1 && faults[0].acted == 0, "the unused fault changed")?
+    let wrong = "{\"operation\":\"files.list\",\"effect\":{\"stop_upload_after\":1}}"
+    let headers: Vec<(str, str)> = [
+        ("authorization", "Bearer ${site.secret}"),
+        ("content-type", "application/json"),
+    ]
+    let body_bytes = std.bytes.of_str(wrong)
+    let reply = upl_request(site, "POST", "/_putemu/fault", headers, body_bytes.view_of())?
+    upl_check(reply.status == 400, "the wrong fault returned ${reply.status}")?
+}
+
+priv fn uploads_case_form_limit(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let body = std.bytes.Bytes.new()
+    body.resize(70 * UPL_MB, 0)
+    let reply = upl_send_form(site, body, site.token)?
+    uploads_t_check_error_form(reply, 413, "PUTEMU_TOO_LARGE")?
+}
+
+priv fn uploads_case_refused_hears(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let content = upl_pattern(8 * UPL_MB)
+    let bad = upl_send_form(site, upl_form("No.bin", UPL_FILMS, content.view_of()), "nope")?
+    upl_check(bad.status == 401, "a bad token returned ${bad.status}")?
+    upl_set_fault(site, "files.upload", "{\"status\":503}", .Some(1))?
+    let refused = upl_upload(site, "No.bin", content.view_of())?
+    upl_check(refused.status == 503, "the fault returned ${refused.status}")?
+    let not_folder_body = std.bytes.of_str("x")
+    let not_folder = upl_send_form(site, upl_form("No.bin", 1001, not_folder_body.view_of()), site.token)?
+    let .Some(found) = not_folder.json.get_view("error_type") else {
+        fail Failed { message: "the refusal has no error_type" }
+    }
+    upl_check(found.as_str() == .Some("NotFolder"), "the refusal is not NotFolder")?
+    let names = upl_names(site, UPL_FILMS)?
+    upl_check(!upl_has_name(names, "No.bin"), "No.bin was made")?
+    let records = upl_records(site)?
+    let uploads: Vec<std.json.Value> = []
+    for record in records {
+        if upl_vstr(record, "path")? == "/v2/files/upload" {
+            uploads.push(record.clone())
+        }
+    }
+    upl_check(uploads.len() == 3, "there are ${uploads.len()} upload records, not 3")?
+    for record in uploads {
+        let missing = upl_vstr(record, "body_missing")?
+        upl_check(missing.contains("no copy of an upload"), "the record does not say the body is missing: $missing")?
+    }
+}
+
+priv fn uploads_case_new_name_type(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Fs } fails { Failed } {
+    let rename = "/v2/files/rename"
+    let _ = upl_post(site, rename, "{\"file_id\":1001,\"name\":\"Northbound.txt\"}")?
+    let renamed = upl_read_body(site, "/v2/files/1001")?
+    let renamed_file = upl_vget(renamed, "file")?
+    upl_check(upl_vstr(renamed_file, "content_type")? == "video/mp4", "renaming changed the content type")?
+    let video = upl_video()?
+    let video_body = uploads_t_uploaded(site, "Notes.mp4", video.view_of())?
+    let video_id = upl_vu(upl_vget(video_body, "file")?, "id")?
+    let notes_bytes = std.bytes.of_str("notes")
+    let notes_body = uploads_t_uploaded(site, "Notes.bin", notes_bytes.view_of())?
+    let notes_id = upl_vu(upl_vget(notes_body, "file")?, "id")?
+    let _ = upl_post(site, rename, "{\"file_id\":${notes_id},\"name\":\"Notes.srt\"}")?
+    let subtitles_body = upl_read_body(site, "/v2/files/${video_id}/subtitles")?
+    let subtitles = upl_varr(subtitles_body, "subtitles")?
+    upl_check(subtitles.len() == 0, "renaming added a subtitle")?
+}
+
+priv fn uploads_case_form_without_file(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let before = upl_names(site, UPL_FILMS)?
+    let text = "--x\r\ncontent-disposition: form-data; name=\"filename\"\r\n\r\nNo.bin\r\n--x--\r\n"
+    let body = std.bytes.Bytes.new()
+    body.push_str(text)
+    let reply = upl_send_form(site, body, site.token)?
+    upl_check(reply.status == 400, "a form without a file returned ${reply.status}")?
+    let after = upl_names(site, UPL_FILMS)?
+    upl_check(uploads_t_names_equal(after, before), "a form without a file made one")?
+}
+
+// Resumable uploads
+
+priv fn uploads_case_tus_after_fault(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let content = upl_pattern(5 * UPL_MB + 3)
+    let address = upl_begin(site, content.len())?
+    upl_set_fault(site, "uploads.append", "{\"stop_upload_after\":${2 * UPL_MB}}", .Some(1))?
+    let stopped = upl_patch_some(site, address, content.view_of(), content.len())?
+    let stopped_text = upl_raw_rest_text(move stopped)?
+    upl_check(stopped_text == "", "the stopped upload replied: $stopped_text")?
+    upl_check(upl_offset_of(site, address)? == 2 * UPL_MB, "the stopped offset is wrong")?
+    let done = upl_patch(site, address, 2 * UPL_MB, content.view_range(2 * UPL_MB, content.len()))?
+    upl_check(done.status == 204, "resuming returned ${done.status}")?
+    let length = "${content.len()}"
+    upl_check(upl_reply_header(done, "upload-offset") == length, "the resumed offset is wrong")?
+    let id = upl_reply_header(done, "putio-file-id")
+    upl_has_content(site, id, content.view_of())?
+    let last = upl_head(site, address)?
+    upl_check(upl_reply_header(last, "upload-length") == length, "the final length is wrong")?
+    upl_check(upl_reply_header(last, "putio-file-id") == id, "the final file id is wrong")?
+    let overrun = std.bytes.of_str("x")
+    let past = upl_patch(site, address, content.len(), overrun.view_of())?
+    upl_check(past.status == 413, "a patch past the end returned ${past.status}")?
+}
+
+priv fn uploads_case_lost_final_reply(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let content = uploads_t_tricky()
+    let address = upl_begin(site, content.len())?
+    let before = upl_names(site, UPL_FILMS)?
+    upl_set_fault(site, "uploads.append", "\"lose_reply\"", .Some(1))?
+    let sent = upl_patch_some(site, address, content.view_of(), content.len())?
+    let text = upl_raw_rest_text(move sent)?
+    upl_check(text == "", "the lost reply sent: $text")?
+    let body = upl_read_body(site, "/v2/files/list?parent_id=${UPL_FILMS}")?
+    let files = upl_varr(body, "files")?
+    upl_check(files.len() == before.len() + 1, "there are ${files.len()} files, not ${before.len() + 1}")?
+    let found: Option<std.json.Value> = .None
+    for i in 0..files.len() {
+        let file = upl_vat(files, i)?
+        if upl_vstr(file, "name")? == "Tide.bin" {
+            found = .Some(file)
+        }
+    }
+    let .Some(file) = found else {
+        fail Failed { message: "there is no Tide.bin" }
+    }
+    upl_check(upl_vu(file, "size")? == content.len(), "the file size is wrong")?
+    let id = "${upl_vu(file, "id")?}"
+    let last = upl_head(site, address)?
+    upl_check(last.status == 200, "HEAD returned ${last.status}")?
+    upl_check(upl_reply_header(last, "upload-offset") == "${content.len()}", "the final offset is wrong")?
+    upl_check(upl_reply_header(last, "putio-file-id") == id, "the final file id is wrong")?
+    let again = upl_patch(site, address, 0, content.view_of())?
+    upl_check(again.status == 409, "a wrong offset returned ${again.status}")?
+    let empty = std.bytes.Bytes.new()
+    let done = upl_patch(site, address, content.len(), empty.view_of())?
+    upl_check(done.status == 204, "the final empty patch returned ${done.status}")?
+    upl_check(upl_reply_header(done, "putio-file-id") == id, "the final empty patch has another id")?
+    let after = upl_names(site, UPL_FILMS)?
+    upl_check(after.len() == before.len() + 1, "the final empty patch made another file")?
+    upl_has_content(site, id, content.view_of())?
+}
+
+struct UploadsRunning {
+    raw: UplRaw
+    place: u64
+}
+
+priv fn uploads_t_running(site: UplSite, address: str, content: [u8], some: u64) -> UploadsRunning needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let end = std.sys.Clock.now() + DEADLINE_NS
+    loop {
+        let old = upl_patch_some(site, address, content, some)?
+        let offset: Result<u64, Failed> = try {
+            .Ok(upl_offset_of(site, address)?)
+        } catch {
+            Failed { message } => .Err(Failed { message }),
+        }
+        let place = match offset {
+            .Ok(value) => value,
+            .Err(Failed { message }) => {
+                upl_raw_close(move old)
+                fail Failed { message }
+            },
+        }
+        if place > 0 {
+            return UploadsRunning { raw: old, place }
+        }
+        upl_raw_close(move old)
+        if std.sys.Clock.now() >= end {
+            fail Failed { message: "an offset never happened" }
+        }
+        std.sys.Clock.sleep(std.time.nanos(5_000_000))
+    }
+}
+
+priv fn uploads_case_last_connection(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let content = upl_pattern(5 * UPL_MB + 3)
+    let address = upl_begin(site, content.len())?
+    let running = uploads_t_running(site, address, content.view_of(), UPL_MB)?
+    let old = running.raw
+    let place = running.place
+    let before: Result<(), Failed> = try {
+        upl_check(place <= UPL_MB, "the offset passed the first chunk")?
+        let one = std.bytes.of_str("x")
+        let wrong = upl_patch(site, address, place + 1, one.view_of())?
+        upl_check(wrong.status == 409, "a wrong offset returned ${wrong.status}")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    match before {
+        .Err(Failed { message }) => {
+            upl_raw_close(move old)
+            fail Failed { message }
+        },
+        .Ok(_) => {},
+    }
+    upl_raw_try_write(mut old, content.view_range(UPL_MB, content.len()))
+    let reply = upl_raw_rest_text(move old)?
+    upl_check(reply.starts_with("HTTP/1.1 409"), "the old connection replied: $reply")?
+    upl_check(upl_offset_of(site, address)? == place, "the old connection changed the offset")?
+    let at = place
+    while at < content.len() {
+        let end = std.num.min(content.len(), at + 2 * UPL_MB)
+        let sent = upl_patch(site, address, at, content.view_range(at, end))?
+        upl_check(sent.status == 204, "the next patch returned ${sent.status}")?
+        let next = uploads_t_header_u64(sent, "upload-offset")?
+        let no_file = upl_reply_header(sent, "putio-file-id").is_empty()
+        upl_check(next == end, "the next offset is $next, not $end")?
+        upl_check(no_file == (end < content.len()), "the file id presence is wrong")?
+        at = next
+    }
+    let last = upl_head(site, address)?
+    upl_has_content(site, upl_reply_header(last, "putio-file-id"), content.view_of())?
+}
+
+priv fn uploads_case_refuses(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let address = upl_begin(site, 3)?
+    let xx = std.bytes.of_str("xx")
+    let wrong = upl_patch(site, address, 1, xx.view_of())?
+    upl_check(wrong.status == 409, "a wrong offset returned ${wrong.status}")?
+    let long = std.bytes.of_str("long")
+    let too_long = upl_patch(site, address, 0, long.view_of())?
+    upl_check(too_long.status == 413, "a long patch returned ${too_long.status}")?
+    upl_check(upl_offset_of(site, address)? == 0, "a refused patch changed the offset")?
+    let text_headers: Vec<(str, str)> = [
+        ("upload-offset", "0"),
+        ("content-type", "text/plain"),
+    ]
+    let abc = std.bytes.of_str("abc")
+    let text = upl_tus(site, "PATCH", address, text_headers, abc.view_of())?
+    upl_check(text.status == 501, "a text patch returned ${text.status}")?
+    let wrong_address = "${site.url}/files/99"
+    let one = std.bytes.of_str("x")
+    let missing_patch = upl_patch(site, wrong_address, 0, one.view_of())?
+    upl_check(missing_patch.status == 404, "a missing upload PATCH returned ${missing_patch.status}")?
+    let missing_head = upl_head(site, wrong_address)?
+    upl_check(missing_head.status == 404, "a missing upload HEAD returned ${missing_head.status}")?
+    let video_parent = upl_create(site, UPL_NAME_B64, "MTAwMQ==", 1)?
+    upl_check(video_parent.status == 400, "a video parent returned ${video_parent.status}")?
+    let missing_parent = upl_create(site, UPL_NAME_B64, "OTk5", 1)?
+    upl_check(missing_parent.status == 404, "a missing parent returned ${missing_parent.status}")?
+    upl_reset(site)?
+    let gone = upl_head(site, address)?
+    upl_check(gone.status == 404, "an old address after reset returned ${gone.status}")?
+}
+
+priv fn uploads_case_empty_file(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let created = upl_create(site, UPL_NAME_B64, UPL_FILMS_B64, 0)?
+    let empty = std.bytes.Bytes.new()
+    upl_has_content(site, upl_reply_header(created, "putio-file-id"), empty.view_of())?
+    let exposed = upl_reply_header(created, "access-control-expose-headers")
+    for name in ["Location", "Putio-File-Id", "Upload-Offset", "Upload-Length"] {
+        upl_check(exposed.contains(name), "the exposed headers omit $name: $exposed")?
+    }
+}
+
+priv fn uploads_case_torrent_transfer(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let world = upl_new_world(site, "{}")?
+    upl_at(world, "10:00:00")?
+    let original = uploads_t_torrent_original()
+    let id = upl_add_torrent(world, original.view_of())?
+    let body = upl_read_body(world, "/v2/transfers/${id}")?
+    let transfer = upl_vget(body, "transfer")?
+    upl_check(upl_vstr(transfer, "name")? == "Tide.torrent", "the transfer name is wrong")?
+    upl_check(upl_vstr(transfer, "type")? == "TORRENT", "the transfer type is wrong")?
+    upl_check(upl_vu(transfer, "save_parent_id")? == UPL_FILMS, "the transfer parent is wrong")?
+    upl_at(world, "10:00:14")?
+    let event = upl_latest_event(world)?
+    upl_check(upl_vstr(event, "transfer_name")? == "Tide.torrent", "the event name is wrong")?
+    let torrent = upl_download_torrent(world, event)?
+    uploads_t_check_bytes(torrent.view_of(), original.view_of(), "tus torrent")?
+}
+
+priv fn uploads_t_abc() -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push('a')
+    out.push('b')
+    out.push('c')
+    out
+}
+
+priv fn uploads_t_torrent_original() -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push('d')
+    out.push(0)
+    out.push(255)
+    out.push(13)
+    out.push(10)
+    out.push('e')
+    out
+}
+
+priv fn uploads_t_cde() -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push(0)
+    out.push(255)
+    out.push('c')
+    out.push('d')
+    out.push('e')
+    out
+}
+
+priv fn uploads_case_torrent_count_once(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    upl_at(site, "10:00:00")?
+    upl_is_stored(site, 0)?
+    let abc = uploads_t_abc()
+    let first = upl_add_torrent(site, abc.view_of())?
+    upl_at(site, "10:00:01")?
+    let cde = uploads_t_cde()
+    let second = upl_add_torrent(site, cde.view_of())?
+    upl_is_stored(site, 8)?
+    upl_at(site, "10:00:14")?
+    upl_is_stored(site, 8)?
+    upl_at(site, "10:00:15")?
+    upl_is_stored(site, 8)?
+    let actions: Vec<str> = ["clean", "cancel"]
+    let ids: Vec<str> = [first.clone(), second.clone()]
+    for i in 0..2 {
+        let action = actions[i].clone()
+        let id = ids[i].clone()
+        let _ = upl_post(site, "/v2/transfers/${action}", "{\"transfer_ids\":\"${id}\"}")?
+        let gone = upl_read_ans(site, "/v2/transfers/${id}")?
+        upl_check(gone.status == 404, "the removed transfer is still there")?
+        upl_is_stored(site, 8)?
+    }
+    let newest = upl_latest_event(site)?
+    let newest_id = upl_vu(newest, "id")?
+    let older_body = upl_read_body(site, "/v2/events/list?per_page=1&before=${newest_id}")?
+    let older_events = upl_varr(older_body, "events")?
+    let older = upl_vat(older_events, 0)?
+    let newest_torrent = upl_download_torrent(site, newest)?
+    uploads_t_check_bytes(newest_torrent.view_of(), cde.view_of(), "newest torrent")?
+    let older_torrent = upl_download_torrent(site, older)?
+    uploads_t_check_bytes(older_torrent.view_of(), abc.view_of(), "older torrent")?
+    let older_id = upl_vu(older, "id")?
+    let _ = upl_post(site, "/v2/events/delete/${older_id}", "{}")?
+    upl_is_stored(site, 5)?
+    let newest_again = upl_download_torrent(site, newest)?
+    uploads_t_check_bytes(newest_again.view_of(), cde.view_of(), "newest after delete")?
+    let _ = upl_post(site, "/v2/events/delete", "{}")?
+    upl_is_stored(site, 0)?
+}
+
+priv fn uploads_case_active_transfer_frees(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    upl_at(site, "10:00:00")?
+    let abc = uploads_t_abc()
+    let id = upl_add_torrent(site, abc.view_of())?
+    upl_is_stored(site, 3)?
+    let _ = upl_post(site, "/v2/transfers/cancel", "{\"transfer_ids\":\"${id}\"}")?
+    upl_is_stored(site, 0)?
+    let _ = upl_add_torrent(site, abc.view_of())?
+    upl_is_stored(site, 3)?
+    let _ = upl_post(site, "/v2/account/clear", "{\"active_transfers\":true}")?
+    upl_is_stored(site, 0)?
+    let _ = upl_add_torrent(site, abc.view_of())?
+    upl_is_stored(site, 3)?
+    let file = upl_begin(site, 2)?
+    let xy = std.bytes.of_str("xy")
+    let sent = upl_patch(site, file, 0, xy.view_of())?
+    upl_check(sent.status == 204, "the small upload returned ${sent.status}")?
+    upl_is_stored(site, 5)?
+    upl_reset(site)?
+    upl_is_stored(site, 0)?
+}
+
+priv fn uploads_case_history_completion(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    upl_at(site, "10:00:00")?
+    let abc = uploads_t_abc()
+    let id = upl_add_torrent(site, abc.view_of())?
+    let _ = upl_post(site, "/v2/account/settings", "{\"history_enabled\":false}")?
+    upl_is_stored(site, 3)?
+    upl_at(site, "10:00:14")?
+    let body = upl_read_body(site, "/v2/transfers/${id}")?
+    let transfer = upl_vget(body, "transfer")?
+    upl_check(upl_vstr(transfer, "status")? == "COMPLETED", "the transfer did not complete")?
+    let events_body = upl_read_body(site, UPL_EVENT_PATH)?
+    let events = upl_varr(events_body, "events")?
+    upl_check(events.len() == 0, "history kept an event while off")?
+    upl_is_stored(site, 0)?
+    let _ = upl_add_torrent(site, abc.view_of())?
+    upl_is_stored(site, 3)?
+    let _ = upl_post(site, "/v2/account/settings", "{\"history_enabled\":true}")?
+    upl_at(site, "10:00:28")?
+    upl_is_stored(site, 3)?
+    let kept = upl_download_torrent(site, upl_latest_event(site)?)?
+    uploads_t_check_bytes(kept.view_of(), abc.view_of(), "history torrent")?
+    let _ = upl_post(site, "/v2/account/settings", "{\"history_enabled\":false}")?
+    upl_is_stored(site, 0)?
+    let _ = upl_post(site, "/v2/account/settings", "{\"history_enabled\":true}")?
+    let _ = upl_add_torrent(site, abc.view_of())?
+    upl_at(site, "10:00:42")?
+    upl_is_stored(site, 3)?
+    let _ = upl_post(site, "/v2/account/clear", "{\"history\":true}")?
+    upl_is_stored(site, 0)?
+    let _ = upl_add_torrent(site, abc.view_of())?
+    upl_at(site, "10:00:56")?
+    upl_is_stored(site, 3)?
+    upl_reset(site)?
+    upl_is_stored(site, 0)?
+}
+
+priv fn uploads_case_wrong_offset(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let content = upl_pattern(5 * UPL_MB + 3)
+    let address = upl_begin(site, content.len())?
+    upl_set_fault(site, "uploads.append", "\"hold\"", .Some(1))?
+    let some = 16 * 1024
+    let first = upl_patch_some(site, address, content.view_of(), some)?
+    let before: Result<(), Failed> = try {
+        upl_wait_held(site)?
+        let _ = upl_release(site, "uploads.append")?
+        let one = std.bytes.of_str("x")
+        for count in 0..20 {
+            let wrong = upl_patch(site, address, content.len(), one.view_of())?
+            upl_check(wrong.status == 409, "a wrong offset returned ${wrong.status}")?
+        }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    match before {
+        .Err(Failed { message }) => {
+            upl_raw_close(move first)
+            fail Failed { message }
+        },
+        .Ok(_) => {},
+    }
+    let wrote: Result<(), Failed> = try {
+        upl_raw_write(mut first, content.view_range(some, content.len()))?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    match wrote {
+        .Err(Failed { message }) => {
+            upl_raw_close(move first)
+            fail Failed { message }
+        },
+        .Ok(_) => {},
+    }
+    let reply = upl_raw_rest_text(move first)?
+    upl_check(reply.starts_with("HTTP/1.1 204"), "the held upload replied: $reply")?
+}
+
+priv fn uploads_t_without_end_file(site: UplSite, address: str) -> UplRawReply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let abc = std.bytes.of_str("abc")
+    let end = std.sys.Clock.now() + DEADLINE_NS
+    loop {
+        let raw = upl_patch_without_end(site, address, abc.view_of(), 0, "")?
+        let head: Result<UplRawReply, Failed> = try {
+            .Ok(upl_head(site, address)?)
+        } catch {
+            Failed { message } => .Err(Failed { message }),
+        }
+        upl_raw_close(move raw)
+        let reply = head?
+        if upl_reply_header(reply, "upload-offset") == "3" {
+            return reply
+        }
+        if std.sys.Clock.now() >= end {
+            fail Failed { message: "the last byte never happened" }
+        }
+        std.sys.Clock.sleep(std.time.nanos(5_000_000))
+    }
+}
+
+priv fn uploads_case_without_end(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let address = upl_begin(site, 3)?
+    let last = uploads_t_without_end_file(site, address)?
+    let abc = std.bytes.of_str("abc")
+    upl_has_content(site, upl_reply_header(last, "putio-file-id"), abc.view_of())?
+}
+
+priv fn uploads_t_first_bytes(site: UplSite, address: str) -> UplRawReply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let de = std.bytes.of_str("de")
+    let end = std.sys.Clock.now() + DEADLINE_NS
+    loop {
+        let reply = upl_patch(site, address, 3, de.view_of())?
+        if reply.status != 409 {
+            return reply
+        }
+        if std.sys.Clock.now() >= end {
+            fail Failed { message: "the first bytes never happened" }
+        }
+        std.sys.Clock.sleep(std.time.nanos(5_000_000))
+    }
+}
+
+priv fn uploads_case_replaced_result(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let address = upl_begin(site, 5)?
+    let abc = std.bytes.of_str("abc")
+    let old = upl_patch_without_end(site, address, abc.view_of(), 0, "")?
+    let checked: Result<UplRawReply, Failed> = try {
+        let fresh = uploads_t_first_bytes(site, address)?
+        upl_check(fresh.status == 204, "the fresh request returned ${fresh.status}")?
+        upl_check(upl_reply_header(fresh, "upload-offset") == "5", "the fresh offset is wrong")?
+        .Ok(fresh)
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    let fresh = match checked {
+        .Ok(value) => value,
+        .Err(Failed { message }) => {
+            upl_raw_close(move old)
+            fail Failed { message }
+        },
+    }
+    let last_chunk = std.bytes.of_str(UPL_LAST_CHUNK)
+    let wrote: Result<(), Failed> = try {
+        upl_raw_write(mut old, last_chunk.view_of())?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    match wrote {
+        .Err(Failed { message }) => {
+            upl_raw_close(move old)
+            fail Failed { message }
+        },
+        .Ok(_) => {},
+    }
+    let reply = upl_raw_rest_text(move old)?
+    upl_check(reply.starts_with("HTTP/1.1 409"), "the replaced request replied: $reply")?
+    upl_check(!std.text.ascii_lower_str(reply).contains("putio-file-id"), "the 409 named a file")?
+    let abcde = std.bytes.of_str("abcde")
+    upl_has_content(site, upl_reply_header(fresh, "putio-file-id"), abcde.view_of())?
+}
+
+priv fn uploads_t_old_address(one: UplSite, first: str, old_url: str)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let fresh = upl_begin(one, 3)?
+    let old = if first.starts_with(old_url) {
+        "${one.url}${first[old_url.len()..]}"
+    } else {
+        fail Failed { message: "the old address does not start with the old url" }
+    }
+    let head_reply = upl_head(one, old)?
+    upl_check(head_reply.status == 404, "an old address HEAD returned ${head_reply.status}")?
+    let b = std.bytes.of_str("b")
+    for place in [0u64, 1] {
+        let patch_reply = upl_patch(one, old, place, b.view_of())?
+        upl_check(patch_reply.status == 404, "an old address PATCH returned ${patch_reply.status}")?
+    }
+    upl_check(upl_offset_of(one, fresh)? == 0, "the new upload moved")?
+}
+
+priv fn uploads_case_old_address(site: UplSite, other: UplSite)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let first = upl_begin(site, 3)?
+    let a = std.bytes.of_str("a")
+    let sent = upl_patch(site, first, 0, a.view_of())?
+    upl_check(sent.status == 204, "the first upload returned ${sent.status}")?
+    let old_url = site.url
+    upl_reset(site)?
+    uploads_t_old_address(site, first, old_url)?
+    uploads_t_old_address(other, first, old_url)?
+}
+
+priv fn uploads_case_does_not_block(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let too_big = upl_create(site, UPL_NAME_B64, UPL_FILMS_B64, 64 * UPL_MB + 1)?
+    upl_check(too_big.status == 413, "a too long create returned ${too_big.status}")?
+    let content = Vec.filled<u8>(40 * UPL_MB, 7)
+    let first = upl_begin(site, content.len())?
+    let second = upl_begin(site, content.len())?
+    let first_sent = upl_patch(site, first, 0, content.view_of())?
+    upl_check(first_sent.status == 204, "the first upload returned ${first_sent.status}")?
+    let second_sent = upl_patch(site, second, 0, content.view_of())?
+    upl_check(second_sent.status == 413, "the second upload returned ${second_sent.status}")?
+    let full = upl_create(site, UPL_NAME_B64, UPL_FILMS_B64, 40 * UPL_MB)?
+    upl_check(full.status == 413, "a full create returned ${full.status}")?
+    let gone = upl_head(site, second)?
+    upl_check(gone.status == 404, "the refused upload is still there")?
+    let small = upl_begin(site, 20 * UPL_MB)?
+    let small_sent = upl_patch(site, small, 0, content.view_range(0, 20 * UPL_MB))?
+    upl_check(small_sent.status == 204, "the small upload returned ${small_sent.status}")?
+}
+
+priv fn uploads_case_short_part(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Process } fails { Failed } {
+    let address = upl_begin(site, 10)?
+    let effect = "{\"stop_upload_after\":4}"
+    upl_set_fault(site, "uploads.append", effect, .Some(1))?
+    let ab = std.bytes.of_str("ab")
+    let short = upl_patch_without_end(site, address, ab.view_of(), 0, "")?
+    let last_chunk = std.bytes.of_str(UPL_LAST_CHUNK)
+    let wrote: Result<(), Failed> = try {
+        upl_raw_write(mut short, last_chunk.view_of())?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    match wrote {
+        .Err(Failed { message }) => {
+            upl_raw_close(move short)
+            fail Failed { message }
+        },
+        .Ok(_) => {},
+    }
+    let short_reply = upl_raw_rest_text(move short)?
+    upl_check(short_reply.starts_with("HTTP/1.1 204"), "the short part replied: $short_reply")?
+    let faults = upl_faults(site)?
+    upl_check(faults.len() > 0 && faults[0].times == 1 && faults[0].acted == 0, "the short part used the fault")?
+    let long_bytes = std.bytes.of_str("cccccccc")
+    let long = upl_patch_without_end(site, address, long_bytes.view_of(), 2, UPL_LAST_CHUNK)?
+    let long_reply = upl_raw_rest_text(move long)?
+    upl_check(long_reply == "", "the long part replied: $long_reply")?
+    upl_check(upl_offset_of(site, address)? == 6, "the long part offset is wrong")?
+    let entries = upl_cli_log(site, [])?
+    let named: Vec<UplLogEntry> = []
+    for entry in entries {
+        if !entry.fault.is_null() {
+            named.push(entry.clone())
+        }
+    }
+    upl_check(named.len() == 1, "there are ${named.len()} fault log entries, not 1")?
+    let expected = upl_parse_value(effect)?
+    upl_check(same_value(named[0].fault, expected), "the logged fault is wrong")?
+    upl_check(named[0].status is .None, "the logged fault has a status")?
+}
+
+priv fn uploads_case_one_fault(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let options = "{\"situation\":{\"faults\":[{\"operation\":\"uploads.append\",\"effect\":{\"delay_ms\":1},\"times\":1},{\"operation\":\"uploads.append\",\"effect\":{\"stop_upload_after\":1},\"times\":1}]}}"
+    let world = upl_new_world(site, options)?
+    let address = upl_begin(world, 4)?
+    let ab = std.bytes.of_str("ab")
+    let sent = upl_patch(world, address, 0, ab.view_of())?
+    upl_check(sent.status == 204, "the upload returned ${sent.status}")?
+    let left = upl_faults(world)?
+    upl_check(left.len() >= 2, "there are fewer than two faults")?
+    upl_check(left[0].acted == 1 && left[1].acted == 0, "the faults acted in the wrong order")?
+}
+
+// Tests
+
+test "uploads::a_guest_can_choose_the_original_upload_or_its_mp4_copy" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => uploads_case_guest_mp4(site)? })? }
+}
+
+test "uploads::same_named_torrents_keep_their_own_bytes_in_history" {
+    provide { ContractHost } {
+        let result: Result<(), Failed> = try {
+            upl_case_args<Failed>([], { site => uploads_case_torrents_history(site)? })?
+            .Ok(())
+        } catch {
+            Failed { message } => .Err(Failed { message }),
+        }
+        check_scenario(result)
+    }
+}
+
+test "uploads::an_expired_torrent_link_can_be_replaced_from_history" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => uploads_case_expired_torrent(site)? })? }
+}
+
+test "uploads::a_large_file_comes_back_unchanged" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => uploads_case_large_file(site)? })? }
+}
+
+test "uploads::only_the_sample_video_has_a_stream" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => uploads_case_stream(site)? })? }
+}
+
+test "uploads::an_upload_that_the_client_leaves_keeps_nothing" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => uploads_case_left_upload(site)? })? }
+}
+
+test "uploads::a_request_that_waits_gets_an_entry_when_its_client_leaves" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => uploads_case_held_leaves(site)? })? }
+}
+
+test "uploads::uploads_have_a_limit_until_a_file_or_the_world_goes" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => uploads_case_limit(site)? })? }
+}
+
+test "uploads::a_reset_ends_an_upload_on_its_way" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => uploads_case_reset_upload(site)? })? }
+}
+
+test "uploads::a_fault_stops_an_upload_after_some_bytes" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => uploads_case_fault_stops(site)? })? }
+}
+
+test "uploads::a_form_that_never_begins_has_a_limit" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => uploads_case_form_limit(site)? })? }
+}
+
+test "uploads::a_refused_upload_hears_why" {
+    provide { ContractHost } { upl_case_args<Failed>(["--record"], { site => uploads_case_refused_hears(site)? })? }
+}
+
+test "uploads::a_new_name_does_not_change_the_type" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => uploads_case_new_name_type(site)? })? }
+}
+
+test "uploads::a_form_without_a_file_makes_none" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => uploads_case_form_without_file(site)? })? }
+}
+
+test "tus::an_upload_goes_on_after_a_fault_stopped_it" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => uploads_case_tus_after_fault(site)? })? }
+}
+
+test "tus::a_lost_final_reply_leaves_one_complete_file_before_the_offset_check" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => uploads_case_lost_final_reply(site)? })? }
+}
+
+test "tus::only_the_last_connection_can_add_bytes" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => uploads_case_last_connection(site)? })? }
+}
+
+test "tus::refuses_what_does_not_fit" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => uploads_case_refuses(site)? })? }
+}
+
+test "tus::an_empty_file_needs_no_bytes" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => uploads_case_empty_file(site)? })? }
+}
+
+test "tus::a_torrent_file_starts_a_transfer" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => uploads_case_torrent_transfer(site)? })? }
+}
+
+test "tus::torrent_bytes_count_once_until_the_event_is_removed" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => uploads_case_torrent_count_once(site)? })? }
+}
+
+test "tus::removing_an_active_transfer_frees_its_torrent_bytes" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => uploads_case_active_transfer_frees(site)? })? }
+}
+
+test "tus::history_keeps_the_torrent_only_if_enabled_at_completion" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => uploads_case_history_completion(site)? })? }
+}
+
+test "tus::a_wrong_offset_does_not_disturb_an_upload" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => uploads_case_wrong_offset(site)? })? }
+}
+
+test "tus::an_upload_without_an_end_still_becomes_a_file" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => uploads_case_without_end(site)? })? }
+}
+
+test "tus::a_request_never_gets_the_result_of_the_one_that_replaced_it" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => uploads_case_replaced_result(site)? })? }
+}
+
+test "tus::an_old_address_never_leads_to_a_new_upload" {
+    provide { ContractHost } { upl_case_two<Failed>({ site, other => uploads_case_old_address(site, other)? })? }
+}
+
+test "tus::an_upload_that_does_not_fit_blocks_no_other" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => uploads_case_does_not_block(site)? })? }
+}
+
+test "tus::a_short_part_does_not_use_up_the_fault" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => uploads_case_short_part(site)? })? }
+}
+
+test "tus::one_request_uses_one_fault" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => uploads_case_one_fault(site)? })? }
+}
