@@ -24,6 +24,11 @@ Wire tests check resumable uploads on raw sockets. The same scenarios also run
 against [`wire_fixture`](../wire_fixture/main.blood), a made-up program with one defect at a time. Each
 defect has to fail its scenario with the expected message.
 
+Update tests read the live updates as a client does. The order test draws random
+steps for one world, such as a held write or a reset, and checks that the world
+ends as a new one. It shrinks a failure and prints a token that replays it.
+[`tear.blood`](tear.blood) lists its settings.
+
 ## Run
 
 Use Blood 0.0.28 offline. Set exactly one absolute reference binary path:

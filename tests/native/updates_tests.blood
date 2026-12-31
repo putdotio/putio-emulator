@@ -1,0 +1,356 @@
+namespace putilator_native
+
+struct UpdatesClients {
+    pub items: Vec<UpdatesClient> = []
+}
+
+fn updates_clients_leave_all(mut clients: UpdatesClients) needs { std.sys.Net } {
+    for i in 0..clients.items.len() {
+        updates_client_leave(mut clients.items[i])
+    }
+}
+
+fn updates_open_added(world: TearAccount, mut clients: UpdatesClients, session: str) -> Result<u64, Failed> needs { std.sys.Net, std.sys.Clock } {
+    let client = updates_client_open(world, session)?
+    let index = clients.items.len()
+    clients.items.push(client)
+    .Ok(index)
+}
+
+fn updates_signed_in_added(world: TearAccount, mut clients: UpdatesClients, session: str) -> Result<u64, Failed> needs { std.sys.Net, std.sys.Clock } {
+    let client = updates_client_signed_in(world, session)?
+    let index = clients.items.len()
+    clients.items.push(client)
+    .Ok(index)
+}
+
+fn updates_send_at(world: TearAccount, mut clients: UpdatesClients, index: u64, message: str) -> Result<u64, Failed> needs { std.sys.Net, std.sys.Clock } {
+    updates_client_send_one(world, mut clients.items[index], message)
+}
+
+fn updates_line_at(mut clients: UpdatesClients, index: u64) -> Result<str, Failed> needs { std.sys.Net, std.sys.Clock } {
+    updates_client_line(mut clients.items[index])
+}
+
+fn updates_next_at(mut clients: UpdatesClients, index: u64) -> Result<UpdatesLine, Failed> needs { std.sys.Net, std.sys.Clock } {
+    updates_client_next(mut clients.items[index])
+}
+
+fn updates_raw_at(mut clients: UpdatesClients, index: u64) -> Result<UpdatesLine, Failed> needs { std.sys.Net, std.sys.Clock } {
+    updates_client_raw(mut clients.items[index])
+}
+
+fn updates_wait_for_at(mut clients: UpdatesClients, index: u64, name: str) -> Result<str, Failed> needs { std.sys.Net, std.sys.Clock } {
+    updates_client_wait_for(mut clients.items[index], name)
+}
+
+fn updates_ends_at(mut clients: UpdatesClients, index: u64) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    updates_client_ends(mut clients.items[index])
+}
+
+fn updates_leave_at(mut clients: UpdatesClients, index: u64) needs { std.sys.Net } {
+    updates_client_leave(mut clients.items[index])
+}
+
+fn updates_run_case(
+    body: (TearAccount, mut UpdatesClients) -> Result<(), Failed>,
+) -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net } {
+    let binary = try { binary_from_env()? } catch {
+        Failed { message } => return .Err(Failed { message })
+    }
+    let folder = try { std.r#test.TempDir.with_prefix("putilator-native-updates")? } catch {
+        std.sys.IoError { kind, .. } => return .Err(Failed { message: "cannot make a temporary directory: $kind" }),
+    }
+    let world = try { start(binary, folder.path())? } catch {
+        Failed { message } => {
+            std.r#test.TempDir.close_quiet(move folder)
+            return .Err(Failed { message })
+        },
+    }
+    let account = tear_account_of(world)
+    let clients = UpdatesClients {}
+    let outcome = body(account, mut clients)
+    stop(move world)
+    updates_clients_leave_all(mut clients)
+    std.r#test.TempDir.close_quiet(move folder)
+    outcome
+}
+
+fn updates_expect(condition: bool, message: str) -> Result<(), Failed> {
+    if condition { .Ok(()) } else { .Err(Failed { message: message.clone() }) }
+}
+
+fn updates_json_equal(a: str, b: str) -> Result<bool, Failed> {
+    let first = try { std.json.Value.parse(a)? } catch {
+        std.json.Bad { .. } => return .Err(Failed { message: "an update value is not JSON" }),
+    }
+    let second = try { std.json.Value.parse(b)? } catch {
+        std.json.Bad { .. } => return .Err(Failed { message: "a reply value is not JSON" }),
+    }
+    .Ok(first == second)
+}
+
+fn updates_test_no_websocket() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net } {
+    updates_run_case({ world, _clients => {
+        let reply = tear_request(world, "GET", "/socket/sockjs/info?t=1", [], [])?
+        updates_expect(reply.status == 200u64, "info status ${reply.status}")?
+        let websocket = tear_json_bool(tear_reply_text(reply), "websocket")?
+        updates_expect(!websocket, "websocket was true")
+    } })
+}
+
+test "updates::says_that_there_is_no_web_socket" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess,
+        std.sys.Clock.Live, std.sys.Net.Live,
+    } {
+        assert tear_ok("updates failure", updates_test_no_websocket())
+    }
+}
+
+fn updates_test_clock_moves_transfer() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net } {
+    updates_run_case({ world, mut clients => {
+        updates_at(world, "10:00:00")?
+        let client = updates_signed_in_added(world, mut clients, "one")?
+        let url = "https://example.com/Tide.mkv"
+        let add_body = "{\"url\":${std.json.encode(url)}}"
+        let added_reply = tear_post_json(world, "/v2/transfers/add", add_body)?
+        updates_expect(added_reply.status == 200u64, "transfer add returned ${added_reply.status}")?
+        let added_transfer = tear_json_raw(tear_reply_text(added_reply), "transfer")?
+        let created = updates_wait_for_at(mut clients, client, "transfer_create")?
+        let equal = updates_json_equal(created, added_transfer)?
+        updates_expect(equal, "transfer_create did not equal the added transfer")?
+        let transfer_id = tear_json_u64(added_transfer, "id")?
+        let cancel_body = "{\"transfer_ids\":\"$transfer_id\"}"
+        let cancelled = tear_post_json(world, "/v2/transfers/cancel", cancel_body)?
+        updates_expect(cancelled.status == 200u64, "transfer cancel returned ${cancelled.status}")?
+        let count = updates_wait_for_at(mut clients, client, "transfers_count")?
+        updates_expect(count == "0", "transfers_count was $count")?
+
+        let added_again = tear_post_json(world, "/v2/transfers/add", add_body)?
+        updates_expect(added_again.status == 200u64, "second transfer add returned ${added_again.status}")?
+        let second_created = updates_wait_for_at(mut clients, client, "transfer_create")?
+        updates_at(world, "10:00:07")?
+        let moving = updates_wait_for_at(mut clients, client, "transfer_update")?
+        let percent = tear_json_u64(moving, "percent_done")?
+        updates_expect(percent == 50u64, "transfer percent_done was $percent")?
+        updates_at(world, "10:01:00")?
+        let file = updates_wait_for_at(mut clients, client, "file_create")?
+        let name = tear_json_str(file, "name")?
+        updates_expect(name == "Tide.mkv", "file name was $name")?
+        let icon = tear_json_str(file, "icon")?
+        updates_expect(icon.starts_with(world.url), "file icon was $icon")?
+        let file_id = tear_json_u64(file, "id")?
+        let mp4_reply = tear_post_json(world, "/v2/files/$file_id/mp4", "{}")?
+        updates_expect(mp4_reply.status == 200u64, "mp4 start returned ${mp4_reply.status}")?
+        let queued = updates_wait_for_at(mut clients, client, "mp4_update")?
+        let expected_queue = "{\"id\":$file_id,\"status\":\"IN_QUEUE\"}"
+        updates_expect(updates_json_equal(queued, expected_queue)?, "mp4_update was $queued")?
+        updates_at(world, "10:02:00")?
+        let done = updates_wait_for_at(mut clients, client, "mp4_update")?
+        let status = tear_json_str(done, "status")?
+        updates_expect(status == "COMPLETED", "mp4_update status was $status")?
+        let cleaned = tear_post_json(world, "/v2/transfers/clean", "{}")?
+        updates_expect(cleaned.status == 200u64, "transfers clean returned ${cleaned.status}")?
+        let created_id = tear_json_u64(second_created, "id")?
+        let deleted = updates_wait_for_at(mut clients, client, "transfer_delete")?
+        let deleted_id = tear_json_u64(deleted, "id")?
+        updates_expect(deleted_id == created_id, "transfer_delete was $deleted_id, expected $created_id")
+    } })
+}
+
+test "updates::hears_how_the_clock_moves_a_transfer" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess,
+        std.sys.Clock.Live, std.sys.Net.Live,
+    } {
+        assert tear_ok("updates failure", updates_test_clock_moves_transfer())
+    }
+}
+
+fn updates_test_other_clients_files() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net } {
+    updates_run_case({ world, mut clients => {
+        let client = updates_signed_in_added(world, mut clients, "one")?
+        let renamed = tear_post_json(world, "/v2/files/rename", "{\"file_id\":1001,\"name\":\"New.mp4\"}")?
+        updates_expect(renamed.status == 200u64, "rename returned ${renamed.status}")?
+        let updated = updates_wait_for_at(mut clients, client, "file_update")?
+        let updated_id = tear_json_u64(updated, "id")?
+        let updated_name = tear_json_str(updated, "name")?
+        updates_expect(updated_id == 1001u64, "file_update id was $updated_id")?
+        updates_expect(updated_name == "New.mp4", "file_update name was $updated_name")?
+        let moved_reply = tear_post_json(world, "/v2/files/move", "{\"file_ids\":\"1001\",\"parent_id\":102}")?
+        updates_expect(moved_reply.status == 200u64, "move returned ${moved_reply.status}")?
+        let moved = updates_wait_for_at(mut clients, client, "file_move")?
+        let moved_id = tear_json_u64(moved, "id")?
+        let old_parent = tear_json_u64(moved, "old_parent_id")?
+        let new_parent = tear_json_u64(moved, "parent_id")?
+        updates_expect(moved_id == 1001u64 && old_parent == 101u64 && new_parent == 102u64, "file_move was $moved")?
+        let deleted_reply = tear_post_json(world, "/v2/files/delete", "{\"file_ids\":\"1001\"}")?
+        updates_expect(deleted_reply.status == 200u64, "delete returned ${deleted_reply.status}")?
+        let deleted = updates_wait_for_at(mut clients, client, "file_delete")?
+        let deleted_id = tear_json_u64(deleted, "id")?
+        updates_expect(deleted_id == 1001u64, "file_delete id was $deleted_id")
+    } })
+}
+
+test "updates::hears_what_other_clients_do_to_files" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess,
+        std.sys.Clock.Live, std.sys.Net.Live,
+    } {
+        assert tear_ok("updates failure", updates_test_other_clients_files())
+    }
+}
+
+fn updates_test_comes_back() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net } {
+    updates_run_case({ world, mut clients => {
+        let old = updates_signed_in_added(world, mut clients, "one")?
+        let first = updates_open_added(world, mut clients, "one")?
+        let conflict = updates_line_at(mut clients, old)?
+        updates_expect(conflict.starts_with("c[2010,"), "old client heard '$conflict'")?
+        updates_ends_at(mut clients, old)?
+        updates_leave_at(mut clients, first)
+        let deleted_reply = tear_post_json(world, "/v2/files/delete", "{\"file_ids\":\"1001\"}")?
+        updates_expect(deleted_reply.status == 200u64, "delete returned ${deleted_reply.status}")?
+        let second = updates_open_added(world, mut clients, "one")?
+        let deleted = updates_wait_for_at(mut clients, second, "file_delete")?
+        let id = tear_json_u64(deleted, "id")?
+        updates_expect(id == 1001u64, "file_delete id was $id")
+    } })
+}
+
+test "updates::a_client_that_comes_back_hears_what_it_missed" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess,
+        std.sys.Clock.Live, std.sys.Net.Live,
+    } {
+        assert tear_ok("updates failure", updates_test_comes_back())
+    }
+}
+
+fn updates_test_refuses() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net } {
+    updates_run_case({ world, mut clients => {
+        let wrong = updates_open_added(world, mut clients, "one")?
+        let opened = updates_line_at(mut clients, wrong)?
+        updates_expect(opened == "o", "wrong client opened with '$opened'")?
+        let first = updates_send_at(world, mut clients, wrong, "nope")?
+        updates_expect(first == 204u64, "nope returned $first")?
+        let second = updates_send_at(world, mut clients, wrong, "putemu-push-token")?
+        updates_expect(second == 404u64, "wrong token returned $second")?
+        let refused = updates_line_at(mut clients, wrong)?
+        updates_expect(refused == "c[4001,\"Unauthorized\"]", "refusal was '$refused'")?
+        updates_ends_at(mut clients, wrong)?
+        let late = updates_send_at(world, mut clients, wrong, "putemu-push-token")?
+        updates_expect(late == 404u64, "late token returned $late")?
+        let client = updates_signed_in_added(world, mut clients, "two")?
+        let custom = updates_send_at(world, mut clients, client, "{\"type\":\"custom\"}")?
+        updates_expect(custom == 501u64, "custom message returned $custom")
+    } })
+}
+
+test "updates::refuses_a_wrong_token_and_other_messages" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess,
+        std.sys.Clock.Live, std.sys.Net.Live,
+    } {
+        assert tear_ok("updates failure", updates_test_refuses())
+    }
+}
+
+fn updates_test_reset_faults() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net } {
+    updates_run_case({ world, mut clients => {
+        let client = updates_signed_in_added(world, mut clients, "one")?
+        tear_reset(world)?
+        updates_ends_at(mut clients, client)?
+        let after_reset = updates_send_at(world, mut clients, client, "putemu-push-token")?
+        updates_expect(after_reset == 404u64, "token after reset returned $after_reset")?
+
+        tear_set_fault(world, "updates.open", "{\"cut_after\":2051}", .Some(1u64))?
+        let cut = updates_signed_in_added(world, mut clients, "two")?
+        clients.items[cut].end_ns = std.sys.Clock.now() + 2_000_000_000u64
+        updates_ends_at(mut clients, cut)?
+
+        tear_set_fault(world, "updates.open", "{\"stall_after\":2051}", .None)?
+        let stalled = updates_signed_in_added(world, mut clients, "three")?
+        let deleted_reply = tear_post_json(world, "/v2/files/delete", "{\"file_ids\":\"1001\"}")?
+        updates_expect(deleted_reply.status == 200u64, "delete returned ${deleted_reply.status}")?
+        let began = std.sys.Clock.now()
+        let line = updates_next_at(mut clients, stalled)?
+        match line {
+            .Silent => {},
+            _ => return .Err(Failed { message: "the stalled updates did not stay silent" }),
+        }
+        let elapsed = std.sys.Clock.now() - began
+        updates_expect(elapsed > 2_000_000_000u64, "the stalled updates gave up after $elapsed ns")
+    } })
+}
+
+test "updates::a_reset_and_faults_end_updates" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess,
+        std.sys.Clock.Live, std.sys.Net.Live,
+    } {
+        assert tear_ok("updates failure", updates_test_reset_faults())
+    }
+}
+
+fn updates_test_unreached_byte() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net } {
+    updates_run_case({ world, mut clients => {
+        tear_set_fault(world, "updates.open", "{\"change_byte\":1000000}", .Some(1u64))?
+        let client = updates_signed_in_added(world, mut clients, "one")?
+        updates_leave_at(mut clients, client)
+        let fault = tear_faults_first(world)?
+        updates_expect(fault.times == 1u64, "fault times was ${fault.times}")?
+        updates_expect(fault.acted == 0u64, "fault acted was ${fault.acted}")
+    } })
+}
+
+test "updates::a_fault_on_a_byte_that_never_comes_does_not_count" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess,
+        std.sys.Clock.Live, std.sys.Net.Live,
+    } {
+        assert tear_ok("updates failure", updates_test_unreached_byte())
+    }
+}
+
+fn updates_test_close_world() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net } {
+    updates_run_case({ root, mut clients => {
+        let world = tear_world_open(root, "{}")?
+        let client = updates_signed_in_added(world, mut clients, "one")?
+        tear_world_close(world)?
+        updates_ends_at(mut clients, client)
+    } })
+}
+
+test "updates::closing_a_world_ends_its_updates" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess,
+        std.sys.Clock.Live, std.sys.Net.Live,
+    } {
+        assert tear_ok("updates failure", updates_test_close_world())
+    }
+}
+
+fn updates_test_quiet_beats() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net } {
+    updates_run_case({ world, mut clients => {
+        let client = updates_signed_in_added(world, mut clients, "one")?
+        let began = std.sys.Clock.now()
+        let line = updates_raw_at(mut clients, client)?
+        match line {
+            .Line { text } => updates_expect(text == "h", "the quiet line was '$text'")?,
+            _ => return .Err(Failed { message: "the quiet connection did not beat" }),
+        }
+        let quiet = std.sys.Clock.now() - began
+        updates_expect(quiet < 12_000_000_000u64, "the quiet connection took $quiet ns")
+    } })
+}
+
+test "updates::a_quiet_connection_beats" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess,
+        std.sys.Clock.Live, std.sys.Net.Live,
+    } {
+        assert tear_ok("updates failure", updates_test_quiet_beats())
+    }
+}

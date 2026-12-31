@@ -1,0 +1,1529 @@
+/// Draws event orders, checks them and shrinks a failure. This is the part of Tear 0.4.0
+/// (https://github.com/anomalyco/tear, pbt/spec) that the order tests need: the same seed
+/// draws the same steps, and Tear reads the tokens. It reads only `tpbt2_` tokens.
+///
+///   PBT_SEED=<u64>          draws the same steps again
+///   PBT_REPLAY=tpbt2_...    runs only the case of a token that a failure printed
+///   PBT_MAX_RUNS=<n>        changes the number of runs
+///   PBT_PROFILE=nightly     searches and shrinks for longer
+///   PBT_STATS=1             prints how often each label was seen
+///   PBT_FAILURE_DIR=<path>  keeps failures there instead of .tear-failures, or nowhere with `none`
+namespace putilator_native
+
+pub const TEAR_U64_MAX: u64 = 0xffff_ffff_ffff_ffffu64
+const TEAR_RUN_SEED: u64 = 0x52554e5f53454544u64
+const TEAR_ARG: u64 = 0
+const TEAR_COLLECTION: u64 = 1
+const TEAR_ELEM: u64 = 2
+const TEAR_ALT: u64 = 3
+const TEAR_MAX_CHOICES: u64 = 65_536
+const TEAR_MAX_SAFE_INT: u64 = 9_007_199_254_740_991
+
+@derive(Copy, Eq)
+pub struct TearAtom {
+    pub value: u64
+    pub width: u64
+}
+
+@derive(Copy, Eq)
+pub struct TearSpan {
+    pub kind: u64
+    pub start: u64
+    pub end: u64
+}
+
+@derive(Copy, Eq)
+pub enum TearFailureKind {
+    Assertion
+    Defect
+}
+
+pub struct TearBodyFailure {
+    pub kind: TearFailureKind
+    pub message: str
+}
+
+pub struct TearCollector {
+    pub labels: Vec<str> = []
+}
+
+pub fn TearCollector.add(mut c: TearCollector, label: str) {
+    if !c.labels.contains(label) { c.labels.push(label.clone()) }
+}
+
+pub struct TearCase {
+    pub atoms: Vec<TearAtom> = []
+    pub spans: Vec<TearSpan> = []
+    pub value: Vec<str> = []
+    pub labels: Vec<str> = []
+    pub failure: Option<TearBodyFailure> = .None
+}
+
+pub struct TearChoices {
+    pub has_random: bool = false
+    pub random_state: u64 = 0
+    pub tape: Vec<u64> = []
+    pub atoms: Vec<TearAtom> = []
+    pub spans: Vec<TearSpan> = []
+    open: Vec<u64> = []
+}
+
+@overflow(wrap)
+pub fn tear_random_step(state: u64) -> (u64, u64) {
+    let next = state + 0x9e37_79b9_7f4a_7c15u64
+    let z = next
+    z = ((z ^ (z >> 30u64)) * 0xbf58_476d_1ce4_e5b9u64)
+    z = ((z ^ (z >> 27u64)) * 0x94d0_49bb_1331_11ebu64)
+    (next, z ^ (z >> 31u64))
+}
+
+pub fn tear_mix(value: u64) -> u64 {
+    let (_, out) = tear_random_step(value)
+    out
+}
+
+pub fn tear_trial_seed(seed: u64, attempt: u64) -> u64 {
+    let first = tear_mix(seed ^ TEAR_RUN_SEED)
+    tear_mix(first ^ attempt)
+}
+
+pub fn tear_choices_from_seed(seed: u64) -> TearChoices {
+    TearChoices { has_random: true, random_state: seed }
+}
+
+pub fn tear_choices_from_tape(atoms: Vec<TearAtom>) -> TearChoices {
+    let tape: Vec<u64> = []
+    for atom in atoms { tape.push(atom.value) }
+    TearChoices { has_random: false, tape }
+}
+
+pub fn tear_random_below(mut c: TearChoices, width: u64) -> u64 {
+    if width == 1 { return 0 }
+    let threshold = (TEAR_U64_MAX % width + 1u64) % width
+    loop {
+        let (next_state, drawn) = tear_random_step(c.random_state)
+        c.random_state = next_state
+        if drawn >= threshold { return drawn % width }
+    }
+}
+
+pub fn tear_random_chance(mut c: TearChoices, p: f64) -> bool {
+    if p <= 0.0 { return false }
+    if p >= 1.0 { return true }
+    let width: u64 = 9_007_199_254_740_992u64
+    let drawn = tear_random_below(mut c, width)
+    drawn.to_f64() < p * width.to_f64()
+}
+
+pub fn tear_choices_record(mut c: TearChoices, value: u64, width: u64) -> u64 {
+    c.atoms.push(TearAtom { value, width })
+    value
+}
+
+pub fn tear_choices_replay(mut c: TearChoices, width: u64) -> u64 {
+    let at = c.atoms.len()
+    let raw = if at < c.tape.len() { c.tape[at] } else { 0u64 }
+    let value = std.num.min(raw, width - 1u64)
+    c.atoms.push(TearAtom { value, width })
+    value
+}
+
+pub fn tear_choices_begin(mut c: TearChoices, kind: u64, from: u64) {
+    let index = c.spans.len()
+    c.spans.push(TearSpan { kind, start: from, end: from })
+    c.open.push(index)
+}
+
+pub fn tear_choices_begin_here(mut c: TearChoices, kind: u64) {
+    let from = c.atoms.len()
+    tear_choices_begin(mut c, kind, from)
+}
+
+pub fn tear_choices_end(mut c: TearChoices) {
+    let index = c.open.pop() ?? { return }
+    c.spans[index].end = c.atoms.len()
+}
+
+pub struct TearList {
+    pub names: Vec<str>
+    pub weights: Vec<u64>
+    pub total: u64
+    pub min: u64
+    pub max: u64
+}
+
+fn tear_list_push(mut names: Vec<str>, mut weights: Vec<u64>, name: str, weight: u64) {
+    names.push(name.clone())
+    weights.push(weight)
+}
+
+pub fn tear_steps_list(include_more: bool) -> TearList {
+    let names: Vec<str> = []
+    let weights: Vec<u64> = []
+    tear_list_push(mut names, mut weights, "Write", 3)
+    tear_list_push(mut names, mut weights, "BeginWrite", 1)
+    tear_list_push(mut names, mut weights, "EndWrite", 1)
+    tear_list_push(mut names, mut weights, "Leave", 1)
+    tear_list_push(mut names, mut weights, "OpenStalledVideo", 1)
+    tear_list_push(mut names, mut weights, "Hold", 2)
+    tear_list_push(mut names, mut weights, "FailOnce", 1)
+    tear_list_push(mut names, mut weights, "Release", 1)
+    tear_list_push(mut names, mut weights, "ClearFaults", 1)
+    tear_list_push(mut names, mut weights, "Reset", 2)
+    if include_more { tear_list_push(mut names, mut weights, "More", 1) }
+    let total = if include_more { 15u64 } else { 14u64 }
+    TearList { names, weights, total, min: 1, max: 12 }
+}
+
+fn tear_list_pick(list: TearList, mut choices: TearChoices) -> str {
+    let from = choices.atoms.len()
+    tear_choices_begin(mut choices, TEAR_ALT, from)
+    let index: u64 = 0
+    if choices.has_random {
+        let ticket = tear_random_below(mut choices, list.total)
+        let remaining = ticket
+        let at = 0u64
+        while at < list.names.len() {
+            if remaining < list.weights[at] {
+                index = at
+                break
+            }
+            remaining -= list.weights[at]
+            at += 1
+        }
+        let _ = tear_choices_record(mut choices, index, list.names.len())
+    } else {
+        index = tear_choices_replay(mut choices, list.names.len())
+    }
+    tear_choices_end(mut choices)
+    list.names[index].clone()
+}
+
+pub fn tear_list_draw(list: TearList, mut choices: TearChoices) -> Vec<str> {
+    let result: Vec<str> = []
+    tear_choices_begin_here(mut choices, TEAR_ARG)
+    tear_choices_begin_here(mut choices, TEAR_COLLECTION)
+    let more: f64 = 0.0
+    let one_more = false
+    if choices.has_random && list.min < list.max {
+        let mode = tear_random_below(mut choices, 16)
+        let usual = std.num.min(8u64, list.max - list.min)
+        if mode == 1 {
+            one_more = true
+        } else if mode == 2 {
+            more = 0.95
+        } else if mode > 2 {
+            more = usual.to_f64() / (usual.to_f64() + 1.0)
+        }
+    }
+    while result.len() < list.max {
+        let from = choices.atoms.len()
+        if result.len() < list.min {
+            let _ = tear_choices_record(mut choices, 0u64, 1u64)
+        } else {
+            let goes_on = if choices.has_random {
+                let flag = if one_more {
+                    result.len() == list.min
+                } else {
+                    tear_random_chance(mut choices, more)
+                }
+                tear_choices_record(mut choices, if flag { 1u64 } else { 0u64 }, 2u64)
+            } else {
+                tear_choices_replay(mut choices, 2u64)
+            }
+            if goes_on == 0 { break }
+        }
+        tear_choices_begin(mut choices, TEAR_ELEM, from)
+        let name = tear_list_pick(list, mut choices)
+        result.push(move name)
+        tear_choices_end(mut choices)
+    }
+    tear_choices_end(mut choices)
+    tear_choices_end(mut choices)
+    result
+}
+
+pub fn tear_draw_example(mut choices: TearChoices) -> Vec<str> {
+    tear_list_draw(tear_steps_list(false), mut choices)
+}
+
+pub fn tear_draw_example_more(mut choices: TearChoices) -> Vec<str> {
+    tear_list_draw(tear_steps_list(true), mut choices)
+}
+
+pub fn tear_draw_orders(mut choices: TearChoices) -> Vec<str> {
+    tear_list_draw(tear_steps_list(false), mut choices)
+}
+
+// Replay tokens
+
+pub struct TearOwner {
+    pub name: str
+    pub file: str
+}
+
+fn tear_uleb(mut out: std.bytes.Bytes, value: u64) {
+    let v = value
+    while v > 0x7fu64 {
+        out.push_byte((v % 128u64).to_u8() | 0x80u8)
+        v = v / 128u64
+    }
+    out.push_byte(v.to_u8())
+}
+
+fn tear_with_length(mut out: std.bytes.Bytes, bytes: [u8]) {
+    tear_uleb(mut out, bytes.len())
+    out.push_bytes(bytes)
+}
+
+fn tear_identity_step(hi: u64, lo: u64, byte: u8) -> (u64, u64) {
+    let hlo = lo ^ byte.to_u64()
+    let lo_low = std.u64.wrapping_mul(hlo, 315u64)
+    let lo_hi = std.u64.mul_hi(hlo, 315u64)
+    let hi_hi = std.u64.wrapping_mul(hi, 315u64)
+    let shifted = hlo << 24u64
+    let hi1 = std.u64.wrapping_add(hi_hi, lo_hi)
+    let new_hi = std.u64.wrapping_add(hi1, shifted)
+    (new_hi, lo_low)
+}
+
+pub fn tear_identity_of(owner: TearOwner) -> Vec<u8> {
+    let hi: u64 = 0x6c62_272e_07bb_0142u64
+    let lo: u64 = 0x62b8_2175_6295_c58du64
+    let material = std.bytes.Bytes.new()
+    material.push_str("tear-pbt-identity-v1\n")
+    tear_with_length(mut material, owner.name)
+    tear_with_length(mut material, owner.file)
+    let h = hi
+    let l = lo
+    for byte in material.view_of() {
+        let (nh, nl) = tear_identity_step(h, l, byte)
+        h = nh
+        l = nl
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_u64_be(h)
+    out.push_u64_be(l)
+    out.into_vec()
+}
+
+pub fn tear_encode_token(owner: TearOwner, seed: u64, atoms: Vec<TearAtom>, spans: Vec<TearSpan>) -> str {
+    let payload = std.bytes.Bytes.new()
+    payload.push_bytes([84u8, 80u8, 66u8, 84u8, 2u8, 0u8])
+    payload.push_u64_be(seed)
+    payload.push_byte(1u8)
+    payload.push_byte(3u8)
+    let name_bytes = std.bytes.of_str(owner.name)
+    tear_uleb(mut payload, 1u64)
+    tear_with_length(mut payload, name_bytes.view_of())
+    let file_bytes = std.bytes.of_str(owner.file)
+    tear_uleb(mut payload, 2u64)
+    tear_with_length(mut payload, file_bytes.view_of())
+    let identity = tear_identity_of(owner)
+    tear_uleb(mut payload, 3u64)
+    tear_with_length(mut payload, identity.view_of())
+    tear_uleb(mut payload, atoms.len())
+    for atom in atoms {
+        tear_uleb(mut payload, atom.value)
+        tear_uleb(mut payload, atom.width)
+        tear_uleb(mut payload, 0u64)
+    }
+    tear_uleb(mut payload, spans.len())
+    for span in spans {
+        payload.push_byte(span.kind.to_u8())
+        tear_uleb(mut payload, span.start)
+        tear_uleb(mut payload, span.end - span.start)
+    }
+    let check = std.hash.crc32c(payload.view_of())
+    payload.push_u32_be(check)
+    let encoded = std.enc.base64_str(payload.view_of(), .UrlNoPad)
+    "tpbt2_$encoded"
+}
+
+pub struct TearDecoded {
+    pub seed: u64
+    pub atoms: Vec<TearAtom>
+}
+
+struct TearField {
+    id: u64
+    bytes: Vec<u8>
+}
+
+struct TearReader {
+    bytes: Vec<u8>
+    place: u64 = 0
+}
+
+fn tear_reader_byte(mut r: TearReader) -> u8 fails { Failed } {
+    if r.place >= r.bytes.len() { fail Failed { message: "the replay token ends early" } }
+    let byte = r.bytes[r.place]
+    r.place += 1
+    byte
+}
+
+fn tear_reader_number(mut r: TearReader) -> u64 fails { Failed } {
+    let value: u64 = 0
+    let scale: u64 = 1
+    loop {
+        let next = tear_reader_byte(mut r)?
+        if scale != 1u64 && next == 0u8 { fail Failed { message: "a number in the replay token is too long" } }
+        let digit = (next & 0x7fu8).to_u64()
+        if digit != 0 {
+            if scale > TEAR_MAX_SAFE_INT / digit { fail Failed { message: "a number in the replay token is too large" } }
+            let add = digit * scale
+            if add > TEAR_MAX_SAFE_INT - value { fail Failed { message: "a number in the replay token is too large" } }
+            value += add
+        }
+        if next < 0x80u8 { return value }
+        if scale > TEAR_MAX_SAFE_INT / 128u64 { fail Failed { message: "a number in the replay token is too large" } }
+        scale *= 128u64
+    }
+}
+
+fn tear_utf8(bytes: Vec<u8>) -> str {
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+fn tear_fields_text(fields: Vec<TearField>, id: u64, fallback: str) -> str {
+    for field in fields {
+        if field.id == id { return tear_utf8(field.bytes) }
+    }
+    fallback.clone()
+}
+
+fn tear_bytes_equal(a: Vec<u8>, b: Vec<u8>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+pub fn tear_decode_token(owner: TearOwner, token: str) -> Result<TearDecoded, Failed> {
+    let outcome: Result<TearDecoded, Failed> = try {
+        .Ok(tear_decode_token_inner(owner, token)?)
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    outcome
+}
+
+fn tear_decode_token_inner(owner: TearOwner, token: str) -> TearDecoded fails { Failed } {
+    if !token.starts_with("tpbt2_") {
+        fail Failed { message: "a replay token starts with tpbt2_" }
+    }
+    let text = token[6..token.len()].clone()
+    let decoded = try {
+        std.enc.base64_decode_vec_with(std.bytes.of_str(text).view_of(), .UrlNoPad, .Strict)?
+    } catch {
+        std.Malformed { .. } => fail Failed { message: "the replay token is cut off or damaged (${text.len()} characters after the prefix)" },
+    }
+    let canonical = std.enc.base64_str(decoded.view_of(), .UrlNoPad)
+    let intact = canonical == text && decoded.len() >= 18u64
+    if !intact {
+        fail Failed { message: "the replay token is cut off or damaged (${text.len()} characters after the prefix)" }
+    }
+    let payload_len = decoded.len() - 4u64
+    let payload = decoded.slice(0u64, payload_len)
+    let check_bytes = decoded.slice(payload_len, decoded.len())
+    let check: u32 = (check_bytes[0].to_u64() << 24u64).to_u32() |
+        (check_bytes[1].to_u64() << 16u64).to_u32() |
+        (check_bytes[2].to_u64() << 8u64).to_u32() |
+        check_bytes[3].to_u64().to_u32()
+    let actual = std.hash.crc32c(payload.view_of())
+    if actual != check {
+        fail Failed { message: "the replay token is cut off or damaged (${text.len()} characters after the prefix)" }
+    }
+    let magic = [84u8, 80u8, 66u8, 84u8, 2u8, 0u8]
+    for i in 0..6u64 {
+        if payload[i] != magic[i] { fail Failed { message: "not a token of a property" } }
+    }
+    let seed: u64 = 0
+    for i in 0..8u64 {
+        seed = (seed << 8u64) | payload[6u64 + i].to_u64()
+    }
+    let reader = TearReader { bytes: payload, place: 14u64 }
+    let kind = tear_reader_byte(mut reader)?
+    if kind != 1u8 { fail Failed { message: "an unknown kind of identity" } }
+    let field_count = tear_reader_number(mut reader)?
+    let fields: Vec<TearField> = []
+    let last: u64 = 0
+    let left = field_count
+    while left > 0u64 {
+        let id = tear_reader_number(mut reader)?
+        let length = tear_reader_number(mut reader)?
+        if !(id > last && reader.place + length <= reader.bytes.len()) {
+            fail Failed { message: "a bad identity" }
+        }
+        let start = reader.place
+        let bytes = reader.bytes.slice(start, start + length)
+        fields.push(TearField { id, bytes })
+        last = id
+        reader.place += length
+        left -= 1u64
+    }
+    let identity = tear_identity_of(owner)
+    let matched = false
+    for field in fields {
+        if field.id == 3u64 && tear_bytes_equal(field.bytes, identity) { matched = true }
+    }
+    if !matched {
+        let property = tear_fields_text(fields, 1u64, "no property")
+        let file = tear_fields_text(fields, 2u64, "no file")
+        fail Failed { message: "this token belongs to '$property' in $file, not '${owner.name}' in ${owner.file}" }
+    }
+    let count = tear_reader_number(mut reader)?
+    if count > TEAR_MAX_CHOICES { fail Failed { message: "too many choices" } }
+    let atoms: Vec<TearAtom> = []
+    let atom_index = 0u64
+    while atom_index < count {
+        let value = tear_reader_number(mut reader)?
+        let width = tear_reader_number(mut reader)?
+        let pad = tear_reader_number(mut reader)?
+        if pad != 0u64 { fail Failed { message: "this token doesn't match this property" } }
+        if !(value < width) { fail Failed { message: "a bad choice" } }
+        atoms.push(TearAtom { value, width })
+        atom_index += 1u64
+    }
+    let span_count = tear_reader_number(mut reader)?
+    let span_index = 0u64
+    while span_index < span_count {
+        let span_kind = tear_reader_byte(mut reader)?
+        let from = tear_reader_number(mut reader)?
+        let length = tear_reader_number(mut reader)?
+        if !(span_kind <= 4u8 && from + length <= count) {
+            fail Failed { message: "a bad span" }
+        }
+        span_index += 1u64
+    }
+    if reader.place != reader.bytes.len() {
+        fail Failed { message: "the replay token has more than a case" }
+    }
+    TearDecoded { seed, atoms }
+}
+
+fn tear_atoms_equal(a: Vec<TearAtom>, b: Vec<TearAtom>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i].value != b[i].value || a[i].width != b[i].width { return false }
+    }
+    true
+}
+
+fn tear_is_simpler(a: Vec<TearAtom>, b: Vec<TearAtom>) -> bool {
+    if a.len() != b.len() { return a.len() < b.len() }
+    for i in 0..a.len() {
+        if a[i].value != b[i].value { return a[i].value < b[i].value }
+    }
+    false
+}
+
+fn tear_elements_of(spans: Vec<TearSpan>) -> Vec<TearSpan> {
+    let out: Vec<TearSpan> = []
+    for span in spans {
+        if span.kind == TEAR_ELEM { out.push(span) }
+    }
+    out
+}
+
+fn tear_key_of(atoms: Vec<TearAtom>) -> str {
+    let key = ""
+    for i in 0..atoms.len() {
+        if i > 0u64 { key.push(",") }
+        std.text.push_u64(mut key, atoms[i].value)
+        key.push("/")
+        std.text.push_u64(mut key, atoms[i].width)
+    }
+    key
+}
+
+fn tear_value_at(atoms: Vec<TearAtom>, index: u64) -> u64 {
+    if index < atoms.len() { atoms[index].value } else { 0u64 }
+}
+
+fn tear_atoms_all_zero(atoms: Vec<TearAtom>, from: u64, end: u64) -> bool {
+    if from >= end || end > atoms.len() { return true }
+    for i in from..end {
+        if atoms[i].value != 0u64 { return false }
+    }
+    true
+}
+
+fn tear_with_changes(atoms: Vec<TearAtom>, changes: Vec<(u64, u64)>) -> Vec<TearAtom> {
+    let out: Vec<TearAtom> = []
+    for i in 0..atoms.len() {
+        let value = atoms[i].value
+        for change in changes {
+            if change.0 == i { value = change.1 }
+        }
+        out.push(TearAtom { value, width: atoms[i].width })
+    }
+    out
+}
+
+struct TearShrinkState {
+    best: TearCase
+    trials: u64 = 0
+    stalls: u64 = 0
+    improved: bool = false
+    seen: Set<str> = Set.new()
+    first_kind: TearFailureKind = .Assertion
+    max_trials: u64 = 0
+    max_stalls: u64 = 0
+}
+
+fn tear_can_go_on(st: TearShrinkState) -> bool {
+    st.trials < st.max_trials && st.stalls < st.max_stalls
+}
+
+fn tear_attempt(
+    mut st: TearShrinkState,
+    atoms: Vec<TearAtom>,
+    draw: (mut TearChoices) -> Vec<str>,
+    body: (Vec<str>, mut TearCollector) -> Result<(), TearBodyFailure>,
+) -> bool {
+    if !tear_can_go_on(st) { return false }
+    let key = tear_key_of(atoms)
+    if st.seen.contains(key) { return false }
+    st.seen.insert(key)
+    st.trials += 1
+    let found = tear_run_tape(atoms, draw, body)
+    st.seen.insert(tear_key_of(found.atoms))
+    let same_kind = match found.failure {
+        .Some(f) => f.kind == st.first_kind,
+        .None => false,
+    }
+    if !same_kind || !tear_is_simpler(found.atoms, st.best.atoms) {
+        st.stalls += 1
+        return false
+    }
+    st.best = found
+    st.stalls = 0
+    st.improved = true
+    true
+}
+
+fn tear_shrink_clear_spans(
+    mut st: TearShrinkState,
+    draw: (mut TearChoices) -> Vec<str>,
+    body: (Vec<str>, mut TearCollector) -> Result<(), TearBodyFailure>,
+) {
+    let index: i64 = 0
+    while index < st.best.spans.len().to_i64() && tear_can_go_on(st) {
+        let span = st.best.spans[index.to_u64()]
+        if span.kind == TEAR_ELEM || tear_atoms_all_zero(st.best.atoms, span.start, span.end) {
+            index += 1
+            continue
+        }
+        let changes: Vec<(u64, u64)> = []
+        for place in span.start..span.end { changes.push((place, 0u64)) }
+        let cleared = tear_with_changes(st.best.atoms, changes)
+        if tear_attempt(mut st, cleared, draw, body) {
+            index = 0
+        } else {
+            index += 1
+        }
+    }
+}
+
+fn tear_shrink_delete_some(
+    mut st: TearShrinkState,
+    draw: (mut TearChoices) -> Vec<str>,
+    body: (Vec<str>, mut TearCollector) -> Result<(), TearBodyFailure>,
+) -> bool {
+    let elements = tear_elements_of(st.best.spans)
+    let list: Option<TearSpan> = .None
+    for span in st.best.spans {
+        if span.kind == TEAR_COLLECTION {
+            list = .Some(span)
+            break
+        }
+    }
+    let .Some(list_span) = list else { return false }
+    if elements.is_empty() { return false }
+    let stop = elements[elements.len() - 1u64].end == list_span.end
+    let element_count = elements.len()
+    let size: i64 = std.num.max(1u64, element_count >> 1u64).to_i64()
+    while size >= 1 && tear_can_go_on(st) {
+        let index: i64 = element_count.to_i64() - size
+        while index >= 0 && tear_can_go_on(st) {
+            let first = elements[index.to_u64()]
+            let last = elements[(index + size - 1i64).to_u64()]
+            let shorter: Vec<TearAtom> = []
+            for i in 0..first.start { shorter.push(st.best.atoms[i]) }
+            for i in last.end..list_span.end { shorter.push(st.best.atoms[i]) }
+            if stop { shorter.push(TearAtom { value: 0u64, width: 2u64 }) }
+            for i in list_span.end..st.best.atoms.len() { shorter.push(st.best.atoms[i]) }
+            if tear_attempt(mut st, shorter, draw, body) { return true }
+            index -= 1
+        }
+        size = size >> 1
+    }
+    false
+}
+
+fn tear_shrink_lower_each(
+    mut st: TearShrinkState,
+    draw: (mut TearChoices) -> Vec<str>,
+    body: (Vec<str>, mut TearCollector) -> Result<(), TearBodyFailure>,
+) {
+    let index: u64 = 0
+    while index < st.best.atoms.len() && tear_can_go_on(st) {
+        let value = tear_value_at(st.best.atoms, index)
+        if value != 0u64 {
+            let zeroed = tear_with_changes(st.best.atoms, [(index, 0u64)])
+            if !tear_attempt(mut st, zeroed, draw, body) {
+                let low: u64 = 1
+                let high = value
+                while low < high && tear_can_go_on(st) && tear_value_at(st.best.atoms, index) > 0u64 {
+                    let middle = low + ((high - low) >> 1u64)
+                    if middle >= st.best.atoms[index].width { break }
+                    let changed = tear_with_changes(st.best.atoms, [(index, middle)])
+                    if tear_attempt(mut st, changed, draw, body) {
+                        high = tear_value_at(st.best.atoms, index)
+                    } else {
+                        low = middle + 1u64
+                    }
+                }
+            }
+        }
+        index += 1u64
+    }
+}
+
+fn tear_shrink_sort_neighbours(
+    mut st: TearShrinkState,
+    draw: (mut TearChoices) -> Vec<str>,
+    body: (Vec<str>, mut TearCollector) -> Result<(), TearBodyFailure>,
+) {
+    let elements = tear_elements_of(st.best.spans)
+    let index: u64 = 0
+    while index + 1u64 < elements.len() && tear_can_go_on(st) {
+        let left = elements[index]
+        let right = elements[index + 1u64]
+        if left.end == right.start && right.end <= st.best.atoms.len() {
+            let a: Vec<TearAtom> = []
+            for i in left.start..left.end { a.push(st.best.atoms[i]) }
+            let b: Vec<TearAtom> = []
+            for i in right.start..right.end { b.push(st.best.atoms[i]) }
+            if tear_is_simpler(b, a) {
+                let swapped: Vec<TearAtom> = []
+                for i in 0..left.start { swapped.push(st.best.atoms[i]) }
+                for atom in b { swapped.push(atom) }
+                for atom in a { swapped.push(atom) }
+                for i in right.end..st.best.atoms.len() { swapped.push(st.best.atoms[i]) }
+                if tear_attempt(mut st, swapped, draw, body) { return }
+            }
+        }
+        index += 1u64
+    }
+}
+
+fn tear_shrink_both_limit(st: TearShrinkState, i: u64, j: u64) -> u64 {
+    std.num.min(tear_value_at(st.best.atoms, i), tear_value_at(st.best.atoms, j))
+}
+
+fn tear_shrink_search_down_both(
+    mut st: TearShrinkState,
+    draw: (mut TearChoices) -> Vec<str>,
+    body: (Vec<str>, mut TearCollector) -> Result<(), TearBodyFailure>,
+    i: u64,
+    j: u64,
+    high: u64,
+) {
+    let low: u64 = 1
+    let bound = high
+    while low <= bound && tear_can_go_on(st) {
+        let middle = low + (bound - low + 1u64) / 2u64
+        let most = tear_shrink_both_limit(st, i, j)
+        if middle > most {
+            bound = most
+        } else {
+            let vi = tear_value_at(st.best.atoms, i)
+            let vj = tear_value_at(st.best.atoms, j)
+            let changed = tear_with_changes(st.best.atoms, [(i, vi - middle), (j, vj - middle)])
+            if tear_attempt(mut st, changed, draw, body) {
+                low = 1
+                bound = tear_shrink_both_limit(st, i, j)
+                if bound == 0u64 { return }
+            } else {
+                bound = middle - 1u64
+            }
+        }
+    }
+}
+
+fn tear_shrink_move_room(st: TearShrinkState, i: u64, j: u64) -> u64 {
+    if j >= st.best.atoms.len() { return 0 }
+    let vi = tear_value_at(st.best.atoms, i)
+    let vj = tear_value_at(st.best.atoms, j)
+    std.num.min(vi, st.best.atoms[j].width - 1u64 - vj)
+}
+
+fn tear_shrink_search_down_move(
+    mut st: TearShrinkState,
+    draw: (mut TearChoices) -> Vec<str>,
+    body: (Vec<str>, mut TearCollector) -> Result<(), TearBodyFailure>,
+    i: u64,
+    j: u64,
+    high: u64,
+) {
+    let low: u64 = 1
+    let bound = high
+    while low <= bound && tear_can_go_on(st) {
+        let middle = low + (bound - low + 1u64) / 2u64
+        let most = tear_shrink_move_room(st, i, j)
+        if middle > most {
+            bound = most
+        } else {
+            let vi = tear_value_at(st.best.atoms, i)
+            let vj = tear_value_at(st.best.atoms, j)
+            let changed = tear_with_changes(st.best.atoms, [(i, vi - middle), (j, vj + middle)])
+            if tear_attempt(mut st, changed, draw, body) {
+                low = 1
+                bound = tear_shrink_move_room(st, i, j)
+                if bound == 0u64 { return }
+            } else {
+                bound = middle - 1u64
+            }
+        }
+    }
+}
+
+fn tear_shrink_change_pairs(
+    mut st: TearShrinkState,
+    draw: (mut TearChoices) -> Vec<str>,
+    body: (Vec<str>, mut TearCollector) -> Result<(), TearBodyFailure>,
+) {
+    let free: Vec<u64> = []
+    for index in 0..st.best.atoms.len() {
+        if st.best.atoms[index].width != 1u64 { free.push(index) }
+    }
+    let p: u64 = 0
+    while p < free.len() && tear_can_go_on(st) {
+        let q = p + 1u64
+        let limit_q = std.num.min(free.len(), p + 5u64)
+        while q < limit_q && tear_can_go_on(st) {
+            let i = free[p]
+            let j = free[q]
+            if j >= st.best.atoms.len() { break }
+            let both = tear_shrink_both_limit(st, i, j)
+            if i < st.best.atoms.len() && both > 0u64 && st.best.atoms[i].width == st.best.atoms[j].width {
+                let highest = both
+                let zeroed = tear_with_changes(st.best.atoms, [(i, 0u64), (j, 0u64)])
+                if !tear_attempt(mut st, zeroed, draw, body) {
+                    tear_shrink_search_down_both(mut st, draw, body, i, j, highest)
+                }
+            }
+            if tear_can_go_on(st) && j < st.best.atoms.len() {
+                let room = tear_shrink_move_room(st, i, j)
+                if room > 0u64 {
+                    let most = room
+                    let vi = tear_value_at(st.best.atoms, i)
+                    let vj = tear_value_at(st.best.atoms, j)
+                    let moved = tear_with_changes(st.best.atoms, [(i, vi - most), (j, vj + most)])
+                    if !tear_attempt(mut st, moved, draw, body) && tear_can_go_on(st) {
+                        tear_shrink_search_down_move(mut st, draw, body, i, j, most - 1u64)
+                    }
+                }
+            }
+            if q == p + 1u64 && tear_can_go_on(st) && j < st.best.atoms.len() && i < st.best.atoms.len() && tear_value_at(st.best.atoms, i) > 0u64 {
+                let highest = st.best.atoms[j].width - 1u64
+                let changed = tear_with_changes(st.best.atoms, [(i, 0u64), (j, highest)])
+                if !tear_attempt(mut st, changed, draw, body) && tear_can_go_on(st) {
+                    let vi = tear_value_at(st.best.atoms, i)
+                    let changed2 = tear_with_changes(st.best.atoms, [(i, vi - 1u64), (j, highest)])
+                    let _ = tear_attempt(mut st, changed2, draw, body)
+                }
+            }
+            q += 1u64
+        }
+        p += 1u64
+    }
+}
+
+pub struct TearShrinkResult {
+    pub best: TearCase
+    pub trials: u64
+}
+
+pub fn tear_shrink(
+    first: TearCase,
+    draw: (mut TearChoices) -> Vec<str>,
+    body: (Vec<str>, mut TearCollector) -> Result<(), TearBodyFailure>,
+    max_trials: u64,
+    max_stalls: u64,
+) -> TearShrinkResult {
+    let first_kind = match first.failure {
+        .Some(f) => f.kind,
+        .None => TearFailureKind.Assertion,
+    }
+    let st = TearShrinkState {
+        best: first.clone(),
+        seen: Set.new(),
+        first_kind,
+        max_trials,
+        max_stalls,
+    }
+    st.seen.insert(tear_key_of(first.atoms))
+    let again = true
+    while again && tear_can_go_on(st) {
+        st.improved = false
+        tear_shrink_clear_spans(mut st, draw, body)
+        while tear_can_go_on(st) && tear_shrink_delete_some(mut st, draw, body) {}
+        tear_shrink_lower_each(mut st, draw, body)
+        tear_shrink_sort_neighbours(mut st, draw, body)
+        tear_shrink_change_pairs(mut st, draw, body)
+        again = st.improved
+    }
+    TearShrinkResult { best: st.best, trials: st.trials }
+}
+
+// Runs and property reports
+
+pub fn tear_run_seed(
+    seed: u64,
+    draw: (mut TearChoices) -> Vec<str>,
+    body: (Vec<str>, mut TearCollector) -> Result<(), TearBodyFailure>,
+) -> TearCase {
+    let choices = tear_choices_from_seed(seed)
+    let value = draw(mut choices)
+    let collector = TearCollector {}
+    let result = body(value, mut collector)
+    let failure: Option<TearBodyFailure> = match result {
+        .Ok(_) => .None,
+        .Err(err) => .Some(err),
+    }
+    TearCase {
+        atoms: choices.atoms.clone(),
+        spans: choices.spans.clone(),
+        value,
+        labels: collector.labels.clone(),
+        failure,
+    }
+}
+
+pub fn tear_run_tape(
+    tape_atoms: Vec<TearAtom>,
+    draw: (mut TearChoices) -> Vec<str>,
+    body: (Vec<str>, mut TearCollector) -> Result<(), TearBodyFailure>,
+) -> TearCase {
+    let choices = tear_choices_from_tape(tape_atoms)
+    let value = draw(mut choices)
+    let collector = TearCollector {}
+    let result = body(value, mut collector)
+    let failure: Option<TearBodyFailure> = match result {
+        .Ok(_) => .None,
+        .Err(err) => .Some(err),
+    }
+    TearCase {
+        atoms: choices.atoms.clone(),
+        spans: choices.spans.clone(),
+        value,
+        labels: collector.labels.clone(),
+        failure,
+    }
+}
+
+@derive(Copy)
+pub struct TearProfile {
+    pub runs: u64
+    pub trials: u64
+    pub stalls: u64
+    pub slow_case_ms: u64
+    pub budget_ms: Option<u64>
+}
+
+pub fn tear_profile_pr() -> TearProfile {
+    TearProfile { runs: 100, trials: 1000, stalls: 200, slow_case_ms: 2000, budget_ms: .Some(30_000) }
+}
+
+pub fn tear_profile_nightly() -> TearProfile {
+    TearProfile { runs: 1000, trials: 5000, stalls: 500, slow_case_ms: 10_000, budget_ms: .None }
+}
+
+pub struct TearSettings {
+    pub seed: u64
+    pub replay: Option<str>
+    pub profile: TearProfile
+    pub folder: Option<str>
+    pub stats: bool
+}
+
+pub struct TearProperty {
+    pub name: str
+    pub file: str
+    pub identity_file: str
+    pub cover: Vec<(str, u64)> = []
+    pub parallel: u64 = 1
+}
+
+pub struct TearReport {
+    pub runs: u64
+    pub hits: Map<str, u64>
+}
+
+pub struct TearPropertyError {
+    pub label: str
+    pub message: str
+    pub value: Vec<str>
+    pub token: str
+}
+
+struct TearStoredEntry {
+    test_id: str
+    operator: str
+    token: str
+    flaky: bool
+}
+
+struct TearFailedRun {
+    found: TearCase
+    seed: u64
+}
+
+struct TearBatchItem {
+    own: u64
+    found: TearCase
+    elapsed_ms: f64
+}
+
+struct TearCoverage {
+    label: str
+    percent: u64
+    hits: u64
+    status: str
+}
+
+fn tear_coverage(runs: u64, hits: u64, percent: u64) -> str {
+    let z: f64 = 6.1094102
+    let share = percent.to_f64() / 100.0
+    if share == 0.0 {
+        if hits > 0u64 { return "met" } else { return "undecided" }
+    }
+    let r = runs.to_f64()
+    let p = hits.to_f64() / r
+    let zz = z * z
+    let inner = (p * (1.0 - p)) / r + zz / (4.0 * r * r)
+    let root = std.f64.sqrt(inner)
+    let denom = 1.0 + zz / r
+    let low = (p + zz / (2.0 * r) - z * root) / denom
+    if low >= 0.9 * share { return "met" }
+    let high = (p + zz / (2.0 * r) + z * root) / denom
+    if high < share { return "insufficient" }
+    "undecided"
+}
+
+fn tear_store_stem(name: str) -> str {
+    let out = std.bytes.Bytes.new()
+    let in_run = false
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        let allowed = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '.' || b == '-'
+        if allowed {
+            out.push_byte(b)
+            in_run = false
+        } else if !in_run {
+            out.push_byte(95u8)
+            in_run = true
+        }
+    }
+    let collapsed = std.bytes.Bytes.new()
+    let last_underscore = false
+    for i in 0..out.len() {
+        let b = out.byte(i)
+        if b == 95u8 {
+            if !last_underscore { collapsed.push_byte(b) }
+            last_underscore = true
+        } else {
+            collapsed.push_byte(b)
+            last_underscore = false
+        }
+    }
+    let text = std.text.from_utf8_lossy(collapsed.view_of())
+    let start = 0u64
+    while start < text.len() {
+        let b = text.byte(start)
+        if b == '_' || b == '.' { start += 1 } else { break }
+    }
+    let end = text.len()
+    while end > start {
+        let b = text.byte(end - 1u64)
+        if b == '_' || b == '.' { end -= 1 } else { break }
+    }
+    text[start..end].clone()
+}
+
+fn tear_store_path(folder: Option<str>, name: str) -> Option<str> {
+    let .Some(base) = folder else { return .None }
+    let stem = tear_store_stem(name)
+    .Some(std.path.join(base, "$stem.jsonl"))
+}
+
+fn tear_store_load(folder: Option<str>, name: str) -> Result<Vec<TearStoredEntry>, Failed> needs { std.sys.Fs } {
+    let path = tear_store_path(folder, name) ?? { return .Ok([]) }
+    let exists = try { std.sys.Fs.exists(path)? } catch {
+        std.sys.IoError { kind, .. } => return .Err(Failed { message: "reading failures: $kind" }),
+    }
+    if !exists { return .Ok([]) }
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, .. } => return .Err(Failed { message: "reading failures: $kind" }),
+        std.Malformed { .. } => return .Err(Failed { message: "the failure file is not UTF-8" }),
+    }
+    let entries: Vec<TearStoredEntry> = []
+    for line in text.lines() {
+        if line.is_empty() { continue }
+        let c = std.json.Cursor.new(line)
+        let parsed: Result<TearStoredEntry, Failed> = try {
+            let test_id = c.field("testId")?.as_str()?
+            let origin = c.field("origin")?
+            let operator = origin.field("operator")?.as_str()?
+            let token = c.field("token")?.as_str()?
+            let flaky = c.opt_bool("flaky")? ?? false
+            Result.Ok(TearStoredEntry { test_id, operator, token, flaky })
+        } catch {
+            std.json.Bad { .. } => Result.Err(Failed { message: "a saved failure is not JSON" }),
+        }
+        match parsed {
+            .Ok(entry) => entries.push(entry),
+            .Err(err) => return .Err(err),
+        }
+    }
+    .Ok(entries)
+}
+
+fn tear_store_entry_json(entry: TearStoredEntry, recorded_at: str) -> str {
+    let verdict = if entry.operator == "defect" { "defect" } else { "assertionFailed" }
+    let flaky = if entry.flaky { "true" } else { "false" }
+    "{\"v\":1,\"testId\":${std.json.encode(entry.test_id)},\"origin\":{\"property\":\"default\",\"operator\":${std.json.encode(entry.operator)},\"verdict\":${std.json.encode(verdict)}},\"token\":${std.json.encode(entry.token)},\"flaky\":$flaky,\"recordedAt\":${std.json.encode(recorded_at)}}"
+}
+
+fn tear_store_save(
+    folder: Option<str>,
+    name: str,
+    entries: Vec<TearStoredEntry>,
+    recorded_at: str,
+) -> Result<Option<str>, Failed> needs { std.sys.Fs } {
+    let path = tear_store_path(folder, name) ?? { return .Ok(.None) }
+    if entries.is_empty() {
+        let exists = try { std.sys.Fs.exists(path)? } catch {
+            std.sys.IoError { kind, .. } => return .Err(Failed { message: "removing failures: $kind" }),
+        }
+        if exists {
+            try { std.sys.Fs.remove(path)? } catch {
+                std.sys.IoError { kind, .. } => return .Err(Failed { message: "removing failures: $kind" }),
+            }
+        }
+        return .Ok(.None)
+    }
+    let parent = std.path.parent(path) ?? ""
+    if !parent.is_empty() {
+        try { std.sys.Fs.make_dir_all(parent)? } catch {
+            std.sys.IoError { kind, .. } => return .Err(Failed { message: "saving failures: $kind" }),
+        }
+    }
+    let lines: Vec<str> = []
+    for entry in entries {
+        let line = tear_store_entry_json(entry, recorded_at)
+        line.push("\n")
+        lines.push(move line)
+    }
+    lines.sort()
+    let text = ""
+    for line in lines { text.push(line) }
+    let bytes = std.bytes.of_str(text)
+    try { std.sys.Fs.write_atomic(path, bytes.view_of())? } catch {
+        std.sys.IoError { kind, .. } => return .Err(Failed { message: "saving failures: $kind" }),
+    }
+    .Ok(.Some(path))
+}
+
+fn tear_recorded_at() -> str needs { std.sys.Clock } {
+    std.time.format_rfc3339(std.sys.Clock.wall())
+}
+
+fn tear_report_error(
+    prop: TearProperty,
+    label: str,
+    found: TearCase,
+    seed: u64,
+    token: str,
+    more: str,
+) -> TearPropertyError {
+    let first = match found.failure {
+        .Some(f) => f.message.clone(),
+        .None => "failure",
+    }
+    let message = first
+    message.push("\n  case:   ")
+    message.push(std.json.encode<Vec<str>>(found.value))
+    message.push("\n  seed:   PBT_SEED=$seed$more")
+    message.push("\n  replay: PBT_REPLAY=$token blood test --release --offline --frozen -k '${prop.name}' (${prop.file})")
+    TearPropertyError { label: label.clone(), message, value: found.value.clone(), token: token.clone() }
+}
+
+fn tear_kind_name(kind: TearFailureKind) -> str {
+    match kind {
+        .Defect => "defect",
+        .Assertion => "assertion",
+    }
+}
+
+fn tear_remember(
+    owner: TearOwner,
+    prop: TearProperty,
+    saved: Vec<TearStoredEntry>,
+    replayed_ops: Set<str>,
+    folder: Option<str>,
+    kind: TearFailureKind,
+    token: str,
+    flaky: bool,
+    recorded_at: str,
+) -> Result<Option<str>, Failed> needs { std.sys.Fs } {
+    let operator = tear_kind_name(kind)
+    let old_index: Option<u64> = .None
+    for i in 0..saved.len() {
+        if saved[i].test_id == prop.name && saved[i].operator == operator {
+            old_index = .Some(i)
+            break
+        }
+    }
+    let entry = TearStoredEntry {
+        test_id: prop.name.clone(),
+        operator: operator.clone(),
+        token: token.clone(),
+        flaky,
+    }
+    let keeps_old = false
+    if old_index is .Some(index) && !flaky && !replayed_ops.contains(operator) {
+        let old_token = saved[index].token.clone()
+        let new_decoded = tear_decode_token(owner, token)
+        let old_decoded = tear_decode_token(owner, old_token)
+        if new_decoded is .Ok(new_d) && old_decoded is .Ok(old_d) {
+            keeps_old = !tear_is_simpler(new_d.atoms, old_d.atoms)
+        }
+    }
+    let next: Vec<TearStoredEntry> = []
+    for i in 0..saved.len() {
+        if old_index is .Some(index) && i == index { continue }
+        next.push(TearStoredEntry {
+            test_id: saved[i].test_id.clone(),
+            operator: saved[i].operator.clone(),
+            token: saved[i].token.clone(),
+            flaky: saved[i].flaky,
+        })
+    }
+    if old_index is .Some(index) && keeps_old {
+        next.push(TearStoredEntry {
+            test_id: saved[index].test_id.clone(),
+            operator: saved[index].operator.clone(),
+            token: saved[index].token.clone(),
+            flaky: saved[index].flaky,
+        })
+    } else {
+        next.push(entry)
+    }
+    tear_store_save(folder, prop.name, next, recorded_at)
+}
+
+fn tear_parallel_batch(
+    count: u64,
+    base_run: u64,
+    seed: u64,
+    draw: (mut TearChoices) -> Vec<str>,
+    body: (Vec<str>, mut TearCollector) -> Result<(), TearBodyFailure>,
+) -> Vec<TearBatchItem> needs { std.sys.Clock, std.tasks.Tasks } {
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<TearBatchItem, std.tasks.NoError>>()
+        let index = 0u64
+        while index < count {
+            let own = tear_trial_seed(seed, base_run + index)
+            tasks.push_linear(fork {
+                let local_own = own
+                let from = std.sys.Clock.now()
+                let found = tear_run_seed(local_own, draw, body)
+                let elapsed_ns = std.sys.Clock.now() - from
+                let elapsed_ms = elapsed_ns.to_f64() / 1_000_000.0
+                TearBatchItem { own: local_own, found, elapsed_ms }
+            })
+            index += 1u64
+        }
+        let out: Vec<TearBatchItem> = []
+        Vec.drain_with(move tasks) { move task => out.push(task.join_ok()) }
+        out
+    }
+}
+
+pub fn tear_check_property(
+    prop: TearProperty,
+    draw: (mut TearChoices) -> Vec<str>,
+    body: (Vec<str>, mut TearCollector) -> Result<(), TearBodyFailure>,
+    settings: TearSettings,
+    say: str -> (),
+) -> Result<TearReport, TearPropertyError> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let owner = TearOwner { name: prop.name.clone(), file: prop.identity_file.clone() }
+    let recorded_at = tear_recorded_at()
+    if settings.replay is .Some(replay_view) {
+        let token = replay_view.clone()
+        let decoded = match tear_decode_token(owner, token) {
+            .Ok(value) => value,
+            .Err(Failed { message }) => {
+                return .Err(TearPropertyError { label: "replayed", message, value: [], token })
+            },
+        }
+        let found = tear_run_tape(decoded.atoms, draw, body)
+        if !tear_atoms_equal(found.atoms, decoded.atoms) {
+            return .Err(TearPropertyError {
+                label: "replayed",
+                message: "this token doesn't match this property",
+                value: found.value,
+                token,
+            })
+        }
+        if found.failure is .Some(_) {
+            let new_token = tear_encode_token(owner, decoded.seed, found.atoms, found.spans)
+            return .Err(tear_report_error(prop, "replayed", found, settings.seed, new_token, ""))
+        }
+        return .Ok(TearReport { runs: 1u64, hits: Map.new() })
+    }
+
+    let saved = match tear_store_load(settings.folder, prop.name) {
+        .Ok(entries) => entries,
+        .Err(Failed { message }) => {
+            return .Err(TearPropertyError { label: "failed", message, value: [], token: "" })
+        },
+    }
+    let replayed_ops: Set<str> = Set.new()
+    let failed: Option<TearFailedRun> = .None
+    for entry in saved {
+        if entry.test_id != prop.name { continue }
+        replayed_ops.insert(entry.operator.clone())
+        let decoded = match tear_decode_token(owner, entry.token) {
+            .Ok(value) => value,
+            .Err(_) => continue,
+        }
+        let found = tear_run_tape(decoded.atoms, draw, body)
+        if found.failure is .Some(_) {
+            failed = .Some(TearFailedRun { found, seed: decoded.seed })
+            break
+        }
+    }
+
+    let hits: Map<str, u64> = Map.new()
+    for pair in prop.cover { hits.insert(pair.0.clone(), 0u64) }
+    let runs: u64 = 0
+    let target = settings.profile.runs
+    let slow: u64 = 0
+    let batch: Vec<TearBatchItem> = []
+    let batch_pos: u64 = 0
+    let began = std.sys.Clock.now()
+    while failed.is_none() {
+        while failed.is_none() && runs < target {
+            if batch.is_empty() {
+                batch_pos = 0
+                let count = std.num.min(prop.parallel, target - runs)
+                let base_run = runs
+                if count <= 1u64 {
+                    let own = tear_trial_seed(settings.seed, base_run)
+                    let from = std.sys.Clock.now()
+                    let found = tear_run_seed(own, draw, body)
+                    let elapsed_ns = std.sys.Clock.now() - from
+                    let elapsed_ms = elapsed_ns.to_f64() / 1_000_000.0
+                    batch.push(TearBatchItem { own, found, elapsed_ms })
+                } else {
+                    batch = tear_parallel_batch(count, base_run, settings.seed, draw, body)
+                }
+            }
+            let item = batch[batch_pos]
+            let own = item.own
+            let elapsed_ms = item.elapsed_ms
+            let found = item.found.clone()
+            batch_pos += 1u64
+            if batch_pos >= batch.len() {
+                batch.clear()
+                batch_pos = 0
+            }
+            if found.failure is .Some(_) {
+                failed = .Some(TearFailedRun { found, seed: own })
+                break
+            }
+            runs += 1u64
+            for label in found.labels {
+                let current = hits.lookup(label) ?? 0u64
+                hits.insert(label.clone(), current + 1u64)
+            }
+            if elapsed_ms > settings.profile.slow_case_ms.to_f64() {
+                slow += 1u64
+                if slow == 1u64 {
+                    let shown = std.text.fmt_f64_fixed(elapsed_ms, 0)
+                    say("a slow run of ${prop.name}: $shown ms")
+                }
+                if slow == 3u64 {
+                    return .Err(TearPropertyError {
+                        label: "TooSlow",
+                        message: "3 runs took more than ${settings.profile.slow_case_ms} ms (PBT_SEED=${settings.seed})",
+                        value: [],
+                        token: "",
+                    })
+                }
+            }
+            if settings.profile.budget_ms is .Some(budget) {
+                let total_ms = (std.sys.Clock.now() - began).to_f64() / 1_000_000.0
+                if total_ms > budget.to_f64() {
+                    return .Err(TearPropertyError {
+                        label: "TooSlow",
+                        message: "$runs runs took more than $budget ms (PBT_SEED=${settings.seed})",
+                        value: [],
+                        token: "",
+                    })
+                }
+            }
+        }
+        if failed.is_some() { break }
+        let has_insufficient = false
+        let has_undecided = false
+        for pair in prop.cover {
+            let h = hits.lookup(pair.0) ?? 0u64
+            let status = tear_coverage(runs, h, pair.1)
+            if status == "insufficient" { has_insufficient = true }
+            if status == "undecided" { has_undecided = true }
+        }
+        let is_open = !has_insufficient && has_undecided
+        if !is_open || target >= settings.profile.runs * 100u64 { break }
+        target = std.num.min(target + 100u64, settings.profile.runs * 100u64)
+    }
+
+    match failed.take() {
+        .Some(fail_run) => {
+            let kind = match fail_run.found.failure {
+                .Some(f) => f.kind,
+                .None => TearFailureKind.Assertion,
+            }
+            let again = tear_run_tape(fail_run.found.atoms, draw, body)
+            let again_kind: Option<TearFailureKind> = match again.failure {
+                .Some(f) => .Some(f.kind),
+                .None => .None,
+            }
+            if again_kind != .Some(kind) {
+                let token = tear_encode_token(owner, fail_run.seed, fail_run.found.atoms, fail_run.found.spans)
+                let _ = tear_remember(owner, prop, saved, replayed_ops, settings.folder, kind, token, true, recorded_at)
+                return .Err(tear_report_error(prop, "FlakyFailure (it did not fail again)", fail_run.found, settings.seed, token, ""))
+            }
+            let shrunk = tear_shrink(again, draw, body, settings.profile.trials, settings.profile.stalls)
+            let token = tear_encode_token(owner, fail_run.seed, shrunk.best.atoms, shrunk.best.spans)
+            let saved_path = match tear_remember(owner, prop, saved, replayed_ops, settings.folder, kind, token, false, recorded_at) {
+                .Ok(path) => path,
+                .Err(Failed { message }) => {
+                    return .Err(TearPropertyError { label: "failed", message, value: [], token })
+                },
+            }
+            let more = "\n  shrunk: from ${fail_run.found.atoms.len()} to ${shrunk.best.atoms.len()} choices in ${shrunk.trials} runs"
+            if saved_path is .Some(path) { more.push("\n  saved:  $path") }
+            let label = "failed after $runs runs"
+            .Err(tear_report_error(prop, label, shrunk.best, settings.seed, token, more))
+        },
+        .None => {
+            let results: Vec<TearCoverage> = []
+            for pair in prop.cover {
+                let h = hits.lookup(pair.0) ?? 0u64
+                let status = tear_coverage(runs, h, pair.1)
+                results.push(TearCoverage { label: pair.0.clone(), percent: pair.1, hits: h, status })
+            }
+            if settings.stats {
+                for result in results {
+                    say("${prop.name}: ${result.label} in ${result.hits} of $runs runs")
+                }
+            }
+            let unmet: Vec<str> = []
+            for result in results {
+                if result.status != "met" {
+                    let share = if runs == 0u64 { 0.0 } else { result.hits.to_f64() / runs.to_f64() * 100.0 }
+                    let shown = if result.hits > 0u64 { result.status.clone() } else { "never hit" }
+                    unmet.push("${result.label} in ${std.text.fmt_f64_fixed(share, 1)}% of runs, needs ${result.percent}% ($shown)")
+                }
+            }
+            if !unmet.is_empty() {
+                let text = std.text.join(unmet, "; ")
+                return .Err(TearPropertyError {
+                    label: "InsufficientCoverage",
+                    message: "$text after $runs runs (PBT_SEED=${settings.seed})",
+                    value: [],
+                    token: "",
+                })
+            }
+            if replayed_ops.len() > 0u64 {
+                let remaining: Vec<TearStoredEntry> = []
+                for entry in saved {
+                    if entry.test_id != prop.name {
+                        remaining.push(TearStoredEntry {
+                            test_id: entry.test_id.clone(),
+                            operator: entry.operator.clone(),
+                            token: entry.token.clone(),
+                            flaky: entry.flaky,
+                        })
+                    }
+                }
+                let _ = tear_store_save(settings.folder, prop.name, remaining, recorded_at)
+            }
+            .Ok(TearReport { runs, hits })
+        },
+    }
+}
+
+pub fn tear_settings_from_env() -> Result<TearSettings, Failed> needs { std.sys.Env, std.sys.Random } {
+    let seed: u64 = 0
+    let seed_text = std.sys.Env.var("PBT_SEED") ?? ""
+    if !seed_text.is_empty() {
+        seed = try { std.num.parse_u64(seed_text)? } catch {
+            std.Malformed { .. } => return .Err(Failed { message: "PBT_SEED is a number of 64 bits" }),
+            std.Overflow { .. } => return .Err(Failed { message: "PBT_SEED is a number of 64 bits" }),
+        }
+    } else {
+        let bytes = try { std.sys.Random.bytes(8u64)? } catch {
+            std.os.Errno { .. } => return .Err(Failed { message: "cannot draw a seed" }),
+        }
+        for byte in bytes { seed = (seed << 8u64) | byte.to_u64() }
+    }
+    let replay: Option<str> = match std.sys.Env.var("PBT_REPLAY") {
+        .Some(text) if !text.is_empty() => .Some(text),
+        _ => .None,
+    }
+    let asked = std.sys.Env.var("PBT_PROFILE") ?? ""
+    let profile_name = if asked.is_empty() { "pr" } else { asked }
+    let profile = if profile_name == "nightly" {
+        tear_profile_nightly()
+    } else if profile_name == "pr" {
+        tear_profile_pr()
+    } else if replay is .None {
+        return .Err(Failed { message: "PBT_PROFILE is one of pr, nightly" })
+    } else {
+        tear_profile_pr()
+    }
+    if std.sys.Env.var("PBT_MAX_RUNS") is .Some(text) {
+        if !text.is_empty() {
+            let runs = try { std.num.parse_u64(text)? } catch {
+                std.Malformed { .. } => return .Err(Failed { message: "PBT_MAX_RUNS is a positive number" }),
+                std.Overflow { .. } => return .Err(Failed { message: "PBT_MAX_RUNS is a positive number" }),
+            }
+            if runs == 0u64 || runs > TEAR_MAX_SAFE_INT {
+                return .Err(Failed { message: "PBT_MAX_RUNS is a positive number" })
+            }
+            profile.runs = runs
+        }
+    }
+    let folder_text = std.sys.Env.var("PBT_FAILURE_DIR") ?? ""
+    let trimmed = folder_text.trim()
+    let folder = if trimmed.is_empty() {
+        let pwd = std.sys.Env.var("PWD") ?? "."
+        std.path.normalize(std.path.join(pwd, "../../.tear-failures"))
+    } else {
+        trimmed.clone()
+    }
+    let store_folder: Option<str> = if std.text.eq_ignore_ascii_case(folder, "none") { .None } else { .Some(folder) }
+    let stats = match std.sys.Env.var("PBT_STATS") {
+        .Some(text) => text == "1" || text == "true",
+        .None => false,
+    }
+    .Ok(TearSettings { seed, replay, profile, folder: store_folder, stats })
+}

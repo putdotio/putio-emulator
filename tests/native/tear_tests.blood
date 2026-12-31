@@ -1,0 +1,414 @@
+namespace putilator_native
+
+fn tear_quick_settings(replay: Option<str>, folder: Option<str>) -> TearSettings {
+    TearSettings { seed: 7u64, replay: replay.clone(), profile: tear_profile_pr(), folder: folder.clone(), stats: false }
+}
+
+fn tear_example_property() -> TearProperty {
+    TearProperty { name: "example", file: "example.test.mjs", identity_file: "example.test.mjs", cover: [], parallel: 1 }
+}
+
+fn tear_same_names(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+fn tear_expect_contains(actual: str, needle: str, what: str) -> Result<(), Failed> {
+    if !actual.contains(needle) {
+        return .Err(Failed { message: "$what: expected '$needle' in: $actual" })
+    }
+    .Ok(())
+}
+
+fn tear_hold_body(steps: Vec<str>, mut _collect: TearCollector) -> Result<(), TearBodyFailure> {
+    let hold: Option<u64> = .None
+    for i in 0..steps.len() {
+        if steps[i] == "Hold" {
+            hold = .Some(i)
+            break
+        }
+    }
+    if hold is .Some(index) {
+        for i in index..steps.len() {
+            if steps[i] == "Reset" {
+                return .Err(TearBodyFailure { kind: .Assertion, message: "a reset after a hold" })
+            }
+        }
+    }
+    .Ok(())
+}
+
+fn tear_ok_body(steps: Vec<str>, mut _collect: TearCollector) -> Result<(), TearBodyFailure> {
+    .Ok(())
+}
+
+fn tear_fail_body(steps: Vec<str>, mut _collect: TearCollector) -> Result<(), TearBodyFailure> {
+    .Err(TearBodyFailure { kind: .Assertion, message: "deliberate failure" })
+}
+
+fn tear_test_failure_shrinks_and_replays() -> Result<(), Failed> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let prop = tear_example_property()
+    let failure = match tear_check_property(
+        prop,
+        tear_draw_example,
+        { steps, mut c => tear_hold_body(steps, mut c) },
+        tear_quick_settings(.None, .None),
+        { _: str => {} },
+    ) {
+        .Err(err) => err,
+        .Ok(_) => return .Err(Failed { message: "expected the hold/reset property to fail" }),
+    }
+    if !tear_same_names(failure.value, ["Hold", "Reset"].to_vec()) {
+        return .Err(Failed { message: "the shrunk case was not Hold, Reset" })
+    }
+    tear_expect_contains(failure.message, "PBT_SEED=7\n", "the failure message")?
+
+    let replay = tear_quick_settings(.Some(failure.token.clone()), .None)
+    let replayed = match tear_check_property(
+        prop,
+        tear_draw_example,
+        { steps, mut c => tear_hold_body(steps, mut c) },
+        replay,
+        { _: str => {} },
+    ) {
+        .Err(err) => err,
+        .Ok(_) => return .Err(Failed { message: "the replayed case did not fail" }),
+    }
+    if replayed.label != "replayed" { return .Err(Failed { message: "the replay label was ${replayed.label}" }) }
+    if !tear_same_names(replayed.value, ["Hold", "Reset"].to_vec()) {
+        return .Err(Failed { message: "the replayed case was not Hold, Reset" })
+    }
+    if replayed.token != failure.token { return .Err(Failed { message: "the replay token changed" }) }
+
+    let replay_ok = tear_quick_settings(.Some(failure.token.clone()), .None)
+    let passed = match tear_check_property(
+        prop,
+        tear_draw_example,
+        { steps, mut c => tear_ok_body(steps, mut c) },
+        replay_ok,
+        { _: str => {} },
+    ) {
+        .Ok(report) => report,
+        .Err(err) => return .Err(Failed { message: "the passing replay failed: ${err.message}" }),
+    }
+    if passed.runs != 1u64 { return .Err(Failed { message: "the passing replay ran ${passed.runs} times" }) }
+
+    let other = TearProperty { name: "other", file: "example.test.mjs", identity_file: "example.test.mjs", cover: [], parallel: 1 }
+    let wrong_owner = match tear_check_property(
+        other,
+        tear_draw_example,
+        { steps, mut c => tear_hold_body(steps, mut c) },
+        tear_quick_settings(.Some(failure.token.clone()), .None),
+        { _: str => {} },
+    ) {
+        .Err(err) => err,
+        .Ok(_) => return .Err(Failed { message: "another property accepted the token" }),
+    }
+    tear_expect_contains(wrong_owner.message, "this token belongs to 'example'", "another property")?
+
+    let cut = failure.token[0..failure.token.len() - 3u64].clone()
+    let damaged = match tear_check_property(
+        prop,
+        tear_draw_example,
+        { steps, mut c => tear_hold_body(steps, mut c) },
+        tear_quick_settings(.Some(cut), .None),
+        { _: str => {} },
+    ) {
+        .Err(err) => err,
+        .Ok(_) => return .Err(Failed { message: "a cut off token was accepted" }),
+    }
+    tear_expect_contains(damaged.message, "cut off or damaged", "a cut off token")?
+
+    let mismatch = match tear_check_property(
+        prop,
+        tear_draw_example_more,
+        { steps, mut c => tear_hold_body(steps, mut c) },
+        tear_quick_settings(.Some(failure.token.clone()), .None),
+        { _: str => {} },
+    ) {
+        .Err(err) => err,
+        .Ok(_) => return .Err(Failed { message: "another draw accepted the token" }),
+    }
+    tear_expect_contains(mismatch.message, "doesn't match this property", "another draw")?
+    .Ok(())
+}
+
+test "property::a_failure_shrinks_and_replays" {
+    provide { std.tasks.PoolTasks, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio } {
+        assert tear_ok("property failure", tear_test_failure_shrinks_and_replays())
+    }
+}
+
+fn tear_rare_body(steps: Vec<str>, mut collect: TearCollector) -> Result<(), TearBodyFailure> {
+    collect.add("any")
+    let all_leave = true
+    for step in steps {
+        if step != "Leave" { all_leave = false }
+    }
+    if steps.len() == 12u64 && all_leave { collect.add("rare") }
+    .Ok(())
+}
+
+fn tear_test_too_rare() -> Result<(), Failed> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let prop = TearProperty {
+        name: "example", file: "example.test.mjs", identity_file: "example.test.mjs",
+        cover: [("any", 90u64), ("rare", 10u64)], parallel: 1,
+    }
+    let failure = match tear_check_property(
+        prop,
+        tear_draw_example,
+        { steps, mut c => tear_rare_body(steps, mut c) },
+        tear_quick_settings(.None, .None),
+        { _: str => {} },
+    ) {
+        .Err(err) => err,
+        .Ok(_) => return .Err(Failed { message: "the rare label did not fail" }),
+    }
+    if failure.label != "InsufficientCoverage" {
+        return .Err(Failed { message: "the rare label failed as ${failure.label}" })
+    }
+    tear_expect_contains(failure.message, "rare in 0.0% of runs, needs 10% (never hit)", "the rare label")?
+
+    let only_any = TearProperty {
+        name: "example", file: "example.test.mjs", identity_file: "example.test.mjs",
+        cover: [("any", 90u64)], parallel: 1,
+    }
+    let report = match tear_check_property(
+        only_any,
+        tear_draw_example,
+        { steps, mut c => tear_rare_body(steps, mut c) },
+        tear_quick_settings(.None, .None),
+        { _: str => {} },
+    ) {
+        .Ok(value) => value,
+        .Err(err) => return .Err(Failed { message: "the any label failed: ${err.message}" }),
+    }
+    if report.runs != 200u64 { return .Err(Failed { message: "the any label stopped at ${report.runs} runs" }) }
+    if report.hits.lookup("any") != .Some(200u64) {
+        return .Err(Failed { message: "the any label hit count is wrong" })
+    }
+    .Ok(())
+}
+
+test "property::a_label_that_is_too_rare_fails" {
+    provide { std.tasks.PoolTasks, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio } {
+        assert tear_ok("property failure", tear_test_too_rare())
+    }
+}
+
+fn tear_test_saved_failure_runs_first() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let folder = try { std.r#test.TempDir.with_prefix("putemu-property-")? } catch {
+        std.sys.IoError { kind, .. } => return .Err(Failed { message: "cannot make a temporary directory: $kind" }),
+    }
+    defer std.r#test.TempDir.close_quiet(move folder)
+    let path = folder.path().clone()
+    let prop = tear_example_property()
+    match tear_check_property(
+        prop,
+        tear_draw_example,
+        { steps, mut c => tear_hold_body(steps, mut c) },
+        tear_quick_settings(.None, .Some(path.clone())),
+        { _: str => {} },
+    ) {
+        .Err(_) => {},
+        .Ok(_) => return .Err(Failed { message: "the saved property did not fail" }),
+    }
+    let listed = try { std.sys.Fs.list(path)? } catch {
+        std.sys.IoError { kind, .. } => return .Err(Failed { message: "listing failures: $kind" }),
+    }
+    let saved_file = std.path.join(path, "example.jsonl")
+    let exists = try { std.sys.Fs.exists(saved_file)? } catch {
+        std.sys.IoError { kind, .. } => return .Err(Failed { message: "checking the saved failure: $kind" }),
+    }
+    if listed.len() != 1u64 || !exists {
+        return .Err(Failed { message: "the saved failure file was not example.jsonl" })
+    }
+    let seen = std.sync.Shared.new_mutex<Vec<Vec<str>>>([])
+    let replayed = tear_check_property(
+        prop,
+        tear_draw_example,
+        { steps, mut _c => {
+            std.sync.Shared.with_mutex(seen, |mut rows: Vec<Vec<str>>| { rows.push(steps.clone()) })
+            .Ok(())
+        } },
+        tear_quick_settings(.None, .Some(path.clone())),
+        { _: str => {} },
+    )
+    let seen_rows = std.sync.Shared.with_mutex(seen, |mut rows: Vec<Vec<str>>| -> Vec<Vec<str>> { rows.clone() })
+    std.sync.Shared.release_mutex(move seen)
+    match replayed {
+        .Ok(_) => {},
+        .Err(err) => return .Err(Failed { message: "the saved property still failed: ${err.message}" }),
+    }
+    if seen_rows.len() != 101u64 { return .Err(Failed { message: "the saved failure saw ${seen_rows.len()} runs" }) }
+    if !tear_same_names(seen_rows[0], ["Hold", "Reset"].to_vec()) {
+        return .Err(Failed { message: "the saved failure did not run first" })
+    }
+    let after = try { std.sys.Fs.list(path)? } catch {
+        std.sys.IoError { kind, .. } => return .Err(Failed { message: "listing failures after pass: $kind" }),
+    }
+    if !after.is_empty() { return .Err(Failed { message: "the passing property left saved failures" }) }
+    .Ok(())
+}
+
+test "property::a_saved_failure_runs_first_until_it_passes" {
+    provide { std.tasks.PoolTasks, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio } {
+        assert tear_ok("property failure", tear_test_saved_failure_runs_first())
+    }
+}
+
+fn tear_test_flaky() -> Result<(), Failed> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let times = std.sync.Shared.new_mutex<u64>(0u64)
+    let outcome = tear_check_property(
+        tear_example_property(),
+        tear_draw_example,
+        { _steps, mut _c => {
+            let current = std.sync.Shared.with_mutex(times, |mut n: u64| -> u64 {
+                let value = n
+                n += 1u64
+                value
+            })
+            if current == 0u64 {
+                .Err(TearBodyFailure { kind: .Assertion, message: "only once" })
+            } else {
+                .Ok(())
+            }
+        } },
+        tear_quick_settings(.None, .None),
+        { _: str => {} },
+    )
+    std.sync.Shared.release_mutex(move times)
+    let failure = match outcome {
+        .Err(err) => err,
+        .Ok(_) => return .Err(Failed { message: "the flaky property passed" }),
+    }
+    if !failure.label.starts_with("FlakyFailure") {
+        return .Err(Failed { message: "the flaky property was labelled ${failure.label}" })
+    }
+    .Ok(())
+}
+
+test "property::a_failure_that_does_not_come_back_is_flaky" {
+    provide { std.tasks.PoolTasks, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio } {
+        assert tear_ok("property failure", tear_test_flaky())
+    }
+}
+
+fn tear_test_token_parity() -> Result<(), Failed> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let expected = "tpbt2_VFBCVAIAmXp1J1Zm1OYBAwEHZXhhbXBsZQIQZXhhbXBsZS50ZXN0Lm1qcwMQ1f73qUCIl9sP_O8wJF8_1AUAAQAFCgABAgAJCgAAAgAGAAAFAQAFAgACAwEBAgICAwMB1MKZPQ"
+    let failure = match tear_check_property(
+        tear_example_property(),
+        tear_draw_example,
+        { steps, mut c => tear_hold_body(steps, mut c) },
+        tear_quick_settings(.None, .None),
+        { _: str => {} },
+    ) {
+        .Err(err) => err,
+        .Ok(_) => return .Err(Failed { message: "expected the hold/reset property to fail" }),
+    }
+    if failure.token != expected {
+        return .Err(Failed { message: "the replay token was ${failure.token}, expected $expected" })
+    }
+    .Ok(())
+}
+
+test "tear::tpbt2_token_matches_tear_0_4_0" {
+    provide { std.tasks.PoolTasks, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio } {
+        assert tear_ok("token parity failed", tear_test_token_parity())
+    }
+}
+
+fn tear_test_budget() -> Result<(), Failed> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    let profile = TearProfile { runs: 1u64, trials: 1000u64, stalls: 200u64, slow_case_ms: 2000u64, budget_ms: .Some(0u64) }
+    let settings = TearSettings { seed: 7u64, replay: .None, profile, folder: .None, stats: false }
+    let failure = match tear_check_property(
+        tear_example_property(),
+        tear_draw_example,
+        { _steps, mut _c => {
+            std.sys.Clock.sleep(std.time.millis(1))
+            .Ok(())
+        } },
+        settings,
+        { _: str => {} },
+    ) {
+        .Err(err) => err,
+        .Ok(_) => return .Err(Failed { message: "the over-budget property passed" }),
+    }
+    if failure.label != "TooSlow" {
+        return .Err(Failed { message: "the budget failure was labelled ${failure.label}" })
+    }
+    tear_expect_contains(failure.message, "1 runs took more than 0 ms (PBT_SEED=7)", "the budget failure")
+}
+
+test "tear::a_property_over_budget_fails" {
+    provide { std.tasks.PoolTasks, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio } {
+        assert tear_ok("budget failure test", tear_test_budget())
+    }
+}
+
+fn tear_test_parallel_order() -> Result<(), Failed> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
+    // Hold back the first drawn case until the rest of its batch has finished.
+    let first = tear_run_seed(tear_trial_seed(7u64, 0u64), tear_draw_example, { steps, mut c => tear_fail_body(steps, mut c) }).value
+    let calls = std.sync.Shared.new_mutex<u64>(0u64)
+    let finished = std.sync.Shared.new_mutex<Vec<bool>>([])
+    let concurrent_prop = TearProperty {
+        name: "example", file: "example.test.mjs", identity_file: "example.test.mjs", cover: [], parallel: 4u64,
+    }
+    let outcome = tear_check_property(
+        concurrent_prop,
+        tear_draw_example,
+        { steps, mut _c => {
+            let index = std.sync.Shared.with_mutex(calls, |mut n: u64| -> u64 {
+                let value = n
+                n += 1u64
+                value
+            })
+            let is_first = index < 4u64 && steps == first
+            if is_first {
+                let end = std.sys.Clock.now() + DEADLINE_NS
+                while std.sync.Shared.with_mutex(finished, |mut rows: Vec<bool>| -> u64 { rows.len() }) < 3u64 {
+                    if std.sys.Clock.now() >= end { break }
+                    std.sys.Clock.sleep(std.time.millis(1))
+                }
+            }
+            std.sync.Shared.with_mutex(finished, |mut rows: Vec<bool>| { rows.push(is_first) })
+            .Err(TearBodyFailure { kind: .Assertion, message: "deliberate failure" })
+        } },
+        tear_quick_settings(.None, .None),
+        { _: str => {} },
+    )
+    let order = std.sync.Shared.with_mutex(finished, |mut rows: Vec<bool>| -> Vec<bool> { rows.clone() })
+    std.sync.Shared.release_mutex(move calls)
+    std.sync.Shared.release_mutex(move finished)
+    let concurrent = match outcome {
+        .Err(err) => err,
+        .Ok(_) => return .Err(Failed { message: "the parallel property passed" }),
+    }
+    if order.len() < 4u64 { return .Err(Failed { message: "finished ${order.len()} runs" }) }
+    if order[0] || order[1] || order[2] || !order[3] {
+        return .Err(Failed { message: "the first drawn case did not finish last: ${order}" })
+    }
+    let serial = match tear_check_property(
+        tear_example_property(),
+        tear_draw_example,
+        { steps, mut c => tear_fail_body(steps, mut c) },
+        tear_quick_settings(.None, .None),
+        { _: str => {} },
+    ) {
+        .Err(err) => err,
+        .Ok(_) => return .Err(Failed { message: "the serial property passed" }),
+    }
+    if concurrent.token != serial.token {
+        return .Err(Failed { message: "the parallel token was ${concurrent.token}, expected ${serial.token}" })
+    }
+    .Ok(())
+}
+
+test "property::parallel_runs_keep_the_first_drawn_failure_and_replay_token" {
+    provide { std.tasks.PoolTasks, std.sys.SystemFs, std.sys.Clock.Live, std.sys.SystemStdio } {
+        assert tear_ok("parallel order test", tear_test_parallel_order())
+    }
+}

@@ -16,6 +16,8 @@ priv fn contracts() -> Vec<Defect> {
         Defect { area: "sharing", before: "link.id != id", after: "link.id != id + 1",
             name: "links::a_link_stays_until_its_owner_revokes_it",
             diagnostic: "the links after the new link: link 0 expected" },
+        Defect { area: "updates", before: "\\\"websocket\\\":false", after: "\\\"websocket\\\":true",
+            name: "updates::says_that_there_is_no_web_socket", diagnostic: "websocket was true" },
         Defect { area: "upload_http",
             before: "reply.headers.insert(\"upload-offset\", \"$${done.offset}\")\n    reply.headers.insert(\"upload-length\"",
             after: "reply.headers.insert(\"upload-offset\", \"0\")\n    reply.headers.insert(\"upload-length\"",

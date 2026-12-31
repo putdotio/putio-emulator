@@ -19,7 +19,11 @@ priv fn why_not_whole(method: str, text: str) -> Vec<str> {
         .Ok(_) => "",
         .Err(Failed { message }) => message.clone(),
     }
-    [first, second, third]
+    let fourth = match tear_parse_reply(method, bytes) {
+        .Ok(_) => "",
+        .Err(Failed { message }) => message.clone(),
+    }
+    [first, second, third, fourth]
 }
 
 test "every reply parser refuses a body that is not as long as the reply says" {
