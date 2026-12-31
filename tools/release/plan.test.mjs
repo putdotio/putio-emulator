@@ -120,7 +120,8 @@ test('release::plan::only_a_change_of_the_program_makes_a_release', t => {
 test('each part of the program makes a release', t => {
   const { root, commit } = history(t)
   let last = commit(['README.md'], 'docs: start')
-  for (const file of ['app/api.blood', 'assets/icon.png', 'situations/one.json', 'tools/release/putemu.rb']) {
+  for (const file of ['app/api.blood', 'assets/icon.png', 'situations/one.json',
+    'tools/embed/main.blood', 'tools/embed/unicode.blood', 'tools/release/putemu.rb']) {
     const now = commit([file], 'fix: end a reply')
     assert.equal(next(root, { version: '1.0.0', commit: last })?.version, '1.0.1', file)
     last = now

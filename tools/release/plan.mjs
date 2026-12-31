@@ -11,6 +11,8 @@ const PROGRAM = [
   ':(exclude)app/package.lock',
   'assets',
   'situations',
+  ':(glob)tools/embed/*.blood',
+  ':(exclude,glob)tools/embed/*_tests.blood',
   'tools/release/putemu.rb',
   // Where the program was before. A release can still follow one from there.
   'Cargo.toml',

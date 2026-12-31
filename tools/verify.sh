@@ -12,8 +12,8 @@ unset PUTEMU PUTILATOR_VERSION
 work=$(mktemp -d "${TMPDIR:-/tmp}/putilator-verify.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 export PUTILATOR="$work/putilator"
-node tools/embed.mjs
-for project in app tools/compare tools/package/scan; do
+(cd tools/embed && "$BLOOD" run embed.main --release --offline --frozen -- 0.0.0)
+for project in tools/embed app tools/compare tools/package/scan; do
     (
         cd "$project"
         "$BLOOD" check --offline --frozen
@@ -25,6 +25,12 @@ done
     cd app
     "$BLOOD" build putilator.main --release --offline --frozen -o "$PUTILATOR"
     ln -s putilator "$work/putemu"
+)
+(
+    cd tests/native
+    "$BLOOD" check --offline --frozen
+    "$BLOOD" lint --frozen
+    "$BLOOD" test --release --offline --frozen
 )
 (
     cd tools/compare

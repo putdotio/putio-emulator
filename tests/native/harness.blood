@@ -1,0 +1,637 @@
+/// A small native Blood harness for the emulator's HTTP contract.
+///
+/// It starts one emulator binary from $PUTILATOR or $PUTEMU on a loopback port,
+/// talks HTTP/1.1 over real sockets, and bounds every read, wait and cleanup.
+namespace putilator_native
+
+pub const DEADLINE_NS: u64 = 10_000_000_000
+pub const START_NS: u64 = 10_000_000_000
+pub const STOP_NS: u64 = 3_000_000_000
+const CHILD_NS: u64 = 30_000_000_000
+const SLICE_NS: u64 = 50_000_000
+const POLL_NS: u64 = 5_000_000
+const READ_CHUNK: u64 = 65_536
+const REPLY_LIMIT: u64 = 16_777_216
+
+pub struct Failed {
+    pub message: str
+}
+
+pub struct Reply {
+    pub status: u64
+    pub headers: Map<str, str>
+    pub body: std.bytes.Bytes
+}
+
+pub struct Connection {
+    fd: std.os.Fd
+    buffer: std.bytes.Bytes = std.bytes.Bytes.new()
+    eof: bool = false
+}
+
+pub struct World {
+    pub folder: str
+    pub url: str
+    pub port: u16
+    pub token: str
+    pub secret: str
+    pub video: str
+    pub child: std.sys.IoChild
+}
+
+priv struct Started {
+    url: str
+    token: str
+    secret: str
+    video: str
+    port: u16
+}
+
+/// The one reference binary that the caller named, as an absolute path.
+pub fn binary_from_env() -> str needs { std.sys.Env } fails { Failed } {
+    let first = std.sys.Env.var("PUTILATOR")
+    let second = std.sys.Env.var("PUTEMU")
+    let count: u64 = 0
+    if first is .Some(_) { count += 1 }
+    if second is .Some(_) { count += 1 }
+    if count != 1 {
+        fail Failed { message: "set exactly one of PUTILATOR or PUTEMU to the absolute path of the binary to test" }
+    }
+    let chosen = match first {
+        .Some(path) => path,
+        .None => match second {
+            .Some(path) => path,
+            .None => fail Failed { message: "set exactly one of PUTILATOR or PUTEMU to the absolute path of the binary to test" },
+        },
+    }
+    if !std.path.OsPath.is_absolute(std.path.OsPath.from_str(chosen)) {
+        fail Failed { message: "the binary path must be absolute" }
+    }
+    chosen
+}
+
+/// Starts a binary with a private home in `folder` and reads its start line.
+pub fn start(binary: str, folder: str) -> World needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Failed } {
+    let stat = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(binary))? } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "cannot read the binary $binary: $kind" },
+    }
+    if !(stat.kind is .File) {
+        fail Failed { message: "$binary is not a file" }
+    }
+    let cmd = std.sys.command(binary)
+    std.sys.arg(mut cmd, "--json")
+    std.sys.arg(mut cmd, "--port")
+    std.sys.arg(mut cmd, "0")
+    std.sys.arg(mut cmd, "start")
+    std.sys.in_dir(mut cmd, folder)
+    cmd.env = .Some(["HOME=$folder", "XDG_CACHE_HOME=$folder/cache", "TMPDIR=$folder"])
+    std.sys.timeout(mut cmd, CHILD_NS)
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    let child = try { std.sys.spawn_io(cmd, options)? } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "cannot start $binary: $kind" },
+    }
+    let out = std.bytes.Bytes.new()
+    let err = std.bytes.Bytes.new()
+    let line = try {
+        read_first_line(mut child, mut out, mut err)?
+    } catch {
+        Failed { message } => {
+            stop_child(move child)
+            fail Failed { message: message.clone() }
+        },
+    }
+    let started = try {
+        parse_started(line)?
+    } catch {
+        Failed { message } => {
+            stop_child(move child)
+            fail Failed { message: message.clone() }
+        },
+    }
+    World {
+        folder: folder.clone(),
+        url: started.url,
+        port: started.port,
+        token: started.token,
+        secret: started.secret,
+        video: started.video,
+        child,
+    }
+}
+
+/// Stops the emulator and consumes its pipes. Bounded by STOP_NS before a hard abort.
+pub fn stop(move world: World) needs { std.sys.Process } {
+    let child = world.child
+    stop_child(move child)
+}
+
+priv fn stop_child(move child: std.sys.IoChild) needs { std.sys.Process } {
+    let running = child
+    let pid = running.pid()
+    if pid != 0 {
+        let _ = try {
+            std.sys.Process.kill(pid.to_u64(), std.os.SIGTERM)?
+            true
+        } catch {
+            std.os.Errno { .. } => false,
+        }
+        let waited = try {
+            running.wait_within(STOP_NS)?
+        } catch {
+            std.sys.IoError { .. } => .Some(std.sys.Exit.Unknown),
+        }
+        if waited is .None {
+            running.abort()
+        } else {
+            let _ = try {
+                running.close_exit()?
+            } catch {
+                std.sys.IoError { .. } => std.sys.Exit.Unknown,
+            }
+        }
+    } else {
+        running.abort()
+    }
+}
+
+priv fn read_first_line(
+    mut child: std.sys.IoChild,
+    mut out: std.bytes.Bytes,
+    mut err: std.bytes.Bytes,
+) -> str needs { std.sys.Clock } fails { Failed } {
+    let end = std.sys.Clock.now() + START_NS
+    loop {
+        for i in 0..out.len() {
+            if out.byte(i) == '\n' {
+                let line = try { std.text.from_utf8_slice(out.view_range(0, i))? } catch {
+                    std.Malformed { .. } => fail Failed { message: "the start line is not UTF-8" },
+                }
+                return line.trim()
+            }
+        }
+        let now = std.sys.Clock.now()
+        if now >= end {
+            let hint = collect_stderr(mut child, mut err)
+            fail Failed { message: "the binary did not print its start line within ${START_NS / 1_000_000} ms: $hint" }
+        }
+        let slice = std.num.min(end - now, SLICE_NS)
+        let got: Option<u64> = try {
+            Option.Some(child.read_stdout_within(mut out, slice)?)
+        } catch {
+            std.sys.IoError { kind: std.sys.IoKind.TimedOut, .. } => Option.None,
+            std.sys.IoError { kind, .. } => fail Failed { message: "reading the start line: $kind" },
+        }
+        match got {
+            .Some(0) => {
+                let hint = collect_stderr(mut child, mut err)
+                fail Failed { message: "the binary ended before it started: $hint" }
+            },
+            .Some(_) => {},
+            .None => {
+                let exited: Option<std.sys.Exit> = try { child.try_wait()? } catch {
+                    std.sys.IoError { .. } => Option.None,
+                }
+                if exited is .Some(_) {
+                    let hint = collect_stderr(mut child, mut err)
+                    fail Failed { message: "the binary ended before it started: $hint" }
+                }
+            },
+        }
+    }
+}
+
+priv fn collect_stderr(mut child: std.sys.IoChild, mut err: std.bytes.Bytes) -> str needs { std.sys.Clock } {
+    let end = std.sys.Clock.now() + 100_000_000
+    while std.sys.Clock.now() < end {
+        let got: Option<u64> = try {
+            Option.Some(child.read_stderr_within(mut err, 20_000_000)?)
+        } catch {
+            std.sys.IoError { .. } => Option.None,
+        }
+        match got {
+            .Some(0) => break,
+            .Some(_) => {},
+            .None => break,
+        }
+    }
+    std.text.from_utf8_lossy(err.view_of()).trim()
+}
+
+priv fn parse_started(text: str) -> Started fails { Failed } {
+    let c = std.json.Cursor.new(text)
+    let url = try { c.field("url")?.as_str()? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the start line has no url string" },
+    }
+    let token = try { c.field("token")?.as_str()? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the start line has no token string" },
+    }
+    let secret = try { c.field("secret")?.as_str()? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the start line has no secret string" },
+    }
+    let video = try { c.field("video")?.as_str()? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the start line has no video string" },
+    }
+    let prefix = "http://127.0.0.1:"
+    if !url.starts_with(prefix) {
+        fail Failed { message: "the emulator names a host other than 127.0.0.1: $url" }
+    }
+    let digits = url[prefix.len()..].clone()
+    if digits.is_empty() {
+        fail Failed { message: "the emulator start line has no port" }
+    }
+    for i in 0..digits.len() {
+        let b = digits.byte(i)
+        if b < '0' || b > '9' {
+            fail Failed { message: "the emulator start line has a port that is not a number" }
+        }
+    }
+    let port = try { std.num.parse_u16(digits)? } catch {
+        std.Malformed { .. } => fail Failed { message: "the emulator start line has a malformed port" },
+        std.Overflow { .. } => fail Failed { message: "the emulator start line has an out-of-range port" },
+    }
+    if port == 0 {
+        fail Failed { message: "the emulator start line has port 0" }
+    }
+    if token.is_empty() {
+        fail Failed { message: "the emulator start line has an empty token" }
+    }
+    if secret.len() < 32 {
+        fail Failed { message: "the control secret is too short" }
+    }
+    if video.is_empty() {
+        fail Failed { message: "the emulator start line has an empty video" }
+    }
+    Started { url, token, secret, video, port }
+}
+
+// HTTP over loopback
+
+priv fn connect(world: World, timeout_secs: i64) -> std.os.Fd needs { std.sys.Net } fails { Failed } {
+    let patience = std.os.Timespec { sec: timeout_secs, nsec: 0 }
+    let fd = try {
+        std.sys.Net.connect(std.sys.SocketAddr.localhost(world.port), .Some(patience))?
+    } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "cannot connect to 127.0.0.1:${world.port}: $kind" },
+    }
+    fd
+}
+
+priv fn send_all(fd: std.os.Fd, bytes: [u8]) needs { std.sys.Net } fails { Failed } {
+    try { std.sys.Net.send(fd, bytes)? } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "sending a request: $kind" },
+    }
+}
+
+priv fn set_nonblocking(fd: std.os.Fd, on: bool) needs { std.sys.Net } fails { Failed } {
+    try { std.sys.Net.set_nonblocking(fd, on)? } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "setting a socket non-blocking: $kind" },
+    }
+}
+
+priv fn build_request(
+    world: World,
+    method: str,
+    path: str,
+    headers: Vec<(str, str)>,
+    body: [u8],
+) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("$method $path HTTP/1.1\r\n")
+    out.push_str("Host: 127.0.0.1:${world.port}\r\n")
+    out.push_str("Connection: close\r\n")
+    for pair in headers {
+        out.push_str("${pair.0}: ${pair.1}\r\n")
+    }
+    if body.len() > 0 || method != "GET" {
+        out.push_str("Content-Length: ${body.len()}\r\n")
+    }
+    out.push_str("\r\n")
+    out.push_bytes(body)
+    out
+}
+
+/// Opens a connection, sends one whole request, and leaves the reply unread.
+pub fn begin(
+    world: World,
+    method: str,
+    path: str,
+    headers: Vec<(str, str)>,
+    body: [u8],
+) -> Connection needs { std.sys.Net } fails { Failed } {
+    if !path.starts_with("/") {
+        fail Failed { message: "only a path of this world" }
+    }
+    let fd = connect(world, 10)?
+    let bytes = build_request(world, method, path, headers, body)
+    let outcome: Result<(), Failed> = try {
+        send_all(fd, bytes.view_of())?
+        set_nonblocking(fd, true)?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    match outcome {
+        .Ok(_) => Connection { fd, buffer: std.bytes.Bytes.new(), eof: false },
+        .Err(Failed { message }) => {
+            std.sys.Net.close_quiet(move fd)
+            fail Failed { message }
+        },
+    }
+}
+
+pub fn connection_close(move conn: Connection) needs { std.sys.Net } {
+    std.sys.Net.close_quiet(move conn.fd)
+}
+
+priv fn pump(mut conn: Connection, timeout_ns: u64) -> bool needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let end = std.sys.Clock.now() + timeout_ns
+    loop {
+        let got: Option<u64> = try {
+            Option.Some(std.sys.Net.recv_upto(conn.fd, mut conn.buffer, READ_CHUNK)?)
+        } catch {
+            std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. } => Option.None,
+            std.sys.IoError { kind, .. } => fail Failed { message: "reading a reply: $kind" },
+        }
+        match got {
+            .Some(0) => {
+                conn.eof = true
+                return false
+            },
+            .Some(_) => {
+                if conn.buffer.len() > REPLY_LIMIT {
+                    fail Failed { message: "the reply is too large" }
+                }
+                return true
+            },
+            .None => {
+                if std.sys.Clock.now() >= end { return false }
+                std.sys.Clock.sleep(std.time.nanos(POLL_NS))
+            },
+        }
+    }
+}
+
+/// True when a reply byte or a close has arrived within `timeout_ns`.
+pub fn connection_has_bytes(mut conn: Connection, timeout_ns: u64) -> bool needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    if conn.buffer.len() > 0 || conn.eof { return true }
+    let end = std.sys.Clock.now() + timeout_ns
+    while std.sys.Clock.now() < end {
+        let remain = end - std.sys.Clock.now()
+        let slice = std.num.min(remain, SLICE_NS)
+        if pump(mut conn, slice)? { return true }
+        if conn.eof { return true }
+    }
+    false
+}
+
+priv fn drain_to_eof(mut conn: Connection, deadline_ns: u64) -> () needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let end = std.sys.Clock.now() + deadline_ns
+    while !conn.eof {
+        let now = std.sys.Clock.now()
+        if now >= end {
+            fail Failed { message: "a reply took more than ${deadline_ns / 1_000_000} ms" }
+        }
+        let slice = std.num.min(end - now, SLICE_NS)
+        let _ = pump(mut conn, slice)?
+    }
+}
+
+/// Reads a held connection to EOF within `deadline_ns` and parses its reply.
+pub fn connection_finish(mut conn: Connection, deadline_ns: u64) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    drain_to_eof(mut conn, deadline_ns)?
+    parse_reply(conn.buffer)?
+}
+
+pub fn request_raw(
+    world: World,
+    method: str,
+    path: str,
+    headers: Vec<(str, str)>,
+    body: [u8],
+) -> std.bytes.Bytes needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let conn = begin(world, method, path, headers, body)?
+    let outcome: Result<std.bytes.Bytes, Failed> = try {
+        drain_to_eof(mut conn, DEADLINE_NS)?
+        let out = std.bytes.Bytes.new()
+        out.push_bytes(conn.buffer.view_of())
+        .Ok(out)
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    connection_close(move conn)
+    match outcome {
+        .Ok(bytes) => bytes,
+        .Err(Failed { message }) => fail Failed { message },
+    }
+}
+
+pub fn request(
+    world: World,
+    method: str,
+    path: str,
+    headers: Vec<(str, str)>,
+    body: [u8],
+) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let conn = begin(world, method, path, headers, body)?
+    let outcome: Result<Reply, Failed> = try {
+        .Ok(connection_finish(mut conn, DEADLINE_NS)?)
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    connection_close(move conn)
+    match outcome {
+        .Ok(reply) => reply,
+        .Err(Failed { message }) => fail Failed { message },
+    }
+}
+
+priv fn find_header_end(raw: [u8]) -> Option<u64> {
+    if raw.len() < 4 { return .None }
+    for i in 0..(raw.len() - 3) {
+        if raw[i] == '\r' && raw[i + 1] == '\n' && raw[i + 2] == '\r' && raw[i + 3] == '\n' {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn parse_reply(data: std.bytes.Bytes) -> Reply fails { Failed } {
+    let end = find_header_end(data.view_of()) ?? {
+        fail Failed { message: "the emulator sent no whole reply header" }
+    }
+    let head = try { std.text.from_utf8_slice(data.view_range(0, end))? } catch {
+        std.Malformed { .. } => fail Failed { message: "the reply header is not UTF-8" },
+    }
+    let lines = head.split("\r\n")
+    if lines.len() == 0 {
+        fail Failed { message: "the reply has no status line" }
+    }
+    let status_parts = lines[0].split(" ")
+    if status_parts.len() < 2 {
+        fail Failed { message: "the reply has no status code" }
+    }
+    let status = try { std.num.parse_u64(status_parts[1])? } catch {
+        std.Malformed { .. } => fail Failed { message: "the reply status is malformed" },
+        std.Overflow { .. } => fail Failed { message: "the reply status is too large" },
+    }
+    let headers: Map<str, str> = Map.new()
+    for i in 1..lines.len() {
+        let line = lines[i]
+        if line.is_empty() { continue }
+        let colon = line.find(":") ?? {
+            fail Failed { message: "the reply has a header without a colon" }
+        }
+        let name = std.text.ascii_lower_str(line[0..colon].clone())
+        let value = line[colon + 1..line.len()].trim()
+        headers.insert(move name, move value)
+    }
+    let body = std.bytes.Bytes.new()
+    body.push_bytes(data.view_range(end + 4, data.len()))
+    Reply { status, headers, body }
+}
+
+pub fn reply_text(reply: Reply) -> str {
+    std.text.from_utf8_lossy(reply.body.view_of())
+}
+
+pub fn reply_header(reply: Reply, name: str) -> str {
+    reply.headers.get(name) ?? ""
+}
+
+// Controls and small JSON readers
+
+pub fn control(world: World, method: str, name: str, body: str) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let headers: Vec<(str, str)> = [
+        ("authorization", "Bearer ${world.secret}"),
+        ("content-type", "application/json"),
+    ]
+    let bytes = std.bytes.of_str(body)
+    let reply = request(world, method, "/_putemu/$name", headers, bytes.view_of())?
+    if reply.status != 200 {
+        fail Failed { message: "$method $name: status ${reply.status}: ${reply_text(reply)}" }
+    }
+    reply
+}
+
+pub fn set_fault(world: World, operation: str, effect_json: str, times: Option<u64>) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let tail = match times {
+        .Some(count) => ",\"times\":$count",
+        .None => "",
+    }
+    let body = "{\"operation\":\"${operation}\",\"effect\":${effect_json}${tail}}"
+    control(world, "POST", "fault", body)?
+}
+
+pub fn reset(world: World) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    control(world, "POST", "reset", "")?
+}
+
+pub fn release(world: World, operation: str) -> u64 needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = control(world, "POST", "fault/release", "{\"operation\":\"$operation\"}")?
+    json_u64_field(reply_text(reply), "released")?
+}
+
+pub fn fault_waiting(world: World, operation: str) -> u64 needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = control(world, "GET", "fault", "")?
+    json_fault_waiting(reply_text(reply), operation)?
+}
+
+pub fn faults_count(world: World) -> u64 needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = control(world, "GET", "fault", "")?
+    json_fault_count(reply_text(reply))?
+}
+
+/// Asks again until the named fault holds exactly `count` requests.
+pub fn wait_fault_waiting(world: World, operation: str, count: u64) -> () needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let end = std.sys.Clock.now() + DEADLINE_NS
+    while true {
+        if fault_waiting(world, operation)? == count { return }
+        if std.sys.Clock.now() >= end {
+            fail Failed { message: "$count held $operation never happened" }
+        }
+        std.sys.Clock.sleep(std.time.nanos(POLL_NS))
+    }
+}
+
+pub fn json_u64_field(text: str, key: str) -> u64 fails { Failed } {
+    let c = std.json.Cursor.new(text)
+    try { c.field(key)?.as_u64()? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the reply has no whole number $key" },
+    }
+}
+
+pub fn json_str_field(text: str, key: str) -> str fails { Failed } {
+    let c = std.json.Cursor.new(text)
+    try { c.field(key)?.as_str()? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the reply has no string $key" },
+    }
+}
+
+priv fn json_fault_waiting(text: str, operation: str) -> u64 fails { Failed } {
+    let c = std.json.Cursor.new(text)
+    let faults = try { c.field("faults")? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the fault reply has no faults array" },
+    }
+    let items = faults
+    let total: u64 = 0
+    loop {
+        let next = try { items.next_elem()? } catch {
+            std.json.Bad { .. } => fail Failed { message: "the faults array is not JSON" },
+        }
+        let .Some(item) = next else { break }
+        let name = try { item.field("operation")?.as_str()? } catch {
+            std.json.Bad { .. } => fail Failed { message: "a fault has no operation" },
+        }
+        if name == operation {
+            let waiting = try { item.field("waiting")?.as_u64()? } catch {
+                std.json.Bad { .. } => fail Failed { message: "a fault has no waiting count" },
+            }
+            total += waiting
+        }
+    }
+    total
+}
+
+priv fn json_fault_count(text: str) -> u64 fails { Failed } {
+    let c = std.json.Cursor.new(text)
+    let faults = try { c.field("faults")? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the fault reply has no faults array" },
+    }
+    let items = faults
+    let count: u64 = 0
+    loop {
+        let next = try { items.next_elem()? } catch {
+            std.json.Bad { .. } => fail Failed { message: "the faults array is not JSON" },
+        }
+        if next is .None { break }
+        count += 1
+    }
+    count
+}
+
+pub fn log_operation_count(world: World, operation: str) -> u64 needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = control(world, "GET", "log", "")?
+    let text = reply_text(reply)
+    let c = std.json.Cursor.new(text)
+    let requests = try { c.field("requests")? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the log reply has no requests array" },
+    }
+    let items = requests
+    let count: u64 = 0
+    loop {
+        let next = try { items.next_elem()? } catch {
+            std.json.Bad { .. } => fail Failed { message: "the log requests are not JSON" },
+        }
+        let .Some(entry) = next else { break }
+        let matched = try {
+            if entry.get_field("operation")? is .Some(field) {
+                field.as_str()? == operation
+            } else { false }
+        } catch {
+            std.json.Bad { .. } => false,
+        }
+        if matched { count += 1 }
+    }
+    count
+}
