@@ -1,0 +1,9 @@
+Package {
+    name: "capture_cli"
+    entry: "capture_cli.main"
+    toolchain: "0.0.28"
+    deps: []
+    // Capture talks only to local emulators and writes only into its own folder.
+    caps: [.Env, .Fs, .Stdio, .Net, .Process, .Clock]
+    test_caps: [.Env, .Fs, .Stdio, .Net, .Process, .Clock, .Scheduler]
+}
