@@ -38,6 +38,17 @@ priv fn begin_write(mut q: Request, move r: Reply) {
     q.phase = .Write
 }
 
+// A reset can close a socket with unread upload bytes. Queue the small error
+// body with its headers so the client can read both before the close.
+priv fn queue_reset(mut q: Request) {
+    let reply = reset_error()
+    if q.logged { cors(q.call, mut reply) }
+    q = Request { world: q.world, generation: q.generation, call: Call { method: q.call.method.clone() } }
+    begin_write(mut q, move reply)
+    q.output.push_bytes(q.reply.body.view_of())
+    q.phase = .End
+}
+
 priv fn prepare_reply(mut w: World, mut q: Request, move r: Reply) {
     let length: Option<u64> = if q.call.method == "HEAD" || r.status == 204 || r.status == 304 {
         .Some(0)
