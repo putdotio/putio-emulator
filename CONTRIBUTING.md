@@ -2,8 +2,9 @@
 
 ## Setup
 
-Install [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28),
-[Node.js](https://nodejs.org/) 24 or newer, and Git. Linux builds need Clang
+Install [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28)
+and Git. The full verification suite also needs [Node.js](https://nodejs.org/)
+24 or newer. Linux builds need Clang
 16 or newer and LLD. On Apple silicon use macOS 26 or newer and the Xcode 26
 Command Line Tools.
 From the repository root, fetch the packages in [the lockfile](app/package.lock):
@@ -16,7 +17,7 @@ git diff --exit-code -- app/package.lock
 ## Run locally
 
 ```sh
-node tools/embed.mjs
+(cd tools/embed && blood run embed.main --release --offline --frozen)
 mkdir -p target
 (cd app && blood build putilator.main --release --frozen --offline -o ../target/putilator)
 ln -sf putilator target/putemu
@@ -24,6 +25,16 @@ target/putilator start
 ```
 
 ## Checks
+
+For a quick check without Node, build locally as above and run the
+[native contracts](tests/native/README.md) against the resulting binary:
+
+```sh
+(cd tests/native && PUTILATOR="$PWD/../../target/putilator" blood test --release --offline --frozen)
+```
+
+The [loopback benchmark](tools/bench/README.md) measures startup, world controls
+and playback. It checks response bytes before reporting timings.
 
 Run the gate before you open or update a pull request. CI runs the same command:
 

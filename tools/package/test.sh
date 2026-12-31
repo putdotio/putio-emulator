@@ -228,6 +228,10 @@ BLOOD_CODESIGN=robin BLOOD_KEEP_SYMS=1 passes "a build" build linux-x64 1.2.3 "$
 grep -q "^build app.main --release --strip-blame --offline --frozen --target x86_64-unknown-linux-musl .* sign= macos= cpu=generic sysroot=$flat keep=\$" \
     "$FAKE_LOG" || fail "the build has other options"
 [ -f "$temp/built/$name.tar.gz" ] || fail "the build has no archive"
+: >"$FAKE_LOG"
+passes "a versioned Putilator build" build linux-x64 1.2.6 "$root/app" putilator.main "$temp/built" "$temp/licenses"
+[ "$(head -n 1 "$FAKE_LOG")" = 'run embed.main --release --offline --frozen -- 1.2.6' ] ||
+    fail "the build did not embed the requested version offline before compiling"
 : >"$temp/project/package.lock"
 refuses "packages without licenses" "uses packages" build linux-x64 1.2.3 "$temp/project" app.main "$temp/built"
 : >"$FAKE_LOG"

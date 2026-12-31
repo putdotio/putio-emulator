@@ -103,6 +103,8 @@ test('release::plan::only_a_change_of_the_program_makes_a_release', t => {
   const { root, commit } = history(t)
   const last = { version: '0.1.0', commit: commit(['app/main.blood'], 'feat: start') }
   commit(['tools/compare/tool.blood'], 'feat: compare more')
+  commit(['tools/embed/main.blood'], 'feat: generate embedded assets')
+  commit(['tools/embed/unicode.blood'], 'build: pin the existing case tables')
   commit(['app/main.blood'], 'refactor: move code')
   commit(['app/files_tests.blood'], 'fix: ask more')
   commit(['app/package.lock'], 'fix: pin again')
@@ -115,6 +117,13 @@ test('release::plan::only_a_change_of_the_program_makes_a_release', t => {
   for (const unknown of ['0000000', '--all', '']) {
     assert.throws(() => next(root, { version: '0.1.0', commit: unknown }), /last release/)
   }
+})
+
+test('a filename casing fix in the embedded tables makes a patch release', t => {
+  const { root, commit } = history(t)
+  const last = { version: '1.0.0', commit: commit(['README.md'], 'docs: start') }
+  commit(['tools/embed/unicode.blood'], 'fix: correct filename casing')
+  assert.deepEqual(next(root, last), { version: '1.0.1', notes: '## Fixed\n\n- Correct filename casing\n' })
 })
 
 test('each part of the program makes a release', t => {

@@ -20,7 +20,7 @@ defect at a time, and each defect has to fail its scenario:
 node --test tests/wire/self.test.mjs
 ```
 
-To test the actual implementation, run `node tools/embed.mjs`, fetch the locked
+To test the actual implementation, run `(cd tools/embed && blood run embed.main --release --offline --frozen)`, fetch the locked
 dependencies with `blood pkg fetch` in `app`, then run `node tests/wire/mutations.mjs`
 from the repository root. It builds disposable copies with incorrect offsets,
 duplicate files and a changed byte. Each must fail its specific assertion.

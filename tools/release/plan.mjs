@@ -11,6 +11,8 @@ const PROGRAM = [
   ':(exclude)app/package.lock',
   'assets',
   'situations',
+  // The filename casing tables are compiled into the executable.
+  'tools/embed/unicode.blood',
   'tools/release/putemu.rb',
   // Where the program was before. A release can still follow one from there.
   'Cargo.toml',

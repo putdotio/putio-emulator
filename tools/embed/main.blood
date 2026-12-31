@@ -1,0 +1,190 @@
+/// Generates `app/assets.blood` from the sample assets and situations without Node.js.
+namespace embed
+
+priv const USAGE: str = "Usage: embed.main [VERSION [ROOT [OUTPUT]]]\n\n  VERSION  a numeric release version such as 1.2.3 (default 0.0.0)\n  ROOT     the checkout root (default ../..)\n  OUTPUT   the generated file (default ROOT/app/assets.blood)"
+priv const DEFAULT_VERSION: str = "0.0.0"
+priv const DEFAULT_ROOT: str = "../.."
+priv const MAX_FIXTURE: u64 = 16_777_216
+priv const HEX_BLOCK: u64 = 16_384
+priv const MEDIA: [str; 10] = [
+    "counter-a1.ts",
+    "counter-a2.ts",
+    "counter-video.json",
+    "counter-video.ts",
+    "counter.jpg",
+    "counter.json",
+    "counter.mp4",
+    "counter.srt",
+    "counter.ts",
+    "icon.png",
+]
+priv const SITUATIONS: [str; 4] = ["expired-account", "lost-file", "multi-audio", "one-503"]
+
+priv struct Refused {
+    reason: str
+}
+
+priv struct Asset {
+    name: str
+    bytes: Vec<u8>
+}
+
+priv fn refused(reason: str) -> Refused {
+    Refused { reason: reason.clone() }
+}
+
+/// 0 on success, 1 on a refused input, 2 on a wrong command line.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    run(std.os.args())
+}
+
+priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() > 3 {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    let version = if args.len() >= 1 { args[0].clone() } else { DEFAULT_VERSION }
+    let root = if args.len() >= 2 { args[1].clone() } else { DEFAULT_ROOT }
+    let output = if args.len() >= 3 { args[2].clone() } else { std.path.join(root, "app/assets.blood") }
+    try {
+        let text = render(root, version)?
+        std.sys.write_text(output, text)?
+        0
+    } catch {
+        Refused { reason } => {
+            std.sys.Stdio.eprintln("embed: $reason")
+            1
+        }
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("embed: cannot write $output")
+            1
+        }
+    }
+}
+
+priv fn valid_version(version: str) -> bool {
+    if version.is_empty() { return false }
+    let dots: u64 = 0
+    let digits: u64 = 0
+    for i in 0..version.len() {
+        let b = version.byte(i)
+        if b == '.' {
+            if digits == 0 || dots == 2 { return false }
+            dots += 1
+            digits = 0
+        } else if std.text.is_ascii_digit(b) {
+            digits += 1
+        } else {
+            return false
+        }
+    }
+    dots == 2 && digits > 0
+}
+
+priv fn read_asset(root: str, name: str) -> Asset needs { std.sys.Fs } fails { Refused } {
+    let path = std.path.join(std.path.join(root, "assets"), name)
+    let bytes = try {
+        let data = std.sys.Fs.read_regular_bounded(path, MAX_FIXTURE)?
+        std.bytes.Bytes.into_vec(move data)
+    } catch {
+        std.sys.IoError { .. } => fail refused("cannot read assets/$name")
+    }
+    Asset { name: name.clone(), bytes: move bytes }
+}
+
+priv fn read_assets(root: str) -> Vec<Asset> needs { std.sys.Fs } fails { Refused } {
+    let assets: Vec<Asset> = []
+    for i in 0..MEDIA.len() {
+        assets.push(read_asset(root, MEDIA[i])?)
+    }
+    assets
+}
+
+priv fn asset_index(assets: Vec<Asset>, name: str) -> u64 fails { Refused } {
+    for i in 0..assets.len() {
+        if assets[i].name == name { return i }
+    }
+    fail refused("assets/$name is missing")
+}
+
+priv fn read_situation(root: str, name: str) -> str needs { std.sys.Fs } fails { Refused } {
+    let path = std.path.join(std.path.join(root, "situations"), "${name}.json")
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { .. } => fail refused("cannot read situations/$name.json")
+        std.Malformed { .. } => fail refused("situations/$name.json is not UTF-8")
+    }
+    let value = try { std.json.Value.parse(text)? } catch {
+        std.json.Bad { at, .. } => fail refused("situations/$name.json is not JSON at byte $at")
+    }
+    std.json.Value.encode(value)
+}
+
+/// Escapes JSON as a Blood string literal, doubling dollars so interpolation never runs.
+priv fn blood_literal(text: str) -> str {
+    std.json.encode(text).replace("$", "$$$$")
+}
+
+priv fn push_edges(mut b: std.text.Builder, name: str, edges: [u32]) {
+    b.push_str("priv const $name: [u32; ")
+    b.push_u64(edges.len())
+    b.push_str("] = [")
+    for i in 0..edges.len() {
+        if i > 0 { b.push_str(", ") }
+        b.push_u64(edges[i].to_u64())
+    }
+    b.push_str("]")
+}
+
+priv fn render(root: str, version: str) -> str needs { std.sys.Fs } fails { Refused } {
+    if !valid_version(version) { fail refused("Expected a numeric release version") }
+    let assets = read_assets(root)?
+    let video = asset_index(assets, "counter.mp4")?
+    let subtitle = asset_index(assets, "counter.srt")?
+    let b = std.text.Builder.with_capacity(5_000_000)
+    b.push_str("namespace putilator\n\n")
+    b.push_str("// Generated by tools/embed/main.blood.\n")
+    b.push_str("pub const VERSION: str = \"$version\"\n")
+    b.push_str("priv const FILES_VIDEO_SIZE: u64 = ")
+    b.push_u64(assets[video].bytes.len())
+    b.push_str("\npriv const TRANSFER_VIDEO_SIZE: i64 = ")
+    b.push_u64(assets[video].bytes.len())
+    b.push_str("\npriv const FILES_SUBTITLE_SIZE: u64 = ")
+    b.push_u64(assets[subtitle].bytes.len())
+    b.push_str("\npriv const VIDEO_CRC: u32 = ")
+    b.push_u64(std.hash.crc32(assets[video].bytes).to_u64())
+    b.push_str("\npriv const SUBTITLE_CRC: u32 = ")
+    b.push_u64(std.hash.crc32(assets[subtitle].bytes).to_u64())
+    b.push_str("\n\n")
+    b.push_str("pub fn builtin_situation(name: str) -> str {\n    match name {\n")
+    for i in 0..SITUATIONS.len() {
+        let name = SITUATIONS[i]
+        let compact = read_situation(root, name)?
+        b.push_str("        \"$name\" => ")
+        b.push_str(blood_literal(compact))
+        b.push_str(",\n")
+    }
+    b.push_str("        _ => \"\",\n    }\n}\n\n")
+    b.push_str("pub fn asset_bytes(name: str) -> std.bytes.Bytes {\n")
+    b.push_str("    let out = std.bytes.Bytes.new()\n    match name {\n")
+    for i in 0..assets.len() {
+        let name = assets[i].name
+        b.push_str("        \"$name\" => {\n")
+        let at: u64 = 0
+        while at < assets[i].bytes.len() {
+            let end = if at + HEX_BLOCK < assets[i].bytes.len() { at + HEX_BLOCK } else { assets[i].bytes.len() }
+            let hex = std.enc.hex_str(std.Vec.view_range(assets[i].bytes, at, end))
+            b.push_str("            asset_block(mut out, \"$hex\")\n")
+            at = end
+        }
+        b.push_str("        },\n")
+    }
+    b.push_str("        _ => (),\n    }\n    move out\n}\n\n")
+    b.push_str("priv fn asset_block(mut out: std.bytes.Bytes, text: str) {\n")
+    b.push_str("    let bytes = std.enc.hex_decode_vec(text) ?? { assert false; return }\n")
+    b.push_str("    out.push_bytes(bytes)\n}\n\n")
+    push_edges(mut b, "CASED", CASED_EDGES)
+    b.push_str("\n\n")
+    push_edges(mut b, "CASE_IGNORABLE", CASE_IGNORABLE_EDGES)
+    b.push_str("\n")
+    b.finish()
+}

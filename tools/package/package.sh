@@ -290,7 +290,7 @@ build() {
     fi
     preflight
     if [ "$project" = "$(absolute "$here/../../app")" ]; then
-        node "$here/../embed.mjs" "$version"
+        (cd "$here/../embed" && "$blood" run embed.main --release --offline --frozen -- "$version")
     fi
     (
         # These keep symbols, paths or test code in a program, or sign it with a name.
