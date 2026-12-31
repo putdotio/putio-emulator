@@ -81,11 +81,9 @@ priv fn socket_step(fd: std.os.Fd, mut w: World, mut q: Request, ops: Vec<Operat
     if q.phase is .Head { q.generation = w.generation }
     // Controls finish reading their bounded body, then check authority and generation together.
     if q.generation != w.generation && !q.call.path.starts_with("/_putemu/") {
-        if q.phase is .Write { return false }
-        let reply = reset_error()
-        if q.logged { cors(q.call, mut reply) }
-        q = Request { world: w.number, generation: w.generation }
-        begin_write(mut q, move reply)
+        if q.phase is .Write || q.phase is .End { return false }
+        queue_reset(mut q)
+        q.generation = w.generation
     }
     let ns = w.clock_ns ?? wall
     let fraction = (ns % 1000000000 + 1000000000) % 1000000000

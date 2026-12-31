@@ -1,5 +1,22 @@
 namespace putilator
 
+test "an upload reset queues the complete error before closing" {
+    let q = Request { world: 1, generation: 1, phase: .Upload, logged: true, uploading: true }
+    queue_reset(mut q)
+    let wire = std.bytes.to_str(q.output.view_of())?
+    let parts = wire.split("\r\n\r\n")
+    assert parts.len() == 2
+    assert parts[0].starts_with("HTTP/1.1 503 ")
+    assert parts[0].contains("Content-Length: ${parts[1].len()}")
+    assert parts[1].contains("PUTEMU_RESET")
+    assert q.phase is .End
+    assert !q.uploading && !q.logged
+
+    q.call.method = "HEAD"
+    queue_reset(mut q)
+    assert std.bytes.to_str(q.output.view_of())?.ends_with("\r\n\r\n")
+}
+
 test "list flags and account flags read only their declared fields" {
     let c = Call {}
     for value in ["1", "true", "True", "yes", "0", "false", ""] {
