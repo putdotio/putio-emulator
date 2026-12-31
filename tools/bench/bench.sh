@@ -1,6 +1,7 @@
 #!/bin/sh
 # Offline loopback benchmark for launch/world lifecycle and ranged playback.
 set -eu
+export LC_ALL=C
 [ "$#" -eq 1 ] || { echo "usage: tools/bench/bench.sh BINARY" >&2; exit 2; }
 case $1 in */*) ;; *) echo "bench: BINARY must include a path" >&2; exit 2 ;; esac
 [ -f "$1" ] && [ -x "$1" ] || { echo "bench: not an executable: $1" >&2; exit 2; }
@@ -55,10 +56,10 @@ ask() { _out=$1; _headers=$2; shift 2; code=$(curl_q -D "$_headers" -o "$_out" -
 bytes() { wc -c < "$1" | tr -d '[:space:]'; }
 record() { printf '%s %s %s\n' "$1" "$2" "$3" >> "$raw"; }
 wait_ready() {
-    _wr_i=0
+    deadline=$((t0 + 5000000))
     while ! grep -q '}' "$1" 2>/dev/null; do
         kill -0 "$2" 2>/dev/null || fail "binary ended before start"
-        _wr_i=$((_wr_i + 1)); [ "$_wr_i" -lt 5000 ] || fail "binary did not start within 5s"
+        [ "$(now_us)" -lt "$deadline" ] || fail "binary did not start within 5s"
         sleep 0.001
     done
     start_line=$(head -n 1 "$1")
@@ -67,13 +68,14 @@ spawn_emulator() {
     dir=$1
     mkdir -p "$dir/home" "$dir/cache" "$dir/tmp"
     : > "$work/out"; : > "$work/err"
+    t0=$(now_us)
     HOME="$dir/home" XDG_CACHE_HOME="$dir/cache" TMPDIR="$dir/tmp" "$bin" --json --port 0 start > "$work/out" 2> "$work/err" &
     server_pid=$!
     wait_ready "$work/out" "$server_pid"
 }
 launch_once() {
     dir=$1; label=$2
-    t0=$(now_us); spawn_emulator "$dir"; t1=$(now_us)
+    spawn_emulator "$dir"; t1=$(now_us)
     parse_start "$start_line"
     ask /dev/null /dev/null "$s_url/v2/files/list?oauth_token=$s_token"
     [ "$code" = 200 ] || fail "started emulator status $code"
@@ -120,11 +122,16 @@ lifecycle() {
         record world_close "$t" "$f"
         last_closed=$child_url; _lc_i=$((_lc_i + 1))
     done
-    _lc_i=0
-    while [ "$_lc_i" -lt 100 ]; do
-        if curl_q --connect-timeout 1 --max-time 1 -o /dev/null "$last_closed/v2/files/list" >/dev/null 2>&1; then sleep 0.01; _lc_i=$((_lc_i + 1)); else return 0; fi
+    deadline=$(($(now_us) + 1000000))
+    while [ "$(now_us)" -lt "$deadline" ]; do
+        if curl_q --connect-timeout 1 --max-time 1 -o /dev/null "$last_closed/v2/files/list" >/dev/null 2>&1; then
+            sleep 0.01
+        else
+            [ "$?" = 7 ] && return 0
+            fail "could not verify closed world"
+        fi
     done
-    fail "closed world still answers"
+    fail "closed world did not refuse connections"
 }
 validate_full() {
     ask "$work/body" "$work/headers" "$main_video"; [ "$code" = 200 ] || fail "full validation status $code"
