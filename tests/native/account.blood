@@ -531,6 +531,17 @@ priv fn account_case_rejects_an_invalid_callback(mut world: World, view: Account
     }
 }
 
+priv fn account_case_names_its_user(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let info = account_info(mut world, view)?
+        account_expect_string(info, "username", "robin")?
+        account_expect_string(info, "mail", "robin@example.com")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
 priv fn account_case_signs_in_with_the_one_password(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
     try {
         let good = account_basic("robin", ACCOUNT_PASSWORD)

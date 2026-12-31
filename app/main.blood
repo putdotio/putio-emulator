@@ -1,7 +1,7 @@
 namespace putilator
 
 pub fn main() -> u8 {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Signals.Live, std.tasks.PoolTasks, std.os.Libc } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Signals.Live, std.sys.Poll.Live, std.tasks.PoolTasks, std.os.Libc } {
         let name = "putilator"
         if std.os.argv0_bytes() is .Some(raw) {
             let path = std.bytes.to_str(raw.view_of()) ?? ""
@@ -217,6 +217,7 @@ priv fn service_clients(mut s: Server, mut listeners: Vec<std.os.Fd>, mut socket
     for fd in move active {
         let q = std.mem.replace(mut pending[index], Request { world: 0, generation: 0 })
         let queued = q.output.len() - q.offset
+        let unread = q.input.len()
         let received = q.received
         let sent = q.sent
         index += 1
@@ -246,6 +247,8 @@ priv fn service_clients(mut s: Server, mut listeners: Vec<std.os.Fd>, mut socket
         }
         // A turn can send one part and queue the next of the same size.
         if !keep || q.output.len() - q.offset != queued || q.received != received || q.sent != sent { progress = true }
+        // The socket can hold more of a head than one turn reads.
+        if q.input.len() != unread { progress = true }
         if keep {
             sockets.push_linear(move fd)
             s.requests.push(move q)
@@ -281,13 +284,68 @@ priv fn remove_worlds(s: Server) -> u8 needs { std.sys.Fs, std.sys.Env, std.sys.
     code
 }
 
+/// Watches a socket. A new one can have the number of one that closed.
+priv fn watch(mut poller: std.sys.Poller, fd: std.os.BorrowedFd, interest: std.sys.Interest)
+    needs { std.sys.Poll } fails { std.sys.IoError } {
+    std.sys.Poll.deregister_fd(mut poller, fd) ?? ()
+    std.sys.Poll.register_fd(mut poller, fd, std.sys.Token { raw: 0 }, interest)?
+}
+
+/// Waits until a client or a signal needs the server. Only a request whose head is still missing
+/// can wait for ever. For any other the server looks again after a millisecond, because a deadline,
+/// an update or a full socket can hold it. It returns `false` when it cannot watch.
+priv fn wait_for_work(
+    mut poller: std.sys.Poller,
+    mut s: Server,
+    listeners: Vec<std.os.Fd>,
+    sockets: Vec<std.os.Fd>,
+    mut watched: u64,
+    is_written: bool,
+) -> bool needs { std.sys.Poll } {
+    let is_idle = is_written
+    let ready = try {
+        let fds = listeners.view_linear()
+        for i in 0..fds.len {
+            let number = s.worlds[i].number
+            if number > watched {
+                watch(mut poller, fds[i].borrow(), std.sys.Interest.of(.Readable))?
+                watched = number
+            }
+        }
+        let clients = sockets.view_linear()
+        for i in 0..clients.len {
+            if !(s.requests[i].phase is .Head) { is_idle = false }
+            if !s.requests[i].watched {
+                // Data that a request leaves unread must not wake the server again.
+                watch(mut poller, clients[i].borrow(), std.sys.Interest.of(.Readable).with(.Edge))?
+                s.requests[i].watched = true
+            }
+        }
+        let events: Vec<std.sys.PollEvent> = []
+        let timeout: Option<u64> = if is_idle { .None } else { .Some(1_000_000) }
+        let _ = std.sys.Poll.wait(mut poller, mut events, timeout)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    ready
+}
+
 priv fn serve(port: u16, json: bool, options: str) -> u8
     needs {
         std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Random, std.sys.Signals,
-        std.tasks.Tasks, std.os.Libc
+        std.sys.Poll, std.tasks.Tasks, std.os.Libc
     } {
+        let poller = std.sys.Poll.open() ?? { return 1 }
+        defer std.sys.Poll.close(mut poller) ?? ()
         let signals = std.sys.Signals.open([.Int, .Term]) ?? { return 1 }
         defer std.sys.Signals.close(move signals) ?? ()
+        let can_wait = false
+        if std.sys.Signals.poll_fd(signals) is .Some(fd) {
+            std.sys.Poll.register_fd(mut poller, fd, std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable)) ?? { return 1 }
+            can_wait = true
+        }
+        let watched: u64 = 0
         let bytes = std.sys.Random.bytes(32) ?? { return 1 }
         let s = Server { secret: std.enc.hex_str(bytes), json }
         let listeners = Vec.new_linear<std.os.Fd>()
@@ -320,8 +378,12 @@ priv fn serve(port: u16, json: bool, options: str) -> u8
                         } else { accept_clients(mut s, listeners, mut sockets) }
                         let progress = service_clients(mut s, mut listeners, mut sockets)
                         if reader { reader = print_ready(mut s.lines, output) }
+                        if progress { continue }
                         // Yield on idle or blocked sockets, not between every pair of packets.
-                        if !progress { std.sys.Clock.sleep(std.time.millis(1)) }
+                        if can_wait && end is .None && reader {
+                            let is_written = s.lines.len() == 0 && !output.busy.load(.Acquire)
+                            can_wait = wait_for_work(mut poller, mut s, listeners, sockets, mut watched, is_written)
+                        } else { std.sys.Clock.sleep(std.time.millis(1)) }
                     }
                     output.queue.close()
                     // A write that nobody reads ends only with this process.

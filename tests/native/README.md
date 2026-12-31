@@ -18,7 +18,8 @@ tests check the secret, the private state files and what logs and records hide.
 
 CLI tests exercise the installed name, isolated cache files, port reuse and
 request records. They also start commands with closed output and send 1,500
-requests while the emulator's output goes unread.
+requests while the emulator's output goes unread. On Linux, one test counts how
+often an idle emulator wakes.
 
 Output tests share a pipe, socket, terminal or file between the emulator and other
 programs in a `bash` script. They fill it while nobody reads, count the log lines and

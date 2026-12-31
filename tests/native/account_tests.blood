@@ -4,6 +4,10 @@ test "account::rejects_an_invalid_callback_without_changing_settings" {
     provide { ContractHost } { assert_account_scenario("putilator-native-account", [], { mut world, view => account_case_rejects_an_invalid_callback(mut world, view) }) }
 }
 
+test "account::names_its_user" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-account", [], { mut world, view => account_case_names_its_user(mut world, view) }) }
+}
+
 test "account::signs_in_with_the_one_password" {
     provide { ContractHost } { assert_account_scenario("putilator-native-account", [], { mut world, view => account_case_signs_in_with_the_one_password(mut world, view) }) }
 }

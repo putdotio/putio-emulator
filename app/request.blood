@@ -6,6 +6,8 @@ priv struct Request {
     world: u64,
     generation: u64,
     phase: Phase = .Head,
+    /// The server wakes when the client sends more.
+    watched: bool = false,
     input: std.bytes.Bytes = std.bytes.Bytes.new(),
     scan: u64 = 0,
     reader: BodyReader = BodyReader {},

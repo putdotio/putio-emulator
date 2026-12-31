@@ -99,7 +99,7 @@ pub struct CliArgs {
 /// Returns the exit code: 0, 1 for a failure, or 2 for a command line that makes no sense.
 pub fn cli(args: Vec<str>, program: str) -> u8
     needs {
-        std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Random, std.sys.Signals,
+        std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Random, std.sys.Signals, std.sys.Poll,
         std.tasks.Tasks, std.os.Libc
     } {
     try {
@@ -150,7 +150,7 @@ priv fn cli_show_usage(message: str, code: u8) -> u8 needs { std.sys.Stdio } {
 
 priv fn cli_run(args: CliArgs, program: str) -> u8
     needs {
-        std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Random, std.sys.Signals,
+        std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Random, std.sys.Signals, std.sys.Poll,
         std.tasks.Tasks, std.os.Libc
     }
     fails { CliError, cli.Usage } {

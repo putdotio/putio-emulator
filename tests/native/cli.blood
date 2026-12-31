@@ -1889,6 +1889,61 @@ pub fn cli_test_the_command_makes_a_world() -> Result<(), Failed> needs { std.sy
     }
 }
 
+/// How often any thread of the program has stopped to wait. Only Linux tells.
+fn cli_waits(pid: u32) -> u64 needs { std.sys.Fs } fails { Failed } {
+    let total: u64 = 0
+    try {
+        for thread in std.sys.Fs.list("/proc/$pid/task")? {
+            let status = std.sys.Fs.read_text("/proc/$pid/task/${thread.name}/status")?
+            for line in status.lines() {
+                if line.starts_with("voluntary_ctxt_switches:") {
+                    total += std.num.parse_u64(line.split(":")[1].trim())?
+                }
+            }
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "cannot read the threads of $pid: $kind" },
+        _ => fail Failed { message: "cannot count the waits of $pid" },
+    }
+    total
+}
+
+/// Open worlds and a client that sends nothing cost no work. The rest of its request still arrives.
+pub fn cli_test_an_idle_emulator_sleeps() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    try {
+        let binary = cli_binary()?
+        let folder = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let extra: Vec<str> = []
+        let emu = cli_start_emu(binary.path, folder.path(), extra)?
+        defer cli_stop_emu_quiet(move emu)
+        let first = emu.world
+        let closed = cli_world_new(first, "{}")?
+        cli_check((cli_control_send(closed, "POST", "close", .None)?).status == 200, "the world did not close")?
+        let world = cli_world_new(first, "{}")?
+        for target in [first.clone(), world] {
+            let quiet = cli_connection_open(target, "GET /v2/config?oauth_token=${target.token} HTTP/1.1\r\n")?
+            defer cli_connection_close(move quiet)
+            std.sys.Clock.sleep(std.time.millis(200))
+            if std.os.target() is .Linux {
+                let before = cli_waits(emu.child.pid())?
+                std.sys.Clock.sleep(std.time.millis(500))
+                let waits = cli_waits(emu.child.pid())? - before
+                // Looking every millisecond makes hundreds.
+                cli_check(waits < 50, "an idle emulator woke $waits times in half a second")?
+            }
+            cli_connection_send(mut quiet, "Host: 127.0.0.1\r\n")?
+            std.sys.Clock.sleep(std.time.millis(50))
+            cli_connection_send(mut quiet, "Connection: close\r\n\r\n")?
+            let status = cli_connection_status(mut quiet)?
+            cli_check(status == 200, "a request in parts returned $status")?
+        }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
 pub fn cli_test_a_closed_world_leaves_nothing_behind() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
     try {
         let binary = cli_binary()?
