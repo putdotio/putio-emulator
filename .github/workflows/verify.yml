@@ -27,7 +27,13 @@ jobs:
         with:
           node-version: 26
           package-manager-cache: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/blood.tar.gz
+          key: blood-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/blood.sh') }}
       - run: sh .github/blood.sh
+        env:
+          BLOOD_ARCHIVE: ${{ runner.temp }}/blood.tar.gz
       - run: |
           (cd app && blood pkg fetch)
           git diff --exit-code -- app/package.lock
@@ -41,16 +47,22 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check or provision Clang and LLD
+        run: sh .github/llvm.sh
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/blood.tar.gz
+          key: blood-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/blood.sh') }}
       - name: Install the pinned Blood toolchain
         run: sh .github/blood.sh
+        env:
+          BLOOD_ARCHIVE: ${{ runner.temp }}/blood.tar.gz
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
           package-manager-cache: false
       - name: Fetch the locked dependencies
         run: |
-          clang --version
-          ld.lld --version
           (cd app && blood pkg fetch)
           git diff --exit-code -- app/package.lock
       - run: tools/verify.sh

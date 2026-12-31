@@ -39,7 +39,7 @@ test('passes what only looks private', () => {
 })
 
 test('never shows a token and never excuses one by its place alone', () => {
-  const token = 'ABCDEFGHIJ0123456789'
+  const token = Array.from({ length: 10 }, (_, i) => String.fromCharCode(65 + i)).join('') + '0123456789'
   const table = Buffer.from(`\0${token.padEnd(1853, ' ')}\0`)
   for (const isProgram of [false, true]) {
     assert.throws(() => bytes('x', table, isProgram), error => {

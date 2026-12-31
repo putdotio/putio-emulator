@@ -149,7 +149,7 @@ test "finds an emulator until it is removed" {
         assert cli_test_find(7888).contains("not running on port 7888")
         let path = save_running(7888, "old")?
         let _ = save_running(7888, CLI_TEST_SECRET)?
-        assert std.sys.Fs.read_text(path)? == r#"{"address":"127.0.0.1:7888","secret":"0123456789abcdef"}"#
+        assert std.sys.Fs.read_text(path)? == "{\"address\":\"127.0.0.1:7888\",\"secret\":\"${CLI_TEST_SECRET}\"}"
         assert std.sys.Fs.list("/cache/putemu")?.len() == 1
         assert cli_test_find(7888) == "127.0.0.1:7888 0123456789abcdef"
         assert cli_test_find(7889).contains("not running on port 7889")
