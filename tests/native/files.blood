@@ -982,15 +982,19 @@ pub fn own_files_scenario_shared_with_owned_folders_only(mut world: World) -> Re
 pub fn own_files_scenario_shared_file_in_shared_list(mut world: World) -> Result<(), Failed>
     needs { std.sys.Net, std.sys.Clock } {
     try {
-        for path in ["/v2/files/list?parent_id=-2", "/v2/files/list/items-shared-with-you"] {
-            fw_expect_names(fw_names_at(world, path)?, [], "the sample shared list")?
-        }
+        let paths = ["/v2/files/list?parent_id=-2", "/v2/files/list/items-shared-with-you"]
+        let sample = account_view(world)
         fw_next(mut world, files_situation_json())?
-        for path in ["/v2/files/list?parent_id=-2", "/v2/files/list/items-shared-with-you"] {
+        for path in paths {
             let text = fw_read_text(world, path)?
             fw_expect_names(fw_names_from_text(text)?, ["Tide.mp4"], "shared list")?
             let root = std.json.Cursor.new(text)
             fw_check(fw_get_u64(root, "total")? == 1, "the shared total is not 1: $text")?
+        }
+        // The first world reads last, so a file that both worlds share shows here.
+        account_apply(mut world, sample)
+        for path in paths {
+            fw_expect_names(fw_names_at(world, path)?, [], "the sample shared list")?
         }
         .Ok(())
     } catch {
@@ -1177,13 +1181,14 @@ pub fn links_scenario_only_account_files_get_link(mut world: World) -> Result<()
         let missing = fw_share_reply(world, 999_999)?
         fw_check(missing.status == 404, "a missing file link returned ${missing.status}")?
         fw_expect_link_raws(fw_links(world)?, [], "the failed links")?
+        let first = account_view(world)
         let other = fw_share(world, FILES_VIDEO)?
-        let other_token = other.token.clone()
-        let other_count = fw_links(world)?.len()
         fw_next(mut world, "{}")?
         let own = fw_share(world, FILES_VIDEO)?
-        fw_check(own.token != other_token, "two worlds share a link token")?
-        fw_check(other_count == 1, "the first world has the wrong link count")?
+        fw_check(own.token != other.token, "two worlds share a link token")?
+        // The first world reads last, so a link of the second one shows here.
+        account_apply(mut world, first)
+        fw_expect_link_raws(fw_links(world)?, [other.raw], "the links of the first world")?
         .Ok(())
     } catch {
         Failed { message } => .Err(Failed { message }),

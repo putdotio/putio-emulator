@@ -76,7 +76,7 @@ priv fn control_denied_flow(mut world: World, view: AccountView) -> Result<(), F
                 let reply = account_send(mut world, second, methods[i], "/_putemu/${names[i]}", headers, .Some(bodies[i].clone()))?
                 faults_check(reply.status == 403, "${methods[i]} ${names[i]} with why $why answered ${reply.status}")?
                 let text = reply_text(reply)
-                faults_check(account_optional_string_field(text, "error")? == .Some("not allowed"), "${methods[i]} ${names[i]} with why $why did not say not allowed")?
+                faults_check(same_json(text, "{\"error\":\"not allowed\"}"), "${methods[i]} ${names[i]} with why $why said $text")?
                 faults_check(!reply.headers.contains("access-control-allow-origin"), "${methods[i]} ${names[i]} with why $why allowed an origin")?
             }
             let query = "/_putemu/${names[i]}?secret=${second.secret}&oauth_token=${second.secret}"

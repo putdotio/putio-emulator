@@ -42,31 +42,18 @@ environment: a test checks that no started program sees it.
 `blood check --offline --frozen` and `blood lint --frozen` are the other local
 checks. Nothing is searched on `PATH`, built or downloaded.
 
-## Supported subset
+## How the harness works
 
 - Starts one binary with `--json --port 0 start` in a private temporary home
   (`HOME`, `XDG_CACHE_HOME`, `TMPDIR` only), reads the first JSON line, and
   accepts only a `http://127.0.0.1:<port>` start line with a token and a
   32-byte-or-longer control secret.
 - Sends HTTP/1.1 requests over real loopback TCP sockets with `Connection:
-  close`, parses status/headers/body, and reads a reply to EOF with a bounded
-  deadline.
-- Opens held connections without waiting for the reply, checks that no reply
-  arrived yet, and finishes them later within a deadline.
-- Calls `/_putemu/` controls for `fault`, `fault/release`, `reset`, `log` and
-  reads `faults`/`released`/`start_from` with the standard JSON cursor.
-- Two journeys:
-  1. An interrupted resumable upload: create a 5-byte tus upload, set
-     `uploads.append` `stop_upload_after: 2` for one request, observe the cut
-     with no reply, read the accepted offset with an independent `HEAD`, resume
-     from offset 2 to a completed file, check its name, parent, exact bytes and
-     the final `HEAD`, and check a PATCH past the end gets `413`.
-  2. A held write across reset: hold one `files.start-from.set` request, confirm
-     the fault acted once with no times left and one waiting request, read
-     `files.start-from` independently while it waits, confirm no reply/log entry
-     yet, reset, expect the held request to receive `503` with JSON `status`
-     `ERROR`, `PUTEMU_RESET` and `status_code` 503, confirm the new world has no
-     fault/log/state from the old write, and write again.
+  close` and reads each reply to EOF with a bounded deadline. A body that is
+  not as long as its `Content-Length` fails the test, except after `HEAD`.
+- Holds a reply open and finishes it later. A request body can wait for
+  `100 Continue`, arrive in parts or use chunks.
+- Reads replies that a fault cuts, stalls or loses from the raw socket.
 - Bounded cleanup: each request/read/wait has a 10-second deadline, the child
   has a 30-second run budget, stop sends SIGTERM and waits 3 seconds before
   aborting (including when the wait fails), sockets are closed on every
@@ -88,14 +75,12 @@ checks. Nothing is searched on `PATH`, built or downloaded.
 - Whether a password reset ends other sessions is unverified against put.io.
 - Guest access scopes and 401 replies remain assumed. The 48-hour link
   lifetime is a test fixture. Neither has been compared with put.io.
-- The harness speaks a small hand-written HTTP subset. It does not implement
-  `100-continue` request bodies, chunked request bodies, binary reply
-  fixtures, redirects, or a general `World.begin(..., late)` body pump.
-- A failed `assert` traps and skips `defer`, so journeys return data/errors
+- The harness follows no redirects, decodes no chunked replies and sends one
+  request on each connection.
+- A failed `assert` traps and skips `defer`, so scenarios return errors
   and clean up before the test asserts. An unexpected trap inside the harness
   itself would still need the test runner or an external supervisor to kill a
   child that never reached cleanup.
-- The two journeys use the sample world's video ID `1001` and folder `101`.
 - It targets POSIX host layers (`SystemEnv`, `SystemFs`, `SystemStdio`,
   `SystemProcess`, `Clock.Live`, `Net.Live`) and uses SIGTERM; Windows process
   cleanup and non-loopback network behavior are not covered.

@@ -25,6 +25,7 @@ pub struct Reply {
 
 pub struct Connection {
     fd: std.os.Fd
+    method: str
     buffer: std.bytes.Bytes = std.bytes.Bytes.new()
     eof: bool = false
 }
@@ -354,7 +355,7 @@ pub fn begin(
         Failed { message } => .Err(Failed { message }),
     }
     match outcome {
-        .Ok(_) => Connection { fd, buffer: std.bytes.Bytes.new(), eof: false },
+        .Ok(_) => Connection { fd, method: method.clone(), buffer: std.bytes.Bytes.new(), eof: false },
         .Err(Failed { message }) => {
             std.sys.Net.close_quiet(move fd)
             fail Failed { message }
@@ -416,7 +417,7 @@ priv fn drain_to_eof(mut conn: Connection, deadline_ns: u64) -> () needs { std.s
 /// Reads a held connection to EOF within `deadline_ns` and parses its reply.
 pub fn connection_finish(mut conn: Connection, deadline_ns: u64) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
     drain_to_eof(mut conn, deadline_ns)?
-    parse_reply(conn.buffer)?
+    parse_reply(conn.method, conn.buffer)?
 }
 
 pub fn request_raw(
@@ -472,7 +473,21 @@ priv fn find_header_end(raw: [u8]) -> Option<u64> {
     .None
 }
 
-priv fn parse_reply(data: std.bytes.Bytes) -> Reply fails { Failed } {
+/// Fails for a reply that ended early or went on too long. The length in a HEAD
+/// reply is that of the body it leaves out.
+pub fn check_length(method: str, reply: Reply) -> () fails { Failed } {
+    if method == "HEAD" { return }
+    let .Some(text) = reply.headers.lookup("content-length") else { return }
+    let length = try { std.num.parse_u64(text)? } catch {
+        std.Malformed { .. } => fail Failed { message: "the reply content-length is malformed" },
+        std.Overflow { .. } => fail Failed { message: "the reply content-length is too large" },
+    }
+    if reply.body.len() != length {
+        fail Failed { message: "the length of the reply is ${reply.body.len()}, not $length" }
+    }
+}
+
+priv fn parse_reply(method: str, data: std.bytes.Bytes) -> Reply fails { Failed } {
     let end = find_header_end(data.view_of()) ?? {
         fail Failed { message: "the emulator sent no whole reply header" }
     }
@@ -504,7 +519,9 @@ priv fn parse_reply(data: std.bytes.Bytes) -> Reply fails { Failed } {
     }
     let body = std.bytes.Bytes.new()
     body.push_bytes(data.view_range(end + 4, data.len()))
-    Reply { status, headers, body }
+    let reply = Reply { status, headers, body }
+    check_length(method, reply)?
+    reply
 }
 
 pub fn reply_text(reply: Reply) -> str {

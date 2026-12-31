@@ -8,6 +8,7 @@ const FAULTS_CONTINUE: str = "HTTP/1.1 100 Continue\r\n\r\n"
 
 pub struct FaultsStream {
     pub raw: i32 = -1
+    pub method: str = ""
     pub buffer: std.bytes.Bytes = std.bytes.Bytes.new()
     pub ended: bool = false
     pub error_code: i32 = 0
@@ -92,7 +93,7 @@ pub fn faults_stream_open_raw(view: AccountView, request: str) -> FaultsStream n
         Failed { message } => .Err(Failed { message }),
     }
     match outcome {
-        .Ok(_) => FaultsStream { raw, buffer: std.bytes.Bytes.new(), ended: false, error_code: 0, left: false },
+        .Ok(_) => FaultsStream { raw, method: request.split(" ")[0].clone(), buffer: std.bytes.Bytes.new(), ended: false, error_code: 0, left: false },
         .Err(Failed { message }) => {
             faults_close_raw(raw)
             fail Failed { message }
@@ -312,7 +313,7 @@ pub fn faults_stream_body_received(mut stream: FaultsStream, minimum: u64) -> bo
     }
 }
 
-pub fn faults_parse_reply(data: std.bytes.Bytes) -> Reply fails { Failed } {
+pub fn faults_parse_reply(method: str, data: std.bytes.Bytes) -> Reply fails { Failed } {
     let raw = data.view_of()
     let header_end = faults_find_header_end(raw) ?? { fail Failed { message: "the emulator sent no whole reply header" } }
     let head = std.text.from_utf8_lossy(raw[0..header_end])
@@ -332,7 +333,9 @@ pub fn faults_parse_reply(data: std.bytes.Bytes) -> Reply fails { Failed } {
     }
     let body = std.bytes.Bytes.new()
     body.push_bytes(raw[header_end + 4..raw.len()])
-    Reply { status, headers, body }
+    let reply = Reply { status, headers, body }
+    check_length(method, reply)?
+    reply
 }
 
 pub fn faults_stream_reply(mut stream: FaultsStream) -> Reply
@@ -347,7 +350,7 @@ pub fn faults_stream_reply(mut stream: FaultsStream) -> Reply
     }
     faults_stream_close(mut stream)
     match outcome {
-        .Ok(bytes) => faults_parse_reply(bytes)?,
+        .Ok(bytes) => faults_parse_reply(stream.method, bytes)?,
         .Err(Failed { message }) => fail Failed { message },
     }
 }

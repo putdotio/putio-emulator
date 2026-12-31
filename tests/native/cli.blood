@@ -722,7 +722,7 @@ fn cli_find_header_end(raw: [u8]) -> Option<u64> {
     .None
 }
 
-fn cli_parse_reply(data: std.bytes.Bytes) -> Result<Reply, Failed> {
+fn cli_parse_reply(method: str, data: std.bytes.Bytes) -> Result<Reply, Failed> {
     let end = cli_find_header_end(data.view_of()) ?? {
         return .Err(Failed { message: "the emulator sent no whole reply header" })
     }
@@ -754,7 +754,13 @@ fn cli_parse_reply(data: std.bytes.Bytes) -> Result<Reply, Failed> {
     }
     let body = std.bytes.Bytes.new()
     body.push_bytes(data.view_range(end + 4, data.len()))
-    .Ok(Reply { status, headers, body })
+    let reply = Reply { status, headers, body }
+    try {
+        check_length(method, reply)?
+        .Ok(reply)
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
 }
 
 fn cli_pump(mut conn: CliConnection, timeout_ns: u64) -> Result<bool, Failed>
@@ -914,13 +920,13 @@ pub fn cli_connection_status(mut conn: CliConnection) -> Result<u64, Failed>
     }
 }
 
-pub fn cli_connection_finish(mut conn: CliConnection) -> Result<Reply, Failed>
+pub fn cli_connection_finish(mut conn: CliConnection, method: str) -> Result<Reply, Failed>
     needs { std.sys.Net, std.sys.Clock } {
     cli_conn_wait_end(mut conn, DEADLINE_NS)?
     if conn.reset {
         return .Err(Failed { message: "the connection was reset" })
     }
-    cli_parse_reply(conn.buffer)
+    cli_parse_reply(method, conn.buffer)
 }
 
 fn cli_has_header(headers: Vec<(str, str)>, name: str) -> bool {
@@ -965,7 +971,7 @@ pub fn cli_http_request(
     let sent = cli_net_send_all(conn.fd, raw.view_of(), DEADLINE_NS)
     let outcome: Result<Reply, Failed> = match sent {
         .Err(Failed { message }) => .Err(Failed { message }),
-        .Ok(_) => cli_connection_finish(mut conn),
+        .Ok(_) => cli_connection_finish(mut conn, method),
     }
     cli_connection_close(move conn)
     outcome
