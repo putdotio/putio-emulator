@@ -1,0 +1,8 @@
+Package {
+    name: "clips"
+    entry: "clips.main"
+    toolchain: "0.0.28"
+    deps: []
+    caps: [.Env, .Fs, .Stdio, .Process]
+    test_caps: [.Fs]
+}

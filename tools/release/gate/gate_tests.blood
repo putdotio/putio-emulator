@@ -1,0 +1,132 @@
+namespace release_gate
+
+priv const KEY: str = "private-key: $${{ secrets.PUTIO_CI_APP_PRIVATE_KEY }}\n"
+priv const CONDITION: str = "    if: >-\n      !cancelled() && github.ref == 'refs/heads/main' && vars.PUTEMU_RELEASES == 'on' &&\n      needs.plan.result == 'success' &&\n      (needs.install.result == 'success' || needs.plan.outputs.version == '' && needs.plan.outputs.formula == 'missing')\n    runs-on: "
+priv const TOKEN: str = "          owner: putdotio\n          repositories: homebrew-tap\n          permission-contents: write\n      - name: "
+
+@derive(Copy, Eq)
+priv enum Finding { Clean, MissingJob, MissingKey, OtherSecret, Condition, Permission }
+
+priv fn publish_job(text: str) -> str {
+    let parts = text.split("\n  publish:\n")
+    if parts.len() != 2 { return "" }
+    let job = ""
+    for line in parts[1].lines() {
+        if line.starts_with("  ") && !line.starts_with("   ") && !line.starts_with("  #") && !line.trim().is_empty() { break }
+        job.push(line)
+        job.push("\n")
+    }
+    job
+}
+
+priv fn check(release: str, others: str) -> Finding {
+    let job = publish_job(release)
+    if job.is_empty() { return .MissingJob }
+    if job.split(KEY).len() != 2 { return .MissingKey }
+    if std.text.lower(release).split("secrets").len() != 2 || std.text.lower(others).contains("secrets") {
+        return .OtherSecret
+    }
+    if !job.contains(CONDITION) { return .Condition }
+    if job.split("permission-").len() != 2 || !job.contains(TOKEN) { return .Permission }
+    .Clean
+}
+
+priv fn other_workflows(dir: str) -> str needs { std.sys.Fs } {
+    let text = ""
+    let files = std.sys.Fs.list(dir) ?? { assert false; return "" }
+    for file in files {
+        let path = "$dir/${file.name}"
+        if file.kind is .Dir {
+            text.push(other_workflows(path))
+        } else if path != RELEASE && (path.ends_with(".yml") || path.ends_with(".yaml")) {
+            text.push(std.sys.Fs.read_text(path) ?? { assert false; return "" })
+            text.push("\n")
+        }
+    }
+    text
+}
+
+priv const RELEASE: str = "../../../.github/workflows/release.yml"
+
+test "release::gate::only_the_publishing_job_gets_the_bot_key" {
+    provide { std.sys.SystemFs } {
+        let release = std.sys.Fs.read_text(RELEASE) ?? ""
+        assert check(release, other_workflows("../../../.github")) == Finding.Clean
+    }
+}
+
+test "release::gate::the_rule_for_the_bot_key_finds_each_fault" {
+    provide { std.sys.SystemFs } {
+        let release = std.sys.Fs.read_text(RELEASE) ?? ""
+        assert check(release, "") == Finding.Clean
+        assert check(release.replace("  build:\n", "  build:\n    env: { K: '$${{ secrets.PUTIO_CI_APP_PRIVATE_KEY }}' }\n"), "") == Finding.OtherSecret
+        assert check(release, "env: { K: \"$${{ SECRETS['PUTIO_CI_APP_PRIVATE_KEY'] }}\" }") == Finding.OtherSecret
+        assert check(release, "    secrets: inherit\n") == Finding.OtherSecret
+        assert check(release.replace("github.ref == 'refs/heads/main' && vars", "vars"), "") == Finding.Condition
+        assert check(release.replace(" && vars.PUTEMU_RELEASES == 'on' &&\n", " &&\n"), "") == Finding.Condition
+        assert check(release.replace("repositories: homebrew-tap\n", "repositories: homebrew-tap,putio-cli\n"), "") == Finding.Permission
+        assert check(release.replace("permission-contents: write\n", "permission-contents: write\n          permission-issues: write\n"), "") == Finding.Permission
+        assert check(release.replace("      !cancelled() && github.ref", "      always() || !cancelled() && github.ref"), "") == Finding.Condition
+        assert check(release.replace("formula == 'missing')\n", "formula == 'missing') || github.event_name == 'push'\n"), "") == Finding.Condition
+        assert check(release.replace("  publish:\n", "  other:\n"), "") == Finding.MissingJob
+        assert check(release.replace(KEY, ""), "") == Finding.MissingKey
+    }
+}
+
+priv fn run(folder: str, program: str, args: Vec<str>) -> std.sys.Output needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    std.sys.in_dir(mut cmd, folder)
+    cmd.env = .Some(["PATH=/usr/bin:/bin", "HOME=$folder", "GIT_CONFIG_NOSYSTEM=1",
+        "BOT=robin[bot]", "TAG=putemu-v0.0.1", "GITHUB_OUTPUT=$folder/../out"])
+    std.sys.timeout(mut cmd, 10_000_000_000)
+    std.sys.Process.run_status(cmd)?
+}
+
+priv fn git(tap: str, args: Vec<str>) -> bool needs { std.sys.Process } fails { std.sys.IoError } {
+    run(tap, "git", args)?.status is .Code { code: 0 }
+}
+
+priv fn demo(folder: str, script: str, planted: str) -> bool needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError } {
+    let tap = "$folder/tap"
+    std.sys.Fs.create_dir(tap)?
+    std.sys.Fs.create_dir("$tap/Formula")?
+    std.sys.Fs.write_atomic("$tap/Formula/putio-cli.rb", "cli")?
+    std.sys.Fs.write_atomic("$tap/README.md", "read me")?
+    if !git(tap, ["init", "-q"])? || !git(tap, ["add", "--all"])? { return false }
+    if !git(tap, ["-c", "user.name=Robin", "-c", "user.email=robin@example.com", "commit", "-qm", "chore: start"])? { return false }
+    std.sys.Fs.write_atomic("$tap/Formula/putemu.rb", "putemu")?
+    if !planted.is_empty() { std.sys.Fs.write_atomic("$tap/$planted", "changed")? }
+    let result = run(tap, "bash", ["-eo", "pipefail", "-c", script.clone()])?
+    let count = run(tap, "git", ["rev-list", "--count", "HEAD"])?
+    if !(count.status is .Code { code: 0 }) { return false }
+    if planted.is_empty() {
+        result.status is .Code { code: 0 } && count.stdout.trim() == "2"
+    } else {
+        result.status is .Code { code: 1 } &&
+            result.stdout.contains("the change to the tap touches other files") && count.stdout.trim() == "1"
+    }
+}
+
+test "release::gate::a_change_of_the_tap_outside_the_formula_stops" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Clock.Live } {
+        let release = std.sys.Fs.read_text(RELEASE) ?? ""
+        let step = publish_job(release).split("- name: Commit only the formula\n")
+        assert step.len() == 2
+        let block = step[1].split("        run: |\n")
+        assert block.len() >= 2
+        let script = ""
+        for line in block[1].lines() {
+            if !line.starts_with("          ") { break }
+            script.push(line[10..])
+            script.push("\n")
+        }
+        assert !script.is_empty()
+        for planted in ["", "Formula/putio-cli.rb", "Formula/new.rb", "README.md"] {
+            let folder = std.r#test.TempDir.with_prefix("putilator-tap") ?? { assert false; break }
+            let ok = demo(folder.path(), script, planted) ?? false
+            std.r#test.TempDir.close_quiet(move folder)
+            assert ok
+        }
+    }
+}

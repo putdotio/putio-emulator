@@ -134,8 +134,9 @@ node tools/release/main.mjs npm <version> <folder>
 
 ## Sample files
 
-`node tools/clips.mjs` makes the sample video again. It needs `ffmpeg` and
-`ffprobe`. Run `node --test tests/assets.test.mjs` to check the packet indexes.
+Run `(cd tools/clips && blood test --release --offline --frozen)` to check the
+packet indexes. [Regenerating the samples](tools/clips/README.md) requires
+`ffmpeg` and `ffprobe`.
 
 ## Pull requests
 

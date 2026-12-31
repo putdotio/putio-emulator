@@ -1,0 +1,432 @@
+/// Regenerates the sample streams and their indexes together. No network inputs.
+namespace clips
+
+const SECONDS: u64 = 60
+const SAFE_INTEGER: u64 = 9_007_199_254_740_991
+const CAPTURE_LIMIT: u64 = 16_777_216
+const DEFAULT_OUTPUT: str = "../../assets"
+const USAGE: str = "Usage: clips.main [OUTPUT]\n\n  OUTPUT  folder for the generated sample files (default ../../assets)"
+const FILES: [str; 9] = [
+    "counter.mp4",
+    "counter.ts",
+    "counter-video.ts",
+    "counter-a1.ts",
+    "counter-a2.ts",
+    "counter.json",
+    "counter-video.json",
+    "counter.jpg",
+    "icon.png",
+]
+const AUDIO: [str; 8] = ["-c:a", "aac", "-b:a", "32k", "-ac", "2", "-fflags", "+bitexact"]
+const TRACK_LANGUAGES: [str; 2] = ["en", "tr"]
+const TRACK_NAMES: [str; 2] = ["English", "Turkish"]
+const TRACK_HZ: [u64; 2] = [330, 660]
+
+priv struct Failed {
+    message: str,
+}
+
+@derive(std.Json)
+priv struct Span {
+    length: u64,
+    offset: u64,
+    @std.Json(raw: true) seconds: str,
+}
+
+@derive(Copy, std.Json)
+priv struct Frame {
+    length: u64,
+    offset: u64,
+    seconds: u64,
+    segment: u64,
+}
+
+@derive(std.Json)
+priv struct Track {
+    @std.Json(rename: "default") is_default: bool,
+    language: str,
+    name: str,
+    segments: Vec<Span>,
+}
+
+@derive(std.Json)
+priv struct ClipIndex {
+    audio_bit_rate: u64,
+    bit_rate: u64,
+    keyframes: Vec<Frame>,
+    seconds: u64,
+    segments: Vec<Span>,
+    video_bit_rate: u64,
+}
+
+@derive(std.Json)
+priv struct VideoIndex {
+    audio: Vec<Track>,
+    keyframes: Vec<Frame>,
+    segments: Vec<Span>,
+}
+
+@derive(std.Json)
+priv struct Packet {
+    pos: Option<str> = .None,
+    codec_type: Option<str> = .None,
+    flags: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct Packets {
+    packets: Vec<Packet> = [],
+}
+
+@derive(std.Json)
+priv struct ProbeStream {
+    bit_rate: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct ProbeFormat {
+    bit_rate: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct ProbeMedia {
+    streams: Vec<ProbeStream> = [],
+    format: Option<ProbeFormat> = .None,
+}
+
+priv fn failed(message: str) -> Failed {
+    Failed { message: message.clone() }
+}
+
+priv fn tone(hz: u64) -> str {
+    "sine=frequency=${hz}:beep_factor=4:sample_rate=48000:duration=${SECONDS}"
+}
+
+/// A JSON number with JavaScript's spelling: integral f64 values have no `.0`.
+priv fn json_number(value: f64) -> str {
+    let text: str = ""
+    std.text.push_f64_shortest_compact(mut text, value)
+    text
+}
+
+/// Two-space pretty JSON with a trailing newline, like `JSON.stringify(data, null, 2) + "\n"`.
+priv fn json_text<T: std.Json>(value: T) -> str {
+    let text = std.json.encode_pretty(value)
+    text.push("\n")
+    text
+}
+
+/// The playlist's spans, after the same checks the old Node tool made.
+priv fn parse_playlist(text: str, name: str) -> Vec<Span> fails { Failed } {
+    let spans: Vec<Span> = []
+    let time: Option<f64> = .None
+    for raw in text.split("\n") {
+        let line = if raw.ends_with("\r") { raw[0..raw.len() - 1].clone() } else { raw.clone() }
+        if line.starts_with("#EXTINF:") {
+            let value = line[8..line.len()].clone()
+            let number = if value.ends_with(",") { value[0..value.len() - 1].clone() } else { value.clone() }
+            let parsed = std.num.parse_f64(number.trim()) catch { std.Malformed { .. } => std.f64.NAN }
+            time = .Some(parsed)
+        }
+        if !line.starts_with("#EXT-X-BYTERANGE:") { continue }
+        let range = parse_range(line)
+        let valid_time = match time {
+            .Some(seconds) => std.f64.is_finite(seconds) && seconds > 0.0,
+            .None => false,
+        }
+        if range is .None || !valid_time {
+            fail failed("Invalid segment: $line")
+        }
+        let .Some((length_text, offset_text)) = range else { fail failed("Invalid segment: $line") }
+        let length = parse_number(length_text)?
+        let offset = parse_number(offset_text)?
+        let .Some(seconds) = time else { fail failed("Invalid segment: $line") }
+        spans.push(Span { length, offset, seconds: json_number(seconds) })
+        time = .None
+    }
+    if spans.is_empty() {
+        fail failed("No segments in $name")
+    }
+    spans
+}
+
+/// The `LENGTH@OFFSET` of an `#EXT-X-BYTERANGE:` line, or nothing.
+priv fn parse_range(line: str) -> Option<(str, str)> {
+    let prefix = "#EXT-X-BYTERANGE:"
+    let rest = line[prefix.len()..line.len()].clone()
+    let at = rest.find("@") ?? { return .None }
+    let length = rest[0..at].clone()
+    let offset = rest[at + 1..rest.len()].clone()
+    if !digits(length) || !digits(offset) { return .None }
+    .Some((length, offset))
+}
+
+priv fn digits(value: str) -> bool {
+    if value.is_empty() { return false }
+    for i in 0..value.len() {
+        let b = value.byte(i)
+        if b < '0' || b > '9' { return false }
+    }
+    true
+}
+
+/// A whole number that JavaScript can hold exactly.
+priv fn parse_number(value: str) -> u64 fails { Failed } {
+    if !digits(value) { fail failed("Invalid number: $value") }
+    let number = try { std.num.parse_u64(value)? } catch {
+        std.Malformed { .. } => fail failed("Invalid number: $value"),
+        std.Overflow { .. } => fail failed("Invalid number: $value"),
+    }
+    if number > SAFE_INTEGER { fail failed("Invalid number: $value") }
+    number
+}
+
+/// The video keyframes from `ffprobe -show_packets`, as byte spans inside their segment.
+priv fn keyframes_from_probe(text: str, name: str, spans: Vec<Span>) -> Vec<Frame> fails { Failed } {
+    let probe = try {
+        std.json.decode<Packets>(text)?
+    } catch {
+        std.json.Bad { .. } => fail failed("Invalid probe output for $name"),
+    }
+    let starts: Vec<u64> = []
+    let key_starts: Vec<u64> = []
+    for packet in move probe.packets {
+        let pos = packet.pos ?? ""
+        if !digits(pos) { continue }
+        let start = parse_number(pos)?
+        starts.push(start)
+        if (packet.codec_type ?? "") != "video" { continue }
+        if !(packet.flags ?? "").starts_with("K") { continue }
+        key_starts.push(start)
+    }
+    starts.sort()
+    let frames: Vec<Frame> = []
+    for start in key_starts {
+        let found: Option<u64> = .None
+        for i in 0..spans.len() {
+            if spans[i].offset <= start && start < spans[i].offset + spans[i].length {
+                found = .Some(i)
+                break
+            }
+        }
+        let .Some(segment) = found else { fail failed("Keyframe outside $name") }
+        let limit = spans[segment].offset + spans[segment].length
+        let end = next_end(starts, start, limit)
+        frames.push(Frame {
+            length: end - start,
+            offset: start - spans[segment].offset,
+            seconds: 2,
+            segment,
+        })
+    }
+    frames
+}
+
+priv fn next_end(starts: Vec<u64>, start: u64, limit: u64) -> u64 {
+    for n in starts {
+        if n > start { return std.num.min(limit, n) }
+    }
+    limit
+}
+
+priv fn run_tool(work: str, program: str, args: Vec<str>) -> str needs { std.sys.Process, std.sys.Env } fails { Failed } {
+    let path = std.sys.Env.var("PATH") ?? ""
+    let cmd = std.sys.command(program)
+    for a in args { std.sys.arg(mut cmd, a) }
+    std.sys.in_dir(mut cmd, work)
+    cmd.env = .Some(["PATH=$path"])
+    let out = try {
+        std.sys.run_bytes(cmd, CAPTURE_LIMIT)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail failed("cannot run $program: $kind"),
+    }
+    if out.truncated {
+        fail failed("$program wrote too much output")
+    }
+    if out.timed_out {
+        fail failed("$program took too long")
+    }
+    match out.status {
+        .Code { code } => {
+            if code != 0 {
+                let message = std.text.from_utf8_lossy(out.stderr).trim()
+                fail failed("$program failed: $message")
+            }
+        },
+        .Signal { number } => fail failed("$program was killed by signal $number"),
+        .Unknown => fail failed("$program did not finish"),
+    }
+    std.text.from_utf8_lossy(out.stdout)
+}
+
+priv fn encode(work: str, args: Vec<str>) -> () needs { std.sys.Process, std.sys.Env } fails { Failed } {
+    let full: Vec<str> = ["-v", "error", "-y"]
+    for a in args { full.push(a.clone()) }
+    let _ = run_tool(work, "ffmpeg", full)?
+    ()
+}
+
+priv fn probe(work: str, args: Vec<str>) -> str needs { std.sys.Process, std.sys.Env } fails { Failed } {
+    let full: Vec<str> = ["-v", "error", "-of", "json"]
+    for a in args { full.push(a.clone()) }
+    run_tool(work, "ffprobe", full)?
+}
+
+priv fn segments(
+    work: str,
+    name: str,
+    duration: str,
+    input: Vec<str>,
+) -> Vec<Span> needs { std.sys.Process, std.sys.Env, std.sys.Fs } fails { Failed, std.sys.IoError } {
+    let args: Vec<str> = []
+    for a in input { args.push(a.clone()) }
+    for a in [
+        "-f", "hls",
+        "-hls_time", duration.clone(),
+        "-hls_playlist_type", "vod",
+        "-hls_flags", "single_file",
+        "-hls_segment_filename", "${name}.ts",
+        "${name}.m3u8",
+    ] {
+        args.push(a.clone())
+    }
+    encode(work, args)?
+    let playlist = try {
+        std.sys.Fs.read_text(std.path.join(work, "${name}.m3u8"))?
+    } catch {
+        std.Malformed { .. } => fail failed("playlist for $name is not UTF-8"),
+        _ => ?,
+    }
+    parse_playlist(playlist, name)?
+}
+
+priv fn keyframes(work: str, name: str, spans: Vec<Span>) -> Vec<Frame> needs { std.sys.Process, std.sys.Env } fails { Failed } {
+    let text = probe(work, ["-show_packets", "${name}.ts"])?
+    keyframes_from_probe(text, name, spans)?
+}
+
+priv fn write_index(work: str, name: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(std.path.join(work, "${name}.json"), text)?
+}
+
+priv fn rate(value: Option<str>, label: str) -> u64 fails { Failed } {
+    let .Some(text) = value else { fail failed("Invalid bit rate for $label") }
+    parse_number(text)?
+}
+
+priv fn media_rates(text: str) -> (u64, u64, u64) fails { Failed } {
+    let media = try {
+        std.json.decode<ProbeMedia>(text)?
+    } catch {
+        std.json.Bad { .. } => fail failed("Invalid probe output for counter.mp4"),
+    }
+    if media.streams.len() < 2 {
+        fail failed("Invalid probe output for counter.mp4")
+    }
+    let .Some(format) = media.format else { fail failed("Invalid probe output for counter.mp4") }
+    let video = rate(media.streams[0].bit_rate, "video")?
+    let audio = rate(media.streams[1].bit_rate, "audio")?
+    let total = rate(format.bit_rate, "format")?
+    (video, audio, total)
+}
+
+priv fn generate(output: str) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { Failed, std.sys.IoError } {
+    let folder = std.r#test.TempDir.with_prefix("putilator-clips")?
+    defer std.r#test.TempDir.close_quiet(move folder)
+    let work = folder.path()
+    std.sys.Fs.make_dir_all(output)?
+
+    let main_args: Vec<str> = [
+        "-bitexact",
+        "-f", "lavfi",
+        "-i", "testsrc=size=640x360:rate=24:duration=${SECONDS}",
+        "-f", "lavfi",
+        "-i", tone(330),
+        "-map_metadata", "-1",
+        "-c:v", "libx264",
+        "-preset", "veryslow",
+        "-tune", "animation",
+        "-crf", "34",
+        "-profile:v", "high",
+        "-level", "3.1",
+        "-pix_fmt", "yuv420p",
+        "-g", "48",
+        "-keyint_min", "48",
+        "-sc_threshold", "0",
+    ]
+    for a in AUDIO { main_args.push(a.clone()) }
+    for a in ["-flags:v", "+bitexact", "-flags:a", "+bitexact", "-movflags", "+faststart", "counter.mp4"] {
+        main_args.push(a.clone())
+    }
+    encode(work, main_args)?
+
+    let full = segments(work, "counter", "10", ["-i", "counter.mp4", "-c", "copy"])?
+    let video = segments(work, "counter-video", "10", ["-i", "counter.mp4", "-an", "-c", "copy"])?
+    encode(work, ["-ss", "7", "-i", "counter.mp4", "-frames:v", "1", "-q:v", "6", "counter.jpg"])?
+    encode(work, ["-f", "lavfi", "-i", "color=c=0x808080:size=64x64", "-frames:v", "1", "icon.png"])?
+
+    let media = probe(work, ["-show_format", "-show_streams", "counter.mp4"])?
+    let (video_bit_rate, audio_bit_rate, bit_rate) = media_rates(media)?
+
+    let tracks: Vec<Track> = []
+    for i in 0..2 {
+        let args: Vec<str> = [
+            "-f", "lavfi",
+            "-i", tone(TRACK_HZ[i]),
+            "-map_metadata", "-1",
+        ]
+        for a in AUDIO { args.push(a.clone()) }
+        args.push("-flags:a")
+        args.push("+bitexact")
+        let spans = segments(work, "counter-a${i + 1}", "10.005", args)?
+        tracks.push(Track {
+            is_default: i == 0,
+            language: TRACK_LANGUAGES[i].clone(),
+            name: TRACK_NAMES[i].clone(),
+            segments: move spans,
+        })
+    }
+
+    let counter_frames = keyframes(work, "counter", full)?
+    write_index(work, "counter", json_text(ClipIndex {
+        audio_bit_rate,
+        bit_rate,
+        keyframes: move counter_frames,
+        seconds: SECONDS,
+        segments: move full,
+        video_bit_rate,
+    }))?
+    let video_frames = keyframes(work, "counter-video", video)?
+    write_index(work, "counter-video", json_text(VideoIndex {
+        audio: move tracks,
+        keyframes: move video_frames,
+        segments: move video,
+    }))?
+
+    for file in FILES {
+        let _ = std.sys.Fs.copy_file(std.path.join(work, file), std.path.join(output, file))?
+    }
+}
+
+/// 0 on success, 1 on a failed run, 2 on a wrong command line.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    let args = std.os.args()
+    if args.len() > 1 {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    let output = if args.len() == 1 { args[0].clone() } else { DEFAULT_OUTPUT }
+    try {
+        generate(output)?
+        0
+    } catch {
+        Failed { message } => {
+            std.sys.Stdio.eprintln("clips: $message")
+            1
+        }
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.eprintln("clips: cannot use $path: $kind")
+            1
+        }
+    }
+}
