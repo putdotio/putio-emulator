@@ -54,6 +54,7 @@ PUTILATOR="$PWD/target/putilator" node --test --test-name-pattern=cli::prints_it
 To check that the tests catch specific regressions, run these after the gate:
 
 ```sh
+(cd tests/mutations && blood run mutations.main --release --offline --frozen)
 node tests/contracts/mutations.mjs
 node tests/wire/mutations.mjs
 ```

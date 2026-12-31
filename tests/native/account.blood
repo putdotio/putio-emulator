@@ -1,0 +1,944 @@
+/// Account, config and situation contract cases ported from tests/contracts/account.test.mjs.
+namespace putilator_native
+
+pub const ACCOUNT_TOKEN: str = "putemu-token"
+pub const ACCOUNT_PASSWORD: str = "putemu-password"
+pub const ACCOUNT_SETTINGS_PATH: str = "/v2/account/settings"
+pub const ACCOUNT_EVENTS_PATH: str = "/v2/events/list"
+pub const ACCOUNT_CLIENTS_PATH: str = "/v2/oauth/clients/"
+pub const ACCOUNT_GRANTS_PATH: str = "/v2/oauth/grants/"
+pub const ACCOUNT_NEW_CODE_PATH: str = "/v2/oauth2/oob/code"
+pub const ACCOUNT_LOGIN_PATH: str = "/v2/oauth2/authorizations/clients/7?client_secret=x&client_name=Web"
+pub const ACCOUNT_HLS_PATH: str = "/v2/files/1001/hls/media.m3u8"
+pub const ACCOUNT_VIDEO: u64 = 1001
+
+/// The host layers that a native contract scenario needs.
+pub layer ContractHost = {
+    std.sys.SystemEnv,
+    std.sys.SystemFs,
+    std.sys.SystemStdio,
+    std.sys.SystemProcess,
+    std.sys.Clock.Live,
+    std.sys.Net.Live,
+}
+
+pub struct AccountView {
+    pub url: str
+    pub port: u16
+    pub token: str
+    pub secret: str
+    pub video: str
+}
+
+pub struct RecoveryCode {
+    pub code: str
+    pub used_at: str
+}
+
+pub struct CliRun {
+    pub code: u8
+    pub stdout: str
+    pub stderr: str
+}
+
+pub fn account_view(world: World) -> AccountView {
+    AccountView {
+        url: world.url.clone(),
+        port: world.port,
+        token: world.token.clone(),
+        secret: world.secret.clone(),
+        video: world.video.clone(),
+    }
+}
+
+priv fn account_apply(mut world: World, view: AccountView) {
+    world.url = view.url.clone()
+    world.port = view.port
+    world.token = view.token.clone()
+    world.secret = view.secret.clone()
+    world.video = view.video.clone()
+}
+
+priv fn account_parse_started(text: str) -> AccountView fails { Failed } {
+    let value = account_value(text)?
+    let url = account_string(account_field(value, "url")?)?
+    let token = account_string(account_field(value, "token")?)?
+    let secret = account_string(account_field(value, "secret")?)?
+    let video = account_string(account_field(value, "video")?)?
+    let prefix = "http://127.0.0.1:"
+    if !url.starts_with(prefix) { fail Failed { message: "the emulator names a host other than 127.0.0.1" } }
+    let digits = url[prefix.len()..].clone()
+    if digits.is_empty() { fail Failed { message: "the emulator start line has no port" } }
+    for i in 0..digits.len() {
+        let b = digits.byte(i)
+        if b < '0' || b > '9' { fail Failed { message: "the emulator start line has a port that is not a number" } }
+    }
+    let port = std.num.parse_u16(digits) ?? { fail Failed { message: "the emulator start line has a bad port" } }
+    if port == 0 { fail Failed { message: "the emulator start line has port 0" } }
+    if token.is_empty() { fail Failed { message: "the emulator start line has an empty token" } }
+    if secret.len() < 32 { fail Failed { message: "the control secret is too short" } }
+    if video.is_empty() { fail Failed { message: "the emulator start line has an empty video" } }
+    AccountView { url, port, token, secret, video }
+}
+
+/// Runs one scenario with a fresh world; tests provide ContractHost once.
+pub fn assert_account_scenario(
+    prefix: str,
+    args: Vec<str>,
+    scenario: (mut World, AccountView) -> Result<(), Failed>,
+) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
+    account_report(account_with_world(prefix, args, scenario))
+}
+
+pub fn assert_account_scenario_plain(scenario: () -> Result<(), Failed>) -> () needs { std.sys.Stdio } {
+    account_report(scenario())
+}
+
+priv fn account_report(result: Result<(), Failed>) needs { std.sys.Stdio } {
+    match result {
+        .Ok(_) => {},
+        .Err(Failed { message }) => {
+            std.sys.Stdio.eprintln("native contract failed: $message")
+            assert false
+        },
+    }
+}
+
+priv fn account_with_world(
+    prefix: str,
+    args: Vec<str>,
+    scenario: (mut World, AccountView) -> Result<(), Failed>,
+) -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let binary = binary_from_env() catch {
+        Failed { message } => return .Err(Failed { message }),
+    }
+    let folder = std.r#test.TempDir.with_prefix(prefix) catch {
+        std.sys.IoError { kind, .. } => return .Err(Failed { message: "cannot make a temporary directory: $kind" }),
+    }
+    let root = folder.path().clone()
+    defer std.r#test.TempDir.close_quiet(move folder)
+    let world = start_with_args(binary, root, args) catch {
+        Failed { message } => return .Err(Failed { message }),
+    }
+    defer stop(move world)
+    let view = account_view(world)
+    scenario(mut world, view)
+}
+
+// Requests
+
+pub fn account_signed(path: str, token: str) -> str {
+    if path.contains("?") { "${path}&oauth_token=${token}" } else { "${path}?oauth_token=${token}" }
+}
+
+priv fn account_request(
+    mut world: World,
+    view: AccountView,
+    method: str,
+    path: str,
+    headers: Vec<(str, str)>,
+    body: str,
+) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    account_apply(mut world, view)
+    let all: Vec<(str, str)> = []
+    let has_type = false
+    for pair in headers {
+        if std.text.eq_ignore_ascii_case(pair.0, "content-type") { has_type = true }
+        all.push((pair.0.clone(), pair.1.clone()))
+    }
+    if body.len() > 0 && !has_type { all.push(("content-type", "application/json")) }
+    let bytes = std.bytes.of_str(body)
+    request(world, method, path, all, bytes.view_of())?
+}
+
+pub fn account_send(
+    mut world: World,
+    view: AccountView,
+    method: str,
+    path: str,
+    headers: Vec<(str, str)>,
+    body: Option<str>,
+) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let text = match body { .Some(value) => value.clone(), .None => "" }
+    account_request(mut world, view, method, path, headers, text)?
+}
+
+pub fn account_get(mut world: World, view: AccountView, path: str, token: Option<str>) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let headers: Vec<(str, str)> = []
+    if token is .Some(value) { headers.push(("authorization", "Bearer $value")) }
+    account_request(mut world, view, "GET", path, headers, "")?
+}
+
+pub fn account_read(mut world: World, view: AccountView, path: str, token: str) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    account_get(mut world, view, account_signed(path, token), .None)?
+}
+
+pub fn account_post(mut world: World, view: AccountView, path: str, body: Option<str>, token: Option<str>) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let headers: Vec<(str, str)> = []
+    if token is .Some(value) { headers.push(("authorization", "Bearer $value")) }
+    account_send(mut world, view, "POST", path, headers, body)?
+}
+
+pub fn account_control_raw(mut world: World, view: AccountView, method: str, name: str, body: Option<str>) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    account_send(mut world, view, method, "/_putemu/$name", [("authorization", "Bearer ${view.secret}")], body)?
+}
+
+pub fn account_control_ok(mut world: World, view: AccountView, method: str, name: str, body: Option<str>) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = account_control_raw(mut world, view, method, name, body)?
+    if reply.status != 200 { fail Failed { message: "$method $name: status ${reply.status}: ${reply_text(reply)}" } }
+    reply
+}
+
+pub fn account_clock(mut world: World, view: AccountView, iso: str) -> () needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let _ = account_control_ok(mut world, view, "POST", "clock", .Some("{\"now\":\"$iso\"}"))?
+}
+
+pub fn account_reset(mut world: World, view: AccountView) -> () needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let _ = account_control_ok(mut world, view, "POST", "reset", .None)?
+}
+
+pub fn account_world(mut world: World, view: AccountView, options: str) -> AccountView needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = account_control_ok(mut world, view, "POST", "world", .Some(options.clone()))?
+    account_parse_started(reply_text(reply))?
+}
+
+// JSON, assertions and shared helpers
+
+pub fn account_value(text: str) -> std.json.Value fails { Failed } {
+    std.json.Value.parse(text) ?? { fail Failed { message: "a reply is not JSON: $text" } }
+}
+
+pub fn account_field(value: std.json.Value, key: str) -> std.json.Value fails { Failed } {
+    value.get(key) ?? { fail Failed { message: "JSON has no field $key" } }
+}
+
+pub fn account_index(value: std.json.Value, at: u64) -> std.json.Value fails { Failed } {
+    value.at(at) ?? { fail Failed { message: "JSON has no item $at" } }
+}
+
+pub fn account_string(value: std.json.Value) -> str fails { Failed } {
+    value.as_str() ?? { fail Failed { message: "expected a JSON string" } }
+}
+
+pub fn account_u64(value: std.json.Value) -> u64 fails { Failed } {
+    value.as_u64() ?? { fail Failed { message: "expected a JSON whole number" } }
+}
+
+pub fn account_bool(value: std.json.Value) -> bool fails { Failed } {
+    value.as_bool() ?? { fail Failed { message: "expected a JSON boolean" } }
+}
+
+pub fn account_reply_value(reply: Reply) -> std.json.Value fails { Failed } {
+    account_value(reply_text(reply))?
+}
+
+pub fn account_ok_value(reply: Reply, what: str) -> std.json.Value fails { Failed } {
+    account_expect_status(reply, 200, what)?
+    account_reply_value(reply)?
+}
+
+pub fn account_expect_status(reply: Reply, want: u64, what: str) -> () fails { Failed } {
+    if reply.status != want { fail Failed { message: "$what: wanted $want, got ${reply.status}: ${reply_text(reply)}" } }
+}
+
+pub fn account_expect_string(value: std.json.Value, key: str, want: str) -> () fails { Failed } {
+    let got = account_string(account_field(value, key)?)?
+    if got != want { fail Failed { message: "$key was '$got', wanted '$want'" } }
+}
+
+pub fn account_expect_u64(value: std.json.Value, key: str, want: u64) -> () fails { Failed } {
+    let got = account_u64(account_field(value, key)?)?
+    if got != want { fail Failed { message: "$key was $got, wanted $want" } }
+}
+
+pub fn account_expect_bool(value: std.json.Value, key: str, want: bool) -> () fails { Failed } {
+    let got = account_bool(account_field(value, key)?)?
+    if got != want { fail Failed { message: "$key was $got, wanted $want" } }
+}
+
+pub fn account_expect_refused(reply: Reply, want_status: u64, want_type: str) -> () fails { Failed } {
+    account_expect_status(reply, want_status, "refusal")?
+    let value = account_reply_value(reply)?
+    account_expect_string(value, "status", "ERROR")?
+    account_expect_u64(value, "status_code", want_status)?
+    account_expect_string(value, "error_type", want_type)?
+}
+
+pub fn account_expect_error_type(reply: Reply, want_status: u64, want_type: str) -> () fails { Failed } {
+    account_expect_status(reply, want_status, "error")?
+    match account_optional_string_field(reply_text(reply), "error_type")? {
+        .Some(text) if text == want_type => {},
+        _ => fail Failed { message: "wanted error_type $want_type, got ${reply_text(reply)}" },
+    }
+}
+
+pub fn account_optional_string_value(value: std.json.Value, key: str) -> Option<str> fails { Failed } {
+    let field = value.get(key) ?? std.json.Value.Null
+    if field.is_null() { .None } else { .Some(account_string(field)?) }
+}
+
+pub fn account_optional_string_field(text: str, key: str) -> Option<str> fails { Failed } {
+    account_optional_string_value(account_value(text)?, key)?
+}
+
+pub fn account_field_is_null_or_absent(text: str, key: str) -> bool fails { Failed } {
+    (account_value(text)?.get(key) ?? std.json.Value.Null).is_null()
+}
+
+pub fn account_value_field_null_or_absent(value: std.json.Value, key: str) -> bool {
+    (value.get(key) ?? std.json.Value.Null).is_null()
+}
+
+pub fn account_field_is_absent(text: str, key: str) -> bool fails { Failed } {
+    let field = std.json.Cursor.new(text).get_field(key) ?? { fail Failed { message: "a reply is not JSON" } }
+    field.is_none()
+}
+
+pub fn account_json_equal(left: str, right: str) -> bool fails { Failed } {
+    account_value(left)? == account_value(right)?
+}
+
+pub fn account_strings_equal(got: Vec<str>, want: Vec<str>) -> bool {
+    if got.len() != want.len() { return false }
+    for i in 0..got.len() { if got[i] != want[i] { return false } }
+    true
+}
+
+pub fn account_u64s_equal(got: Vec<u64>, want: Vec<u64>) -> bool {
+    if got.len() != want.len() { return false }
+    for i in 0..got.len() { if got[i] != want[i] { return false } }
+    true
+}
+
+pub fn account_basic(user: str, password: str) -> str {
+    let bytes = std.bytes.of_str("$user:$password")
+    "Basic ${std.enc.base64_str(bytes.view_of(), .Standard)}"
+}
+
+pub fn account_bearer(token: str) -> Vec<(str, str)> { [("authorization", "Bearer $token")] }
+
+pub fn account_verify_code(mut world: World, view: AccountView, token: Option<str>, code: str) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    account_post(mut world, view, "/v2/two_factor/verify/totp", .Some("{\"code\":\"$code\"}"), token)?
+}
+
+pub fn account_login_reply(mut world: World, view: AccountView, path: str, authorization: str) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    account_send(mut world, view, "PUT", path, [("authorization", authorization.clone())], .None)?
+}
+
+pub fn account_login_result(mut world: World, view: AccountView, authorization: str) -> (u64, str) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = account_login_reply(mut world, view, ACCOUNT_LOGIN_PATH, authorization)?
+    if reply.status != 200 { return (reply.status, "") }
+    let value = account_reply_value(reply)?
+    (reply.status, account_string(account_field(value, "access_token")?)?)
+}
+
+pub fn account_scope(mut world: World, view: AccountView, token: str) -> Option<str> needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let value = account_ok_value(account_get(mut world, view, "/v2/oauth2/validate", .Some(token.clone()))?, "oauth2 validate")?
+    if account_bool(account_field(value, "result")?)? {
+        return .Some(account_string(account_field(value, "token_scope")?)?)
+    }
+    .None
+}
+
+pub fn account_scope_is(scope: Option<str>, want: str) -> bool {
+    match scope { .Some(text) => text == want, .None => false }
+}
+
+pub fn account_position(mut world: World, view: AccountView) -> u64 needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = account_get(mut world, view, "/v2/files/${ACCOUNT_VIDEO}/start-from", .Some(view.token.clone()))?
+    account_u64(account_field(account_ok_value(reply, "start-from")?, "start_from")?)?
+}
+
+pub fn account_path(view: AccountView, link: str) -> str fails { Failed } {
+    let prefix = "${view.url}/"
+    if link.starts_with(prefix) { return link[view.url.len()..].clone() }
+    if link == view.url { return "/" }
+    if link.starts_with("/") { return link.clone() }
+    fail Failed { message: "a reply links to another host: $link" }
+}
+
+pub fn account_ids(mut world: World, view: AccountView, path: str, list: str) -> Vec<u64> needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let value = account_ok_value(account_read(mut world, view, path, ACCOUNT_TOKEN)?, "listing ids")?
+    let items = account_field(value, list)?
+    if !items.is_array() { fail Failed { message: "$list is not an array" } }
+    let ids: Vec<u64> = []
+    for i in 0..items.len() { ids.push(account_u64(account_field(account_index(items, i)?, "id")?)?) }
+    ids
+}
+
+pub fn account_page(mut world: World, view: AccountView, query: str) -> (Vec<u64>, bool) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let value = account_ok_value(account_read(mut world, view, "${ACCOUNT_EVENTS_PATH}?${query}", ACCOUNT_TOKEN)?, "history page")?
+    let events = account_field(value, "events")?
+    if !events.is_array() { fail Failed { message: "events is not an array" } }
+    let ids: Vec<u64> = []
+    for i in 0..events.len() { ids.push(account_u64(account_field(account_index(events, i)?, "id")?)?) }
+    (ids, account_bool(account_field(value, "has_more")?)?)
+}
+
+pub fn account_check_page(mut world: World, view: AccountView, query: str, want: Vec<u64>, more: bool) -> () needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let (ids, has_more) = account_page(mut world, view, query)?
+    if !account_u64s_equal(ids, want) || has_more != more { fail Failed { message: "history page $query did not match" } }
+}
+
+pub fn account_count_list(mut world: World, view: AccountView, path: str, list: str) -> u64 needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let value = account_reply_value(account_read(mut world, view, path, ACCOUNT_TOKEN)?)?
+    let items = account_field(value, list)?
+    if !items.is_array() { fail Failed { message: "$list is not an array" } }
+    items.len()
+}
+
+pub fn account_info(mut world: World, view: AccountView) -> std.json.Value needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = account_read(mut world, view, "/v2/account/info", view.token)?
+    account_field(account_ok_value(reply, "account info")?, "info")?
+}
+
+pub fn account_recovery_codes(mut world: World, view: AccountView, method: str, suffix: str) -> Vec<RecoveryCode> needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = account_send(mut world, view, method, "/v2/two_factor/recovery_codes$suffix", account_bearer(ACCOUNT_TOKEN), .None)?
+    let value = account_ok_value(reply, "recovery codes")?
+    let list = account_field(account_field(value, "recovery_codes")?, "codes")?
+    if !list.is_array() { fail Failed { message: "recovery_codes.codes is not an array" } }
+    let result: Vec<RecoveryCode> = []
+    for i in 0..list.len() {
+        let item = account_index(list, i)?
+        let used = account_field(item, "used_at")?
+        let used_at = if used.is_null() { "" } else { account_string(used)? }
+        result.push(RecoveryCode { code: account_string(account_field(item, "code")?)?, used_at })
+    }
+    result
+}
+
+pub fn account_recovery_equal(left: Vec<RecoveryCode>, right: Vec<RecoveryCode>) -> bool {
+    if left.len() != right.len() { return false }
+    for i in 0..left.len() {
+        if left[i].code != right[i].code || left[i].used_at != right[i].used_at { return false }
+    }
+    true
+}
+
+/// Reads one raw HTTP reply to EOF. A reset or silence is a failure.
+pub fn account_raw(mut world: World, view: AccountView, request_text: str) -> std.bytes.Bytes needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    account_apply(mut world, view)
+    let patience = std.os.Timespec { sec: 10, nsec: 0 }
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(world.port), .Some(patience)) ?? {
+        fail Failed { message: "cannot connect to 127.0.0.1:${world.port}" }
+    }
+    let outcome: Result<std.bytes.Bytes, Failed> = try {
+        let request_bytes = std.bytes.of_str(request_text)
+        std.sys.Net.send(fd, request_bytes.view_of())?
+        std.sys.Net.set_nonblocking(fd, true)?
+        let out = std.bytes.Bytes.new()
+        let end = std.sys.Clock.now() + DEADLINE_NS
+        loop {
+            let got: Option<u64> = try {
+                Option.Some(std.sys.Net.recv_upto(fd, mut out, 65_536)?)
+            } catch {
+                std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. } => Option.None,
+                std.sys.IoError { kind, .. } => fail Failed { message: "reading a raw reply: $kind" },
+            }
+            match got {
+                .Some(0) => break,
+                .Some(_) => {
+                    if out.len() > 16_777_216 { fail Failed { message: "the raw reply is too large" } }
+                },
+                .None => {
+                    if std.sys.Clock.now() >= end { fail Failed { message: "the connection is silent" } }
+                    std.sys.Clock.sleep(std.time.nanos(5_000_000))
+                },
+            }
+        }
+        .Ok(out)
+    } catch {
+        std.sys.IoError { kind, .. } => .Err(Failed { message: "a raw request failed: $kind" }),
+        Failed { message } => .Err(Failed { message }),
+    }
+    std.sys.Net.close_quiet(move fd)
+    match outcome {
+        .Ok(bytes) => bytes,
+        .Err(Failed { message }) => fail Failed { message },
+    }
+}
+
+/// Runs a CLI command against the running emulator with the same private home.
+pub fn account_cli_run(binary: str, folder: str, port: u16, args: Vec<str>) -> CliRun needs { std.sys.Process } fails { Failed } {
+    let cmd = std.sys.command(binary)
+    std.sys.arg(mut cmd, "--json")
+    std.sys.arg(mut cmd, "--port")
+    std.sys.arg(mut cmd, "$port")
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    std.sys.in_dir(mut cmd, folder)
+    cmd.env = .Some(["HOME=$folder", "XDG_CACHE_HOME=$folder/cache", "TMPDIR=$folder"])
+    std.sys.timeout(mut cmd, DEADLINE_NS)
+    let result = std.sys.run_bytes(cmd, 4_194_304) ?? { fail Failed { message: "running the CLI failed" } }
+    let code = match result.status {
+        .Code { code } => code,
+        .Signal { number } => fail Failed { message: "the CLI ended with signal $number" },
+        .Unknown => fail Failed { message: "the CLI ended in an unknown way" },
+    }
+    CliRun {
+        code,
+        stdout: std.text.from_utf8_lossy(result.stdout.view_of()),
+        stderr: std.text.from_utf8_lossy(result.stderr.view_of()),
+    }
+}
+
+pub fn account_cli_last_unknown_options(stdout: str) -> Vec<str> fails { Failed } {
+    let lines = stdout.trim_end().split("\n")
+    if lines.len() == 0 { fail Failed { message: "the log command printed nothing" } }
+    let value = account_value(lines[lines.len() - 1])?
+    let options = account_field(value, "unknown_options")?
+    let names: Vec<str> = []
+    for i in 0..options.len() { names.push(account_string(account_index(options, i)?)?) }
+    names
+}
+
+// Scenario helpers
+
+priv fn account_code_path(mut world: World, view: AccountView, query: str) -> str needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let value = account_ok_value(account_get(mut world, view, "${ACCOUNT_NEW_CODE_PATH}${query}", .None)?, "creating a code")?
+    "${ACCOUNT_NEW_CODE_PATH}/${account_string(account_field(value, "code")?)?}"
+}
+
+priv fn account_finish_transfer(mut world: World, view: AccountView, time: str) -> () needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let added = account_post(mut world, view, "/v2/transfers/add", .Some(r#"{"url":"https://example.com/film.mp4"}"#), .Some(ACCOUNT_TOKEN))?
+    account_expect_status(added, 200, "adding a transfer")?
+    account_clock(mut world, view, "2030-01-01T${time}Z")?
+}
+
+priv fn account_counts(mut world: World, view: AccountView) -> Vec<u64> needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let counts: Vec<u64> = []
+    counts.push(account_count_list(mut world, view, ACCOUNT_EVENTS_PATH, "events")?)
+    counts.push(account_count_list(mut world, view, "/v2/files/list", "files")?)
+    counts.push(account_count_list(mut world, view, "/v2/friends/list", "friends")?)
+    counts
+}
+
+priv fn account_theme(mut world: World, view: AccountView) -> bool needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let value = account_reply_value(account_read(mut world, view, ACCOUNT_SETTINGS_PATH, ACCOUNT_TOKEN)?)?
+    account_bool(account_field(account_field(value, "settings")?, "dark_theme")?)?
+}
+
+priv fn account_set_two_factor(mut world: World, view: AccountView, enable: bool, code: str) -> (u64, Option<str>) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let body = "{\"two_factor_enabled\":{\"enable\":$enable,\"code\":\"$code\"}}"
+    let reply = account_post(mut world, view, ACCOUNT_SETTINGS_PATH, .Some(body), .Some(ACCOUNT_TOKEN))?
+    (reply.status, account_optional_string_field(reply_text(reply), "error_type")?)
+}
+
+priv fn account_login_scope(mut world: World, view: AccountView, authorization: str, want: str) -> () needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let (status, token) = account_login_result(mut world, view, authorization)?
+    if status != 200 { fail Failed { message: "login returned $status" } }
+    if !account_scope_is(account_scope(mut world, view, token)?, want) { fail Failed { message: "login scope was not $want" } }
+}
+
+// Cases
+
+priv fn account_case_rejects_an_invalid_callback(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let valid = r#"{"callback_url":"https://example.com/done","dark_theme":false}"#
+        account_expect_status(account_post(mut world, view, ACCOUNT_SETTINGS_PATH, .Some(valid), .Some(ACCOUNT_TOKEN))?, 200, "saving valid settings")?
+        let before = account_read(mut world, view, ACCOUNT_SETTINGS_PATH, ACCOUNT_TOKEN)?
+        let settings = account_field(account_reply_value(before)?, "settings")?
+        account_expect_string(settings, "callback_url", "https://example.com/done")?
+        account_expect_refused(account_post(mut world, view, ACCOUNT_SETTINGS_PATH, .Some(r#"{"callback_url":"not-a-url","dark_theme":true}"#), .Some(ACCOUNT_TOKEN))?, 400, "INVALID_CALLBACK_URL")?
+        let after = account_read(mut world, view, ACCOUNT_SETTINGS_PATH, ACCOUNT_TOKEN)?
+        if !account_json_equal(reply_text(after), reply_text(before))? { fail Failed { message: "an invalid callback changed the settings" } }
+        account_expect_status(account_post(mut world, view, ACCOUNT_SETTINGS_PATH, .Some(r#"{"callback_url":""}"#), .Some(ACCOUNT_TOKEN))?, 200, "clearing callback")?
+        let final = account_read(mut world, view, ACCOUNT_SETTINGS_PATH, ACCOUNT_TOKEN)?
+        account_expect_string(account_field(account_reply_value(final)?, "settings")?, "callback_url", "")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+priv fn account_case_signs_in_with_the_one_password(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let good = account_basic("robin", ACCOUNT_PASSWORD)
+        account_login_scope(mut world, view, good, "default")?
+        let wrongs: Vec<str> = [account_basic("robin@example.com", "new-password"), "Basic !", "Basic cm9iaW4=", "Bearer putemu-token"]
+        for wrong in wrongs {
+            let (status, _) = account_login_result(mut world, view, wrong)?
+            if status != 401 { fail Failed { message: "a wrong login returned $status" } }
+        }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+priv fn account_case_asks_for_a_code_after_two_factor_is_on(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let plain_false = account_post(mut world, view, ACCOUNT_SETTINGS_PATH, .Some(r#"{"two_factor_enabled":false,"dark_theme":true}"#), .Some(ACCOUNT_TOKEN))?.status
+        let plain_true = account_post(mut world, view, ACCOUNT_SETTINGS_PATH, .Some(r#"{"two_factor_enabled":true,"dark_theme":true}"#), .Some(ACCOUNT_TOKEN))?.status
+        if plain_false != 200 || plain_true != 501 { fail Failed { message: "plain two-factor gave $plain_false and $plain_true" } }
+        let form: Vec<(str, str)> = [("authorization", "Bearer putemu-token"), ("content-type", "application/x-www-form-urlencoded")]
+        let sent = account_send(mut world, view, "POST", ACCOUNT_SETTINGS_PATH, form, .Some("two_factor_enabled=1"))?
+        if sent.status != 501 { fail Failed { message: "a form two-factor change returned ${sent.status}" } }
+        if !account_theme(mut world, view)? { fail Failed { message: "dark_theme was not saved" } }
+
+        let (bad_status, bad_error) = account_set_two_factor(mut world, view, true, "000000")?
+        if bad_status != 400 { fail Failed { message: "a wrong two-factor code returned $bad_status" } }
+        match bad_error { .Some(text) if text == "invalid_code" => {}, _ => fail Failed { message: "a wrong two-factor code was not invalid_code" } }
+        let (enabled_status, _) = account_set_two_factor(mut world, view, true, "123456")?
+        if enabled_status != 200 { fail Failed { message: "enabling two-factor returned $enabled_status" } }
+
+        let good = account_basic("robin", ACCOUNT_PASSWORD)
+        let (_, half) = account_login_result(mut world, view, good)?
+        if !account_scope_is(account_scope(mut world, view, half)?, "two_factor") { fail Failed { message: "the half token scope is wrong" } }
+        account_expect_error_type(account_read(mut world, view, "/v2/files/list", half)?, 401, "invalid_scope")?
+        account_expect_status(account_read(mut world, view, "/v2/files/${ACCOUNT_VIDEO}/stream", half)?, 401, "half stream")?
+        let wrong_verify = account_verify_code(mut world, view, .Some(half.clone()), "000000")?
+        account_expect_error_type(wrong_verify, 400, "invalid_code")?
+
+        let old = account_recovery_codes(mut world, view, "GET", "")?
+        let fresh = account_recovery_codes(mut world, view, "POST", "/refresh")?
+        if account_recovery_equal(old, fresh) { fail Failed { message: "refreshing recovery codes did not change them" } }
+        let listed = account_recovery_codes(mut world, view, "GET", "")?
+        if !account_recovery_equal(listed, fresh) { fail Failed { message: "the listed recovery codes are not the fresh ones" } }
+        if fresh.len() == 0 { fail Failed { message: "there are no recovery codes to try" } }
+
+        for place in 0..fresh.len() {
+            let code = fresh[place].code.clone()
+            let (_, first) = account_login_result(mut world, view, good)?
+            let dash = code.find("-") ?? 999
+            if code.len() != 9 || dash != 4 { fail Failed { message: "a recovery code has the wrong shape: $code" } }
+            let before_used = account_recovery_codes(mut world, view, "GET", "")?
+            if !before_used[place].used_at.is_empty() { fail Failed { message: "a fresh recovery code was already used" } }
+            account_expect_status(account_verify_code(mut world, view, .Some(first), code)?, 200, "recovery code")?
+            let after_used = account_recovery_codes(mut world, view, "GET", "")?
+            if after_used[place].used_at.is_empty() { fail Failed { message: "a used recovery code has no used_at" } }
+
+            let (_, second) = account_login_result(mut world, view, good)?
+            let wrongs: Vec<str> = [code, old[place].code.clone(), "aaaa-bbbb"]
+            for wrong in wrongs {
+                account_expect_error_type(account_verify_code(mut world, view, .Some(second.clone()), wrong)?, 400, "code_not_found")?
+            }
+        }
+
+        let whole_reply = account_verify_code(mut world, view, .Some(half.clone()), "123456")?
+        let whole = account_string(account_field(account_ok_value(whole_reply, "verifying TOTP")?, "token")?)?
+        if !account_scope_is(account_scope(mut world, view, whole)?, "default") { fail Failed { message: "the verified token scope is wrong" } }
+        if account_scope(mut world, view, half)?.is_some() { fail Failed { message: "the half token stayed valid" } }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+priv fn account_case_a_new_password_signs_in_and_signs_others_out(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    try {
+        for mail in ["kim@example.com", "robin@example.com"] {
+            account_expect_status(account_post(mut world, view, "/v2/registration/password/forgot", .Some("{\"mail\":\"$mail\"}"), .None)?, 200, "forgot")?
+        }
+        account_expect_error_type(account_post(mut world, view, "/v2/registration/password/reset", .Some(r#"{"key":"nope","password":"new-password"}"#), .None)?, 400, "INVALID_PASSWORD_RESET_KEY")?
+        let reset = account_post(mut world, view, "/v2/registration/password/reset", .Some(r#"{"key":"putemu-reset-key","password":"new-password"}"#), .None)?
+        let token = account_string(account_field(account_reply_value(reset)?, "access_token")?)?
+        let (old_status, _) = account_login_result(mut world, view, account_basic("robin", ACCOUNT_PASSWORD))?
+        if old_status != 401 { fail Failed { message: "the old password still signs in" } }
+        let (new_status, _) = account_login_result(mut world, view, account_basic("robin@example.com", "new-password"))?
+        if new_status != 200 { fail Failed { message: "the new password does not sign in" } }
+        account_expect_status(account_post(mut world, view, "/v2/oauth/clients/delete-all", .Some("{}"), .Some(token.clone()))?, 200, "delete-all")?
+        if !account_scope_is(account_scope(mut world, view, token)?, "default") { fail Failed { message: "the new password token lost its scope" } }
+        if account_scope(mut world, view, ACCOUNT_TOKEN)?.is_some() { fail Failed { message: "the original token stayed valid" } }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+priv fn account_case_lists_and_ends_sessions(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let code = account_string(account_field(account_ok_value(account_get(mut world, view, "${ACCOUNT_NEW_CODE_PATH}?app_id=9&client_name=TV", .None)?, "creating a code")?, "code")?)?
+        let linked = account_ok_value(account_post(mut world, view, ACCOUNT_NEW_CODE_PATH, .Some("{\"code\":\"$code\"}"), .Some(ACCOUNT_TOKEN))?, "linking")?
+        let app = account_field(linked, "app")?
+        account_expect_u64(app, "id", 9)?
+        account_expect_string(app, "name", "TV")?
+        let want_clients: Vec<u64> = [1, 2]
+        let want_apps: Vec<u64> = [1, 9]
+        if !account_u64s_equal(account_ids(mut world, view, ACCOUNT_CLIENTS_PATH, "clients")?, want_clients) || !account_u64s_equal(account_ids(mut world, view, ACCOUNT_GRANTS_PATH, "apps")?, want_apps) {
+            fail Failed { message: "the initial clients or apps are wrong" }
+        }
+        account_clock(mut world, view, "2030-03-04T05:06:07Z")?
+        let (_, other) = account_login_result(mut world, view, account_basic("robin", ACCOUNT_PASSWORD))?
+        let sessions = account_field(account_ok_value(account_read(mut world, view, ACCOUNT_CLIENTS_PATH, ACCOUNT_TOKEN)?, "clients")?, "clients")?
+        account_expect_string(account_index(sessions, 2)?, "created_at", "2030-03-04T05:06:07")?
+        account_expect_string(account_index(sessions, 0)?, "last_used_at", "2030-03-04T05:06:07")?
+        if !account_value_field_null_or_absent(account_index(sessions, 1)?, "last_used_at") { fail Failed { message: "the second session has a last_used_at" } }
+        account_expect_status(account_post(mut world, view, "/v2/oauth/clients/3/delete", .Some("{}"), .Some(ACCOUNT_TOKEN))?, 200, "revoke client")?
+        if account_scope(mut world, view, other)?.is_some() { fail Failed { message: "the revoked login token stayed valid" } }
+        account_expect_status(account_post(mut world, view, "/v2/oauth/grants/9/delete", .Some("{}"), .Some(ACCOUNT_TOKEN))?, 200, "revoke app")?
+        let one_client: Vec<u64> = [1]
+        let one_app: Vec<u64> = [1]
+        if !account_u64s_equal(account_ids(mut world, view, ACCOUNT_CLIENTS_PATH, "clients")?, one_client) || !account_u64s_equal(account_ids(mut world, view, ACCOUNT_GRANTS_PATH, "apps")?, one_app) {
+            fail Failed { message: "revocation did not remove the client or app" }
+        }
+        let (_, late) = account_login_result(mut world, view, account_basic("robin", ACCOUNT_PASSWORD))?
+        account_expect_status(account_post(mut world, view, "/v2/oauth/grants/logout", .Some("{}"), .Some(ACCOUNT_TOKEN))?, 200, "logout")?
+        if account_scope(mut world, view, ACCOUNT_TOKEN)?.is_some() { fail Failed { message: "logout did not end the current token" } }
+        account_reset(mut world, view)?
+        if account_scope(mut world, view, late)?.is_some() { fail Failed { message: "a token survived reset" } }
+        if !account_scope_is(account_scope(mut world, view, ACCOUNT_TOKEN)?, "default") { fail Failed { message: "the reset token is not the original one" } }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+priv fn account_case_an_invalid_history_flag_does_not_erase_events(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let original = account_read(mut world, view, ACCOUNT_EVENTS_PATH, ACCOUNT_TOKEN)?
+        let form: Vec<(str, str)> = [("authorization", "Bearer putemu-token"), ("content-type", "application/x-www-form-urlencoded")]
+        account_expect_error_type(account_send(mut world, view, "POST", ACCOUNT_SETTINGS_PATH, form, .Some("history_enabled=typo"))?, 400, "INVALID_VALUE")?
+        let settings = account_field(account_reply_value(account_read(mut world, view, ACCOUNT_SETTINGS_PATH, ACCOUNT_TOKEN)?)?, "settings")?
+        account_expect_bool(settings, "history_enabled", true)?
+        let history = account_read(mut world, view, ACCOUNT_EVENTS_PATH, ACCOUNT_TOKEN)?
+        if !account_json_equal(reply_text(history), reply_text(original))? { fail Failed { message: "an invalid history flag erased events" } }
+        account_expect_status(account_send(mut world, view, "POST", ACCOUNT_SETTINGS_PATH, form, .Some("history_enabled=0"))?, 200, "history off")?
+        let events = account_field(account_reply_value(account_read(mut world, view, ACCOUNT_EVENTS_PATH, ACCOUNT_TOKEN)?)?, "events")?
+        if !events.is_array() || events.len() != 0 { fail Failed { message: "history_enabled=0 did not clear the events" } }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+priv fn account_case_history_pages_survive_removing_the_boundary_event(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    try {
+        account_clock(mut world, view, "2030-01-01T10:00:00Z")?
+        account_check_page(mut world, view, "per_page=2", [3, 2], true)?
+        account_check_page(mut world, view, "before=2&per_page=1", [1], false)?
+        account_expect_status(account_post(mut world, view, "/v2/events/delete/2", .Some("{}"), .Some(ACCOUNT_TOKEN))?, 200, "delete event 2")?
+        account_check_page(mut world, view, "before=2&per_page=1", [1], false)?
+        account_check_page(mut world, view, "per_page=2", [3, 1], false)?
+        account_expect_status(account_post(mut world, view, "/v2/events/delete/3", .Some("{}"), .Some(ACCOUNT_TOKEN))?, 200, "delete event 3")?
+        account_finish_transfer(mut world, view, "10:00:14")?
+        account_check_page(mut world, view, "per_page=2", [4, 1], false)?
+        account_check_page(mut world, view, "before=3", [1], false)?
+        let cleared = account_post(mut world, view, "/v2/events/delete", .Some("{}"), .Some(ACCOUNT_TOKEN))?
+        account_expect_string(account_ok_value(cleared, "clear events")?, "success", "OK")?
+        account_check_page(mut world, view, "per_page=2", [], false)?
+        account_finish_transfer(mut world, view, "10:00:28")?
+        account_check_page(mut world, view, "per_page=2", [5], false)?
+        account_check_page(mut world, view, "before=4", [], false)?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+priv fn account_case_clears_only_what_the_client_names(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    try {
+        if !account_u64s_equal(account_counts(mut world, view)?, [3, 2, 1]) { fail Failed { message: "the initial counts are wrong" } }
+        account_expect_string(account_ok_value(account_post(mut world, view, "/v2/events/delete/2", .Some("{}"), .Some(ACCOUNT_TOKEN))?, "delete event")?, "success", "OK")?
+        if !account_u64s_equal(account_counts(mut world, view)?, [2, 2, 1]) { fail Failed { message: "deleting one event changed the wrong count" } }
+        let _ = account_post(mut world, view, "/v2/account/clear", .Some(r#"{"history":true,"files":false}"#), .Some(ACCOUNT_TOKEN))?
+        if !account_u64s_equal(account_counts(mut world, view)?, [0, 2, 1]) { fail Failed { message: "clearing history changed the wrong counts" } }
+        let _ = account_post(mut world, view, "/v2/account/clear", .Some(r#"{"files":true,"friends":true,"trash":true}"#), .Some(ACCOUNT_TOKEN))?
+        if !account_u64s_equal(account_counts(mut world, view)?, [0, 0, 0]) { fail Failed { message: "clearing files and friends changed the wrong counts" } }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+priv fn account_case_refuses_a_setting_that_it_would_drop(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    try {
+        for name in ["username", "mail", "password", "current_password", "nope"] {
+            let reply = account_post(mut world, view, ACCOUNT_SETTINGS_PATH, .Some("{\"$name\":\"x\",\"dark_theme\":true}"), .Some(ACCOUNT_TOKEN))?
+            if reply.status != 501 { fail Failed { message: "setting $name returned ${reply.status}" } }
+            let message = account_string(account_field(account_reply_value(reply)?, "error_message")?)?
+            if !message.contains(name) { fail Failed { message: "the error message does not name $name" } }
+            if account_theme(mut world, view)? { fail Failed { message: "a dropped setting changed dark_theme" } }
+        }
+        for pair in [(0u64, 200u64), (100, 200), (101, 400)] {
+            let reply = account_post(mut world, view, ACCOUNT_SETTINGS_PATH, .Some("{\"played_threshold_percent\":${pair.0}}"), .Some(ACCOUNT_TOKEN))?
+            if reply.status != pair.1 { fail Failed { message: "threshold ${pair.0} returned ${reply.status}" } }
+        }
+        let payment = reply_text(account_read(mut world, view, "/v2/payment/info", ACCOUNT_TOKEN)?)
+        for name in ["extend_30", "extend_365", "pending_bitpay"] {
+            if !account_field_is_null_or_absent(payment, name)? { fail Failed { message: "payment field $name is not null" } }
+        }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+priv fn account_case_a_code_gives_its_token_once_also_when_the_reply_gets_lost(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let kept = account_code_path(mut world, view, "?app_id=1")?
+        let first = account_ok_value(account_get(mut world, view, kept, .None)?, "reading approved code")?
+        let _ = account_string(account_field(first, "oauth_token")?)?
+        account_expect_status(account_get(mut world, view, kept, .None)?, 404, "spent code")?
+        let lost = account_code_path(mut world, view, "?app_id=1")?
+        let _ = account_control_ok(mut world, view, "POST", "fault", .Some(r#"{"operation":"auth.code.check","effect":"lose_reply","times":1}"#))?
+        let raw = account_raw(mut world, view, "GET ${lost} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")?
+        if raw.len() != 0 { fail Failed { message: "a lost reply sent ${raw.len()} bytes" } }
+        account_expect_status(account_get(mut world, view, lost, .None)?, 404, "lost code")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+priv fn account_case_a_code_ends_after_an_hour(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Env } {
+    try {
+        account_clock(mut world, view, "2030-01-01T12:00:00Z")?
+        let code = account_string(account_field(account_ok_value(account_get(mut world, view, "${ACCOUNT_NEW_CODE_PATH}?app_id=1", .None)?, "creating a code")?, "code")?)?
+        let check = "${ACCOUNT_NEW_CODE_PATH}/${code}"
+        account_clock(mut world, view, "2030-01-01T12:59:59Z")?
+        account_expect_status(account_get(mut world, view, check, .None)?, 200, "code before an hour")?
+        account_clock(mut world, view, "2030-01-01T13:00:00Z")?
+        account_expect_status(account_get(mut world, view, check, .None)?, 404, "code at an hour")?
+        if account_cli_run(binary_from_env()?, world.folder, view.port, ["approve", code])?.code == 0 { fail Failed { message: "approve accepted an expired code" } }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+priv fn account_case_a_code_needs_an_app(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    try {
+        for suffix in ["", "?app_id=0", "?app_id=tv"] {
+            let reply = account_get(mut world, view, "${ACCOUNT_NEW_CODE_PATH}${suffix}", .None)?
+            if reply.status != 400 { fail Failed { message: "code create with '$suffix' returned ${reply.status}" } }
+        }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+priv fn account_case_config_saves_the_whole_config(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Env } {
+    try {
+        let headers: Vec<(str, str)> = [("authorization", "Bearer putemu-token")]
+        account_expect_status(account_send(mut world, view, "PUT", "/v2/config", headers, .Some(r#"{"config":{"theme":"dark"}}"#))?, 200, "save config")?
+        account_expect_status(account_send(mut world, view, "PUT", "/v2/config", headers, .Some(r#"{"config":"dark"}"#))?, 400, "string config")?
+        let long_value = std.text.repeat("x", 100_000)
+        let long_body = "{\"config\":{\"theme\":\"$long_value\"}}"
+        account_expect_status(account_send(mut world, view, "PUT", "/v2/config", headers, .Some(long_body))?, 413, "large config")?
+        let config = account_field(account_ok_value(account_read(mut world, view, "/v2/config", ACCOUNT_TOKEN)?, "config")?, "config")?
+        if !(config == account_value(r#"{"theme":"dark"}"#)?) { fail Failed { message: "the config is not what was saved" } }
+        let theme = account_string(account_field(account_ok_value(account_read(mut world, view, "/v2/config/theme", ACCOUNT_TOKEN)?, "config theme")?, "value")?)?
+        if theme != "dark" { fail Failed { message: "config/theme is wrong" } }
+        let _ = account_read(mut world, view, "/v2/config?ids=99", ACCOUNT_TOKEN)?
+        let unknown = account_cli_last_unknown_options(account_cli_run(binary_from_env()?, world.folder, view.port, ["log"])?.stdout)?
+        if !account_strings_equal(unknown, ["ids"]) { fail Failed { message: "the CLI log did not name the unknown option ids" } }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+priv fn account_case_an_expired_account_loses_its_files_soon(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    try {
+        account_clock(mut world, view, "2026-01-05T12:00:00Z")?
+        let expired = account_info(mut world, view)?
+        account_expect_string(expired, "account_status", "inactive")?
+        account_expect_bool(expired, "account_active", false)?
+        account_expect_string(expired, "files_will_be_deleted_at", "2026-01-28T12:00:00")?
+        let normal = account_info(mut world, account_world(mut world, view, "{}")?)?
+        account_expect_string(normal, "account_status", "active")?
+        account_expect_bool(normal, "account_active", true)?
+        if !account_value_field_null_or_absent(normal, "files_will_be_deleted_at") { fail Failed { message: "the normal account has a deletion date" } }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+priv fn account_case_a_lost_file_shows_in_lists_but_has_no_content(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let second = account_world(mut world, view, r#"{"situation":"lost-file"}"#)?
+        let files = account_field(account_ok_value(account_read(mut world, second, "/v2/files/list?parent_id=101", second.token)?, "listing")?, "files")?
+        if !files.is_array() { fail Failed { message: "files is not an array" } }
+        let found = false
+        for i in 0..files.len() {
+            if account_u64(account_field(account_index(files, i)?, "id")?)? == ACCOUNT_VIDEO { found = true }
+        }
+        if !found { fail Failed { message: "the lost file is missing from the list" } }
+        let paths: Vec<str> = [
+            ACCOUNT_HLS_PATH,
+            "/v2/files/1001/stream",
+            "/stream/1001",
+            "/hls/playlist/video-1001/index-v1-a1.m3u8",
+            "/hls/playlist/video-1001/iframes-v1-a1.m3u8",
+            "/hls/playlist/audio-1001/index-a1.m3u8",
+            "/hls/playlist/audio-1001/index-a2.m3u8",
+            "/hls/stream-audio/audio-1001/seg-1-a1.ts",
+        ]
+        for path in paths {
+            let error = account_read(mut world, second, path, second.token)?
+            account_expect_status(error, 410, path)?
+            let value = account_reply_value(error)?
+            account_expect_string(value, "error_type", "FILE_LOST")?
+            account_expect_u64(account_field(value, "extra")?, "file_id", ACCOUNT_VIDEO)?
+        }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+priv fn account_case_one_503_comes_back_after_a_reset(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let second = account_world(mut world, view, r#"{"situation":"one-503"}"#)?
+        for _ in 0..2 {
+            let first = account_read(mut world, second, ACCOUNT_HLS_PATH, second.token)?.status
+            let next = account_read(mut world, second, ACCOUNT_HLS_PATH, second.token)?.status
+            if first != 503 || next != 200 { fail Failed { message: "the one-503 statuses were $first and $next" } }
+            account_reset(mut world, second)?
+        }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+priv fn account_case_situation_comes_from_a_file_or_from_a_test() -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let binary = binary_from_env() catch {
+        Failed { message } => return .Err(Failed { message }),
+    }
+    let situation_folder = std.r#test.TempDir.with_prefix("putemu-situation-") catch {
+        std.sys.IoError { kind, .. } => return .Err(Failed { message: "cannot make a temporary directory: $kind" }),
+    }
+    defer std.r#test.TempDir.close_quiet(move situation_folder)
+    let file = std.path.join(situation_folder.path(), "situation.json")
+    let outcome: Result<(), Failed> = try {
+        std.sys.write_text(file, r#"{"lost_files": [1001]}"#)?
+        let world = start_with_args(binary, situation_folder.path().clone(), ["--situation", file.clone()])?
+        let first = account_view(world)
+        let body: Result<(), Failed> = try {
+            std.sys.Fs.remove(file)?
+            account_expect_status(account_read(mut world, first, ACCOUNT_HLS_PATH, first.token)?, 410, "file situation")?
+            let second = account_world(mut world, first, r#"{"situation":{"account":{"status":"stranger"}}}"#)?
+            account_expect_string(account_info(mut world, second)?, "account_status", "stranger")?
+            account_expect_status(account_read(mut world, second, ACCOUNT_HLS_PATH, second.token)?, 200, "stranger stream")?
+            std.sys.write_text(std.path.join(world.folder, "Cargo.toml"), r#"{"lost_files": [1001]}"#)?
+            let cases: Vec<(str, str)> = [
+                (r#"{"situation":"nothing"}"#, "expired-account, lost-file, multi-audio, one-503"),
+                (r#"{"situation":"Cargo.toml"}"#, "is not a file or a situation"),
+                (r#"{"situation":{"lost_file":[1001]}}"#, "unknown field"),
+            ]
+            for pair in cases {
+                let raw = pair.0.clone()
+                let reason = pair.1.clone()
+                let error = account_send(mut world, first, "POST", "/_putemu/world", account_bearer(first.secret), .Some(raw))?
+                account_expect_status(error, 400, "invalid situation")?
+                let message = account_string(account_field(account_reply_value(error)?, "error")?)?
+                if !message.contains(reason) { fail Failed { message: "the situation error '$message' does not name '$reason'" } }
+            }
+            .Ok(())
+        } catch {
+            Failed { message } => .Err(Failed { message }),
+            std.sys.IoError { kind, .. } => .Err(Failed { message: "a filesystem operation failed: $kind" }),
+        }
+        stop(move world)
+        body
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+        std.sys.IoError { kind, .. } => .Err(Failed { message: "a filesystem operation failed: $kind" }),
+    }
+    outcome
+}

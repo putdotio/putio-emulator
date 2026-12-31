@@ -14,8 +14,6 @@ const defects = [
     'faults::a_fault_names_only_what_a_request_can_name'],
   ['http', 'else { inclusive + 1 }', 'else { inclusive }',
     'faults::a_part_of_a_file_is_only_that_part'],
-  ['auth', 'let _ = try w.auth.codes.remove(index)', 'let _ = index',
-    'account::a_code_gives_its_token_once_also_when_the_reply_gets_lost'],
   ['sharing', 'link.id != id', 'link.id != id + 1',
     'links::a_link_stays_until_its_owner_revokes_it'],
   ['history', '"application/x-bittorrent"', '"application/octet-stream"',

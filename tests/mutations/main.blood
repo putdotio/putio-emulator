@@ -1,0 +1,98 @@
+/// Build each defect in a disposable copy. Only a failure of the selected
+/// contract counts; a compiler error or a missing test stops the run.
+namespace mutations
+
+priv struct Defect {
+    area: str
+    before: str
+    after: str
+    name: str
+    diagnostic: str = ""
+}
+
+priv fn contracts() -> Vec<Defect> {
+    [
+        Defect { area: "api", before: "api_error(503, \"PUTEMU_RESET\"", after: "api_error(500, \"PUTEMU_RESET\"",
+            name: "native contract: a held write loses to reset and does not touch the next world" },
+        Defect { area: "auth", before: "let _ = try w.auth.codes.remove(index)", after: "let _ = index",
+            name: "account::a_code_gives_its_token_once_also_when_the_reply_gets_lost",
+            diagnostic: "spent code: wanted 404, got 200" },
+    ]
+}
+
+priv struct Failed { reason: str }
+
+priv fn command(folder: str, binary: str, args: Vec<str>) -> std.sys.Output
+    needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let cmd = std.sys.command(std.sys.Env.var_non_empty("BLOOD") ?? "blood")
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    std.sys.in_dir(mut cmd, folder)
+    let env: Vec<str> = ["PUTILATOR=$binary", "BLOOD_OFFLINE=1"]
+    for key in ["PATH", "HOME", "TMPDIR", "XDG_CACHE_HOME", "BLOOD_TOOLCHAIN", "BLOOD_TOOLCHAIN_AUTO"] {
+        if std.sys.Env.var(key) is .Some(value) { env.push("$key=$value") }
+    }
+    cmd.env = .Some(move env)
+    std.sys.timeout(mut cmd, 60_000_000_000)
+    std.sys.Process.run_status(cmd)?
+}
+
+priv fn verify(folder: str, cases: Vec<Defect>, broken: bool)
+    needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError, Failed } {
+    let binary = "$folder/putilator"
+    let built = command(folder, binary, ["build", "putilator.main", "--release", "--offline", "--frozen", "-o", binary.clone()])?
+    if built.timed_out || !(built.status is .Code { code: 0 }) {
+        fail Failed { reason: "build failed: ${built.stderr}${built.stdout}" }
+    }
+    for defect in cases {
+        let test_name = "putilator_native.${defect.name}"
+        let out = command("../native", binary, ["test", test_name.clone(), "--release", "--offline", "--frozen"])?
+        let log = "${out.stdout}${out.stderr}"
+        let expected = if broken {
+            out.status is .Code { code: 1 } && log.contains(test_name) &&
+                (log.contains("assert failed") || log.contains("blood trap: assertion_failed")) &&
+                (defect.diagnostic.is_empty() || log.contains(defect.diagnostic)) &&
+                log.contains("executed=1 passed=0 failed=1 skipped=0 refused=0")
+        } else {
+            out.status is .Code { code: 0 } && log.contains("executed=1 passed=1 failed=0 skipped=0 refused=0")
+        }
+        if out.timed_out || !expected { fail Failed { reason: "unexpected result for $test_name: $log" } }
+    }
+}
+
+priv fn run() needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, Failed } {
+    let temp = std.r#test.TempDir.with_prefix("putilator-mutations")?
+    defer std.r#test.TempDir.close_quiet(move temp)
+    let folder = temp.path()
+    for file in std.sys.Fs.list("../../app")? {
+        if file.name.ends_with(".blood") || file.name == "package.lock" {
+            let _ = std.sys.Fs.copy_file("../../app/${file.name}", "$folder/${file.name}")?
+        }
+    }
+    let cases = contracts()
+    verify(folder, cases, false)?
+    for defect in cases {
+        let path = "$folder/${defect.area}.blood"
+        let original = std.sys.Fs.read_text(path)?
+        if original.split(defect.before).len() != 2 {
+            fail Failed { reason: "expected one mutation site for ${defect.name}" }
+        }
+        std.sys.write_text(path, original.replace(defect.before, defect.after))?
+        verify(folder, [defect.clone()], true)?
+        std.sys.write_text(path, original)?
+        std.sys.Stdio.write_out("caught: ${defect.name}\n")?
+    }
+    verify(folder, cases, false)?
+    std.sys.Stdio.write_out("clean builds passed before and after mutations\n")?
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process } {
+    try {
+        run()?
+        0
+    } catch {
+        Failed { reason } => { std.sys.Stdio.eprintln(reason); 1 },
+        std.sys.IoError { kind, path } => { std.sys.Stdio.eprintln("$path: $kind"); 1 },
+        std.Malformed { .. } => { std.sys.Stdio.eprintln("invalid source text"); 1 },
+    }
+}

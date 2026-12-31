@@ -78,6 +78,11 @@ pub fn binary_from_env() -> str needs { std.sys.Env } fails { Failed } {
 
 /// Starts a binary with a private home in `folder` and reads its start line.
 pub fn start(binary: str, folder: str) -> World needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Failed } {
+    start_with_args(binary, folder, [])?
+}
+
+pub fn start_with_args(binary: str, folder: str, args: Vec<str>) -> World
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Failed } {
     let stat = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(binary))? } catch {
         std.sys.IoError { kind, .. } => fail Failed { message: "cannot read the binary $binary: $kind" },
     }
@@ -89,6 +94,7 @@ pub fn start(binary: str, folder: str) -> World needs { std.sys.Process, std.sys
     std.sys.arg(mut cmd, "--port")
     std.sys.arg(mut cmd, "0")
     std.sys.arg(mut cmd, "start")
+    for arg in args { std.sys.arg(mut cmd, arg) }
     std.sys.in_dir(mut cmd, folder)
     cmd.env = .Some(["HOME=$folder", "XDG_CACHE_HOME=$folder/cache", "TMPDIR=$folder"])
     std.sys.timeout(mut cmd, CHILD_NS)

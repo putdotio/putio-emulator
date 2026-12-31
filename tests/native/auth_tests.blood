@@ -1,0 +1,41 @@
+namespace putilator_native
+
+test "only a known token opens the account" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-auth", [], { mut world, view => auth_case_only_a_known_token_opens_the_account(mut world, view) }) }
+}
+
+test "a token opens only its own world" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-auth", [], { mut world, view => auth_case_a_token_opens_only_its_own_world(mut world, view) }) }
+}
+
+test "a download token opens content and nothing else" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-auth", [], { mut world, view => auth_case_a_download_token_opens_content_and_nothing_else(mut world, view) }) }
+}
+
+test "a device code gives one token, once, and only after approval" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-auth", [], { mut world, view => auth_case_a_device_code_gives_one_token_once_and_only_after_approval(mut world, view) }) }
+}
+
+test "a device code ends after exactly one hour" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-auth", [], { mut world, view => auth_case_a_device_code_ends_after_exactly_one_hour(mut world, view) }) }
+}
+
+test "a password signs in only when both parts are right" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-auth", [], { mut world, view => auth_case_a_password_signs_in_only_when_both_parts_are_right(mut world, view) }) }
+}
+
+test "a password alone opens nothing when two-factor is on" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-auth", [], { mut world, view => auth_case_a_password_alone_opens_nothing_when_two_factor_is_on(mut world, view) }) }
+}
+
+test "signing out ends that token and leaves the others" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-auth", [], { mut world, view => auth_case_signing_out_ends_that_token_and_leaves_the_others(mut world, view) }) }
+}
+
+test "expired download links stay refused until a reset" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-auth", [], { mut world, view => auth_case_expired_download_links_stay_refused_until_a_reset(mut world, view) }) }
+}
+
+test "links that expire while a content request is held are refused" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-auth", [], { mut world, view => auth_case_links_that_expire_while_a_content_request_is_held_are_refused(mut world, view) }) }
+}
