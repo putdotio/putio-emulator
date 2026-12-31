@@ -1,0 +1,21 @@
+namespace putilator_native
+
+test "folder names use context-sensitive lowercase for duplicates and natural order" {
+    provide { ContractHost } { check_scenario(precision_folder_names_use_context_sensitive_lowercase()) }
+}
+
+test "transfer list and details agree before and after fractional deadlines" {
+    provide { ContractHost } { check_scenario(precision_transfer_list_and_details_agree()) }
+}
+
+test "conversion progress and settlement use elapsed time across second boundaries" {
+    provide { ContractHost } { check_scenario(precision_conversion_progress_uses_elapsed_time()) }
+}
+
+test "video duration stays a decimal in both metadata objects" {
+    provide { ContractHost } { check_scenario(precision_video_duration_stays_a_decimal()) }
+}
+
+test "newest first uses microseconds, with alphabetical order for exact ties" {
+    provide { ContractHost } { check_scenario(precision_newest_first_uses_microseconds()) }
+}

@@ -12,16 +12,6 @@ pub const ACCOUNT_LOGIN_PATH: str = "/v2/oauth2/authorizations/clients/7?client_
 pub const ACCOUNT_HLS_PATH: str = "/v2/files/1001/hls/media.m3u8"
 pub const ACCOUNT_VIDEO: u64 = 1001
 
-/// The host layers that a native contract scenario needs.
-pub layer ContractHost = {
-    std.sys.SystemEnv,
-    std.sys.SystemFs,
-    std.sys.SystemStdio,
-    std.sys.SystemProcess,
-    std.sys.Clock.Live,
-    std.sys.Net.Live,
-}
-
 pub struct AccountView {
     pub url: str
     pub port: u16
@@ -87,21 +77,11 @@ pub fn assert_account_scenario(
     args: Vec<str>,
     scenario: (mut World, AccountView) -> Result<(), Failed>,
 ) -> () needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock } {
-    account_report(account_with_world(prefix, args, scenario))
+    check_scenario(account_with_world(prefix, args, scenario))
 }
 
 pub fn assert_account_scenario_plain(scenario: () -> Result<(), Failed>) -> () needs { std.sys.Stdio } {
-    account_report(scenario())
-}
-
-priv fn account_report(result: Result<(), Failed>) needs { std.sys.Stdio } {
-    match result {
-        .Ok(_) => {},
-        .Err(Failed { message }) => {
-            std.sys.Stdio.eprintln("native contract failed: $message")
-            assert false
-        },
-    }
+    check_scenario(scenario())
 }
 
 priv fn account_with_world(

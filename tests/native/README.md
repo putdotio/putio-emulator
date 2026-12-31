@@ -3,6 +3,9 @@
 Blood runs these black-box tests against a real loopback emulator. The account
 and authentication tests use separate homes, multiple worlds and a controlled
 clock to check settings, history, sessions, device codes and download links.
+Playback tests compare stream bytes with the sample files. The isolation test
+runs concurrent requests against a faulted world while another world plays a
+video. Precision tests check fractional deadlines and numeric fields on the wire.
 
 ## Run
 

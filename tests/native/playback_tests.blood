@@ -1,0 +1,69 @@
+namespace putilator_native
+
+test "playback::every_link_to_a_video_gives_the_video" {
+    provide { ContractHost } { check_scenario(playback_every_link_to_a_video_gives_the_video()) }
+}
+
+test "playback::the_playlist_of_a_folder_has_its_own_videos" {
+    provide { ContractHost } { check_scenario(playback_the_playlist_of_a_folder_has_its_own_videos()) }
+}
+
+test "playback::a_form_saves_and_clears_the_position" {
+    provide { ContractHost } { check_scenario(playback_a_form_saves_and_clears_the_position()) }
+}
+
+test "playback::a_list_keeps_its_content_type_on_the_next_page" {
+    provide { ContractHost } { check_scenario(playback_a_list_keeps_its_content_type_on_the_next_page()) }
+}
+
+test "playback::a_watched_video_keeps_its_position" {
+    provide { ContractHost } { check_scenario(playback_a_watched_video_keeps_its_position()) }
+}
+
+test "playback::the_default_master_has_no_second_audio_track" {
+    provide { ContractHost } { check_scenario(playback_the_default_master_has_no_second_audio_track()) }
+}
+
+test "playback::a_world_can_offer_two_audio_tracks_that_sound_different" {
+    provide { ContractHost } { check_scenario(playback_a_world_can_offer_two_audio_tracks_that_sound_different()) }
+}
+
+test "playback::an_expired_link_answers_401_until_the_client_asks_for_a_new_token" {
+    provide { ContractHost } { check_scenario(playback_an_expired_link_answers_401_until_the_client_asks_for_a_new_token()) }
+}
+
+test "playback::a_video_that_plays_goes_on_when_its_link_expires" {
+    provide { ContractHost } { check_scenario(playback_a_video_that_plays_goes_on_when_its_link_expires()) }
+}
+
+test "playback::hidden_subtitles_come_only_when_a_client_asks" {
+    provide { ContractHost } { check_scenario(playback_hidden_subtitles_come_only_when_a_client_asks()) }
+}
+
+test "conversions::rejects_mp4_status_for_a_folder" {
+    provide { ContractHost } { check_scenario(conversions_rejects_mp4_status_for_a_folder()) }
+}
+
+test "conversions::a_video_gets_a_copy_that_plays" {
+    provide { ContractHost } { check_scenario(conversions_a_video_gets_a_copy_that_plays()) }
+}
+
+test "conversions::a_conversion_can_fail_and_start_again" {
+    provide { ContractHost } { check_scenario(conversions_a_conversion_can_fail_and_start_again()) }
+}
+
+test "conversions::a_conversion_can_fail_in_the_start_reply" {
+    provide { ContractHost } { check_scenario(conversions_a_conversion_can_fail_in_the_start_reply()) }
+}
+
+test "conversions::converts_the_videos_of_chosen_folders" {
+    provide { ContractHost } { check_scenario(conversions_converts_the_videos_of_chosen_folders()) }
+}
+
+test "conversions::a_client_cancels_a_conversion" {
+    provide { ContractHost } { check_scenario(conversions_a_client_cancels_a_conversion()) }
+}
+
+test "journey::a_journey_is_the_same_next_to_a_world_full_of_faults" {
+    provide { ContractHost, std.tasks.PoolTasks } { check_scenario(journey_a_journey_is_the_same_next_to_a_world_full_of_faults()) }
+}
