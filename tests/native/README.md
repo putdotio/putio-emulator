@@ -20,15 +20,24 @@ CLI tests exercise the installed name, isolated cache files, port reuse and
 request records. They also start commands with closed output and send 1,500
 requests while the emulator's output goes unread.
 
+Wire tests check resumable uploads on raw sockets. The same scenarios also run
+against [`wire_fixture`](../wire_fixture/main.blood), a made-up program with one defect at a time. Each
+defect has to fail its scenario with the expected message.
+
 ## Run
 
 Use Blood 0.0.28 offline. Set exactly one absolute reference binary path:
 
 ```sh
 cd tests/native
+export PUTILATOR_WIRE_FIXTURE=/absolute/path/to/wire-fixture PUTEMU_WIRE_LEAK=1
+(cd ../wire_fixture && blood build wire_fixture.main --release --offline --frozen -o "$PUTILATOR_WIRE_FIXTURE")
 PUTILATOR=/absolute/path/to/putilator blood test --release --offline --frozen
 PUTEMU=/absolute/path/to/putemu blood test --release --offline --frozen
 ```
+
+The made-up program needs that build. `PUTEMU_WIRE_LEAK` marks the caller's
+environment: a test checks that no started program sees it.
 
 `blood check --offline --frozen` and `blood lint --frozen` are the other local
 checks. Nothing is searched on `PATH`, built or downloaded.

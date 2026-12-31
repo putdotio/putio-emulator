@@ -1,0 +1,1259 @@
+/// Nine scenarios of resumable uploads, run over real
+/// loopback sockets against a named binary or a made-up fixture program.
+namespace putilator_native
+
+const WIRE_MB: u64 = 1_048_576
+const WIRE_FOLDER: u64 = 101
+const WIRE_NAME: str = "Tide.bin"
+const WIRE_PART_TYPE: str = "application/offset+octet-stream"
+pub const WIRE_SCENARIO_INTERRUPTED: str = "an interrupted upload goes on from the last byte that arrived"
+pub const WIRE_SCENARIO_VISIBLE: str = "HEAD shows the bytes of a request that still runs"
+pub const WIRE_SCENARIO_HEAD_TAKES: str = "HEAD takes the upload away from the old writer"
+pub const WIRE_SCENARIO_PATCH_TAKES: str = "a newer PATCH takes the upload away from the old writer"
+pub const WIRE_SCENARIO_WRONG_OFFSET: str = "a wrong offset does not take the upload away"
+pub const WIRE_SCENARIO_LOST: str = "a lost final reply leaves one whole file before HEAD"
+pub const WIRE_SCENARIO_REPEATED: str = "a repeated part adds nothing"
+pub const WIRE_SCENARIO_RESET: str = "a reset forgets every upload"
+pub const WIRE_SCENARIO_APART: str = "worlds and processes share no upload"
+
+pub struct WireLauncher {
+    pub binary: str
+    pub extra: Option<str>
+    pub deadline_ns: u64
+}
+
+priv fn wire_real_launcher() -> WireLauncher needs { std.sys.Env, std.sys.Fs } fails { Failed } {
+    let binary = wire_binary_from_env()?
+    WireLauncher {
+        binary,
+        extra: .None,
+        deadline_ns: DEADLINE_NS,
+    }
+}
+
+priv fn wire_run_named(launcher: WireLauncher, name: str) -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    match name {
+        "an interrupted upload goes on from the last byte that arrived" => wire_scenario_interrupted(launcher),
+        "HEAD shows the bytes of a request that still runs" => wire_scenario_visible(launcher),
+        "HEAD takes the upload away from the old writer" => wire_scenario_head_takes(launcher),
+        "a newer PATCH takes the upload away from the old writer" => wire_scenario_patch_takes(launcher),
+        "a wrong offset does not take the upload away" => wire_scenario_wrong_offset(launcher),
+        "a lost final reply leaves one whole file before HEAD" => wire_scenario_lost_reply(launcher),
+        "a repeated part adds nothing" => wire_scenario_repeated(launcher),
+        "a reset forgets every upload" => wire_scenario_reset(launcher),
+        "worlds and processes share no upload" => wire_scenario_apart(launcher),
+        _ => .Err(Failed { message: "unknown wire scenario: $name" }),
+    }
+}
+
+priv fn wire_fixture_launcher(binary: str, defect: str, deadline_ns: u64) -> WireLauncher {
+    WireLauncher {
+        binary: binary.clone(),
+        extra: if defect.is_empty() { .None } else { .Some(defect.clone()) },
+        deadline_ns,
+    }
+}
+
+priv fn wire_real_scenario(name: str) -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let launcher: Result<WireLauncher, Failed> = try {
+        .Ok(wire_real_launcher()?)
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    let started = match launcher {
+        .Ok(found) => found,
+        .Err(Failed { message }) => return .Err(Failed { message }),
+    }
+    wire_run_named(started, name)
+}
+
+struct WireRun {
+    folder_path: str
+    target: WireTarget
+    folder: std.r#test.TempDir
+    world: World
+}
+
+struct WireOffset {
+    offset: u64
+    id: str
+}
+
+struct WireFile {
+    id: u64
+    name: str
+    size: u64
+}
+
+priv fn wire_check(ok: bool, message: str) fails { Failed } {
+    if !ok {
+        fail Failed { message: message.clone() }
+    }
+}
+
+priv fn wire_check_tus(reply: Reply) fails { Failed } {
+    wire_check(reply_header(reply, "tus-resumable") == "1.0.0", "the version of tus")?
+}
+
+priv fn wire_headers_signed(target: WireTarget, extra: Vec<(str, str)>) -> Vec<(str, str)> {
+    let headers: Vec<(str, str)> = [
+        ("authorization", "Bearer ${target.token}"),
+        ("tus-resumable", "1.0.0"),
+    ]
+    for pair in extra {
+        headers.push((pair.0.clone(), pair.1.clone()))
+    }
+    headers
+}
+
+priv fn wire_headers_append(
+    target: WireTarget,
+    offset: u64,
+    extra: Vec<(str, str)>,
+) -> Vec<(str, str)> {
+    let headers: Vec<(str, str)> = [
+        ("authorization", "Bearer ${target.token}"),
+        ("tus-resumable", "1.0.0"),
+        ("upload-offset", "$offset"),
+        ("content-type", WIRE_PART_TYPE),
+    ]
+    for pair in extra {
+        headers.push((pair.0.clone(), pair.1.clone()))
+    }
+    headers
+}
+
+priv fn wire_base64(value: str) -> str {
+    let bytes = std.bytes.of_str(value)
+    std.enc.base64_str(bytes.view_of(), std.enc.Base64.Standard)
+}
+
+priv fn wire_begin(target: WireTarget, length: u64, deadline_ns: u64) -> str
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let metadata = "name ${wire_base64(WIRE_NAME)},parent_id ${wire_base64("$WIRE_FOLDER")}"
+    let extra: Vec<(str, str)> = [
+        ("upload-length", "$length"),
+        ("upload-metadata", metadata),
+    ]
+    let headers = wire_headers_signed(target, extra)
+    let created = wire_send_body(target, "POST", "/files/", headers, [], deadline_ns)?
+    wire_check_tus(created)?
+    wire_check(created.status == 201, "the status of a new upload")?
+    wire_check(reply_header(created, "putio-file-id").is_empty(), "a new upload has no file")?
+    let path = wire_path_on(target.url, reply_header(created, "location"))?
+    if !path.starts_with("/files/") {
+        fail Failed { message: "the path of a new upload" }
+    }
+    let rest = path["/files/".len()..]
+    if rest.is_empty() || rest.contains("/") || rest.contains("?") || rest.contains("#") {
+        fail Failed { message: "the path of a new upload" }
+    }
+    path
+}
+
+priv fn wire_patch(
+    target: WireTarget,
+    upload: str,
+    offset: u64,
+    bytes: [u8],
+    deadline_ns: u64,
+) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let headers = wire_headers_append(target, offset, [])
+    let reply = wire_send_body(target, "PATCH", upload, headers, bytes, deadline_ns)?
+    wire_check_tus(reply)?
+    reply
+}
+
+priv fn wire_patch_text(
+    target: WireTarget,
+    upload: str,
+    offset: u64,
+    text: str,
+    deadline_ns: u64,
+) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let bytes = std.bytes.of_str(text)
+    wire_patch(target, upload, offset, bytes.view_of(), deadline_ns)?
+}
+
+priv fn wire_head(target: WireTarget, upload: str, deadline_ns: u64) -> Reply
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let headers = wire_headers_signed(target, [])
+    let reply = wire_send_no_body(target, "HEAD", upload, headers, deadline_ns)?
+    wire_check_tus(reply)?
+    reply
+}
+
+priv fn wire_begin_patch(
+    target: WireTarget,
+    upload: str,
+    offset: u64,
+    length: u64,
+    deadline_ns: u64,
+) -> WireConn needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let extra: Vec<(str, str)> = [
+        ("content-length", "$length"),
+        ("expect", "100-continue"),
+    ]
+    let headers = wire_headers_append(target, offset, extra)
+    let conn = wire_open(target, "PATCH", upload, headers)?
+    let outcome: Result<(), Failed> = try {
+        wire_conn_continued(mut conn, deadline_ns)?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    match outcome {
+        .Ok(_) => conn,
+        .Err(Failed { message }) => {
+            wire_conn_close(move conn)
+            fail Failed { message }
+        },
+    }
+}
+
+priv fn wire_offset_of(target: WireTarget, upload: str, length: u64, deadline_ns: u64) -> WireOffset
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = wire_head(target, upload, deadline_ns)?
+    wire_check(reply.status == 200, "the status of HEAD")?
+    wire_check(reply_header(reply, "upload-length") == "$length", "the length in HEAD")?
+    wire_check(reply_header(reply, "cache-control") == "no-store", "the cache control of HEAD")?
+    let raw_offset = reply_header(reply, "upload-offset")
+    let offset = try { std.num.parse_u64(raw_offset)? } catch {
+        std.Malformed { .. } => fail Failed { message: "HEAD names an offset" },
+        std.Overflow { .. } => fail Failed { message: "HEAD names an offset" },
+    }
+    let id = reply_header(reply, "putio-file-id")
+    WireOffset { offset, id }
+}
+
+priv fn wire_is_refused(reply: Reply, status: u64, what: str) fails { Failed } {
+    wire_check(reply.status == status, what)?
+    wire_check(reply_header(reply, "putio-file-id").is_empty(), "${what} names no file")?
+}
+
+priv fn wire_finish(
+    target: WireTarget,
+    upload: str,
+    content: [u8],
+    offset: u64,
+    deadline_ns: u64,
+) -> str needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let id = ""
+    let place = offset
+    while place < content.len() {
+        let end = std.num.min(place + 2 * WIRE_MB, content.len())
+        let reply = wire_patch(target, upload, place, content[place..end], deadline_ns)?
+        wire_check(reply.status == 204, "the status of the part from $place")?
+        wire_check(reply_header(reply, "upload-offset") == "$end", "the offset after a part")?
+        let found = reply_header(reply, "putio-file-id")
+        let last = end == content.len()
+        if last {
+            wire_check(!found.is_empty(), "only the last part names a file")?
+        } else {
+            wire_check(found.is_empty(), "only the last part names a file")?
+        }
+        id = found
+        place = end
+    }
+    id
+}
+
+priv fn wire_list_files(target: WireTarget, deadline_ns: u64) -> Vec<WireFile>
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let text = wire_read_text(target, "/v2/files/list?parent_id=${WIRE_FOLDER}")?
+    let c = std.json.Cursor.new(text)
+    let files = try { c.field("files")? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the files list has no files array" },
+    }
+    let out: Vec<WireFile> = Vec.new()
+    loop {
+        let next = try { files.next_elem()? } catch {
+            std.json.Bad { .. } => fail Failed { message: "the files list is not JSON" },
+        }
+        let .Some(item) = next else { break }
+        let id = try { item.field("id")?.as_u64()? } catch {
+            std.json.Bad { .. } => fail Failed { message: "a listed file has no id" },
+        }
+        let name = try { item.field("name")?.as_str()? } catch {
+            std.json.Bad { .. } => fail Failed { message: "a listed file has no name" },
+        }
+        let size = try { item.field("size")?.as_u64()? } catch {
+            std.json.Bad { .. } => fail Failed { message: "a listed file has no size" },
+        }
+        out.push(WireFile { id, name: name.clone(), size })
+    }
+    out
+}
+
+priv fn wire_uploaded(target: WireTarget, deadline_ns: u64) -> Vec<WireFile>
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let all = wire_list_files(target, deadline_ns)?
+    let out: Vec<WireFile> = Vec.new()
+    for file in all {
+        if file.name == WIRE_NAME {
+            out.push(WireFile { id: file.id, name: file.name.clone(), size: file.size })
+        }
+    }
+    out
+}
+
+priv fn wire_is_only_file(
+    target: WireTarget,
+    id: str,
+    content: [u8],
+    deadline_ns: u64,
+) -> () needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    wire_check(!id.is_empty(), "the ID of the file")?
+    for i in 0..id.len() {
+        let b = id.byte(i)
+        if b < '0' || b > '9' {
+            fail Failed { message: "the ID of the file" }
+        }
+    }
+    let number = try { std.num.parse_u64(id)? } catch {
+        std.Malformed { .. } => fail Failed { message: "the ID of the file" },
+        std.Overflow { .. } => fail Failed { message: "the ID of the file" },
+    }
+    let files = wire_uploaded(target, deadline_ns)?
+    let matches = files.len() == 1 && files[0].id == number && files[0].size == content.len()
+    wire_check(matches, "one file with all bytes")?
+    let text = wire_read_text(target, "/v2/files/${id}")?
+    let c = std.json.Cursor.new(text)
+    let file = try { c.field("file")? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the file reply has no file object" },
+    }
+    let name = try { file.field("name")?.as_str()? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the file reply has no name" },
+    }
+    let parent = try { file.field("parent_id")?.as_u64()? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the file reply has no parent_id" },
+    }
+    wire_check(name == WIRE_NAME && parent == WIRE_FOLDER, "the file name and parent")?
+    let bytes = wire_download(target, id)?
+    wire_check(bytes.len() == content.len(), "the length of the download")?
+    let place: Option<u64> = .None
+    for i in 0..bytes.len() {
+        if bytes.byte(i) != content[i] {
+            place = .Some(i)
+            break
+        }
+    }
+    match place {
+        .Some(at) => fail Failed { message: "the first wrong byte of the download: $at" },
+        .None => {},
+    }
+}
+
+priv fn wire_made_up(length: u64) -> std.bytes.Bytes {
+    let bytes = std.bytes.Bytes.with_capacity(length)
+    let state: u64 = 0x9e3779b9
+    for place in 0..length {
+        state ^= (state << 13) & 0xffffffff
+        state ^= state >> 17
+        state ^= (state << 5) & 0xffffffff
+        state &= 0xffffffff
+        bytes.push_byte((state & 255).to_u8())
+    }
+    bytes
+}
+
+priv fn wire_wrong(content: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(content.len())
+    for i in 0..content.len() {
+        out.push_byte(255u8 - content[i])
+    }
+    out
+}
+
+priv fn wire_visible_attempt(
+    target: WireTarget,
+    upload: str,
+    content: [u8],
+    sent: u64,
+    pause_ms: u64,
+    deadline_ns: u64,
+) -> Option<WireVisible> needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let writer = wire_begin_patch(target, upload, 0, content.len(), deadline_ns)?
+    wire_conn_write(mut writer, content[0..sent])
+    std.sys.Clock.sleep(std.time.millis(pause_ms.to_i64()))
+    let asked: Result<WireOffset, Failed> = try {
+        .Ok(wire_offset_of(target, upload, content.len(), deadline_ns)?)
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    match asked {
+        .Err(Failed { message }) => {
+            wire_conn_close(move writer)
+            fail Failed { message }
+        },
+        .Ok(found) => {
+            if found.offset > sent {
+                wire_conn_close(move writer)
+                fail Failed { message: "HEAD shows ${found.offset} bytes of $sent" }
+            }
+            if !found.id.is_empty() {
+                wire_conn_close(move writer)
+                fail Failed { message: "a part of an upload is no file" }
+            }
+            if found.offset == 0 {
+                wire_conn_close(move writer)
+                .None
+            } else {
+                .Some(WireVisible { conn: writer, offset: found.offset })
+            }
+        },
+    }
+}
+
+priv fn wire_begin_visible(
+    target: WireTarget,
+    upload: str,
+    content: [u8],
+    sent: u64,
+    deadline_ns: u64,
+) -> WireVisible needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let end = std.sys.Clock.now() + deadline_ns
+    let pause: u64 = 1
+    loop {
+        let found = wire_visible_attempt(target, upload, content, sent, pause, deadline_ns)?
+        match move found {
+            .Some(visible) => return visible,
+            .None => {},
+        }
+        if std.sys.Clock.now() > end {
+            fail Failed { message: "waited ${deadline_ns / 1_000_000} ms for HEAD to show bytes of a running request" }
+        }
+        std.sys.Clock.sleep(std.time.millis(pause.to_i64()))
+        pause = std.num.min(pause * 2, 50)
+    }
+}
+
+priv fn wire_same_files(left: Vec<WireFile>, right: Vec<WireFile>) -> bool {
+    if left.len() != right.len() { return false }
+    for i in 0..left.len() {
+        if left[i].id != right[i].id || left[i].name != right[i].name {
+            return false
+        }
+    }
+    true
+}
+
+priv fn wire_same_ports(left: Vec<u16>, right: Vec<u16>) -> bool {
+    if left.len() != right.len() { return false }
+    for i in 0..left.len() {
+        if left[i] != right[i] { return false }
+    }
+    true
+}
+
+// Scenario bodies
+
+priv fn wire_body_interrupted(target: WireTarget, deadline_ns: u64) -> () needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let content = wire_made_up(5 * WIRE_MB + 3)
+    let upload = wire_begin(target, content.len(), deadline_ns)?
+    wire_break_append(target, "{\"stop_upload_after\":${2 * WIRE_MB}}")?
+    let extra: Vec<(str, str)> = [("content-length", "${content.len()}")]
+    let headers = wire_headers_append(target, 0, extra)
+    let stopped = wire_open(target, "PATCH", upload, headers)?
+    wire_conn_write(mut stopped, content.view_of())
+    let raw = wire_conn_rest(move stopped, deadline_ns)?
+    wire_check(raw.len() == 0, "a stopped upload gets no reply")?
+    let found = wire_offset_of(target, upload, content.len(), deadline_ns)?
+    wire_check(found.offset == 2 * WIRE_MB, "the offset after an interruption")?
+    wire_check(found.id.is_empty(), "a part of an upload is no file")?
+    let early = wire_uploaded(target, deadline_ns)?
+    wire_check(early.len() == 0, "an unfinished upload is no file")?
+    let id = wire_finish(target, upload, content.view_of(), found.offset, deadline_ns)?
+    wire_is_only_file(target, id, content.view_of(), deadline_ns)?
+    let last = wire_offset_of(target, upload, content.len(), deadline_ns)?
+    wire_check(last.offset == content.len() && last.id == id, "HEAD names the same file")?
+    let more = wire_patch_text(target, upload, content.len(), "x", deadline_ns)?
+    wire_check(more.status == 413, "a byte after the end")?
+    wire_is_only_file(target, id, content.view_of(), deadline_ns)?
+}
+
+priv fn wire_body_visible(target: WireTarget, deadline_ns: u64) -> () needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let content = wire_made_up(5 * WIRE_MB + 3)
+    let upload = wire_begin(target, content.len(), deadline_ns)?
+    let visible = wire_begin_visible(target, upload, content.view_of(), WIRE_MB, deadline_ns)?
+    let offset = visible.offset
+    wire_conn_close(move visible.conn)
+    let uploaded = wire_uploaded(target, deadline_ns)?
+    wire_check(uploaded.len() == 0, "an unfinished upload is no file")?
+    let again = wire_offset_of(target, upload, content.len(), deadline_ns)?
+    wire_check(again.offset == offset, "the offset after the client left")?
+    let id = wire_finish(target, upload, content.view_of(), offset, deadline_ns)?
+    wire_is_only_file(target, id, content.view_of(), deadline_ns)?
+}
+
+priv fn wire_body_head_takes(target: WireTarget, deadline_ns: u64) -> () needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let content = wire_made_up(5 * WIRE_MB + 3)
+    let wrong = wire_wrong(content.view_of())
+    let upload = wire_begin(target, content.len(), deadline_ns)?
+    let visible = wire_begin_visible(target, upload, content.view_of(), WIRE_MB, deadline_ns)?
+    let offset = visible.offset
+    let old = visible.conn
+    wire_conn_write(mut old, wrong.view_range(WIRE_MB, wrong.len()))
+    let old_reply = wire_conn_reply(move old, "PATCH", deadline_ns)?
+    wire_check_tus(old_reply)?
+    wire_is_refused(old_reply, 409, "the old writer after HEAD")?
+    let after = wire_offset_of(target, upload, content.len(), deadline_ns)?
+    wire_check(after.offset == offset, "the offset after the old writer")?
+    let id = wire_finish(target, upload, content.view_of(), after.offset, deadline_ns)?
+    wire_is_only_file(target, id, content.view_of(), deadline_ns)?
+}
+
+priv fn wire_body_patch_takes(target: WireTarget, deadline_ns: u64) -> () needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let content = std.bytes.of_str("abcde")
+    let upload = wire_begin(target, content.len(), deadline_ns)?
+    let extra: Vec<(str, str)> = [("transfer-encoding", "chunked")]
+    let headers = wire_headers_append(target, 0, extra)
+    let old = wire_open(target, "PATCH", upload, headers)?
+    let chunk = std.bytes.of_str("3\r\nabc\r\n")
+    wire_conn_write(mut old, chunk.view_of())
+    let end = std.sys.Clock.now() + deadline_ns
+    let done_reply: Option<Reply> = .None
+    while done_reply is .None {
+        let asked: Result<Reply, Failed> = try {
+            .Ok(wire_patch(target, upload, 3, content.view_range(3, content.len()), deadline_ns)?)
+        } catch {
+            Failed { message } => .Err(Failed { message }),
+        }
+        match asked {
+            .Err(Failed { message }) => {
+                wire_conn_close(move old)
+                fail Failed { message: message.clone() }
+            },
+            .Ok(reply) => {
+                if reply.status != 409 {
+                    done_reply = .Some(reply)
+                    break
+                }
+            },
+        }
+        if std.sys.Clock.now() > end {
+            wire_conn_close(move old)
+            fail Failed { message: "waited ${deadline_ns / 1_000_000} ms for the first bytes" }
+        }
+        std.sys.Clock.sleep(std.time.millis(1))
+    }
+    let done = done_reply ?? {
+        wire_conn_close(move old)
+        fail Failed { message: "waited ${deadline_ns / 1_000_000} ms for the first bytes" }
+    }
+    let id = reply_header(done, "putio-file-id")
+    let checked: Result<(), Failed> = try {
+        wire_check(done.status == 204, "the status of the new writer")?
+        wire_check(reply_header(done, "upload-offset") == "5", "the offset after the new writer")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    match checked {
+        .Err(Failed { message }) => {
+            wire_conn_close(move old)
+            fail Failed { message: message.clone() }
+        },
+        .Ok(_) => {},
+    }
+    let tail = std.bytes.of_str("2\r\nXY\r\n0\r\n\r\n")
+    wire_conn_write(mut old, tail.view_of())
+    let old_reply = wire_conn_reply(move old, "PATCH", deadline_ns)?
+    wire_check_tus(old_reply)?
+    wire_is_refused(old_reply, 409, "the old writer after PATCH")?
+    wire_is_only_file(target, id, content.view_of(), deadline_ns)?
+}
+
+priv fn wire_body_wrong_offset(target: WireTarget, deadline_ns: u64) -> () needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let content = wire_made_up(5 * WIRE_MB + 3)
+    let upload = wire_begin(target, content.len(), deadline_ns)?
+    let writer = wire_begin_patch(target, upload, 0, content.len(), deadline_ns)?
+    let refused: Result<(), Failed> = try {
+        let offsets: Vec<u64> = [1, content.len()]
+        for offset in offsets {
+            let reply = wire_patch_text(target, upload, offset, "x", deadline_ns)?
+            wire_is_refused(reply, 409, "a wrong offset")?
+        }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    match refused {
+        .Err(Failed { message }) => {
+            wire_conn_close(move writer)
+            fail Failed { message }
+        },
+        .Ok(_) => {},
+    }
+    wire_conn_write(mut writer, content.view_of())
+    let reply = wire_conn_reply(move writer, "PATCH", deadline_ns)?
+    wire_check_tus(reply)?
+    wire_check(reply.status == 204, "the writer after a wrong offset")?
+    wire_is_only_file(target, reply_header(reply, "putio-file-id"), content.view_of(), deadline_ns)?
+}
+
+priv fn wire_body_lost_reply(target: WireTarget, deadline_ns: u64) -> () needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let content = wire_made_up(5 * WIRE_MB + 3)
+    let upload = wire_begin(target, content.len(), deadline_ns)?
+    wire_break_append(target, "\"lose_reply\"")?
+    let extra: Vec<(str, str)> = [("content-length", "${content.len()}")]
+    let headers = wire_headers_append(target, 0, extra)
+    let lost = wire_open(target, "PATCH", upload, headers)?
+    wire_conn_write(mut lost, content.view_of())
+    let raw = wire_conn_rest(move lost, deadline_ns)?
+    wire_check(raw.len() == 0, "a lost reply has no bytes")?
+    let files = wire_uploaded(target, deadline_ns)?
+    wire_check(files.len() > 0, "the file is there before HEAD")?
+    let first_id = files[0].id
+    let id = "$first_id".clone()
+    wire_is_only_file(target, id, content.view_of(), deadline_ns)?
+    let found = wire_offset_of(target, upload, content.len(), deadline_ns)?
+    wire_check(found.offset == content.len() && found.id == id, "HEAD names the same file")?
+    wire_is_only_file(target, id, content.view_of(), deadline_ns)?
+}
+
+priv fn wire_body_repeated(target: WireTarget, deadline_ns: u64) -> () needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let content = wire_made_up(5 * WIRE_MB + 3)
+    let upload = wire_begin(target, content.len(), deadline_ns)?
+    let part = content.view_range(0, WIRE_MB)
+    wire_break_append(target, "\"lose_reply\"")?
+    let extra: Vec<(str, str)> = [("content-length", "${WIRE_MB}")]
+    let headers = wire_headers_append(target, 0, extra)
+    let lost = wire_open(target, "PATCH", upload, headers)?
+    wire_conn_write(mut lost, part)
+    let raw = wire_conn_rest(move lost, deadline_ns)?
+    wire_check(raw.len() == 0, "a lost reply has no bytes")?
+    let repeated = wire_patch(target, upload, 0, part, deadline_ns)?
+    wire_is_refused(repeated, 409, "a part that arrived before")?
+    let found = wire_offset_of(target, upload, content.len(), deadline_ns)?
+    wire_check(found.offset == WIRE_MB, "the offset after a repeated part")?
+    let id = wire_finish(target, upload, content.view_of(), found.offset, deadline_ns)?
+    let whole = wire_patch(target, upload, 0, content.view_of(), deadline_ns)?
+    wire_check(whole.status == 409, "a whole upload that arrived before")?
+    let empty = wire_patch(target, upload, content.len(), [], deadline_ns)?
+    wire_check(empty.status == 204, "nothing more at the end")?
+    wire_check(reply_header(empty, "putio-file-id") == id, "the end names the same file")?
+    wire_is_only_file(target, id, content.view_of(), deadline_ns)?
+}
+
+priv fn wire_body_reset(target: WireTarget, deadline_ns: u64) -> () needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let before = wire_list_files(target, deadline_ns)?
+    let done = wire_begin(target, 3, deadline_ns)?
+    let abc = std.bytes.of_str("abc")
+    let done_id = wire_finish(target, done, abc.view_of(), 0, deadline_ns)?
+    wire_is_only_file(target, done_id, abc.view_of(), deadline_ns)?
+    let half = wire_begin(target, 3, deadline_ns)?
+    let one = std.bytes.of_str("a")
+    let half_reply = wire_patch(target, half, 0, one.view_of(), deadline_ns)?
+    wire_check(half_reply.status == 204, "the status of the part from 0")?
+    let open = wire_begin(target, 3, deadline_ns)?
+    let writer = wire_begin_patch(target, open, 0, 3, deadline_ns)?
+    let prepared: Result<(), Failed> = try {
+        wire_break_append(target, "\"lose_reply\"")?
+        wire_reset(target)?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    match prepared {
+        .Err(Failed { message }) => {
+            wire_conn_close(move writer)
+            fail Failed { message }
+        },
+        .Ok(_) => {},
+    }
+    let ended = wire_conn_reply(move writer, "PATCH", deadline_ns)?
+    wire_check_tus(ended)?
+    wire_check(ended.status == 503, "a request that ran during the reset")?
+    let error_type: Result<str, Failed> = try {
+        .Ok(json_str_field(reply_text(ended), "error_type")?)
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    match error_type {
+        .Ok(found) => wire_check(found == "PUTEMU_RESET", "a request that ran during the reset")?,
+        .Err(Failed { .. }) => fail Failed { message: "a request that ran during the reset" },
+    }
+    let after = wire_list_files(target, deadline_ns)?
+    wire_check(wire_same_files(before, after), "the files after a reset")?
+    let fresh: Vec<str> = [wire_begin(target, 3, deadline_ns)?, wire_begin(target, 3, deadline_ns)?, wire_begin(target, 3, deadline_ns)?]
+    let old: Vec<str> = [done, half, open]
+    for item in old {
+        let head = wire_head(target, item, deadline_ns)?
+        wire_check(head.status == 404, "HEAD of an upload before the reset")?
+        let offsets: Vec<u64> = [0, 1]
+        for offset in offsets {
+            let reply = wire_patch_text(target, item, offset, "b", deadline_ns)?
+            wire_check(reply.status == 404, "PATCH of an upload before the reset")?
+        }
+    }
+    for item in fresh {
+        let found = wire_offset_of(target, item, 3, deadline_ns)?
+        wire_check(found.offset == 0, "a new upload stays empty")?
+    }
+    let fresh_content = std.bytes.of_str("new")
+    let id = wire_finish(target, fresh[0], fresh_content.view_of(), 0, deadline_ns)?
+    wire_is_only_file(target, id, fresh_content.view_of(), deadline_ns)?
+}
+
+priv fn wire_body_apart(
+    one: WireTarget,
+    one_folder: str,
+    two: WireTarget,
+    two_folder: str,
+    deadline_ns: u64,
+) -> () needs { std.sys.Net, std.sys.Clock, std.sys.Fs } fails { Failed } {
+    let sibling = wire_world(one)?
+    let distinct = one.port != sibling.port && one.port != two.port && sibling.port != two.port
+    wire_check(distinct, "the ports of the worlds and processes")?
+    let expected_one: Vec<u16> = [one.port, sibling.port]
+    expected_one.sort()
+    let cached_one = wire_cached_ports(one_folder)?
+    wire_check(wire_same_ports(cached_one, expected_one), "the cache of a process")?
+    let expected_two: Vec<u16> = [two.port]
+    let cached_two = wire_cached_ports(two_folder)?
+    wire_check(wire_same_ports(cached_two, expected_two), "the cache of a process")?
+
+    let upload = wire_begin(one, 3, deadline_ns)?
+    let a = std.bytes.of_str("a")
+    let first = wire_patch(one, upload, 0, a.view_of(), deadline_ns)?
+    wire_check(first.status == 204, "the status of the part from 0")?
+    let foreign: Vec<(str, str)> = [
+        ("authorization", "Bearer ${sibling.token}"),
+        ("tus-resumable", "1.0.0"),
+    ]
+    let refused = wire_send_no_body(one, "HEAD", upload, foreign, deadline_ns)?
+    wire_check(refused.status == 401, "the token of another world")?
+    wire_break_append(one, "{\"status\":503}")?
+
+    let others: Vec<WireTarget> = [wire_copy_target(sibling), wire_copy_target(two)]
+    for other in others {
+        let own = wire_begin(other, 3, deadline_ns)?
+        let head = wire_head(other, upload, deadline_ns)?
+        wire_check(head.status == 404, "HEAD of a foreign upload")?
+        let offsets: Vec<u64> = [0, 1]
+        for offset in offsets {
+            let reply = wire_patch_text(other, upload, offset, "X", deadline_ns)?
+            wire_check(reply.status == 404, "PATCH of a foreign upload")?
+        }
+        let content = std.bytes.of_str("own")
+        let id = wire_finish(other, own, content.view_of(), 0, deadline_ns)?
+        wire_is_only_file(other, id, content.view_of(), deadline_ns)?
+        wire_reset(other)?
+        let left = wire_uploaded(other, deadline_ns)?
+        wire_check(left.len() == 0, "a reset leaves no upload")?
+    }
+
+    let broken = wire_patch_text(one, upload, 1, "bc", deadline_ns)?
+    wire_check(broken.status == 503, "the fault stays in its world")?
+    let left = wire_uploaded(one, deadline_ns)?
+    wire_check(left.len() == 0, "an unfinished upload is no file")?
+    let found = wire_offset_of(one, upload, 3, deadline_ns)?
+    wire_check(found.offset == 1, "the offset after other resets")?
+    let content = std.bytes.of_str("abc")
+    let id = wire_finish(one, upload, content.view_of(), 1, deadline_ns)?
+    wire_is_only_file(one, id, content.view_of(), deadline_ns)?
+}
+
+// Runners
+
+priv fn wire_run_start(launcher: WireLauncher, prefix: str) -> Result<WireRun, Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let folder = try {
+        std.r#test.TempDir.with_prefix(prefix)?
+    } catch {
+        std.sys.IoError { kind, .. } => return .Err(Failed { message: "cannot make a temporary directory: $kind" }),
+    }
+    let folder_path = folder.path().clone()
+    let started: Result<World, Failed> = try {
+        .Ok(wire_start(launcher.binary, launcher.extra, folder_path, launcher.deadline_ns)?)
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    let world = match started {
+        .Ok(found) => found,
+        .Err(Failed { message }) => {
+            std.r#test.TempDir.close_quiet(move folder)
+            return .Err(Failed { message: message.clone() })
+        },
+    }
+    let target_result: Result<WireTarget, Failed> = try {
+        .Ok(wire_target(world.url, world.token, world.secret)?)
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    let target = match target_result {
+        .Ok(found) => found,
+        .Err(Failed { message }) => {
+            wire_kill(move world)
+            std.r#test.TempDir.close_quiet(move folder)
+            return .Err(Failed { message: message.clone() })
+        },
+    }
+    .Ok(WireRun {
+        folder_path,
+        target,
+        folder,
+        world,
+    })
+}
+
+priv fn wire_finish_run(move run: WireRun, outcome: Result<(), Failed>, deadline_ns: u64) -> Result<(), Failed>
+    needs { std.sys.Fs, std.sys.Process } {
+    let WireRun { folder_path: _, target: _, folder, world } = run
+    match outcome {
+        .Ok(_) => {
+            let stopped = wire_stop(move world, deadline_ns)
+            std.r#test.TempDir.close_quiet(move folder)
+            stopped
+        },
+        .Err(Failed { message }) => {
+            wire_kill(move world)
+            std.r#test.TempDir.close_quiet(move folder)
+            .Err(Failed { message: message.clone() })
+        },
+    }
+}
+
+priv fn wire_copy_target(target: WireTarget) -> WireTarget {
+    WireTarget {
+        url: target.url.clone(),
+        port: target.port,
+        token: target.token.clone(),
+        secret: target.secret.clone(),
+    }
+}
+
+priv fn wire_scenario_interrupted(launcher: WireLauncher) -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let run = match wire_run_start(launcher, "putilator-wire-upload") {
+        .Ok(found) => found,
+        .Err(Failed { message }) => return .Err(Failed { message }),
+    }
+    let target = wire_copy_target(run.target)
+    let outcome: Result<(), Failed> = try {
+        wire_body_interrupted(target, launcher.deadline_ns)?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    wire_finish_run(move run, outcome, launcher.deadline_ns)
+}
+
+priv fn wire_scenario_visible(launcher: WireLauncher) -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let run = match wire_run_start(launcher, "putilator-wire-visible") {
+        .Ok(found) => found,
+        .Err(Failed { message }) => return .Err(Failed { message }),
+    }
+    let target = wire_copy_target(run.target)
+    let outcome: Result<(), Failed> = try {
+        wire_body_visible(target, launcher.deadline_ns)?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    wire_finish_run(move run, outcome, launcher.deadline_ns)
+}
+
+priv fn wire_scenario_head_takes(launcher: WireLauncher) -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let run = match wire_run_start(launcher, "putilator-wire-head") {
+        .Ok(found) => found,
+        .Err(Failed { message }) => return .Err(Failed { message }),
+    }
+    let target = wire_copy_target(run.target)
+    let outcome: Result<(), Failed> = try {
+        wire_body_head_takes(target, launcher.deadline_ns)?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    wire_finish_run(move run, outcome, launcher.deadline_ns)
+}
+
+priv fn wire_scenario_patch_takes(launcher: WireLauncher) -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let run = match wire_run_start(launcher, "putilator-wire-patch") {
+        .Ok(found) => found,
+        .Err(Failed { message }) => return .Err(Failed { message }),
+    }
+    let target = wire_copy_target(run.target)
+    let outcome: Result<(), Failed> = try {
+        wire_body_patch_takes(target, launcher.deadline_ns)?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    wire_finish_run(move run, outcome, launcher.deadline_ns)
+}
+
+priv fn wire_scenario_wrong_offset(launcher: WireLauncher) -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let run = match wire_run_start(launcher, "putilator-wire-wrong") {
+        .Ok(found) => found,
+        .Err(Failed { message }) => return .Err(Failed { message }),
+    }
+    let target = wire_copy_target(run.target)
+    let outcome: Result<(), Failed> = try {
+        wire_body_wrong_offset(target, launcher.deadline_ns)?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    wire_finish_run(move run, outcome, launcher.deadline_ns)
+}
+
+priv fn wire_scenario_lost_reply(launcher: WireLauncher) -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let run = match wire_run_start(launcher, "putilator-wire-lost") {
+        .Ok(found) => found,
+        .Err(Failed { message }) => return .Err(Failed { message }),
+    }
+    let target = wire_copy_target(run.target)
+    let outcome: Result<(), Failed> = try {
+        wire_body_lost_reply(target, launcher.deadline_ns)?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    wire_finish_run(move run, outcome, launcher.deadline_ns)
+}
+
+priv fn wire_scenario_repeated(launcher: WireLauncher) -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let run = match wire_run_start(launcher, "putilator-wire-repeated") {
+        .Ok(found) => found,
+        .Err(Failed { message }) => return .Err(Failed { message }),
+    }
+    let target = wire_copy_target(run.target)
+    let outcome: Result<(), Failed> = try {
+        wire_body_repeated(target, launcher.deadline_ns)?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    wire_finish_run(move run, outcome, launcher.deadline_ns)
+}
+
+priv fn wire_scenario_reset(launcher: WireLauncher) -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let run = match wire_run_start(launcher, "putilator-wire-reset") {
+        .Ok(found) => found,
+        .Err(Failed { message }) => return .Err(Failed { message }),
+    }
+    let target = wire_copy_target(run.target)
+    let outcome: Result<(), Failed> = try {
+        wire_body_reset(target, launcher.deadline_ns)?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    wire_finish_run(move run, outcome, launcher.deadline_ns)
+}
+
+priv fn wire_scenario_apart(launcher: WireLauncher) -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let one = match wire_run_start(launcher, "putilator-wire-one") {
+        .Ok(found) => found,
+        .Err(Failed { message }) => return .Err(Failed { message }),
+    }
+    let two = match wire_run_start(launcher, "putilator-wire-two") {
+        .Ok(found) => found,
+        .Err(Failed { message }) => {
+            wire_kill(move one.world)
+            std.r#test.TempDir.close_quiet(move one.folder)
+            return .Err(Failed { message })
+        },
+    }
+    let one_target = wire_copy_target(one.target)
+    let one_folder = one.folder_path.clone()
+    let two_target = wire_copy_target(two.target)
+    let two_folder = two.folder_path.clone()
+    let outcome: Result<(), Failed> = try {
+        wire_body_apart(one_target, one_folder, two_target, two_folder, launcher.deadline_ns)?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    match outcome {
+        .Ok(_) => {
+            let stop_one = wire_stop(move one.world, launcher.deadline_ns)
+            std.r#test.TempDir.close_quiet(move one.folder)
+            let stop_two = wire_stop(move two.world, launcher.deadline_ns)
+            std.r#test.TempDir.close_quiet(move two.folder)
+            match stop_one {
+                .Err(Failed { message }) => .Err(Failed { message }),
+                .Ok(_) => stop_two,
+            }
+        },
+        .Err(Failed { message }) => {
+            wire_kill(move one.world)
+            std.r#test.TempDir.close_quiet(move one.folder)
+            wire_kill(move two.world)
+            std.r#test.TempDir.close_quiet(move two.folder)
+            .Err(Failed { message })
+        },
+    }
+}
+
+/// A runner that fails after starting one program, to check that cleanup keeps the error.
+priv fn wire_scenario_made_up(launcher: WireLauncher) -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let run = match wire_run_start(launcher, "putilator-wire-fail") {
+        .Ok(found) => found,
+        .Err(Failed { message }) => return .Err(Failed { message }),
+    }
+    let outcome: Result<(), Failed> = .Err(Failed { message: "made up" })
+    wire_finish_run(move run, outcome, launcher.deadline_ns)
+}
+
+pub const WIRE_FIXTURE_SHORT_NS: u64 = 1_500_000_000
+
+priv fn wire_fixture_launcher_for(defect: str, deadline_ns: u64) -> Result<WireLauncher, Failed>
+    needs { std.sys.Env, std.sys.Fs } {
+    let built: Result<str, Failed> = try {
+        .Ok(wire_fixture_binary()?)
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    let binary = match built {
+        .Ok(found) => found,
+        .Err(Failed { message }) => return .Err(Failed { message: message.clone() }),
+    }
+    .Ok(wire_fixture_launcher(binary, defect, deadline_ns))
+}
+
+priv fn wire_fixture_pass(scenario: str) -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let launcher = match wire_fixture_launcher_for("none", DEADLINE_NS) {
+        .Ok(found) => found,
+        .Err(Failed { message }) => return .Err(Failed { message }),
+    }
+    wire_run_named(launcher, scenario)
+}
+
+priv fn wire_fixture_defect(defect: str, scenario: str, expected: str, alternative: Option<str>) -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let launcher = match wire_fixture_launcher_for(defect, WIRE_FIXTURE_SHORT_NS) {
+        .Ok(found) => found,
+        .Err(Failed { message }) => return .Err(Failed { message }),
+    }
+    match wire_run_named(launcher, scenario) {
+        .Ok(_) => .Err(Failed { message: "the defect $defect was not caught by $scenario" }),
+        .Err(Failed { message }) => {
+            let matched = message.contains(expected)
+                || match alternative {
+                    .Some(text) => message.contains(text),
+                    .None => false,
+                }
+            if matched {
+                .Ok(())
+            } else {
+                .Err(Failed { message: "$defect failed $scenario with: $message" })
+            }
+        },
+    }
+}
+
+priv fn wire_fixture_start_stop(defect: str, expected: str) -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let launcher = match wire_fixture_launcher_for(defect, WIRE_FIXTURE_SHORT_NS) {
+        .Ok(found) => found,
+        .Err(Failed { message }) => return .Err(Failed { message }),
+    }
+    match wire_start_stop_probe(launcher) {
+        .Ok(_) => .Err(Failed { message: "the defect $defect was not caught at start or stop" }),
+        .Err(Failed { message }) => {
+            if message.contains(expected) {
+                .Ok(())
+            } else {
+                .Err(Failed { message: "$defect failed with: $message" })
+            }
+        },
+    }
+}
+
+priv fn wire_fixture_isolated() -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    // Without the marker nothing could leak, and this would prove nothing.
+    if std.sys.Env.var("PUTEMU_WIRE_LEAK") is .None {
+        return .Err(Failed { message: "set PUTEMU_WIRE_LEAK, which no started program may see" })
+    }
+    let launcher = match wire_fixture_launcher_for("none", WIRE_FIXTURE_SHORT_NS) {
+        .Ok(found) => found,
+        .Err(Failed { message }) => return .Err(Failed { message }),
+    }
+    let folder = try {
+        std.r#test.TempDir.with_prefix("putilator-wire-isolated")?
+    } catch {
+        std.sys.IoError { kind, .. } => return .Err(Failed { message: "cannot make a temporary directory: $kind" }),
+    }
+    let path = folder.path().clone()
+    let started: Result<World, Failed> = try {
+        .Ok(wire_start(launcher.binary, launcher.extra, path, launcher.deadline_ns)?)
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    let world = match started {
+        .Ok(found) => found,
+        .Err(Failed { message }) => {
+            std.r#test.TempDir.close_quiet(move folder)
+            return .Err(Failed { message: message.clone() })
+        },
+    }
+    let port = world.port
+    let ports: Result<Vec<u16>, Failed> = try {
+        .Ok(wire_cached_ports(path)?)
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    let checked: Result<(), Failed> = try {
+        match ports {
+            .Err(Failed { message }) => fail Failed { message: message.clone() },
+            .Ok(found) => {
+                wire_check(found.len() == 1 && found[0] == port, "the cache of a process")?
+            },
+        }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    let stopped = wire_stop(move world, launcher.deadline_ns)
+    std.r#test.TempDir.close_quiet(move folder)
+    match checked {
+        .Err(Failed { message }) => return .Err(Failed { message: message.clone() }),
+        .Ok(_) => {},
+    }
+    match stopped {
+        .Err(Failed { message }) => return .Err(Failed { message: message.clone() }),
+        .Ok(_) => {},
+    }
+    let exists = try { std.sys.Fs.exists(path)? } catch {
+        std.sys.IoError { .. } => true,
+    }
+    if exists {
+        return .Err(Failed { message: "the program left its folder" })
+    }
+    .Ok(())
+}
+
+priv fn wire_fixture_failed_cleanup() -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    let launcher = match wire_fixture_launcher_for("stop-does-nothing", WIRE_FIXTURE_SHORT_NS) {
+        .Ok(found) => found,
+        .Err(Failed { message }) => return .Err(Failed { message }),
+    }
+    let run = match wire_run_start(launcher, "putilator-wire-fail") {
+        .Ok(found) => found,
+        .Err(Failed { message }) => return .Err(Failed { message }),
+    }
+    let path = run.folder_path.clone()
+    let port = run.target.port
+    let outcome: Result<(), Failed> = .Err(Failed { message: "made up" })
+    let result = wire_finish_run(move run, outcome, launcher.deadline_ns)
+    match result {
+        .Ok(_) => return .Err(Failed { message: "the made up scenario passed" }),
+        .Err(Failed { message }) => {
+            if message != "made up" {
+                return .Err(Failed { message: "the failed scenario kept: $message" })
+            }
+        },
+    }
+    let exists = try { std.sys.Fs.exists(path)? } catch {
+        std.sys.IoError { .. } => true,
+    }
+    if exists {
+        return .Err(Failed { message: "the failed scenario left its folder" })
+    }
+    let patience = std.os.Timespec { sec: 1, nsec: 0 }
+    let connected: bool = try {
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(patience))?;
+        std.sys.Net.close_quiet(move fd)
+        true
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if connected {
+        return .Err(Failed { message: "the failed scenario left its program" })
+    }
+    .Ok(())
+}
+
+/// Starts one program and stops it, to check the start and stop errors.
+priv fn wire_start_stop_probe(launcher: WireLauncher) -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let folder = try {
+        std.r#test.TempDir.with_prefix("putilator-wire-probe")?
+    } catch {
+        std.sys.IoError { kind, .. } => return .Err(Failed { message: "cannot make a temporary directory: $kind" }),
+    }
+    let path = folder.path().clone()
+    let started: Result<World, Failed> = try {
+        .Ok(wire_start(launcher.binary, launcher.extra, path, launcher.deadline_ns)?)
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    let world = match started {
+        .Ok(found) => found,
+        .Err(Failed { message }) => {
+            std.r#test.TempDir.close_quiet(move folder)
+            return .Err(Failed { message: message.clone() })
+        },
+    }
+    let stopped = wire_stop(move world, launcher.deadline_ns)
+    std.r#test.TempDir.close_quiet(move folder)
+    stopped
+}
+
+priv fn wire_self_controls_cover() -> Result<(), Failed> {
+    let scenarios: Vec<str> = [
+        WIRE_SCENARIO_INTERRUPTED,
+        WIRE_SCENARIO_VISIBLE,
+        WIRE_SCENARIO_HEAD_TAKES,
+        WIRE_SCENARIO_PATCH_TAKES,
+        WIRE_SCENARIO_WRONG_OFFSET,
+        WIRE_SCENARIO_LOST,
+        WIRE_SCENARIO_REPEATED,
+        WIRE_SCENARIO_RESET,
+        WIRE_SCENARIO_APART,
+    ]
+    let controls: Vec<str> = [
+        WIRE_SCENARIO_INTERRUPTED,
+        WIRE_SCENARIO_INTERRUPTED,
+        WIRE_SCENARIO_VISIBLE,
+        WIRE_SCENARIO_VISIBLE,
+        WIRE_SCENARIO_HEAD_TAKES,
+        WIRE_SCENARIO_HEAD_TAKES,
+        WIRE_SCENARIO_HEAD_TAKES,
+        WIRE_SCENARIO_PATCH_TAKES,
+        WIRE_SCENARIO_PATCH_TAKES,
+        WIRE_SCENARIO_WRONG_OFFSET,
+        WIRE_SCENARIO_LOST,
+        WIRE_SCENARIO_LOST,
+        WIRE_SCENARIO_LOST,
+        WIRE_SCENARIO_REPEATED,
+        WIRE_SCENARIO_REPEATED,
+        WIRE_SCENARIO_RESET,
+        WIRE_SCENARIO_RESET,
+        WIRE_SCENARIO_RESET,
+        WIRE_SCENARIO_RESET,
+        WIRE_SCENARIO_APART,
+        WIRE_SCENARIO_APART,
+        WIRE_SCENARIO_APART,
+        WIRE_SCENARIO_APART,
+    ]
+    for name in scenarios {
+        if !controls.contains(name) {
+            return .Err(Failed { message: "no control for $name" })
+        }
+    }
+    for name in controls {
+        if !scenarios.contains(name) {
+            return .Err(Failed { message: "unknown controlled scenario $name" })
+        }
+    }
+    .Ok(())
+}

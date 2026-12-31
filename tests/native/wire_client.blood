@@ -1,0 +1,954 @@
+/// The loopback wire client used by the wire scenarios and their self-tests.
+///
+/// It is deliberately small: one request per connection, bounded deadlines, and
+/// no host other than 127.0.0.1. It keeps the request and reply bytes visible so
+/// a test can stop in the middle of a request and tell a lost reply from a
+/// silent connection.
+namespace putilator_native
+
+const WIRE_HEAD_LIMIT: u64 = 65_536
+const WIRE_REPLY_LIMIT: u64 = 16_777_216
+const WIRE_INTERIM_LIMIT: u64 = 5
+const WIRE_READ_CHUNK: u64 = 65_536
+const WIRE_POLL_NS: u64 = 1_000_000
+const WIRE_SLICE_NS: u64 = 50_000_000
+
+pub struct WireTarget {
+    pub url: str
+    pub port: u16
+    pub token: str
+    pub secret: str
+}
+
+pub struct WireConn {
+    pub fd: std.os.Fd
+    pub buffer: std.bytes.Bytes
+    pub eof: bool
+    pub gone: bool
+}
+
+struct WireHead {
+    status: u64
+    headers: Map<str, str>
+}
+
+pub struct WireVisible {
+    pub conn: WireConn
+    pub offset: u64
+}
+
+/// The port of an address. Every other host is refused, also names of this machine.
+priv fn wire_loopback_port(url: str) -> u16 fails { Failed } {
+    let prefix = "http://127.0.0.1:"
+    if !url.starts_with(prefix) {
+        fail Failed { message: "not an address on 127.0.0.1: $url" }
+    }
+    let digits = url[prefix.len()..].clone()
+    if digits.is_empty() || digits.len() > 5 || digits.byte(0) == '0' {
+        fail Failed { message: "not an address on 127.0.0.1: $url" }
+    }
+    for i in 0..digits.len() {
+        let b = digits.byte(i)
+        if b < '0' || b > '9' {
+            fail Failed { message: "not an address on 127.0.0.1: $url" }
+        }
+    }
+    let port = try { std.num.parse_u16(digits)? } catch {
+        std.Malformed { .. } => fail Failed { message: "not an address on 127.0.0.1: $url" },
+        std.Overflow { .. } => fail Failed { message: "not an address on 127.0.0.1: $url" },
+    }
+    if port == 0 {
+        fail Failed { message: "not an address on 127.0.0.1: $url" }
+    }
+    port
+}
+
+/// The path of an address that a reply named. It has to stay on the same port.
+priv fn wire_path_on(origin: str, url: str) -> str fails { Failed } {
+    let prefix = "${origin}/"
+    if !url.starts_with(prefix) {
+        fail Failed { message: "a reply leads away from $origin: $url" }
+    }
+    for i in 0..url.len() {
+        let b = url.byte(i)
+        if b <= ' ' || b == 127 {
+            fail Failed { message: "a reply leads away from $origin: $url" }
+        }
+    }
+    url[origin.len()..].clone()
+}
+
+priv fn wire_target(url: str, token: str, secret: str) -> WireTarget fails { Failed } {
+    let port = wire_loopback_port(url)?
+    WireTarget {
+        url: url.clone(),
+        port,
+        token: token.clone(),
+        secret: secret.clone(),
+    }
+}
+
+priv fn wire_has_line_break(text: str) -> bool {
+    text.contains("\r") || text.contains("\n")
+}
+
+/// The head of a request. Each request has a connection of its own.
+priv fn wire_request_head(
+    port: u16,
+    method: str,
+    path: str,
+    headers: Vec<(str, str)>,
+) -> std.bytes.Bytes fails { Failed } {
+    if wire_has_line_break(method) || wire_has_line_break(path) {
+        fail Failed { message: "a request has a line break in its head" }
+    }
+    for pair in headers {
+        if wire_has_line_break(pair.0) || wire_has_line_break(pair.1) {
+            fail Failed { message: "a request has a line break in its head" }
+        }
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("$method $path HTTP/1.1\r\n")
+    out.push_str("host: 127.0.0.1:$port\r\n")
+    out.push_str("connection: close\r\n")
+    for pair in headers {
+        out.push_str("${pair.0}: ${pair.1}\r\n")
+    }
+    out.push_str("\r\n")
+    out
+}
+
+priv fn wire_connect(port: u16, timeout_secs: i64) -> WireConn needs { std.sys.Net } fails { Failed } {
+    let patience = std.os.Timespec { sec: timeout_secs, nsec: 0 }
+    let fd = try {
+        std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(patience))?
+    } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "cannot connect to 127.0.0.1:${port}: $kind" },
+    }
+    try {
+        std.sys.Net.set_nonblocking(fd, true)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Net.close_quiet(move fd)
+            fail Failed { message: "cannot connect to 127.0.0.1:${port}: $kind" }
+        },
+    }
+    WireConn {
+        fd,
+        buffer: std.bytes.Bytes.new(),
+        eof: false,
+        gone: false,
+    }
+}
+
+priv fn wire_conn_close(move conn: WireConn) needs { std.sys.Net } {
+    std.sys.Net.close_quiet(move conn.fd)
+}
+
+priv fn wire_conn_write(mut conn: WireConn, bytes: [u8]) needs { std.sys.Net, std.sys.Clock } {
+    if conn.gone || conn.eof || bytes.len() == 0 { return }
+    let tx = std.bytes.Bytes.new()
+    tx.push_bytes(bytes)
+    let end = std.sys.Clock.now() + DEADLINE_NS
+    let at: u64 = 0
+    while at < tx.len() {
+        let sent: Option<u64> = try {
+            Option.Some(std.sys.Net.send_from(conn.fd, tx, at)?)
+        } catch {
+            std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. } => Option.None,
+            std.sys.IoError { .. } => {
+                conn.gone = true
+                return
+            },
+        }
+        match sent {
+            .Some(0) => {
+                conn.gone = true
+                return
+            },
+            .Some(count) => {
+                at += count
+            },
+            .None => {
+                if std.sys.Clock.now() >= end {
+                    conn.gone = true
+                    return
+                }
+                std.sys.Clock.sleep(std.time.nanos(WIRE_POLL_NS))
+            },
+        }
+    }
+}
+
+priv fn wire_fill(mut conn: WireConn, timeout_ns: u64) -> bool needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    if conn.eof { return false }
+    let end = std.sys.Clock.now() + timeout_ns
+    loop {
+        let got: Option<u64> = try {
+            Option.Some(std.sys.Net.recv_upto(conn.fd, mut conn.buffer, WIRE_READ_CHUNK)?)
+        } catch {
+            std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. } => Option.None,
+            std.sys.IoError { kind: std.sys.IoKind.BrokenPipe, .. } => {
+                conn.eof = true
+                return false
+            },
+            std.sys.IoError { .. } => {
+                conn.eof = true
+                return false
+            },
+        }
+        match got {
+            .Some(0) => {
+                conn.eof = true
+                return false
+            },
+            .Some(_) => {
+                if conn.buffer.len() > WIRE_REPLY_LIMIT {
+                    fail Failed { message: "a reply has more than ${WIRE_REPLY_LIMIT} bytes" }
+                }
+                return true
+            },
+            .None => {
+                if std.sys.Clock.now() >= end { return false }
+                let remain = end - std.sys.Clock.now()
+                std.sys.Clock.sleep(std.time.nanos(std.num.min(remain, WIRE_POLL_NS)))
+            },
+        }
+    }
+}
+
+priv fn wire_take_head_now(mut conn: WireConn) -> Option<WireHead> fails { Failed } {
+    let all = conn.buffer.view_of()
+    let end: Option<u64> = .None
+    if all.len() >= 4 {
+        for i in 0..(all.len() - 3) {
+            if all[i] == '\r' && all[i + 1] == '\n' && all[i + 2] == '\r' && all[i + 3] == '\n' {
+                end = .Some(i)
+                break
+            }
+        }
+    }
+    match end {
+        .None => {
+            if all.len() > WIRE_HEAD_LIMIT {
+                fail Failed { message: "the head of a reply has more than ${WIRE_HEAD_LIMIT} bytes" }
+            }
+            .None
+        },
+        .Some(at) => {
+            if at > WIRE_HEAD_LIMIT {
+                fail Failed { message: "the head of a reply has more than ${WIRE_HEAD_LIMIT} bytes" }
+            }
+            let text = std.text.from_utf8_lossy(conn.buffer.view_range(0, at))
+            conn.buffer.consume(at + 4)
+            .Some(wire_parse_head(text)?)
+        },
+    }
+}
+
+priv fn wire_parse_head(text: str) -> WireHead fails { Failed } {
+    let lines = text.split("\r\n")
+    if lines.len() == 0 {
+        fail Failed { message: "not an HTTP/1.1 reply: \"\"" }
+    }
+    let first = lines[0]
+    let shown = if first.len() > 80 { first[0..80].clone() } else { first.clone() }
+    let prefix = "HTTP/1.1 "
+    if !first.starts_with(prefix) || first.len() < prefix.len() + 3 {
+        fail Failed { message: "not an HTTP/1.1 reply: \"$shown\"" }
+    }
+    let code_text = first[prefix.len()..prefix.len() + 3].clone()
+    for i in 0..3 {
+        let b = code_text.byte(i)
+        if b < '0' || b > '9' {
+            fail Failed { message: "not an HTTP/1.1 reply: \"$shown\"" }
+        }
+    }
+    if first.len() > prefix.len() + 3 && first.byte(prefix.len() + 3) != ' ' {
+        fail Failed { message: "not an HTTP/1.1 reply: \"$shown\"" }
+    }
+    let status = try { std.num.parse_u64(code_text)? } catch {
+        std.Malformed { .. } => fail Failed { message: "not an HTTP/1.1 reply: \"$shown\"" },
+        std.Overflow { .. } => fail Failed { message: "not an HTTP/1.1 reply: \"$shown\"" },
+    }
+    if status == 0 {
+        fail Failed { message: "not an HTTP/1.1 reply: \"$shown\"" }
+    }
+    let headers: Map<str, str> = Map.new()
+    for i in 1..lines.len() {
+        let line = lines[i]
+        let colon = line.find(":") ?? {
+            fail Failed { message: "a broken header: \"${line[0..std.num.min(line.len(), 80)].clone()}\"" }
+        }
+        if colon < 1 {
+            fail Failed { message: "a broken header: \"${line[0..std.num.min(line.len(), 80)].clone()}\"" }
+        }
+        let name = std.text.ascii_lower_str(line[0..colon].clone())
+        if name == "content-length" && headers.contains(name.clone()) {
+            fail Failed { message: "a broken header: \"${line[0..std.num.min(line.len(), 80)].clone()}\"" }
+        }
+        let value = line[colon + 1..line.len()].trim()
+        if headers.contains(name.clone()) {
+            let old = headers.get(name.clone()) ?? ""
+            headers.insert(move name, "${old}, ${value}")
+        } else {
+            headers.insert(move name, value.clone())
+        }
+    }
+    WireHead { status, headers }
+}
+
+priv fn wire_wait_head(
+    mut conn: WireConn,
+    timeout_ns: u64,
+    what: str,
+) -> Option<WireHead> needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let end = std.sys.Clock.now() + timeout_ns
+    loop {
+        match wire_take_head_now(mut conn)? {
+            .Some(head) => return .Some(head),
+            .None => {},
+        }
+        if conn.eof { return .None }
+        let now = std.sys.Clock.now()
+        if now >= end {
+            fail Failed { message: "waited ${timeout_ns / 1_000_000} ms for $what" }
+        }
+        let remain = end - now
+        let _ = wire_fill(mut conn, std.num.min(remain, WIRE_SLICE_NS))?
+    }
+}
+
+priv fn wire_body_length(method: str, status: u64, headers: Map<str, str>) -> u64 fails { Failed } {
+    if method == "HEAD" || status == 204 || status == 304 {
+        return 0
+    }
+    if headers.contains("transfer-encoding") {
+        fail Failed { message: "this client needs a reply with a Content-Length" }
+    }
+    let text = headers.get("content-length") ?? ""
+    if text.is_empty() || text.len() > 9 {
+        fail Failed { message: "this client needs a reply with a Content-Length" }
+    }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b < '0' || b > '9' {
+            fail Failed { message: "this client needs a reply with a Content-Length" }
+        }
+    }
+    let length = try { std.num.parse_u64(text)? } catch {
+        std.Malformed { .. } => fail Failed { message: "this client needs a reply with a Content-Length" },
+        std.Overflow { .. } => fail Failed { message: "a reply has more than ${WIRE_REPLY_LIMIT} bytes" },
+    }
+    if length > WIRE_REPLY_LIMIT {
+        fail Failed { message: "a reply has more than ${WIRE_REPLY_LIMIT} bytes" }
+    }
+    length
+}
+
+priv fn wire_reply_inner(
+    mut conn: WireConn,
+    method: str,
+    timeout_ns: u64,
+) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let head: Option<WireHead> = .None
+    let count: u64 = 0
+    while true {
+        let next = wire_wait_head(mut conn, timeout_ns, "a reply")?
+        let .Some(found) = next else {
+            fail Failed { message: "the connection ended without a whole reply (${conn.buffer.len()} bytes)" }
+        }
+        if found.status >= 200 {
+            head = .Some(found)
+            break
+        }
+        if count > WIRE_INTERIM_LIMIT {
+            fail Failed { message: "the server never gets to its reply" }
+        }
+        count += 1
+    }
+    let .Some(answer) = head else {
+        fail Failed { message: "the server never gets to its reply" }
+    }
+    let length = wire_body_length(method, answer.status, answer.headers)?
+    let end = std.sys.Clock.now() + timeout_ns
+    while conn.buffer.len() < length && !conn.eof {
+        let now = std.sys.Clock.now()
+        if now >= end {
+            fail Failed { message: "waited ${timeout_ns / 1_000_000} ms for the rest of a reply" }
+        }
+        let _ = wire_fill(mut conn, std.num.min(end - now, WIRE_SLICE_NS))?
+    }
+    if conn.buffer.len() != length {
+        fail Failed { message: "a reply has ${conn.buffer.len()} bytes and names ${length}" }
+    }
+    let body = std.bytes.Bytes.new()
+    body.push_bytes(conn.buffer.view_of())
+    Reply {
+        status: answer.status,
+        headers: answer.headers,
+        body,
+    }
+}
+
+/// Reads one whole reply. Too few or too many bytes are an error.
+priv fn wire_conn_reply(
+    move conn: WireConn,
+    method: str,
+    timeout_ns: u64,
+) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let outcome: Result<Reply, Failed> = try {
+        .Ok(wire_reply_inner(mut conn, method, timeout_ns)?)
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    wire_conn_close(move conn)
+    match outcome {
+        .Ok(reply) => reply,
+        .Err(Failed { message }) => fail Failed { message },
+    }
+}
+
+/// Everything that arrives until the server ends the connection. It has to end it.
+priv fn wire_conn_rest(
+    move conn: WireConn,
+    timeout_ns: u64,
+) -> std.bytes.Bytes needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let outcome: Result<std.bytes.Bytes, Failed> = try {
+        let end = std.sys.Clock.now() + timeout_ns
+        while !conn.eof {
+            let now = std.sys.Clock.now()
+            if now >= end {
+                fail Failed { message: "waited ${timeout_ns / 1_000_000} ms for the end of the connection" }
+            }
+            let _ = wire_fill(mut conn, std.num.min(end - now, WIRE_SLICE_NS))?
+        }
+        let all = std.bytes.Bytes.new()
+        all.push_bytes(conn.buffer.view_of())
+        .Ok(all)
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    wire_conn_close(move conn)
+    match outcome {
+        .Ok(bytes) => bytes,
+        .Err(Failed { message }) => fail Failed { message },
+    }
+}
+
+/// Returns when the server asks for the body. By then it has accepted the request.
+priv fn wire_conn_continued(
+    mut conn: WireConn,
+    timeout_ns: u64,
+) -> () needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let next = wire_wait_head(mut conn, timeout_ns, "100 Continue")?
+    match next {
+        .None => fail Failed { message: "expected 100 Continue, got the end" },
+        .Some(head) => {
+            if head.status != 100 {
+                fail Failed { message: "expected 100 Continue, got ${head.status}" }
+            }
+        },
+    }
+}
+
+/// True when a reply byte or a close has arrived within `timeout_ns`.
+priv fn wire_conn_has_bytes(
+    mut conn: WireConn,
+    timeout_ns: u64,
+) -> bool needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    if conn.buffer.len() > 0 || conn.eof { return true }
+    let end = std.sys.Clock.now() + timeout_ns
+    while std.sys.Clock.now() < end {
+        let remain = end - std.sys.Clock.now()
+        let _ = wire_fill(mut conn, std.num.min(remain, WIRE_SLICE_NS))?
+        if conn.buffer.len() > 0 || conn.eof { return true }
+    }
+    false
+}
+
+priv fn wire_send_all_blocking(fd: std.os.Fd, bytes: [u8]) needs { std.sys.Net } {
+    let tx = std.bytes.Bytes.new()
+    tx.push_bytes(bytes)
+    let at: u64 = 0
+    while at < tx.len() {
+        let sent: Option<u64> = try {
+            Option.Some(std.sys.Net.send_from(fd, tx, at)?)
+        } catch {
+            std.sys.IoError { .. } => return,
+        }
+        match sent {
+            .Some(0) => return,
+            .Some(count) => at += count,
+            .None => return,
+        }
+    }
+}
+
+priv fn wire_hear_reply(
+    text: str,
+    stays_open: bool,
+    method: str,
+    timeout_ns: u64,
+) -> Result<Reply, Failed> needs { std.sys.Net, std.sys.Clock } {
+    let listener = try {
+        std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    } catch {
+        std.sys.IoError { kind, .. } => return .Err(Failed { message: "cannot listen: $kind" }),
+    }
+    let port = try {
+        std.sys.Net.local_port(listener)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Net.close_quiet(move listener)
+            return .Err(Failed { message: "cannot read the listen port: $kind" })
+        },
+    }
+    let conn: Result<WireConn, Failed> = try {
+        .Ok(wire_connect(port, 10)?)
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    let conn = match conn {
+        .Ok(found) => found,
+        .Err(Failed { message }) => {
+            std.sys.Net.close_quiet(move listener)
+            return .Err(Failed { message: message.clone() })
+        },
+    }
+    let server: Result<std.os.Fd, Failed> = try {
+        .Ok(std.sys.Net.accept(listener)?)
+    } catch {
+        std.sys.IoError { kind, .. } => .Err(Failed { message: "cannot accept the test connection: $kind" }),
+    }
+    std.sys.Net.close_quiet(move listener)
+    let server_fd = match server {
+        .Ok(fd) => fd,
+        .Err(Failed { message }) => {
+            wire_conn_close(move conn)
+            return .Err(Failed { message: message.clone() })
+        },
+    }
+    if !text.is_empty() {
+        let bytes = std.bytes.of_str(text)
+        wire_send_all_blocking(server_fd, bytes.view_of())
+    }
+    if !stays_open {
+        let _ = try {
+            std.sys.Net.shutdown_write(server_fd)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+    }
+    let outcome: Result<Reply, Failed> = try {
+        .Ok(wire_conn_reply(move conn, method, timeout_ns)?)
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    std.sys.Net.close_quiet(move server_fd)
+    outcome
+}
+
+priv fn wire_hear_rest(
+    text: str,
+    stays_open: bool,
+    timeout_ns: u64,
+) -> Result<std.bytes.Bytes, Failed> needs { std.sys.Net, std.sys.Clock } {
+    let listener = try {
+        std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    } catch {
+        std.sys.IoError { kind, .. } => return .Err(Failed { message: "cannot listen: $kind" }),
+    }
+    let port = try {
+        std.sys.Net.local_port(listener)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Net.close_quiet(move listener)
+            return .Err(Failed { message: "cannot read the listen port: $kind" })
+        },
+    }
+    let conn: Result<WireConn, Failed> = try {
+        .Ok(wire_connect(port, 10)?)
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    let conn = match conn {
+        .Ok(found) => found,
+        .Err(Failed { message }) => {
+            std.sys.Net.close_quiet(move listener)
+            return .Err(Failed { message: message.clone() })
+        },
+    }
+    let server: Result<std.os.Fd, Failed> = try {
+        .Ok(std.sys.Net.accept(listener)?)
+    } catch {
+        std.sys.IoError { kind, .. } => .Err(Failed { message: "cannot accept the test connection: $kind" }),
+    }
+    std.sys.Net.close_quiet(move listener)
+    let server_fd = match server {
+        .Ok(fd) => fd,
+        .Err(Failed { message }) => {
+            wire_conn_close(move conn)
+            return .Err(Failed { message: message.clone() })
+        },
+    }
+    if !text.is_empty() {
+        let bytes = std.bytes.of_str(text)
+        wire_send_all_blocking(server_fd, bytes.view_of())
+    }
+    if !stays_open {
+        let _ = try {
+            std.sys.Net.shutdown_write(server_fd)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+    }
+    let outcome: Result<std.bytes.Bytes, Failed> = try {
+        .Ok(wire_conn_rest(move conn, timeout_ns)?)
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    std.sys.Net.close_quiet(move server_fd)
+    outcome
+}
+
+priv fn wire_hear_continued(
+    text: str,
+    stays_open: bool,
+    timeout_ns: u64,
+) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    let listener = try {
+        std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    } catch {
+        std.sys.IoError { kind, .. } => return .Err(Failed { message: "cannot listen: $kind" }),
+    }
+    let port = try {
+        std.sys.Net.local_port(listener)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Net.close_quiet(move listener)
+            return .Err(Failed { message: "cannot read the listen port: $kind" })
+        },
+    }
+    let conn: Result<WireConn, Failed> = try {
+        .Ok(wire_connect(port, 10)?)
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    let conn = match conn {
+        .Ok(found) => found,
+        .Err(Failed { message }) => {
+            std.sys.Net.close_quiet(move listener)
+            return .Err(Failed { message: message.clone() })
+        },
+    }
+    let server: Result<std.os.Fd, Failed> = try {
+        .Ok(std.sys.Net.accept(listener)?)
+    } catch {
+        std.sys.IoError { kind, .. } => .Err(Failed { message: "cannot accept the test connection: $kind" }),
+    }
+    std.sys.Net.close_quiet(move listener)
+    let server_fd = match server {
+        .Ok(fd) => fd,
+        .Err(Failed { message }) => {
+            wire_conn_close(move conn)
+            return .Err(Failed { message: message.clone() })
+        },
+    }
+    if !text.is_empty() {
+        let bytes = std.bytes.of_str(text)
+        wire_send_all_blocking(server_fd, bytes.view_of())
+    }
+    if !stays_open {
+        let _ = try {
+            std.sys.Net.shutdown_write(server_fd)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+    }
+    let outcome: Result<(), Failed> = try {
+        wire_conn_continued(mut conn, timeout_ns)?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    wire_conn_close(move conn)
+    std.sys.Net.close_quiet(move server_fd)
+    outcome
+}
+
+/// Sends the head of a request and leaves the connection open.
+priv fn wire_open(
+    target: WireTarget,
+    method: str,
+    path: str,
+    headers: Vec<(str, str)>,
+) -> WireConn needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    if !path.starts_with("/") {
+        fail Failed { message: "only a path of this world" }
+    }
+    let bytes = wire_request_head(target.port, method, path, headers)?
+    let conn = wire_connect(target.port, 10)?
+    wire_conn_write(mut conn, bytes.view_of())
+    conn
+}
+
+priv fn wire_send_no_body(
+    target: WireTarget,
+    method: str,
+    path: str,
+    headers: Vec<(str, str)>,
+    timeout_ns: u64,
+) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let conn = wire_open(target, method, path, headers)?
+    wire_conn_reply(move conn, method, timeout_ns)?
+}
+
+priv fn wire_send_body(
+    target: WireTarget,
+    method: str,
+    path: str,
+    headers: Vec<(str, str)>,
+    body: [u8],
+    timeout_ns: u64,
+) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let with_length = headers.clone()
+    with_length.push(("content-length", "${body.len()}"))
+    let conn = wire_open(target, method, path, with_length)?
+    wire_conn_write(mut conn, body)
+    wire_conn_reply(move conn, method, timeout_ns)?
+}
+
+// Controls and small JSON readers
+
+priv fn wire_control(
+    target: WireTarget,
+    method: str,
+    name: str,
+    body: str,
+) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let headers: Vec<(str, str)> = [
+        ("authorization", "Bearer ${target.secret}"),
+        ("content-type", "application/json"),
+    ]
+    let bytes = std.bytes.of_str(body)
+    let reply = wire_send_body(target, method, "/_putemu/$name", headers, bytes.view_of(), DEADLINE_NS)?
+    if reply.status != 200 {
+        fail Failed { message: "$method $name: status ${reply.status}: ${reply_text(reply)}" }
+    }
+    reply
+}
+
+priv fn wire_reset(target: WireTarget) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let _ = wire_control(target, "POST", "reset", "{}")?
+}
+
+priv fn wire_break_append(target: WireTarget, effect_json: str) -> () needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let body = "{\"operation\":\"uploads.append\",\"effect\":${effect_json},\"times\":1}"
+    let _ = wire_control(target, "POST", "fault", body)?
+}
+
+priv fn wire_world(target: WireTarget) -> WireTarget needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = wire_control(target, "POST", "world", "{}")?
+    let text = reply_text(reply)
+    let url = json_str_field(text, "url")?
+    let token = json_str_field(text, "token")?
+    let secret = json_str_field(text, "secret")?
+    wire_target(url, token, secret)?
+}
+
+priv fn wire_read_text(target: WireTarget, path: str) -> str needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let headers: Vec<(str, str)> = [("authorization", "Bearer ${target.token}")]
+    let reply = wire_send_no_body(target, "GET", path, headers, DEADLINE_NS)?
+    if reply.status != 200 {
+        fail Failed { message: "GET $path got ${reply.status}: ${reply_text(reply)}" }
+    }
+    reply_text(reply)
+}
+
+priv fn wire_download(target: WireTarget, id: str) -> std.bytes.Bytes needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let headers: Vec<(str, str)> = [("authorization", "Bearer ${target.token}")]
+    let first = wire_send_no_body(target, "GET", "/v2/files/${id}/download", headers, DEADLINE_NS)?
+    if first.status != 302 {
+        fail Failed { message: "the download of $id got ${first.status}" }
+    }
+    let location = reply_header(first, "location")
+    let path = wire_path_on(target.url, location)?
+    let second = wire_send_no_body(target, "GET", path, [], DEADLINE_NS)?
+    if second.status != 200 {
+        fail Failed { message: "the content of $id got ${second.status}" }
+    }
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(second.body.view_of())
+    bytes
+}
+
+// Self-test helpers for the wire client.
+
+priv fn wire_self_only_loopback() -> Result<(), Failed> {
+    let good_port: Result<u16, Failed> = try { .Ok(wire_loopback_port("http://127.0.0.1:7888")?) } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    match good_port {
+        .Ok(port) => {
+            if port != 7888 {
+                return .Err(Failed { message: "the loopback port was $port" })
+            }
+        },
+        .Err(Failed { message }) => return .Err(Failed { message }),
+    }
+    let bad: Vec<str> = [
+        "",
+        "http://127.0.0.1",
+        "http://127.0.0.1:0",
+        "http://127.0.0.1:65536",
+        "http://127.0.0.1:80@example.com",
+        "http://localhost:80",
+        "http://0.0.0.0:80",
+        "http://192.0.2.1:80",
+        "https://127.0.0.1:80",
+    ]
+    for url in bad {
+        let outcome: Result<u16, Failed> = try { .Ok(wire_loopback_port(url)?) } catch {
+            Failed { message } => .Err(Failed { message }),
+        }
+        match outcome {
+            .Err(Failed { message }) => {
+                if !message.contains("not an address") {
+                    return .Err(Failed { message: "accepted $url with $message" })
+                }
+            },
+            .Ok(_) => return .Err(Failed { message: "accepted $url" }),
+        }
+    }
+    let origin = "http://127.0.0.1:80"
+    let good_path: Result<str, Failed> = try { .Ok(wire_path_on(origin, "${origin}/files/1")?) } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    match good_path {
+        .Ok(path) => {
+            if path != "/files/1" {
+                return .Err(Failed { message: "the path was $path" })
+            }
+        },
+        .Err(Failed { message }) => return .Err(Failed { message }),
+    }
+    let away: Vec<str> = [
+        "",
+        "/files/1",
+        "http://127.0.0.1:801/x",
+        "http://example.com/",
+        "${origin}/a b",
+    ]
+    for url in away {
+        let outcome: Result<str, Failed> = try { .Ok(wire_path_on(origin, url)?) } catch {
+            Failed { message } => .Err(Failed { message }),
+        }
+        match outcome {
+            .Err(Failed { message }) => {
+                if !message.contains("leads away") {
+                    return .Err(Failed { message: "accepted $url with $message" })
+                }
+            },
+            .Ok(_) => return .Err(Failed { message: "accepted $url" }),
+        }
+    }
+    let headers: Vec<(str, str)> = [("x", "a\r\nb: c")]
+    let bad_head: Result<std.bytes.Bytes, Failed> = try { .Ok(wire_request_head(80, "GET", "/", headers)?) } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    match bad_head {
+        .Err(Failed { message }) => {
+            if !message.contains("line break") {
+                return .Err(Failed { message: "the broken head said $message" })
+            }
+        },
+        .Ok(_) => return .Err(Failed { message: "a request head with a line break was accepted" }),
+    }
+    .Ok(())
+}
+
+priv fn wire_self_reads_one_reply() -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    let text = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\nA: 1\r\n\r\nok"
+    let reply = match wire_hear_reply(text, true, "GET", 200_000_000) {
+        .Ok(found) => found,
+        .Err(Failed { message }) => return .Err(Failed { message }),
+    }
+    if reply.status != 200 || reply_text(reply) != "ok" || reply_header(reply, "a") != "1" {
+        return .Err(Failed { message: "the client read a wrong reply" })
+    }
+    let head = "HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\n"
+    match wire_hear_reply(head, true, "HEAD", 200_000_000) {
+        .Ok(found) => {
+            if found.status != 200 {
+                return .Err(Failed { message: "the HEAD reply had status ${found.status}" })
+            }
+        },
+        .Err(Failed { message }) => return .Err(Failed { message }),
+    }
+    .Ok(())
+}
+
+priv fn wire_self_bad_reply(
+    label: str,
+    text: str,
+    stays_open: bool,
+    expected: str,
+) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    match wire_hear_reply(text, stays_open, "GET", 200_000_000) {
+        .Err(Failed { message }) => {
+            if message.contains(expected) {
+                .Ok(())
+            } else {
+                .Err(Failed { message: "$label: $message" })
+            }
+        },
+        .Ok(_) => .Err(Failed { message: "$label was accepted" }),
+    }
+}
+
+priv fn wire_self_huge_head_reply() -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    let huge = std.bytes.Bytes.new()
+    huge.push_str("HTTP/1.1 200 OK\r\nA: ")
+    for _ in 0..70_000 {
+        huge.push_byte('a')
+    }
+    let text = std.text.from_utf8_lossy(huge.view_of())
+    wire_self_bad_reply("a huge head", text, true, "the head of a reply has")
+}
+
+priv fn wire_self_rest_boundary() -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    match wire_hear_rest("", true, 200_000_000) {
+        .Err(Failed { message }) => {
+            if !message.contains("waited 200 ms for the end of the connection") {
+                return .Err(Failed { message: "an open connection said $message" })
+            }
+        },
+        .Ok(_) => return .Err(Failed { message: "an open connection ended" }),
+    }
+    match wire_hear_rest("", false, 200_000_000) {
+        .Ok(bytes) => {
+            if bytes.len() != 0 {
+                return .Err(Failed { message: "a closed connection gave ${bytes.len()} bytes" })
+            }
+        },
+        .Err(Failed { message }) => return .Err(Failed { message }),
+    }
+    .Ok(())
+}
+
+priv fn wire_self_continued_boundary() -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    match wire_hear_continued("HTTP/1.1 409 Conflict\r\n\r\n", true, 200_000_000) {
+        .Err(Failed { message }) => {
+            if message.contains("expected 100 Continue, got 409") {
+                .Ok(())
+            } else {
+                .Err(Failed { message: message.clone() })
+            }
+        },
+        .Ok(_) => .Err(Failed { message: "a final reply passed for 100 Continue" }),
+    }
+}

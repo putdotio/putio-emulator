@@ -11,10 +11,22 @@ priv struct Defect {
 }
 
 priv fn contracts() -> Vec<Defect> {
+    let interrupted = "an interrupted upload goes on from the last byte that arrived"
     [
         Defect { area: "sharing", before: "link.id != id", after: "link.id != id + 1",
             name: "links::a_link_stays_until_its_owner_revokes_it",
             diagnostic: "the links after the new link: link 0 expected" },
+        Defect { area: "upload_http",
+            before: "reply.headers.insert(\"upload-offset\", \"$${done.offset}\")\n    reply.headers.insert(\"upload-length\"",
+            after: "reply.headers.insert(\"upload-offset\", \"0\")\n    reply.headers.insert(\"upload-length\"",
+            name: interrupted.clone(), diagnostic: "the offset after an interruption" },
+        Defect { area: "upload_http", before: ".File(add_file(mut w.files, move file))",
+            after: "let _ = add_file(mut w.files, file.clone())\n    .File(add_file(mut w.files, move file))",
+            name: interrupted.clone(), diagnostic: "one file with all bytes" },
+        Defect { area: "upload_http",
+            before: "let file = uploaded_file(handoff.name, parent, c.now, move bytes, c.micros)",
+            after: "if bytes.len() > 5242882 { bytes.set(5242882, 255u8 - bytes.byte(5242882)) }\n    let file = uploaded_file(handoff.name, parent, c.now, move bytes, c.micros)",
+            name: interrupted, diagnostic: "the first wrong byte of the download: 5242882" },
         Defect { area: "api", before: "api_error(503, \"PUTEMU_RESET\"", after: "api_error(500, \"PUTEMU_RESET\"",
             name: "native contract: a held write loses to reset and does not touch the next world" },
         Defect { area: "fault", before: "fault.retry_after.is_some() && fault.kind != \"status\"",
@@ -64,7 +76,9 @@ priv fn verify(folder: str, cases: Vec<Defect>, broken: bool)
     if built.timed_out || !(built.status is .Code { code: 0 }) {
         fail Failed { reason: "build failed: ${built.stderr}${built.stdout}" }
     }
+    let seen: Set<str> = Set.new()
     for defect in cases {
+        if !seen.insert(defect.name.clone()) { continue }
         let test_name = "putilator_native.${defect.name}"
         let out = command("../native", binary, ["test", test_name.clone(), "--release", "--offline", "--frozen"])?
         let log = "${out.stdout}${out.stderr}"

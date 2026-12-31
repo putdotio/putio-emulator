@@ -1,0 +1,271 @@
+namespace putilator_native
+
+test "passes without a defect: an interrupted upload goes on from the last byte that arrived" {
+    provide { ContractHost } { check_scenario(wire_fixture_pass(WIRE_SCENARIO_INTERRUPTED)) }
+}
+
+test "passes without a defect: HEAD shows the bytes of a request that still runs" {
+    provide { ContractHost } { check_scenario(wire_fixture_pass(WIRE_SCENARIO_VISIBLE)) }
+}
+
+test "passes without a defect: HEAD takes the upload away from the old writer" {
+    provide { ContractHost } { check_scenario(wire_fixture_pass(WIRE_SCENARIO_HEAD_TAKES)) }
+}
+
+test "passes without a defect: a newer PATCH takes the upload away from the old writer" {
+    provide { ContractHost } { check_scenario(wire_fixture_pass(WIRE_SCENARIO_PATCH_TAKES)) }
+}
+
+test "passes without a defect: a wrong offset does not take the upload away" {
+    provide { ContractHost } { check_scenario(wire_fixture_pass(WIRE_SCENARIO_WRONG_OFFSET)) }
+}
+
+test "passes without a defect: a lost final reply leaves one whole file before HEAD" {
+    provide { ContractHost } { check_scenario(wire_fixture_pass(WIRE_SCENARIO_LOST)) }
+}
+
+test "passes without a defect: a repeated part adds nothing" {
+    provide { ContractHost } { check_scenario(wire_fixture_pass(WIRE_SCENARIO_REPEATED)) }
+}
+
+test "passes without a defect: a reset forgets every upload" {
+    provide { ContractHost } { check_scenario(wire_fixture_pass(WIRE_SCENARIO_RESET)) }
+}
+
+test "passes without a defect: worlds and processes share no upload" {
+    provide { ContractHost } { check_scenario(wire_fixture_pass(WIRE_SCENARIO_APART)) }
+}
+
+test "interruption-loses-bytes fails: an interrupted upload goes on from the last byte that arrived" {
+    provide { ContractHost } {
+        check_scenario(wire_fixture_defect("interruption-loses-bytes", WIRE_SCENARIO_INTERRUPTED, "the offset after an interruption", .None))
+    }
+}
+
+test "last-byte-is-wrong fails: an interrupted upload goes on from the last byte that arrived" {
+    provide { ContractHost } {
+        check_scenario(wire_fixture_defect("last-byte-is-wrong", WIRE_SCENARIO_INTERRUPTED, "the first wrong byte of the download", .None))
+    }
+}
+
+test "head-hides-running-bytes fails: HEAD shows the bytes of a request that still runs" {
+    provide { ContractHost } {
+        check_scenario(wire_fixture_defect("head-hides-running-bytes", WIRE_SCENARIO_VISIBLE, "HEAD to show bytes of a running request", .None))
+    }
+}
+
+test "last-byte-is-wrong fails: HEAD shows the bytes of a request that still runs" {
+    provide { ContractHost } {
+        check_scenario(wire_fixture_defect("last-byte-is-wrong", WIRE_SCENARIO_VISIBLE, "the first wrong byte of the download", .None))
+    }
+}
+
+test "head-keeps-old-writer fails: HEAD takes the upload away from the old writer" {
+    provide { ContractHost } {
+        check_scenario(wire_fixture_defect("head-keeps-old-writer", WIRE_SCENARIO_HEAD_TAKES, "the old writer after HEAD", .None))
+    }
+}
+
+test "old-bytes-land fails: HEAD takes the upload away from the old writer" {
+    provide { ContractHost } {
+        check_scenario(wire_fixture_defect("old-bytes-land", WIRE_SCENARIO_HEAD_TAKES, "the offset after the old writer", .None))
+    }
+}
+
+test "old-writer-hears-success fails: HEAD takes the upload away from the old writer" {
+    provide { ContractHost } {
+        check_scenario(wire_fixture_defect("old-writer-hears-success", WIRE_SCENARIO_HEAD_TAKES, "the old writer after HEAD", .None))
+    }
+}
+
+test "old-writer-hears-success fails: a newer PATCH takes the upload away from the old writer" {
+    provide { ContractHost } {
+        check_scenario(wire_fixture_defect("old-writer-hears-success", WIRE_SCENARIO_PATCH_TAKES, "the old writer after PATCH", .None))
+    }
+}
+
+test "old-writer-hears-file fails: a newer PATCH takes the upload away from the old writer" {
+    provide { ContractHost } {
+        check_scenario(wire_fixture_defect("old-writer-hears-file", WIRE_SCENARIO_PATCH_TAKES, "the old writer after PATCH names no file", .None))
+    }
+}
+
+test "wrong-offset-takes-turn fails: a wrong offset does not take the upload away" {
+    provide { ContractHost } {
+        check_scenario(wire_fixture_defect("wrong-offset-takes-turn", WIRE_SCENARIO_WRONG_OFFSET, "the writer after a wrong offset", .None))
+    }
+}
+
+test "lost-reply-makes-no-file fails: a lost final reply leaves one whole file before HEAD" {
+    provide { ContractHost } {
+        check_scenario(wire_fixture_defect("lost-reply-makes-no-file", WIRE_SCENARIO_LOST, "the file is there before HEAD", .None))
+    }
+}
+
+test "head-makes-another-file fails: a lost final reply leaves one whole file before HEAD" {
+    provide { ContractHost } {
+        check_scenario(wire_fixture_defect("head-makes-another-file", WIRE_SCENARIO_LOST, "HEAD names the same file", .None))
+    }
+}
+
+test "last-byte-is-wrong fails: a lost final reply leaves one whole file before HEAD" {
+    provide { ContractHost } {
+        check_scenario(wire_fixture_defect("last-byte-is-wrong", WIRE_SCENARIO_LOST, "the first wrong byte of the download", .None))
+    }
+}
+
+test "repeat-is-accepted fails: a repeated part adds nothing" {
+    provide { ContractHost } {
+        check_scenario(wire_fixture_defect("repeat-is-accepted", WIRE_SCENARIO_REPEATED, "a part that arrived before", .None))
+    }
+}
+
+test "lost-part-is-forgotten fails: a repeated part adds nothing" {
+    provide { ContractHost } {
+        check_scenario(wire_fixture_defect("lost-part-is-forgotten", WIRE_SCENARIO_REPEATED, "a part that arrived before", .None))
+    }
+}
+
+test "reset-keeps-files fails: a reset forgets every upload" {
+    provide { ContractHost } {
+        check_scenario(wire_fixture_defect("reset-keeps-files", WIRE_SCENARIO_RESET, "the files after a reset", .None))
+    }
+}
+
+test "reset-keeps-uploads fails: a reset forgets every upload" {
+    provide { ContractHost } {
+        check_scenario(wire_fixture_defect("reset-keeps-uploads", WIRE_SCENARIO_RESET, "HEAD of an upload before the reset", .None))
+    }
+}
+
+test "addresses-repeat fails: a reset forgets every upload" {
+    provide { ContractHost } {
+        check_scenario(wire_fixture_defect("addresses-repeat", WIRE_SCENARIO_RESET, "HEAD of an upload before the reset", .None))
+    }
+}
+
+test "reset-ignores-requests fails: a reset forgets every upload" {
+    provide { ContractHost } {
+        check_scenario(wire_fixture_defect("reset-ignores-requests", WIRE_SCENARIO_RESET, "waited 1500 ms for a reply", .None))
+    }
+}
+
+test "worlds-share-uploads fails: worlds and processes share no upload" {
+    provide { ContractHost } {
+        check_scenario(wire_fixture_defect("worlds-share-uploads", WIRE_SCENARIO_APART, "HEAD of a foreign upload", .None))
+    }
+}
+
+test "addresses-repeat fails: worlds and processes share no upload" {
+    provide { ContractHost } {
+        check_scenario(wire_fixture_defect("addresses-repeat", WIRE_SCENARIO_APART, "HEAD of a foreign upload", .None))
+    }
+}
+
+test "any-token-works fails: worlds and processes share no upload" {
+    provide { ContractHost } {
+        check_scenario(wire_fixture_defect("any-token-works", WIRE_SCENARIO_APART, "the token of another world", .None))
+    }
+}
+
+test "fault-breaks-every-world fails: worlds and processes share no upload" {
+    provide { ContractHost } {
+        check_scenario(wire_fixture_defect("fault-breaks-every-world", WIRE_SCENARIO_APART, "the status of the part from 0", .Some("PATCH of a foreign upload")))
+    }
+}
+
+test "every scenario has a control" {
+    provide { ContractHost } { check_scenario(wire_self_controls_cover()) }
+}
+
+test "start-is-silent is an error" {
+    provide { ContractHost } { check_scenario(wire_fixture_start_stop("start-is-silent", "waited 1500 ms for the first line")) }
+}
+
+test "start-leads-away is an error" {
+    provide { ContractHost } { check_scenario(wire_fixture_start_stop("start-leads-away", "not an address on 127.0.0.1")) }
+}
+
+test "start-is-no-json is an error" {
+    provide { ContractHost } { check_scenario(wire_fixture_start_stop("start-is-no-json", "is not JSON")) }
+}
+
+test "start-fails is an error" {
+    provide { ContractHost } { check_scenario(wire_fixture_start_stop("start-fails", "ended at its start: 4\na made-up reason")) }
+}
+
+test "stop-does-nothing is an error" {
+    provide { ContractHost } { check_scenario(wire_fixture_start_stop("stop-does-nothing", "waited 1500 ms for the program to stop")) }
+}
+
+test "stop-fails is an error" {
+    provide { ContractHost } { check_scenario(wire_fixture_start_stop("stop-fails", "exit code 7")) }
+}
+
+test "a program gets nothing of the caller and leaves nothing" {
+    provide { ContractHost } { check_scenario(wire_fixture_isolated()) }
+}
+
+test "a failed scenario ends its program and keeps its error" {
+    provide { ContractHost } { check_scenario(wire_fixture_failed_cleanup()) }
+}
+
+test "a run names exactly one program by its whole path" {
+    provide { ContractHost } { check_scenario(wire_self_binary_choice()) }
+}
+
+test "only 127.0.0.1 is an address" {
+    provide { ContractHost } { check_scenario(wire_self_only_loopback()) }
+}
+
+test "the client reads one whole reply" {
+    provide { ContractHost } { check_scenario(wire_self_reads_one_reply()) }
+}
+
+test "nothing is no reply" {
+    provide { ContractHost } { check_scenario(wire_self_bad_reply("nothing", "", false, "without a whole reply")) }
+}
+
+test "silence is no reply" {
+    provide { ContractHost } { check_scenario(wire_self_bad_reply("silence", "", true, "waited 200 ms for a reply")) }
+}
+
+test "half a head is no reply" {
+    provide { ContractHost } { check_scenario(wire_self_bad_reply("half a head", "HTTP/1.1 200 OK\r\nContent-", false, "without a whole reply")) }
+}
+
+test "a short body is no reply" {
+    provide { ContractHost } { check_scenario(wire_self_bad_reply("a short body", "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nab", false, "2 bytes and names 3")) }
+}
+
+test "a late body is no reply" {
+    provide { ContractHost } { check_scenario(wire_self_bad_reply("a late body", "HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nab", true, "the rest of a reply")) }
+}
+
+test "a long body is no reply" {
+    provide { ContractHost } { check_scenario(wire_self_bad_reply("a long body", "HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nab", false, "2 bytes and names 1")) }
+}
+
+test "no length is no reply" {
+    provide { ContractHost } { check_scenario(wire_self_bad_reply("no length", "HTTP/1.1 200 OK\r\n\r\n", false, "needs a reply with a Content-Length")) }
+}
+
+test "a huge length is no reply" {
+    provide { ContractHost } { check_scenario(wire_self_bad_reply("a huge length", "HTTP/1.1 200 OK\r\nContent-Length: 99999999\r\n\r\n", true, "more than")) }
+}
+
+test "a huge head is no reply" {
+    provide { ContractHost } { check_scenario(wire_self_huge_head_reply()) }
+}
+
+test "another protocol is no reply" {
+    provide { ContractHost } { check_scenario(wire_self_bad_reply("another protocol", "SSH-2.0-x\r\n\r\n", true, "not an HTTP/1.1 reply")) }
+}
+
+test "a connection that stays open is no lost reply" {
+    provide { ContractHost } { check_scenario(wire_self_rest_boundary()) }
+}
+
+test "a final reply is no 100 Continue" {
+    provide { ContractHost } { check_scenario(wire_self_continued_boundary()) }
+}
