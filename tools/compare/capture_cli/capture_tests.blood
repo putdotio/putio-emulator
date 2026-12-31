@@ -868,7 +868,9 @@ test "native capture: two emulators answer every question with no value of the r
         assert cap_test_question(ours, 571) == "public links"
         assert cap_test_question_form(ours, "create a folder") == "name=Scratch&parent_id=0"
         assert cap_test_question_form(ours, "set the position") == "time=42"
-        assert cap_test_question_form(ours, "second page of a search").starts_with("cursor=putemu%3A")
+        let page = cap_test_question_form(ours, "second page of a search")
+        // The frozen 0.12.0 still has the name of `putemu`.
+        assert page.starts_with("cursor=putilator%3A") || page.starts_with("cursor=putemu%3A")
         assert cap_test_operation(ours, 0) == "auth.code.create"
         assert cap_test_operation(ours, 121) == "sharing.public.mp4"
         assert cap_test_account_names(live) == 54
@@ -877,8 +879,9 @@ test "native capture: two emulators answer every question with no value of the r
         assert putemu_text.contains("\"side\":\"putemu\"")
         assert live_text.contains("\"token\":\"made-up-live-account\"")
         assert putemu_text.contains("\"token\":\"made-up-putemu-account\"")
-        assert !live_text.contains("putemu-token") && !putemu_text.contains("putemu-token")
-        assert !live_text.contains("putemu-download-token") && !putemu_text.contains("putemu-download-token")
+        for token in ["putilator-token", "putilator-download-token", "putemu-token", "putemu-download-token"] {
+            assert !live_text.contains(token) && !putemu_text.contains(token)
+        }
         assert live_text.contains("127.0.0.1:7888") && putemu_text.contains("127.0.0.1:7888")
     }
 }
