@@ -59,7 +59,7 @@ priv fn auth_wait_media_content_401(mut world: World, view: AccountView) -> () n
 
 priv fn auth_case_only_a_known_token_opens_the_account(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
     try {
-        if view.token != "putemu-token" { fail Failed { message: "the default token changed" } }
+        if view.token != "putilator-token" { fail Failed { message: "the default token changed" } }
         account_expect_refused(account_get(mut world, view, AUTH_LIST_PATH, .None)?, 401, "Unauthorized")?
         let bad: Vec<str> = ["nope", "", "${view.token}x", std.text.ascii_upper_str(view.token), view.secret.clone()]
         for token in bad {
@@ -156,7 +156,7 @@ priv fn auth_case_a_device_code_ends_after_exactly_one_hour(mut world: World, vi
         account_clock(mut world, view, "2030-01-01T13:00:00Z")?
         account_expect_refused(auth_check_code(mut world, view, late)?, 404, "NotFound")?
         account_expect_refused(auth_check_code(mut world, view, approved)?, 404, "NotFound")?
-        let control = account_send(mut world, view, "POST", "/_putemu/approve", account_bearer(view.secret), .Some("{\"code\":\"$late\"}"))?
+        let control = account_send(mut world, view, "POST", "/_putilator/approve", account_bearer(view.secret), .Some("{\"code\":\"$late\"}"))?
         if control.status != 400 { fail Failed { message: "approving an expired code returned ${control.status}" } }
         account_expect_refused(account_post(mut world, view, "/v2/oauth2/oob/code", .Some("{\"code\":\"$late\"}"), .Some(view.token.clone()))?, 404, "NotFound")?
         .Ok(())

@@ -106,7 +106,7 @@ test "missing credentials answer exact auth errors for every access rule" {
 test "each access rule accepts only its scope and refuses others with invalid_scope" {
     let w = World { files: sample_files() }
     w.sharing.links.push(ShareLink { id: 1, file: 1001, made_at: 0 })
-    w.auth.logins.push(AuthLogin { token: "putemu-token-2", state: .NeedsCode })
+    w.auth.logins.push(AuthLogin { token: "putilator-token-2", state: .NeedsCode })
 
     let account = w.token.clone()
     assert op_test_identify(w, .Public, account, 0) is .None
@@ -124,7 +124,7 @@ test "each access rule accepts only its scope and refuses others with invalid_sc
     op_test_refused(w, .Account, download, 0, OP_TEST_INVALID_SCOPE)
     op_test_refused(w, .Guest, download, 0, OP_TEST_INVALID_SCOPE)
 
-    let guest = "putemu-link-1"
+    let guest = "putilator-link-1"
     assert op_test_identify(w, .Public, guest, 0) is .None
     assert op_test_identify(w, .Guest, guest, 0) is .None
     op_test_refused(w, .Account, guest, 0, OP_TEST_INVALID_SCOPE)
@@ -132,7 +132,7 @@ test "each access rule accepts only its scope and refuses others with invalid_sc
     op_test_refused(w, .Subtitle, guest, 0, OP_TEST_INVALID_SCOPE)
     op_test_refused(w, .Torrent, guest, 0, OP_TEST_INVALID_SCOPE)
 
-    let half = "putemu-token-2"
+    let half = "putilator-token-2"
     assert op_test_identify(w, .Public, half, 0) is .None
     op_test_refused(w, .Account, half, 0, OP_TEST_INVALID_SCOPE)
     op_test_refused(w, .Media, half, 0, OP_TEST_INVALID_SCOPE)
@@ -153,7 +153,7 @@ test "expired identities answer as missing credentials with the exact body" {
     }
     op_test_refused(w, .Media, old_download, 0, OP_TEST_MEDIA_UNAUTHORIZED)
 
-    let guest = "putemu-link-1"
+    let guest = "putilator-link-1"
     assert op_test_identify(w, .Public, guest, 0) is .None
     assert op_test_identify(w, .Guest, guest, 0) is .None
     let late = 172_800
@@ -167,7 +167,7 @@ test "expired identities answer as missing credentials with the exact body" {
 test "revoked identities answer as missing credentials with the exact body" {
     let w = World { files: sample_files() }
     w.sharing.links.push(ShareLink { id: 1, file: 1001, made_at: 0 })
-    let guest = "putemu-link-1"
+    let guest = "putilator-link-1"
     let revoke = Call { operation: "sharing.links.revoke", id: 1, scope: "account", now: 0 }
     assert sharing_reply(mut w, revoke).status == 200
     assert op_test_identify(w, .Public, guest, 0) is .None

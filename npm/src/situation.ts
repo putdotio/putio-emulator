@@ -27,7 +27,7 @@ export type Effect =
   | { stop_upload_after: number };
 
 export type Fault = {
-  /** A name from `putemu operations`. */
+  /** A name from `putilator operations`. */
   operation: string;
   effect: Effect;
   /** Send Retry-After with a status fault, in whole seconds (0 or more). */

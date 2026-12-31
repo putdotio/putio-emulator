@@ -1,8 +1,8 @@
 /// Account, config and situation contract cases ported from tests/contracts/account.test.mjs.
 namespace putilator_native
 
-pub const ACCOUNT_TOKEN: str = "putemu-token"
-pub const ACCOUNT_PASSWORD: str = "putemu-password"
+pub const ACCOUNT_TOKEN: str = "putilator-token"
+pub const ACCOUNT_PASSWORD: str = "putilator-password"
 pub const ACCOUNT_SETTINGS_PATH: str = "/v2/account/settings"
 pub const ACCOUNT_EVENTS_PATH: str = "/v2/events/list"
 pub const ACCOUNT_CLIENTS_PATH: str = "/v2/oauth/clients/"
@@ -161,7 +161,7 @@ pub fn account_post(mut world: World, view: AccountView, path: str, body: Option
 }
 
 pub fn account_control_raw(mut world: World, view: AccountView, method: str, name: str, body: Option<str>) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
-    account_send(mut world, view, method, "/_putemu/$name", [("authorization", "Bearer ${view.secret}")], body)?
+    account_send(mut world, view, method, "/_putilator/$name", [("authorization", "Bearer ${view.secret}")], body)?
 }
 
 pub fn account_control_ok(mut world: World, view: AccountView, method: str, name: str, body: Option<str>) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
@@ -531,11 +531,22 @@ priv fn account_case_rejects_an_invalid_callback(mut world: World, view: Account
     }
 }
 
+priv fn account_case_names_its_user(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let info = account_info(mut world, view)?
+        account_expect_string(info, "username", "robin")?
+        account_expect_string(info, "mail", "robin@example.com")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
 priv fn account_case_signs_in_with_the_one_password(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
     try {
         let good = account_basic("robin", ACCOUNT_PASSWORD)
         account_login_scope(mut world, view, good, "default")?
-        let wrongs: Vec<str> = [account_basic("robin@example.com", "new-password"), "Basic !", "Basic cm9iaW4=", "Bearer putemu-token"]
+        let wrongs: Vec<str> = [account_basic("robin@example.com", "new-password"), "Basic !", "Basic cm9iaW4=", "Bearer putilator-token"]
         for wrong in wrongs {
             let (status, _) = account_login_result(mut world, view, wrong)?
             if status != 401 { fail Failed { message: "a wrong login returned $status" } }
@@ -551,7 +562,7 @@ priv fn account_case_asks_for_a_code_after_two_factor_is_on(mut world: World, vi
         let plain_false = account_post(mut world, view, ACCOUNT_SETTINGS_PATH, .Some(r#"{"two_factor_enabled":false,"dark_theme":true}"#), .Some(ACCOUNT_TOKEN))?.status
         let plain_true = account_post(mut world, view, ACCOUNT_SETTINGS_PATH, .Some(r#"{"two_factor_enabled":true,"dark_theme":true}"#), .Some(ACCOUNT_TOKEN))?.status
         if plain_false != 200 || plain_true != 501 { fail Failed { message: "plain two-factor gave $plain_false and $plain_true" } }
-        let form: Vec<(str, str)> = [("authorization", "Bearer putemu-token"), ("content-type", "application/x-www-form-urlencoded")]
+        let form: Vec<(str, str)> = [("authorization", "Bearer putilator-token"), ("content-type", "application/x-www-form-urlencoded")]
         let sent = account_send(mut world, view, "POST", ACCOUNT_SETTINGS_PATH, form, .Some("two_factor_enabled=1"))?
         if sent.status != 501 { fail Failed { message: "a form two-factor change returned ${sent.status}" } }
         if !account_theme(mut world, view)? { fail Failed { message: "dark_theme was not saved" } }
@@ -611,7 +622,7 @@ priv fn account_case_a_new_password_signs_in_and_signs_others_out(mut world: Wor
             account_expect_status(account_post(mut world, view, "/v2/registration/password/forgot", .Some("{\"mail\":\"$mail\"}"), .None)?, 200, "forgot")?
         }
         account_expect_error_type(account_post(mut world, view, "/v2/registration/password/reset", .Some(r#"{"key":"nope","password":"new-password"}"#), .None)?, 400, "INVALID_PASSWORD_RESET_KEY")?
-        let reset = account_post(mut world, view, "/v2/registration/password/reset", .Some(r#"{"key":"putemu-reset-key","password":"new-password"}"#), .None)?
+        let reset = account_post(mut world, view, "/v2/registration/password/reset", .Some(r#"{"key":"putilator-reset-key","password":"new-password"}"#), .None)?
         let token = account_string(account_field(account_reply_value(reset)?, "access_token")?)?
         let (old_status, _) = account_login_result(mut world, view, account_basic("robin", ACCOUNT_PASSWORD))?
         if old_status != 401 { fail Failed { message: "the old password still signs in" } }
@@ -667,7 +678,7 @@ priv fn account_case_lists_and_ends_sessions(mut world: World, view: AccountView
 priv fn account_case_an_invalid_history_flag_does_not_erase_events(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
     try {
         let original = account_read(mut world, view, ACCOUNT_EVENTS_PATH, ACCOUNT_TOKEN)?
-        let form: Vec<(str, str)> = [("authorization", "Bearer putemu-token"), ("content-type", "application/x-www-form-urlencoded")]
+        let form: Vec<(str, str)> = [("authorization", "Bearer putilator-token"), ("content-type", "application/x-www-form-urlencoded")]
         account_expect_error_type(account_send(mut world, view, "POST", ACCOUNT_SETTINGS_PATH, form, .Some("history_enabled=typo"))?, 400, "INVALID_VALUE")?
         let settings = account_field(account_reply_value(account_read(mut world, view, ACCOUNT_SETTINGS_PATH, ACCOUNT_TOKEN)?)?, "settings")?
         account_expect_bool(settings, "history_enabled", true)?
@@ -791,7 +802,7 @@ priv fn account_case_a_code_needs_an_app(mut world: World, view: AccountView) ->
 
 priv fn account_case_config_saves_the_whole_config(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Env } {
     try {
-        let headers: Vec<(str, str)> = [("authorization", "Bearer putemu-token")]
+        let headers: Vec<(str, str)> = [("authorization", "Bearer putilator-token")]
         account_expect_status(account_send(mut world, view, "PUT", "/v2/config", headers, .Some(r#"{"config":{"theme":"dark"}}"#))?, 200, "save config")?
         account_expect_status(account_send(mut world, view, "PUT", "/v2/config", headers, .Some(r#"{"config":"dark"}"#))?, 400, "string config")?
         let long_value = std.text.repeat("x", 100_000)
@@ -880,7 +891,7 @@ priv fn account_case_situation_comes_from_a_file_or_from_a_test() -> Result<(), 
     let binary = binary_from_env() catch {
         Failed { message } => return .Err(Failed { message }),
     }
-    let situation_folder = std.r#test.TempDir.with_prefix("putemu-situation-") catch {
+    let situation_folder = std.r#test.TempDir.with_prefix("putilator-situation-") catch {
         std.sys.IoError { kind, .. } => return .Err(Failed { message: "cannot make a temporary directory: $kind" }),
     }
     defer std.r#test.TempDir.close_quiet(move situation_folder)
@@ -904,7 +915,7 @@ priv fn account_case_situation_comes_from_a_file_or_from_a_test() -> Result<(), 
             for pair in cases {
                 let raw = pair.0.clone()
                 let reason = pair.1.clone()
-                let error = account_send(mut world, first, "POST", "/_putemu/world", account_bearer(first.secret), .Some(raw))?
+                let error = account_send(mut world, first, "POST", "/_putilator/world", account_bearer(first.secret), .Some(raw))?
                 account_expect_status(error, 400, "invalid situation")?
                 let message = account_string(account_field(account_reply_value(error)?, "error")?)?
                 if !message.contains(reason) { fail Failed { message: "the situation error '$message' does not name '$reason'" } }

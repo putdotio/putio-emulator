@@ -57,7 +57,7 @@ priv fn hold_run_end_case(
     if end == "reset" {
         account_reset(mut world, view)?
         let reply = faults_stream_reply(mut held)?
-        account_expect_refused(reply, 503, "PUTEMU_RESET")?
+        account_expect_refused(reply, 503, "PUTILATOR_RESET")?
         let count = faults_fault_count(mut world, view)?
         faults_check(count == 0, "the reset kept a fault")?
         let released = faults_release(mut world, view, operation)?
@@ -218,7 +218,7 @@ priv fn hold_two_worlds_flow(mut world: World, view: AccountView) -> Result<(), 
         faults_wait_waiting(mut world, second, HOLD_SET_POSITION, 1)?
         account_reset(mut world, view)?
         let one_reply = faults_stream_reply(mut one)?
-        account_expect_refused(one_reply, 503, "PUTEMU_RESET")?
+        account_expect_refused(one_reply, 503, "PUTILATOR_RESET")?
         faults_check(!faults_stream_settled(mut two)?, "the reset of one world released the other")?
         faults_wait_waiting(mut world, second, HOLD_SET_POSITION, 1)?
         let released = faults_release(mut world, second, HOLD_SET_POSITION)?
@@ -238,7 +238,7 @@ priv fn hold_late_body_flow(mut world: World, view: AccountView) -> Result<(), F
         defer faults_stream_close(mut late)
         account_reset(mut world, view)?
         let reply = faults_stream_reply(mut late)?
-        account_expect_refused(reply, 503, "PUTEMU_RESET")?
+        account_expect_refused(reply, 503, "PUTILATOR_RESET")?
         let pos = account_position(mut world, view)?
         faults_check(pos == 0, "the late body write landed")?
         let entries = faults_entries(mut world, view, HOLD_SET_POSITION)?
@@ -258,7 +258,7 @@ priv fn hold_control_before_reset_flow(mut world: World, view: AccountView) -> R
             account_reset(mut world, view)?
             let text = bodies[i].clone()
             let headers = account_bearer(view.secret)
-            let late = faults_begin_late(view, "POST", "/_putemu/${names[i]}", headers, text.len())?
+            let late = faults_begin_late(view, "POST", "/_putilator/${names[i]}", headers, text.len())?
             defer faults_stream_close(mut late)
             account_reset(mut world, view)?
             hold_fault(mut world, view, HOLD_SET_POSITION, "hold", .Some(1))?
@@ -331,7 +331,7 @@ priv fn hold_cancel_flow(mut world: World, view: AccountView, operation: str) ->
         faults_check(!faults_stream_settled(mut held)?, "the held upload answered early")?
         account_reset(mut world, view)?
         let reply = faults_stream_reply(mut held)?
-        account_expect_refused(reply, 503, "PUTEMU_RESET")?
+        account_expect_refused(reply, 503, "PUTILATOR_RESET")?
         let released = faults_release(mut world, view, operation)?
         faults_check(released == 0, "release released $released requests")?
         let entries = faults_entries(mut world, view, operation)?

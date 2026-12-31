@@ -35,7 +35,7 @@ class Putemu < Formula
     port = free_port
     pid = spawn bin/"putilator", "start", "--port", port.to_s
     begin
-      list = "http://127.0.0.1:#{port}/v2/files/list?oauth_token=putemu-token"
+      list = "http://127.0.0.1:#{port}/v2/files/list?oauth_token=putilator-token"
       assert_match "Films", shell_output("curl -s --retry 9 --retry-connrefused '#{list}'")
     ensure
       Process.kill "TERM", pid

@@ -36,7 +36,6 @@ export const startPutilator = async () => {
     stop: async () => { server.closeAllConnections(); server.close() },
   }
 }
-export const startPutemu = startPutilator
 `
 
 function output(program, args, cwd, env = {}) {
@@ -65,7 +64,7 @@ function write(root, file, content) {
   writeFileSync(join(root, file), content)
 }
 
-function release(t, { bin = { putilator: 'dist/bin.js', putemu: 'dist/bin.js' }, index = INDEX } = {}) {
+function release(t, { bin = { putilator: 'dist/bin.js' }, index = INDEX } = {}) {
   const root = temporary(t)
   const folder = join(root, 'release')
   const fixture = process.env.PUTILATOR_ARCHIVE_FIXTURE
@@ -99,7 +98,7 @@ test('release::npm::finds_the_library_of_a_built_file', () => {
   }
 })
 
-test('the packages keep their names, and the last one installs both commands', t => {
+test('the packages keep their names, and the last one installs the command', t => {
   const { root, folder } = release(t)
   const files = packPackages(root, VERSION, folder)
   assert.deepEqual(
@@ -168,7 +167,7 @@ test('packs again after an archive was missing', t => {
 })
 
 test('stops a package that misses a command or shows something private', t => {
-  const old = release(t, { bin: { putemu: 'dist/bin.js' } })
+  const old = release(t, { bin: { other: 'dist/bin.js' } })
   assert.throws(() => packPackages(old.root, VERSION, old.folder), /misses the command putilator/)
   const open = release(t, { index: '// /home/robin/npm/src/index.ts' })
   assert.throws(() => packPackages(open.root, VERSION, open.folder), /a home folder/)

@@ -661,7 +661,7 @@ pub fn upl_control(site: UplSite, method: str, name: str, body_json: str) -> Rep
         ("content-type", "application/json"),
     ]
     let body = std.bytes.of_str(body_json)
-    let reply = upl_request(site, method, "/_putemu/$name", headers, body.view_of())?
+    let reply = upl_request(site, method, "/_putilator/$name", headers, body.view_of())?
     if reply.status != 200 {
         let text = std.text.from_utf8_lossy(reply.body.view_of())
         fail Failed { message: "$method $name: status ${reply.status}: $text" }

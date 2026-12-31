@@ -36,7 +36,7 @@ priv fn dispatch(mut w: World, mut c: Call, op: Operation, mut upload: UploadReq
         "playback" => playback_reply(mut w, c),
         "sharing" => sharing_reply(mut w, c),
         "uploads" => upload_end(mut w, mut upload, mut c),
-        _ => unknown("putemu does not know ${c.operation} yet"),
+        _ => unknown("putilator does not know ${c.operation} yet"),
     }
     if r.status == 200 {
         match c.operation {

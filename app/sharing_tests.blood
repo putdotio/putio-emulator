@@ -11,7 +11,7 @@ priv fn sharing_test_owner(operation: str, id: u64) -> Call {
     Call {
         operation: operation.clone(),
         id,
-        base: "http://putemu",
+        base: "http://putilator",
         scope: "account",
         session: 1,
         now: SHARING_TEST_NOON,
@@ -56,7 +56,7 @@ test "a new world has one friend until the account clears them" {
     let before = sharing_test_text(sharing_reply(mut w, sharing_test_owner("friends.list", 0)))
     assert before.contains("\"total\":1")
     assert before.contains("\"id\":2,\"name\":\"kim\"")
-    assert before.contains("http://putemu/avatars/kim.png")
+    assert before.contains("http://putilator/avatars/kim.png")
     clear_friends(mut w.sharing)
     let after = sharing_test_text(sharing_reply(mut w, sharing_test_owner("friends.list", 0)))
     assert after.contains("\"total\":0,\"friends\":[]")
@@ -94,11 +94,11 @@ test "a link describes its file and lasts two days" {
     let made = sharing_test_text(sharing_reply(mut w, sharing_test_owner("sharing.links.create", 1001)))
     assert made.contains("\"created_at\":\"2030-01-01T12:00:00\"")
     assert made.contains("\"expiration_date\":\"2030-01-03T12:00:00\"")
-    assert made.contains("\"push_token\":\"putemu-link-push-1\"")
-    assert made.contains("\"token\":\"putemu-link-1\"")
+    assert made.contains("\"push_token\":\"putilator-link-push-1\"")
+    assert made.contains("\"token\":\"putilator-link-1\"")
     assert made.contains("\"file_type\":\"VIDEO\",\"id\":1001,\"name\":\"Northbound (2019).mp4\"")
     let listed = sharing_test_text(sharing_reply(mut w, sharing_test_owner("sharing.links", 0)))
-    assert listed.contains("\"token\":\"putemu-link-1\"")
+    assert listed.contains("\"token\":\"putilator-link-1\"")
 }
 
 test "the root and a missing file get no link" {
@@ -119,25 +119,25 @@ test "revoking a link keeps the other link to the same folder" {
     let second = sharing_test_share(mut w, 101)
     assert first != second
     assert sharing_reply(mut w, sharing_test_owner("sharing.links.revoke", second)).status == 200
-    assert guest_session(w, "putemu-link-2", SHARING_TEST_NOON) is .None
-    assert guest_session(w, "putemu-link-1", SHARING_TEST_NOON) == .Some(first)
+    assert guest_session(w, "putilator-link-2", SHARING_TEST_NOON) is .None
+    assert guest_session(w, "putilator-link-1", SHARING_TEST_NOON) == .Some(first)
     assert sharing_test_list(mut w, first, "", "").status == 200
     assert sharing_test_list(mut w, second, "", "").status == 404
     assert sharing_reply(mut w, sharing_test_owner("sharing.links.revoke", second)).status == 404
 
     let third = sharing_test_share(mut w, 101)
     assert third == 3
-    assert guest_session(w, "putemu-link-2", SHARING_TEST_NOON) is .None
+    assert guest_session(w, "putilator-link-2", SHARING_TEST_NOON) is .None
 }
 
 test "a link ends at its last second and stays in the owner's list" {
     let w = sharing_test_world()
     let link = sharing_test_share(mut w, 101)
     let end = SHARING_TEST_NOON + 172_800
-    assert guest_session(w, "putemu-link-1", end - 1) == .Some(link)
-    assert guest_session(w, "putemu-link-1", end) is .None
+    assert guest_session(w, "putilator-link-1", end - 1) == .Some(link)
+    assert guest_session(w, "putilator-link-1", end) is .None
     let late = Call { now: end, ..sharing_test_owner("sharing.links", 0) }
-    assert sharing_test_text(sharing_reply(mut w, late)).contains("putemu-link-1")
+    assert sharing_test_text(sharing_reply(mut w, late)).contains("putilator-link-1")
 }
 
 test "each link has its own end" {
@@ -146,20 +146,20 @@ test "each link has its own end" {
     let later = Call { now: SHARING_TEST_NOON + 60, ..sharing_test_owner("sharing.links.create", 101) }
     assert sharing_reply(mut w, later).status == 200
     let first_end = SHARING_TEST_NOON + 172_800
-    assert guest_session(w, "putemu-link-1", first_end) is .None
-    assert guest_session(w, "putemu-link-2", first_end) == .Some(2)
+    assert guest_session(w, "putilator-link-1", first_end) is .None
+    assert guest_session(w, "putilator-link-2", first_end) == .Some(2)
 }
 
 test "only the whole token of this world opens a link" {
     let w = sharing_test_world()
     let _ = sharing_test_share(mut w, 101)
-    for token in ["", "putemu-link-", "putemu-link-11", "putemu-link-push-1", "putemu-token", "putemu-world-2-link-1"] {
+    for token in ["", "putilator-link-", "putilator-link-11", "putilator-link-push-1", "putilator-token", "putilator-world-2-link-1"] {
         assert guest_session(w, token, SHARING_TEST_NOON) is .None
     }
-    let other = World { number: 2, token: "putemu-world-2-token", ..sharing_test_world() }
+    let other = World { number: 2, token: "putilator-world-2-token", ..sharing_test_world() }
     let _ = sharing_test_share(mut other, 101)
-    assert guest_session(other, "putemu-world-2-link-1", SHARING_TEST_NOON) == .Some(1)
-    assert guest_session(other, "putemu-link-1", SHARING_TEST_NOON) is .None
+    assert guest_session(other, "putilator-world-2-link-1", SHARING_TEST_NOON) == .Some(1)
+    assert guest_session(other, "putilator-link-1", SHARING_TEST_NOON) is .None
 }
 
 test "a link follows the name of its file and ends with it" {
@@ -172,7 +172,7 @@ test "a link follows the name of its file and ends with it" {
     w.files.items.retain { file => file.id != 1001 }
     let gone = sharing_test_text(sharing_reply(mut w, sharing_test_owner("sharing.links", 0)))
     assert gone.contains("\"public_shares\":[]")
-    assert guest_session(w, "putemu-link-1", SHARING_TEST_NOON) is .None
+    assert guest_session(w, "putilator-link-1", SHARING_TEST_NOON) is .None
 }
 
 test "a login is no guest, also when its number is the id of a link" {
@@ -250,11 +250,11 @@ test "a guest's list never has a token of the owner" {
     let body = sharing_test_text(reply)
     assert sharing_test_names(reply) == ""
     let parent = json_raw(body, "parent")
-    assert json_text(parent, "stream_url") == "http://putemu/v2/public_share/files/1001/stream?oauth_token=putemu-link-1"
+    assert json_text(parent, "stream_url") == "http://putilator/v2/public_share/files/1001/stream?oauth_token=putilator-link-1"
     assert json_raw(parent, "need_convert") == "false"
     assert json_raw(parent, "mp4_size") == "null"
     assert json_raw(parent, "parent_id") == "null"
-    assert !body.contains("putemu-token")
+    assert !body.contains("putilator-token")
     assert !body.contains("download-token")
 }
 
@@ -264,7 +264,7 @@ test "a guest gets the bytes of files below the link and of no others" {
     let file = sharing_test_share(mut w, 1001)
     let url = sharing_reply(mut w, sharing_test_guest("sharing.public.url", folder, 1001))
     assert url.status == 200
-    assert json_text(sharing_test_text(url), "url") == "http://putemu/v2/public_share/files/1001/stream?oauth_token=putemu-link-1"
+    assert json_text(sharing_test_text(url), "url") == "http://putilator/v2/public_share/files/1001/stream?oauth_token=putilator-link-1"
     assert sharing_reply(mut w, sharing_test_guest("sharing.public.url", folder, 101)).status == 400
     assert sharing_reply(mut w, sharing_test_guest("sharing.public.url", folder, 1002)).status == 200
     for operation in ["sharing.public.url", "sharing.public.stream", "sharing.public.mp4"] {

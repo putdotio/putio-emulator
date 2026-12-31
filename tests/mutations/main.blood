@@ -29,7 +29,7 @@ priv fn contracts() -> Vec<Defect> {
             before: "let file = uploaded_file(handoff.name, parent, c.now, move bytes, c.micros)",
             after: "if bytes.len() > 5242882 { bytes.set(5242882, 255u8 - bytes.byte(5242882)) }\n    let file = uploaded_file(handoff.name, parent, c.now, move bytes, c.micros)",
             name: interrupted, diagnostic: "the first wrong byte of the download: 5242882" },
-        Defect { area: "api", before: "api_error(503, \"PUTEMU_RESET\"", after: "api_error(500, \"PUTEMU_RESET\"",
+        Defect { area: "api", before: "api_error(503, \"PUTILATOR_RESET\"", after: "api_error(500, \"PUTILATOR_RESET\"",
             name: "native contract: a held write loses to reset and does not touch the next world" },
         Defect { area: "fault", before: "fault.retry_after.is_some() && fault.kind != \"status\"",
             after: "fault.retry_after.is_some() && fault.kind == \"status\"",
@@ -52,6 +52,10 @@ priv fn contracts() -> Vec<Defect> {
         Defect { area: "request", before: "\"it has more than 1048576 bytes\"", after: "\"unknown size\"",
             name: "records::a_record_says_why_its_body_is_missing",
             diagnostic: "body 0 missing reason is unknown size" },
+        Defect { area: "account", before: "\\\"username\\\":$${quote(a.username)}",
+            after: "\\\"user\\\":$${quote(a.username)}", name: "account::names_its_user" },
+        Defect { area: "main", before: "if is_idle { .None } else { .Some(1_000_000) }", after: "if is_idle { .Some(1_000_000) } else { .Some(1_000_000) }",
+            name: "cli::an_idle_emulator_sleeps", diagnostic: "times in half a second" },
     ]
 }
 

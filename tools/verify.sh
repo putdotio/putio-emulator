@@ -7,13 +7,16 @@ case $("$BLOOD" --version) in
     "blood 0.0.28"|"blood 0.0.28 "*) ;;
     *) echo 'Set BLOOD to Blood 0.0.28' >&2; exit 1 ;;
 esac
+for tool in node npm; do
+    command -v "$tool" >/dev/null || { echo "Install Node.js 24 or newer: this gate needs $tool" >&2; exit 1; }
+done
 export BLOOD_OFFLINE=1
-unset PUTEMU PUTILATOR_VERSION
+unset PUTILATOR_VERSION
 work=$(mktemp -d "${TMPDIR:-/tmp}/putilator-verify.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 export PUTILATOR="$work/putilator" PUTILATOR_WIRE_FIXTURE="$work/wire-fixture"
 # No started program may see this.
-export PUTEMU_WIRE_LEAK=1
+export PUTILATOR_WIRE_LEAK=1
 (cd tools/embed && "$BLOOD" run embed.main --release --offline --frozen -- 0.0.0)
 for project in tools/embed app tools/compare tools/package/scan tools/release/gate tools/release/planner tools/clips; do
     (
@@ -26,7 +29,6 @@ done
 (
     cd app
     "$BLOOD" build putilator.main --release --offline --frozen -o "$PUTILATOR"
-    ln -s putilator "$work/putemu"
 )
 (
     cd tests/mutations
@@ -44,7 +46,6 @@ done
     "$BLOOD" check --offline --frozen
     "$BLOOD" lint --frozen
     "$BLOOD" test --release --offline --frozen
-    PUTILATOR="$work/putemu" "$BLOOD" test --release --offline --frozen -k cli::prints_its_version
 )
 (
     cd tools/compare

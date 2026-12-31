@@ -3,23 +3,18 @@ import { execFile } from "node:child_process";
 import { after, before, test } from "node:test";
 import { promisify } from "node:util";
 
-import { account, PutemuError, PutilatorError, startPutemu, startPutilator } from "../src/index.ts";
-import type { FaultEffect, Putemu, World } from "../src/index.ts";
+import { account, PutilatorError, startPutilator } from "../src/index.ts";
+import type { FaultEffect, Putilator, World } from "../src/index.ts";
 import { findProgram } from "../src/program.ts";
 
-const program = process.env.PUTILATOR ?? process.env.PUTEMU ?? "";
-let putemu: Putemu;
+const program = process.env.PUTILATOR ?? "";
+let putilator: Putilator;
 
 before(async () => {
-  putemu = await startPutemu({ program });
+  putilator = await startPutilator({ program });
 });
 
-after(() => putemu.stop());
-
-test("both names expose the same controller and errors", () => {
-  assert.equal(startPutilator, startPutemu);
-  assert.equal(PutilatorError, PutemuError);
-});
+after(() => putilator.stop());
 
 const list = (world: World) =>
   fetch(`${world.url}/v2/files/list?parent_id=0`, {
@@ -27,7 +22,7 @@ const list = (world: World) =>
   });
 
 test("every world has its own data", async () => {
-  await using world = await putemu.openWorld({
+  await using world = await putilator.openWorld({
     record: true,
     situation: { files: [{ id: 10, name: "Films", files: [{ id: 11, name: "Tide.mp4" }] }] },
   });
@@ -42,12 +37,12 @@ test("every world has its own data", async () => {
   );
   const [record] = await world.records();
   assert.deepEqual(record?.query, { parent_id: "0" });
-  assert.deepEqual(await putemu.log(), []);
+  assert.deepEqual(await putilator.log(), []);
 });
 
 test("a world can offer two HLS audio tracks", async () => {
   for (const situation of ["multi-audio", { multi_audio: true }] as const) {
-    await using world = await putemu.openWorld({ situation });
+    await using world = await putilator.openWorld({ situation });
     const reply = await fetch(`${world.url}/v2/files/1001/hls/media.m3u8?oauth_token=${world.token}`);
     assert.equal(reply.status, 200);
     assert.equal((await reply.text()).match(/#EXT-X-MEDIA:TYPE=AUDIO/g)?.length, 2);
@@ -55,7 +50,7 @@ test("a world can offer two HLS audio tracks", async () => {
 });
 
 test("a fault ends after its times, and a reset ends all", async () => {
-  await using world = await putemu.openWorld({ situation: "one-503" });
+  await using world = await putilator.openWorld({ situation: "one-503" });
   assert.deepEqual(
     (await world.faults()).map(({ operation, times }) => [operation, times]),
     [["files.hls", 1]],
@@ -76,7 +71,7 @@ test("a fault ends after its times, and a reset ends all", async () => {
 });
 
 test("a player can distinguish an unreachable file from a service outage", async () => {
-  await using world = await putemu.openWorld();
+  await using world = await putilator.openWorld();
   const url = `${world.url}/v2/files/1001/hls/media.m3u8?oauth_token=${world.token}`;
   await world.fault("files.hls", { status: 503 });
   await world.fault("files.hls", "file_not_reachable", { file: 1001, times: 1 });
@@ -84,7 +79,7 @@ test("a player can distinguish an unreachable file from a service outage", async
     (await world.faults()).map(({ effect }) => effect),
     [{ status: 503 }, "file_not_reachable"],
   );
-  for (const error of ["FILE_NOT_REACHABLE", "PUTEMU_FAULT"]) {
+  for (const error of ["FILE_NOT_REACHABLE", "PUTILATOR_FAULT"]) {
     const reply = await fetch(url);
     assert.equal(reply.status, 503);
     assert.partialDeepStrictEqual(await reply.json(), { error_type: error });
@@ -96,7 +91,7 @@ test("a player can distinguish an unreachable file from a service outage", async
 });
 
 test("a status fault exposes Retry-After to a web client", async () => {
-  await using world = await putemu.openWorld();
+  await using world = await putilator.openWorld();
   await world.fault("files.list", { status: 429 }, { retry_after_seconds: 0, times: 1 });
   assert.equal((await world.faults())[0]?.retry_after_seconds, 0);
   const reply = await fetch(`${world.url}/v2/files/list`, {
@@ -108,7 +103,7 @@ test("a status fault exposes Retry-After to a web client", async () => {
 });
 
 test("a fault breaks one folder and leaves the others alone", async () => {
-  await using world = await putemu.openWorld();
+  await using world = await putilator.openWorld();
   await world.fault("files.list", { status: 503 }, { file: 0, times: 1 });
   await world.fault("files.list", { status: 500 }, { file: 101 });
   assert.equal((await list(world)).status, 503);
@@ -127,7 +122,7 @@ test("a fault breaks one folder and leaves the others alone", async () => {
 });
 
 test("an old link stops, and a reset brings it back", async () => {
-  await using world = await putemu.openWorld();
+  await using world = await putilator.openWorld();
   const status = async () => (await fetch(world.video ?? "", { method: "HEAD" })).status;
   assert.equal(await status(), 200);
   await world.expireLinks();
@@ -137,7 +132,7 @@ test("an old link stops, and a reset brings it back", async () => {
 });
 
 test("a held request goes on after its release", async () => {
-  await using world = await putemu.openWorld();
+  await using world = await putilator.openWorld();
   await world.fault("files.list", "hold");
   const reply = list(world);
 
@@ -151,7 +146,7 @@ test("a held request goes on after its release", async () => {
 });
 
 test("upload faults report their effects", async () => {
-  await using world = await putemu.openWorld();
+  await using world = await putilator.openWorld();
   const effects: Array<FaultEffect> = [
     "hold",
     "hold_reply",
@@ -172,7 +167,7 @@ test("upload faults report their effects", async () => {
 });
 
 test("a device signs in with its code, and a person with the account", async () => {
-  await using world = await putemu.openWorld();
+  await using world = await putilator.openWorld();
   await world.setClock(new Date("2026-01-05T12:00:00Z"));
   const address = `${world.url}/v2/oauth2/oob/code`;
   const { code } = (await (await fetch(`${address}?app_id=1`)).json()) as { code: string };
@@ -193,42 +188,42 @@ test("a device signs in with its code, and a person with the account", async () 
 });
 
 test("says why a call fails", async () => {
-  await assert.rejects(putemu.records(), (error: Error) => {
-    assert.ok(error instanceof PutemuError);
+  await assert.rejects(putilator.records(), (error: Error) => {
+    assert.ok(error instanceof PutilatorError);
     assert.match(error.message, /refused records: this world does not record/);
     assert.match(error.stack ?? "", /emulator\.test\.ts/);
 
     return true;
   });
-  await assert.rejects(putemu.fault("files.nope", "hold"), /putemu operations/);
-  const world = await putemu.openWorld();
+  await assert.rejects(putilator.fault("files.nope", "hold"), /putilator operations/);
+  const world = await putilator.openWorld();
   await world.close();
-  await assert.rejects(world.log(), { message: `putemu does not answer at ${world.url}` });
+  await assert.rejects(world.log(), { message: `putilator does not answer at ${world.url}` });
 });
 
 test("a closed world needs no second close", async () => {
-  await using world = await putemu.openWorld();
+  await using world = await putilator.openWorld();
   await world.close();
 });
 
-test("a world that ended with its putemu needs no close", async () => {
-  await using own = await startPutemu({ program });
+test("a world that ended with its putilator needs no close", async () => {
+  await using own = await startPutilator({ program });
   await using _world = await own.openWorld();
   await own.stop();
 });
 
-test("says why putemu does not start", async () => {
+test("says why putilator does not start", async () => {
   const listeners = process.listenerCount("exit");
-  await assert.rejects(startPutemu({ program: "/nowhere/putemu" }), /cannot start/);
-  await assert.rejects(startPutemu({ program, situation: "nope" }), /ended at its start/);
+  await assert.rejects(startPutilator({ program: "/nowhere/putilator" }), /cannot start/);
+  await assert.rejects(startPutilator({ program, situation: "nope" }), /ended at its start/);
   assert.equal(process.listenerCount("exit"), listeners);
   assert.throws(() => findProgram("win32-x64"), /and not on win32-x64/);
 });
 
-test("putemu ends with the process that started it", async () => {
+test("putilator ends with the process that started it", async () => {
   const code = `
-    const { startPutemu } = await import(${JSON.stringify(new URL("../src/index.ts", import.meta.url).href)});
-    console.log((await startPutemu({ program: process.env.PUTILATOR ?? process.env.PUTEMU })).url);
+    const { startPutilator } = await import(${JSON.stringify(new URL("../src/index.ts", import.meta.url).href)});
+    console.log((await startPutilator({ program: process.env.PUTILATOR })).url);
     process.exit(0);
   `;
   const run = await promisify(execFile)(process.execPath, ["--input-type=module", "-e", code]);
@@ -237,6 +232,6 @@ test("putemu ends with the process that started it", async () => {
   const deadline = Date.now() + 5000;
 
   while (await fetch(url).catch(() => null)) {
-    assert.ok(Date.now() < deadline, "putemu still runs");
+    assert.ok(Date.now() < deadline, "putilator still runs");
   }
 });

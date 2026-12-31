@@ -379,7 +379,7 @@ priv fn play_manifest(name: str) -> PlayManifest fails { MediaRefusal } {
     let bytes = asset_bytes(name)
     let text = std.text.from_utf8_lossy(bytes.view_of())
     try { std.json.decode<PlayManifest>(text)? } catch {
-        _ => fail .Unknown { message: "putemu cannot read its own ${name}" }
+        _ => fail .Unknown { message: "putilator cannot read its own ${name}" }
     }
 }
 
@@ -394,7 +394,7 @@ priv fn play_can_stream(w: World, at: u64) fails { MediaRefusal } {
     let bytes = file_bytes(w.files.items[at])
     let clip = asset_bytes("counter.mp4")
     if bytes.len() == clip.len() && std.slice.eq(bytes.view_of(), clip.view_of()) { return }
-    fail .Unknown { message: "putemu makes a stream only for its own sample video" }
+    fail .Unknown { message: "putilator makes a stream only for its own sample video" }
 }
 
 /// The ID of the video in a key like `video-1001`.

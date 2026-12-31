@@ -18,7 +18,8 @@ tests check the secret, the private state files and what logs and records hide.
 
 CLI tests exercise the installed name, isolated cache files, port reuse and
 request records. They also start commands with closed output and send 1,500
-requests while the emulator's output goes unread.
+requests while the emulator's output goes unread. On Linux, one test counts how
+often an idle emulator wakes.
 
 Output tests share a pipe, socket, terminal or file between the emulator and other
 programs in a `bash` script. They fill it while nobody reads, count the log lines and
@@ -36,17 +37,23 @@ ends as a new one. It shrinks a failure and prints a token that replays it.
 
 ## Run
 
-Use Blood 0.0.28 offline. Set exactly one absolute reference binary path:
+Use Blood 0.0.28 offline. Set the absolute path of the binary:
 
 ```sh
 cd tests/native
-export PUTILATOR_WIRE_FIXTURE=/absolute/path/to/wire-fixture PUTEMU_WIRE_LEAK=1
+export PUTILATOR_WIRE_FIXTURE=/absolute/path/to/wire-fixture PUTILATOR_WIRE_LEAK=1
 (cd ../wire_fixture && blood build wire_fixture.main --release --offline --frozen -o "$PUTILATOR_WIRE_FIXTURE")
 PUTILATOR=/absolute/path/to/putilator blood test --release --offline --frozen
-PUTEMU=/absolute/path/to/putemu blood test --release --offline --frozen
 ```
 
-The made-up program needs that build. `PUTEMU_WIRE_LEAK` marks the caller's
+The frozen 0.12.0 has the names of `putemu`. This script puts them into a copy of
+the tests and runs that:
+
+```sh
+tests/native/frozen.sh /absolute/path/to/putemu
+```
+
+The made-up program needs that build. `PUTILATOR_WIRE_LEAK` marks the caller's
 environment: a test checks that no started program sees it.
 
 `blood check --offline --frozen` and `blood lint --frozen` are the other local

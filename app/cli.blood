@@ -1,11 +1,8 @@
-/// The command line of `putemu` and `putilator`, the private file that tells it where an emulator
-/// runs, and the client that sends its commands there.
-///
-/// Both program names share the files and the control addresses of `putemu`, so either one can
-/// control an emulator that the other one started.
+/// The command line of `putilator`, the private file that tells it where an emulator runs, and the
+/// client that sends its commands there.
 namespace putilator
 
-const CLI_CONTROL_PREFIX: str = "/_putemu/"
+const CLI_CONTROL_PREFIX: str = "/_putilator/"
 /// A file of this program is far smaller. Anything larger is not one.
 const CLI_STATE_LIMIT: u64 = 4096
 /// More than a full log.
@@ -95,27 +92,27 @@ pub struct CliArgs {
     pub command: CliCommand,
 }
 
-/// Runs one command. `args` has no program name. `program` is the name that messages use.
+/// Runs one command. `args` has no program name.
 /// Returns the exit code: 0, 1 for a failure, or 2 for a command line that makes no sense.
-pub fn cli(args: Vec<str>, program: str) -> u8
+pub fn cli(args: Vec<str>) -> u8
     needs {
-        std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Random, std.sys.Signals,
+        std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Random, std.sys.Signals, std.sys.Poll,
         std.tasks.Tasks, std.os.Libc
     } {
     try {
-        let parsed = cli_parse(args, program)?
-        cli_run(parsed, program)?
+        let parsed = cli_parse(args)?
+        cli_run(parsed)?
     } catch {
         cli.Usage { message, code, .. } => cli_show_usage(message, if args.is_empty() { 2 } else { code }),
         CliError { message } => {
-            std.sys.Stdio.eprintln("$program: $message")
+            std.sys.Stdio.eprintln("putilator: $message")
             1
         },
     }
 }
 
-priv fn cli_parse(args: Vec<str>, program: str) -> CliArgs fails { cli.Usage } {
-    cli.parse_versioned<CliArgs>(program, "$program ${VERSION}", cli_words(args))?
+priv fn cli_parse(args: Vec<str>) -> CliArgs fails { cli.Usage } {
+    cli.parse_versioned<CliArgs>("putilator", "putilator ${VERSION}", cli_words(args))?
 }
 
 /// `help fault` asks for the same page as `fault --help`, and so does no word at all.
@@ -148,9 +145,9 @@ priv fn cli_show_usage(message: str, code: u8) -> u8 needs { std.sys.Stdio } {
     }
 }
 
-priv fn cli_run(args: CliArgs, program: str) -> u8
+priv fn cli_run(args: CliArgs) -> u8
     needs {
-        std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Random, std.sys.Signals,
+        std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Random, std.sys.Signals, std.sys.Poll,
         std.tasks.Tasks, std.os.Libc
     }
     fails { CliError, cli.Usage } {
@@ -163,36 +160,36 @@ priv fn cli_run(args: CliArgs, program: str) -> u8
         },
         .World(options) => {
             let world = cli_world_options(options)?
-            let started = cli_ask(port, program, "POST", "world", world)?
+            let started = cli_ask(port, "POST", "world", world)?
             cli_say(json, started, cli_world_text(started))?
         },
         .Fault { operation, effect, retry_after_seconds, file, segment, times } => {
             let fault = cli_fault_body(operation, effect, retry_after_seconds, file, segment, times)?
-            let reply = cli_ask(port, program, "POST", "fault", fault)?
-            cli_say(json, reply, "$operation is broken now. End it with: $program reset --port $port\n")?
+            let reply = cli_ask(port, "POST", "fault", fault)?
+            cli_say(json, reply, "$operation is broken now. End it with: putilator reset --port $port\n")?
         },
         .ExpireLinks => {
-            let reply = cli_ask(port, program, "POST", "links/expire", "")?
+            let reply = cli_ask(port, "POST", "links/expire", "")?
             cli_say(json, reply, "The links to files on port $port no longer work\n")?
         },
         .Reset => {
-            let reply = cli_ask(port, program, "POST", "reset", "")?
+            let reply = cli_ask(port, "POST", "reset", "")?
             cli_say(json, reply, "The emulator on port $port is new again\n")?
         },
         .Close => {
-            let reply = cli_ask(port, program, "POST", "close", "")?
+            let reply = cli_ask(port, "POST", "close", "")?
             cli_say(json, reply, "The emulator on port $port is closed\n")?
         },
         .Approve { code } => {
-            let reply = cli_ask(port, program, "POST", "approve", "{\"code\":${quote(code)}}")?
+            let reply = cli_ask(port, "POST", "approve", "{\"code\":${quote(code)}}")?
             cli_say(json, reply, "Signed in the device with code $code\n")?
         },
         .Log { unknown } => {
-            let reply = cli_ask(port, program, "GET", "log", "")?
-            let has_reader = cli_write(cli_log_text(reply, unknown, json, program))?
+            let reply = cli_ask(port, "GET", "log", "")?
+            let has_reader = cli_write(cli_log_text(reply, unknown, json))?
             let dropped = cli_number(reply, "dropped") ?? 0
             if has_reader && dropped > 0 {
-                std.sys.Stdio.eprintln("$program: $dropped older requests are gone from the log")
+                std.sys.Stdio.eprintln("putilator: $dropped older requests are gone from the log")
             }
         },
         .Operations => {
@@ -229,13 +226,13 @@ pub fn cli_world_text(started: std.json.Value) -> str {
     "put.io API emulator runs at $url\nSigned-in token: $token\nPlay a video in your browser: $video\n"
 }
 
-priv fn cli_log_text(reply: std.json.Value, only_unknown: bool, json: bool, program: str) -> str {
+priv fn cli_log_text(reply: std.json.Value, only_unknown: bool, json: bool) -> str {
     let out = ""
     let .Some(requests) = reply.get_view("requests") else { return out }
     for i in 0..requests.len() {
         if requests.at_view(i) is .Some(entry) {
             if !only_unknown || cli_is_true(entry, "unknown") {
-                let line = if json { std.json.encode(entry) } else { cli_request_line(entry, program) }
+                let line = if json { std.json.encode(entry) } else { cli_request_line(entry) }
                 out.push(line)
                 out.push("\n")
             }
@@ -245,7 +242,7 @@ priv fn cli_log_text(reply: std.json.Value, only_unknown: bool, json: bool, prog
 }
 
 /// One request of the log as a line without a newline. `serve` can print it too.
-pub fn cli_request_line(entry: std.json.Value, program: str) -> str {
+pub fn cli_request_line(entry: std.json.Value) -> str {
     let out = match cli_number(entry, "status") {
         .Some(status) => "$status ",
         .None => "--- ",
@@ -255,7 +252,7 @@ pub fn cli_request_line(entry: std.json.Value, program: str) -> str {
     let operation = cli_text(entry, "operation")
     if operation.is_empty() {
         out.push(cli_text(entry, "path"))
-        out.push("  <- $program does not know this request")
+        out.push("  <- putilator does not know this request")
     } else {
         out.push(operation)
     }
@@ -268,9 +265,9 @@ pub fn cli_request_line(entry: std.json.Value, program: str) -> str {
     let ignored = cli_unknown_options(entry)
     if !ignored.is_empty() {
         let names = std.text.join(ignored, ", ")
-        out.push("  <- $program ignored $names")
+        out.push("  <- putilator ignored $names")
     } else if cli_is_true(entry, "unknown") && !operation.is_empty() {
-        out.push("  <- $program does not know a part of this request")
+        out.push("  <- putilator does not know a part of this request")
     }
     if entry.get_view("fault") is .Some(fault) {
         out.push(cli_fault_text(fault))
@@ -444,7 +441,7 @@ pub fn running_path(port: u16) -> str needs { std.sys.Env } fails { CliError } {
         }
         cache = std.path.join(home, ".cache")
     }
-    std.path.join(std.path.join(cache, "putemu"), "$port.json")
+    std.path.join(std.path.join(cache, "putilator"), "$port.json")
 }
 
 /// Tells the other commands of this user, and nobody else, about an emulator that listens on
@@ -480,10 +477,10 @@ pub fn remove_running(port: u16, secret: str) needs { std.sys.Env, std.sys.Fs } 
 }
 
 /// Finds the emulator on `port`. A file that others can read or change is not trusted.
-pub fn find_running(port: u16, program: str) -> Running needs { std.sys.Env, std.sys.Fs } fails { CliError } {
+pub fn find_running(port: u16) -> Running needs { std.sys.Env, std.sys.Fs } fails { CliError } {
     let path = running_path(port)?
     let text = try { cli_read_private(path)? } catch {
-        std.sys.IoError { kind: std.sys.IoKind.NotFound, .. } => fail cli_not_running(port, program),
+        std.sys.IoError { kind: std.sys.IoKind.NotFound, .. } => fail cli_not_running(port),
         std.sys.IoError { kind: std.sys.IoKind.NotPermitted, .. } => fail CliError { message: "other users can open $path. Remove it and start the emulator again" },
         std.sys.IoError { kind, .. } => fail CliError { message: "cannot read $path: $kind" },
     }
@@ -564,34 +561,34 @@ priv fn cli_is_secret(secret: str) -> bool {
     !secret.is_empty()
 }
 
-priv fn cli_not_running(port: u16, program: str) -> CliError {
-    CliError { message: "$program is not running on port $port. Start it with `$program start --port $port`." }
+priv fn cli_not_running(port: u16) -> CliError {
+    CliError { message: "putilator is not running on port $port. Start it with `putilator start --port $port`." }
 }
 
 // The control client
 
-priv fn cli_ask(port: u16, program: str, method: str, path: str, body: str) -> std.json.Value
+priv fn cli_ask(port: u16, method: str, path: str, body: str) -> std.json.Value
     needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { CliError } {
-    let running = find_running(port, program)?
-    control_call(port, running.secret, program, method, path, body)?
+    let running = find_running(port)?
+    control_call(port, running.secret, method, path, body)?
 }
 
 /// Sends one control to the emulator on `port` of this machine and returns its JSON reply. `path`
-/// is the part after `/_putemu/`. The secret never goes to another machine.
-pub fn control_call(port: u16, secret: str, program: str, method: str, path: str, body: str) -> std.json.Value
+/// is the part after `/_putilator/`. The secret never goes to another machine.
+pub fn control_call(port: u16, secret: str, method: str, path: str, body: str) -> std.json.Value
     needs { std.sys.Net, std.sys.Clock } fails { CliError } {
     let patience = std.os.Timespec { sec: CLI_PATIENCE, nsec: 0 }
     let fd: std.os.Fd = try { std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(patience))? } catch {
-        std.sys.IoError { .. } => fail cli_not_running(port, program),
+        std.sys.IoError { .. } => fail cli_not_running(port),
     }
     defer std.sys.Net.close_quiet(move fd)
     let reply = try {
         std.sys.Net.send(fd, cli_control_request(port, secret, method, path, body))?
         cli_read_reply(fd)?
     } catch {
-        std.sys.IoError { kind, .. } => fail CliError { message: "$program on port $port did not answer: $kind" },
+        std.sys.IoError { kind, .. } => fail CliError { message: "putilator on port $port did not answer: $kind" },
     }
-    cli_control_reply(reply, program)?
+    cli_control_reply(reply)?
 }
 
 priv fn cli_control_request(port: u16, secret: str, method: str, path: str, body: str) -> str {
@@ -629,17 +626,17 @@ priv fn cli_read_reply(fd: std.os.Fd) -> std.bytes.Bytes needs { std.sys.Net, st
 }
 
 /// The JSON of a reply. A reply with an `error`, or with another status than 200, is a failure.
-priv fn cli_control_reply(reply: std.bytes.Bytes, program: str) -> std.json.Value fails { CliError } {
+priv fn cli_control_reply(reply: std.bytes.Bytes) -> std.json.Value fails { CliError } {
     let text = try { reply.to_str()? } catch {
-        std.Malformed { .. } => fail CliError { message: "$program sent a reply that is not text" },
+        std.Malformed { .. } => fail CliError { message: "putilator sent a reply that is not text" },
     }
     if !text.contains("\r\n\r\n") {
-        fail CliError { message: "$program sent an empty reply" }
+        fail CliError { message: "putilator sent an empty reply" }
     }
     let end: u64 = text.find("\r\n\r\n") ?? 0
     let body: str = text[end + 4..].clone()
     let value = try { std.json.Value.parse(body)? } catch {
-        std.json.Bad { .. } => fail CliError { message: "$program sent a reply that is not JSON" },
+        std.json.Bad { .. } => fail CliError { message: "putilator sent a reply that is not JSON" },
     }
     let error = cli_text(value, "error")
     if !error.is_empty() {
@@ -648,7 +645,7 @@ priv fn cli_control_reply(reply: std.bytes.Bytes, program: str) -> std.json.Valu
     if !text.starts_with("HTTP/1.1 200 ") {
         let line: u64 = text.find("\r\n") ?? 0
         let status: str = text[0..line].clone()
-        fail CliError { message: "$program refused the command: $status" }
+        fail CliError { message: "putilator refused the command: $status" }
     }
     value
 }

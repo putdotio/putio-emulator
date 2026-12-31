@@ -213,7 +213,7 @@ pub fn tear_control(
         ("content-type", "application/json"),
     ]
     let bytes = std.bytes.of_str(body)
-    let reply = tear_request(account, method, "/_putemu/$name", headers, bytes.view_of())?
+    let reply = tear_request(account, method, "/_putilator/$name", headers, bytes.view_of())?
     if reply.status != 200u64 {
         return .Err(Failed { message: "$method $name: status ${reply.status}: ${tear_reply_text(reply)}" })
     }

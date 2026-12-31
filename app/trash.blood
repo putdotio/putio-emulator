@@ -34,7 +34,7 @@ priv fn trash_answer(mut w: World, c: Call) -> Reply fails { FilesRefusal } {
             w.files.trash.clear()
             organize_done()
         }
-        _ => unknown("putemu does not answer ${c.operation} yet"),
+        _ => unknown("putilator does not answer ${c.operation} yet"),
     }
 }
 
@@ -56,7 +56,7 @@ priv fn trash_list(w: World, c: Call) -> Reply {
 /// Where the next page starts, and the size of the page before it.
 priv fn trash_cursor(c: Call) -> (u64, u64) fails { FilesRefusal } {
     let parts = (c.form.get("cursor") ?? "").splitn(":", 3)
-    if parts.len() == 3 && parts[0] == "putemu-trash" {
+    if parts.len() == 3 && parts[0] == "putilator-trash" {
         if files_number(parts[1]) is .Some(start) {
             if files_number(parts[2]) is .Some(size) { return (start, size) }
         }
@@ -68,7 +68,7 @@ priv fn trash_cursor(c: Call) -> (u64, u64) fails { FilesRefusal } {
 priv fn trash_page(w: World, c: Call, start: u64, size: u64) -> str {
     let count = w.files.trash.len()
     let end = if size > std.u64.MAX - start { std.u64.MAX } else { start + size }
-    let cursor = if end < count { quote("putemu-trash:$end:$size") } else { "null" }
+    let cursor = if end < count { quote("putilator-trash:$end:$size") } else { "null" }
     let files: Vec<str> = []
     for i in start..std.num.min(end, count) {
         if trash_json(w, c, w.files.trash[count - 1 - i]) is .Some(file) { files.push(file.clone()) }

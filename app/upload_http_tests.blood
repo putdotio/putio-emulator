@@ -144,7 +144,7 @@ test "a form that makes no file keeps nothing" {
         ("Tide.bin", "1001", 400, "NotFolder"),
         ("Tide.bin", "999999", 404, "FileNotFound"),
         ("Tide.bin", "films", 400, "BadRequest"),
-        ("a/b", "101", 501, "PUTEMU_UNKNOWN_REQUEST"),
+        ("a/b", "101", 501, "PUTILATOR_UNKNOWN_REQUEST"),
     ]
     for case in cases {
         let reply = uphttp_upload(mut w, uphttp_form(case.0, case.1, "abc"), 7)
@@ -199,7 +199,7 @@ test "a form has limits" {
     long.push("a")
     let reply = uphttp_upload(mut w, uphttp_close(uphttp_part("a", long)), 999)
     assert reply.status == 413
-    assert uphttp_error(reply) == "PUTEMU_TOO_LARGE"
+    assert uphttp_error(reply) == "PUTILATOR_TOO_LARGE"
 }
 
 test "a form that never begins has a limit and stays small" {
@@ -251,7 +251,7 @@ test "a reset ends an upload on its way" {
     w.uploads = Uploads.new(256)
     let refused = upload_piece(mut w, mut state, "--x")
     assert refused is .Some(_)
-    if refused is .Some(reply) { assert uphttp_error(reply) == "PUTEMU_RESET" }
+    if refused is .Some(reply) { assert uphttp_error(reply) == "PUTILATOR_RESET" }
 
     let late = UploadRequest {}
     assert upload_begin(mut w, mut late, c) is .None
@@ -259,7 +259,7 @@ test "a reset ends an upload on its way" {
     assert upload_end(mut w, mut late, mut c).status == 503
 }
 
-test "an upload needs a type that putemu knows" {
+test "an upload needs a type that putilator knows" {
     let w = uphttp_world()
     let types: Vec<str> = ["", "text/plain", "multipart/form-data", "multipart/mixed; boundary=x", "multipart/form-data; boundary="]
     for content_type in types {
@@ -404,8 +404,8 @@ test "refuses what does not fit" {
         ("1", "name VGlkZS5iaW4=,parent_id eA==", 400, "Invalid value for key: 'parent_id'"),
         ("1", "name VGlkZS5iaW4=,parent_id MTAwMQ==", 400, "The ID does not belong to a folder."),
         ("1", "name VGlkZS5iaW4=,parent_id OTk5OTk5", 404, "File not found."),
-        ("1", "z eA==,b eA==", 501, "putemu does not know b of an upload yet"),
-        ("67108865", UPHTTP_TIDE, 413, "putemu keeps at most 64 MB of uploads until a reset"),
+        ("1", "z eA==,b eA==", 501, "putilator does not know b of an upload yet"),
+        ("67108865", UPHTTP_TIDE, 413, "putilator keeps at most 64 MB of uploads until a reset"),
     ]
     for case in cases {
         let reply = uphttp_create(mut w, case.0, case.1)

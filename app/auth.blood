@@ -7,7 +7,7 @@ priv const AUTH_USERNAME: str = "robin"
 priv const AUTH_MAIL: str = "robin@example.com"
 priv const AUTH_FIRST_DATE: str = "2026-01-05T12:00:00"
 priv const AUTH_TWO_FACTOR_CODE: str = "123456"
-priv const AUTH_RESET_KEY: str = "putemu-reset-key"
+priv const AUTH_RESET_KEY: str = "putilator-reset-key"
 priv const AUTH_RECOVERY_CODES: u64 = 4
 
 @derive(Copy, Eq)
@@ -22,7 +22,7 @@ pub struct AuthLogin {
     /// Empty for the first login, which uses the token of the world.
     pub token: str = "",
     pub app_id: u64 = 1,
-    pub client_name: str = "putemu",
+    pub client_name: str = "putilator",
     pub created_at: str = AUTH_FIRST_DATE,
     pub last_used_at: Option<str> = .None,
     pub state: AuthState = .Active,
@@ -46,7 +46,7 @@ pub struct AuthRecovery {
 
 /// Who is signed in, and the device codes that wait.
 pub struct Auth {
-    pub password: str = "putemu-password",
+    pub password: str = "putilator-password",
     /// The id of a login is its place in this list, from 1.
     pub logins: Vec<AuthLogin> = auth_first_logins(),
     pub codes: Vec<AuthCode> = [],
@@ -132,7 +132,7 @@ pub fn auth_reply(mut w: World, c: Call) -> Reply {
         "auth.sessions" | "auth.sessions.short-path" => auth_sessions(w, c),
         "auth.sessions.revoke" => auth_revoke_session(mut w, c),
         "auth.sessions.revoke-all" => auth_revoke_others(mut w, c),
-        _ => unknown("putemu has no answer for ${c.operation}"),
+        _ => unknown("putilator has no answer for ${c.operation}"),
     }
 }
 
@@ -315,7 +315,7 @@ priv fn auth_recovery_json(w: World) -> str {
 priv fn auth_generate_codes(mut w: World, c: Call) -> Reply {
     auth_replace_codes(mut w, c.now)
     let codes = auth_recovery_json(w)
-    ok("${codes},\"secret\":\"PUTEMU\",\"uri\":\"otpauth://totp/putemu:robin?secret=PUTEMU&issuer=putemu\"")
+    ok("${codes},\"secret\":\"PUTILATE\",\"uri\":\"otpauth://totp/putilator:robin?secret=PUTILATE&issuer=putilator\"")
 }
 
 priv fn auth_recovery_codes(w: World) -> Reply { ok(auth_recovery_json(w)) }
@@ -333,7 +333,7 @@ priv fn auth_reset_password(mut w: World, c: Call) -> Reply {
     let password = auth_field(c, "password")
     if password.is_empty() { return invalid_value("password") }
     w.auth.password = move password
-    let token = auth_sign_in(mut w, c.now, 1, "putemu", .Active)
+    let token = auth_sign_in(mut w, c.now, 1, "putilator", .Active)
     ok("\"access_token\":${quote(token)}")
 }
 
@@ -363,7 +363,7 @@ priv fn auth_apps(w: World) -> Reply {
 
 priv fn auth_popular_apps() -> Reply {
     let app = auth_app_json(2, "Made-up player")
-    ok("\"apps\":[{${app},\"maker\":\"putemu\"}]")
+    ok("\"apps\":[{${app},\"maker\":\"putilator\"}]")
 }
 
 priv fn auth_revoke_app(mut w: World, c: Call) -> Reply {
@@ -392,7 +392,7 @@ priv fn auth_client_json(login: AuthLogin, id: u64, own: u64) -> str {
     let used = std.json.encode(login.last_used_at)
     let json = "{\"active\":${id == own},\"app_id\":${login.app_id},\"app_name\":${name},\"client_name\":${name}"
     json.push(",\"created_at\":${quote(login.created_at)},\"id\":${id},\"ip_address\":\"192.0.2.1\"")
-    json.push(",\"last_used_at\":${used},\"note\":null,\"user_agent\":\"putemu\"}")
+    json.push(",\"last_used_at\":${used},\"note\":null,\"user_agent\":\"putilator\"}")
     json
 }
 

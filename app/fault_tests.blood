@@ -78,7 +78,7 @@ test "a status sends its Retry-After" {
     assert reply.status == 429
     assert (reply.headers.get("Retry-After") ?? "") == "0"
     let body = std.text.from_utf8_lossy(reply.body)
-    assert json_text(body, "error_type") == "PUTEMU_FAULT"
+    assert json_text(body, "error_type") == "PUTILATOR_FAULT"
     assert json_text(body, "error_message") == "A fault for files.list is on"
     assert chosen.mark == "{\"status\":429}"
 }

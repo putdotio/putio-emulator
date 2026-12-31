@@ -114,7 +114,7 @@ test "a record says why its body is missing and shows nothing of it" {
     let broken: SentRequest = SentRequest { method: "POST", path: "/", json: r#"{"oauth_token":"real""# }
     let hidden: str = log_test_record(broken)
     assert !hidden.contains("real")
-    assert hidden.contains("putemu cannot read this JSON")
+    assert hidden.contains("putilator cannot read this JSON")
 }
 
 test "a world records only when a test asks" {
@@ -200,16 +200,16 @@ test "the first fault of a request stays" {
     assert log_line(entry) == "503 GET  files.list  <- fault status=503"
 }
 
-test "a line says what putemu does not know" {
+test "a line says what putilator does not know" {
     let log: RequestLog = RequestLog {}
     let segment: LogEntry = log_begin("GET", "/v2/files/{id}/hls", "files.hls", .Some(1001), .Some(2))
     segment.mark("\"lose_reply\"")
     assert log_line(log.finish(segment, .Some(200), false)) == "200 GET  files.hls 1001 segment 2  <- fault lose_reply"
     let unknown: LogEntry = log_begin("DELETE", "/v2/nothing", "", .None, .None)
-    assert log_line(log.finish(unknown, .Some(501), true)) == "501 DELETE /v2/nothing  <- putemu does not know this request"
+    assert log_line(log.finish(unknown, .Some(501), true)) == "501 DELETE /v2/nothing  <- putilator does not know this request"
     let ignored: LogEntry = log_test_entry(["a", "b"])
-    assert log_line(log.finish(ignored, .None, false)) == "--- GET  files.list  <- putemu ignored a, b"
-    assert log_line(log.finish(log_test_entry([]), .Some(501), true)) == "501 GET  files.list  <- putemu does not know a part of this request"
+    assert log_line(log.finish(ignored, .None, false)) == "--- GET  files.list  <- putilator ignored a, b"
+    assert log_line(log.finish(log_test_entry([]), .Some(501), true)) == "501 GET  files.list  <- putilator does not know a part of this request"
 }
 
 test "an output names its world" {

@@ -6,6 +6,8 @@ priv struct Request {
     world: u64,
     generation: u64,
     phase: Phase = .Head,
+    /// The server wakes when the client sends more.
+    watched: bool = false,
     input: std.bytes.Bytes = std.bytes.Bytes.new(),
     scan: u64 = 0,
     reader: BodyReader = BodyReader {},
@@ -85,7 +87,9 @@ priv fn record_call(mut w: World, q: Request, missing: Option<str>) {
 priv fn select_fault(mut w: World, mut q: Request, op: Operation, ms: u64) {
     q.fault = fault_choose(mut w, op.name, fault_target(op, q.call))
     let _ = fault_before(mut w, mut q.fault)
-    q.wake = ms + fault_delay(q.fault)
+    let delay = fault_delay(q.fault)
+    // `ms` has no fraction, so without one more a delay would end early.
+    if delay > 0 { q.wake = ms + delay + 1 }
     q.phase = .Before
 }
 
@@ -108,7 +112,7 @@ priv fn headers_ready(mut w: World, mut q: Request, ops: Vec<Operation>, ms: u64
                     q.call.operation = ops[i].name.clone()
                     ops[i].path.clone()
                 } else { q.call.path.clone() }
-                q.logged = !q.call.path.starts_with("/_putemu/")
+                q.logged = !q.call.path.starts_with("/_putilator/")
                 q.entry = log_begin(q.call.method, template, q.call.operation, .None, .None)
                 prepare_reply(mut w, mut q, too_large())
                 return
@@ -116,7 +120,7 @@ priv fn headers_ready(mut w: World, mut q: Request, ops: Vec<Operation>, ms: u64
         },
     }
     q.phase = .Body
-    if q.call.path.starts_with("/_putemu/") { return }
+    if q.call.path.starts_with("/_putilator/") { return }
     if q.call.method == "OPTIONS" {
         let reply = preflight(q.call)
         cors(q.call, mut reply)
@@ -134,7 +138,7 @@ priv fn headers_ready(mut w: World, mut q: Request, ops: Vec<Operation>, ms: u64
     q.entry = log_begin(q.call.method, ops[i].path, ops[i].name, target.file, target.segment)
     q.entry.unknown_options = unknown_fields(ops[i].query, q.call.query, true)
     if q.call.operation == "uploads.append" || q.call.operation == "files.upload" {
-        record_call(mut w, q, .Some("putemu keeps no copy of an upload"))
+        record_call(mut w, q, .Some("putilator keeps no copy of an upload"))
         select_fault(mut w, mut q, ops[i], ms)
     }
 }
@@ -170,7 +174,7 @@ priv fn before_work(mut w: World, mut q: Request, op: Operation) {
 }
 
 priv fn body_complete(mut w: World, mut q: Request, ops: Vec<Operation>, ms: u64) {
-    if q.call.path.starts_with("/_putemu/") { q.phase = .Control; return }
+    if q.call.path.starts_with("/_putilator/") { q.phase = .Control; return }
     if q.phase is .Upload {
         if q.index is .Some(i) { answer(mut w, mut q, ops[i]) }
         return
@@ -181,7 +185,7 @@ priv fn body_complete(mut w: World, mut q: Request, ops: Vec<Operation>, ms: u64
     } else { .None }
     record_call(mut w, q, missing)
     let .Some(i) = q.index else {
-        let reply = unknown("putemu does not know ${q.call.method} ${q.call.path} yet")
+        let reply = unknown("putilator does not know ${q.call.method} ${q.call.path} yet")
         prepare_reply(mut w, mut q, move reply)
         return
     }

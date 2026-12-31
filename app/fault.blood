@@ -169,7 +169,7 @@ pub fn fault_check(fault: Fault) fails { FaultRefused } {
             return
         }
     }
-    fail FaultRefused { reason: "a fault needs an operation from `putemu operations`" }
+    fail FaultRefused { reason: "a fault needs an operation from `putilator operations`" }
 }
 
 priv fn fault_check_for(fault: Fault, operation: Operation) fails { FaultRefused } {
@@ -434,7 +434,7 @@ pub fn fault_release(mut faults: Faults, operation: str) -> u64 {
     released
 }
 
-/// Answers a control of `/_putemu/`, by its name without that prefix. `.None` means that it
+/// Answers a control of `/_putilator/`, by its name without that prefix. `.None` means that it
 /// is not one of the faults. The caller has checked the secret.
 pub fn fault_control(mut w: World, method: str, name: str, json: str) -> Option<Reply> {
     let done = "{\"done\":true}"
@@ -639,7 +639,7 @@ pub fn fault_reply_now(chosen: Chosen, operation: str) -> Option<Reply> {
             .Some(api_error(503, "FILE_NOT_REACHABLE", "This file is temporarily unavailable."))
         }
         "status" => {
-            let reply = api_error(chosen.value.to_u16(), "PUTEMU_FAULT", "A fault for $operation is on")
+            let reply = api_error(chosen.value.to_u16(), "PUTILATOR_FAULT", "A fault for $operation is on")
             if chosen.retry_after is .Some(seconds) {
                 reply.headers.insert("Retry-After", "$seconds")
             }

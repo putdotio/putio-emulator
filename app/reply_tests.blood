@@ -21,7 +21,7 @@ priv fn reply_test_bytes(count: u64) -> std.bytes.Bytes {
 }
 
 /// Answers one request and reads after every turn. It gives up after `turns` turns.
-priv fn reply_test_send(mut server: Server, move q: Request, turns: u64, step_ms: u64 = 1) -> ReplySent
+priv fn reply_test_send(mut server: Server, move q: Request, turns: u64, step_us: u64 = 1000) -> ReplySent
     needs { std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
     let (client, socket) = std.sim.SimNet.pair()?
     defer std.sys.Net.close_quiet(move client)
@@ -40,7 +40,7 @@ priv fn reply_test_send(mut server: Server, move q: Request, turns: u64, step_ms
         if server.requests.is_empty() { result.ended = true; break }
         let after = server.requests[0].reply.body.len()
         if after < before { result.moved += after }
-        std.sys.Clock.sleep(std.time.millis(step_ms.to_i64()))
+        std.sys.Clock.sleep(std.time.nanos(step_us * 1000))
     }
     for fd in move listeners { std.sys.Net.close_quiet(move fd) }
     for fd in move sockets { std.sys.Net.close_quiet(move fd) }
@@ -138,7 +138,7 @@ test "an updates stream sends every chunk once" {
         let q = Request { world: 1, generation: 0 }
         q.call.method = "POST"
         begin_write(mut q, updates_reply(mut server.worlds[0], updates_test_call("updates.open", "one", "xhr_streaming", "")))
-        let sent = reply_test_send(mut server, move q, 600, 100)?
+        let sent = reply_test_send(mut server, move q, 600, 100_000)?
         assert !sent.ended
         // One minute has the opening, `o` and a heartbeat about every five seconds.
         let opening = "${std.text.repeat("h", 2048)}\no\n"
@@ -158,10 +158,31 @@ test "a closed world still sends its whole reply" {
         let _ = save_running(2, server.secret)?
         let q = Request { world: 2, generation: 0, phase: .Control }
         q.call.method = "POST"
-        q.call.path = "/_putemu/close"
+        q.call.path = "/_putilator/close"
         q.call.headers.insert("authorization", "Bearer synthetic")
         let sent = reply_test_send(mut server, move q, 20)?
         assert sent.ended && sent.head.starts_with("HTTP/1.1 200 ")
         assert sent.head.contains("Content-Length: ${sent.body.len()}") && sent.body.len() > 0
+    }
+}
+
+test "a delay never ends early" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Random.Fixed, CliTestNet } {
+        // A request can arrive at any part of a millisecond.
+        for part in [0u64, 1, 500_000, 999_999] {
+            let server = reply_test_server()
+            server.ops = operations()
+            fault_add(mut server.worlds[0].faults, fault_from_json("{\"operation\":\"config\",\"effect\":{\"delay_ms\":20}}")?)
+            let past = std.sys.Clock.now() % 1_000_000
+            std.sys.Clock.sleep(std.time.nanos((1_000_000 - past) % 1_000_000 + part))
+            let q = Request { world: 1, generation: 0 }
+            q.input.push_str("GET /v2/config?oauth_token=putilator-token HTTP/1.1\r\nHost: 127.0.0.1:1\r\nConnection: close\r\n\r\n")
+            let began = std.sys.Clock.now()
+            // The server looks more often than once in a millisecond, as when other clients wake it.
+            let sent = reply_test_send(mut server, move q, 1000, 100)?
+            let elapsed = std.sys.Clock.now() - began
+            assert sent.ended && sent.head.starts_with("HTTP/1.1 200 ")
+            assert elapsed >= 20_000_000 && elapsed < 25_000_000
+        }
     }
 }

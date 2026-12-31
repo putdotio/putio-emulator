@@ -82,7 +82,7 @@ priv fn socket_step(fd: std.os.Fd, mut w: World, mut q: Request, ops: Vec<Operat
     needs { std.sys.Net } {
     if q.phase is .Head { q.generation = w.generation }
     // Controls finish reading their bounded body, then check authority and generation together.
-    if q.generation != w.generation && !q.call.path.starts_with("/_putemu/") {
+    if q.generation != w.generation && !q.call.path.starts_with("/_putilator/") {
         if q.phase is .Write || q.phase is .End { return false }
         queue_reset(mut q)
         q.generation = w.generation
