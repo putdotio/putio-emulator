@@ -1,6 +1,6 @@
 namespace putilator
 
-priv fn identify(w: World, mut c: Call, access: str) -> Option<Reply> {
+priv fn identify(w: World, mut c: Call, access: Access) -> Option<Reply> {
     let (scope, id) = auth_session(w, c.token)
     c.scope = move scope
     c.session = id
@@ -11,15 +11,14 @@ priv fn identify(w: World, mut c: Call, access: str) -> Option<Reply> {
         }
     }
     let allowed = match access {
-        "public" => true,
-        "account" => c.scope == "account",
-        "media" | "subtitle" | "torrent" => c.scope == "account" || c.scope == "download",
-        "guest" => c.scope == "guest",
-        _ => false,
+        .Public => true,
+        .Account => c.scope == "account",
+        .Media | .Subtitle | .Torrent => c.scope == "account" || c.scope == "download",
+        .Guest => c.scope == "guest",
     }
     if allowed { return .None }
     if !c.scope.is_empty() { return .Some(not_understood(401, "invalid_scope")) }
-    if access == "media" { return .Some(api_error(401, "Unauthorized", "You have to login with proper credentials")) }
+    if access is .Media { return .Some(api_error(401, "Unauthorized", "You have to login with proper credentials")) }
     .Some(unauthorized())
 }
 
