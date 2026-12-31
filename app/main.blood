@@ -226,10 +226,7 @@ priv fn service_clients(mut s: Server, mut listeners: Vec<std.os.Fd>, mut socket
         } else if q.world == 0 {
             keep = flush_output(fd, mut q) && q.output.len() > 0
         } else if q.logged && !(q.phase is .Write) {
-            let reply = reset_error()
-            cors(q.call, mut reply)
-            begin_write(mut q, move reply)
-            q.output.push_bytes(q.reply.body.view_of())
+            queue_reset(mut q)
             q.world = 0
             keep = true
         }
