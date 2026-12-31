@@ -1,0 +1,265 @@
+namespace clips
+
+@derive(Copy, std.Json)
+priv struct TestSpan {
+    length: u64,
+    offset: u64,
+    seconds: f64,
+}
+
+@derive(Copy, std.Json)
+priv struct TestFrame {
+    length: u64,
+    offset: u64,
+    seconds: f64,
+    segment: u64,
+}
+
+@derive(std.Json)
+priv struct TestClip {
+    audio_bit_rate: u64,
+    bit_rate: u64,
+    keyframes: Vec<TestFrame>,
+    seconds: f64,
+    segments: Vec<TestSpan>,
+    video_bit_rate: u64,
+}
+
+@derive(std.Json)
+priv struct TestTrack {
+    @std.Json(rename: "default") is_default: bool,
+    language: str,
+    name: str,
+    segments: Vec<TestSpan>,
+}
+
+@derive(std.Json)
+priv struct TestVideo {
+    audio: Vec<TestTrack>,
+    keyframes: Vec<TestFrame>,
+    segments: Vec<TestSpan>,
+}
+
+priv fn asset_path(name: str) -> str {
+    std.path.join("../../assets", name)
+}
+
+priv fn asset_bytes(name: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.read(asset_path(name))?
+}
+
+priv fn load_clip(name: str) -> TestClip needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.json.decode<TestClip>(std.sys.Fs.read_text(asset_path(name))?)?
+}
+
+priv fn load_video(name: str) -> TestVideo needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.json.decode<TestVideo>(std.sys.Fs.read_text(asset_path(name))?)?
+}
+
+priv fn stream_problem(
+    bytes: Vec<u8>,
+    segments: Vec<TestSpan>,
+    expected_count: u64,
+    clip_seconds: f64,
+) -> str {
+    if segments.len() != expected_count { return "segment count" }
+    let duration: f64 = 0.0
+    let end: u64 = 0
+    for span in segments {
+        if span.offset != end { return "segment offset" }
+        if end >= bytes.len() || bytes[end] != 0x47 { return "segment sync" }
+        if span.length == 0 || span.seconds <= 0.0 { return "segment length or seconds" }
+        if span.length % 188 != 0 { return "segment packet multiple" }
+        end += span.length
+        duration += span.seconds
+    }
+    if end != bytes.len() { return "stream length" }
+    if !(std.f64.abs(duration - clip_seconds) < 0.1) { return "duration" }
+    ""
+}
+
+priv fn keyframe_problem(bytes: Vec<u8>, segments: Vec<TestSpan>, frames: Vec<TestFrame>) -> str {
+    if frames.is_empty() { return "no keyframes" }
+    for frame in frames {
+        if frame.segment >= segments.len() { return "segment index" }
+        let segment = segments[frame.segment]
+        if frame.length == 0 { return "keyframe length" }
+        if frame.offset + frame.length > segment.length { return "keyframe range" }
+        if frame.length % 188 != 0 { return "keyframe packet multiple" }
+        let at = segment.offset + frame.offset
+        if at >= bytes.len() || bytes[at] != 0x47 { return "keyframe sync" }
+    }
+    ""
+}
+
+priv fn playlist_error(text: str, name: str) -> str {
+    try {
+        let _ = parse_playlist(text, name)?
+        "not refused"
+    } catch {
+        Failed { message } => message.clone(),
+    }
+}
+
+priv fn probe_error(text: str, name: str, spans: Vec<Span>) -> str {
+    try {
+        let _ = keyframes_from_probe(text, name, spans)?
+        "not refused"
+    } catch {
+        Failed { message } => message.clone(),
+    }
+}
+
+priv fn packet(pos: str, kind: str, flags: str) -> str {
+    "{\"pos\":\"$pos\",\"codec_type\":\"$kind\",\"flags\":\"$flags\"}"
+}
+
+test "counter.ts: each keyframe points to whole packets within one segment" {
+    provide { std.sys.SystemFs } {
+        let clip = load_clip("counter.json")?
+        let bytes = asset_bytes("counter.ts")?
+        assert stream_problem(bytes, clip.segments, clip.segments.len(), clip.seconds) == ""
+        assert keyframe_problem(bytes, clip.segments, clip.keyframes) == ""
+    }
+}
+
+test "counter-video.ts: each keyframe points to whole packets within one segment" {
+    provide { std.sys.SystemFs } {
+        let clip = load_clip("counter.json")?
+        let multi = load_video("counter-video.json")?
+        let bytes = asset_bytes("counter-video.ts")?
+        assert stream_problem(bytes, multi.segments, clip.segments.len(), clip.seconds) == ""
+        assert keyframe_problem(bytes, multi.segments, multi.keyframes) == ""
+    }
+}
+
+test "both audio tracks cover the clip and have different first segments" {
+    provide { std.sys.SystemFs } {
+        let clip = load_clip("counter.json")?
+        let multi = load_video("counter-video.json")?
+        assert multi.audio.len() == 2
+        let defaults: u64 = 0
+        for track in multi.audio {
+            if track.is_default { defaults += 1 }
+        }
+        assert defaults == 1
+        let first_bytes = asset_bytes("counter-a1.ts")?
+        let second_bytes = asset_bytes("counter-a2.ts")?
+        assert stream_problem(first_bytes, multi.audio[0].segments, clip.segments.len(), clip.seconds) == ""
+        assert stream_problem(second_bytes, multi.audio[1].segments, clip.segments.len(), clip.seconds) == ""
+        let first_end = std.num.min(multi.audio[0].segments[0].length, first_bytes.len())
+        let second_end = std.num.min(multi.audio[1].segments[0].length, second_bytes.len())
+        assert !std.bytes.eq(std.Vec.view_range(first_bytes, 0, first_end), std.Vec.view_range(second_bytes, 0, second_end))
+    }
+}
+
+test "playlist parser reads spans and rejects each malformed boundary" {
+    let text = "#EXTM3U\n#EXTINF:10.000000,\n#EXT-X-BYTERANGE:188@0\n#EXTINF:10.005333,\r\n#EXT-X-BYTERANGE:376@188\r\n"
+    let spans = parse_playlist(text, "counter")?
+    assert spans.len() == 2
+    assert spans[0].length == 188 && spans[0].offset == 0 && spans[0].seconds == "10"
+    assert spans[1].length == 376 && spans[1].offset == 188 && spans[1].seconds == "10.005333"
+    let leading = parse_playlist("#EXTINF:5\n#EXT-X-BYTERANGE:000188@000\n", "x")?
+    assert leading.len() == 1 && leading[0].length == 188 && leading[0].offset == 0 && leading[0].seconds == "5"
+    assert playlist_error("#EXTM3U\n", "empty") == "No segments in empty"
+    assert playlist_error("#EXT-X-BYTERANGE:188@0\n", "no-time") == "Invalid segment: #EXT-X-BYTERANGE:188@0"
+    assert playlist_error("#EXTINF:0,\n#EXT-X-BYTERANGE:188@0\n", "zero") == "Invalid segment: #EXT-X-BYTERANGE:188@0"
+    assert playlist_error("#EXTINF:abc,\n#EXT-X-BYTERANGE:188@0\n", "nan") == "Invalid segment: #EXT-X-BYTERANGE:188@0"
+    assert playlist_error("#EXTINF:10,\n#EXT-X-BYTERANGE:188@\n", "bad-range") == "Invalid segment: #EXT-X-BYTERANGE:188@"
+    assert playlist_error("#EXTINF:10,\n#EXT-X-BYTERANGE:9007199254740992@0\n", "large") == "Invalid number: 9007199254740992"
+}
+
+test "keyframe parser clamps to the next packet or the segment end and rejects outside keyframes" {
+    let spans: Vec<Span> = [
+        Span { length: 1000, offset: 0, seconds: "10" },
+        Span { length: 500, offset: 1000, seconds: "10" },
+    ]
+    let packets = std.text.join([
+        packet("0", "video", "K__"),
+        packet("188", "audio", "K__"),
+        packet("376", "video", "K__"),
+        packet("564", "video", "__"),
+        packet("N/A", "video", "K__"),
+        packet("1000", "video", "K__"),
+    ], ",")
+    let frames = keyframes_from_probe("{\"packets\":[$packets]}", "counter", spans)?
+    assert frames.len() == 3
+    assert frames[0].segment == 0 && frames[0].offset == 0 && frames[0].length == 188 && frames[0].seconds == 2
+    assert frames[1].segment == 0 && frames[1].offset == 376 && frames[1].length == 188
+    assert frames[2].segment == 1 && frames[2].offset == 0 && frames[2].length == 500
+    let only: Vec<Span> = [Span { length: 100, offset: 0, seconds: "10" }]
+    let outside_packet = packet("188", "video", "K__")
+    let outside = probe_error("{\"packets\":[$outside_packet]}", "counter", only)
+    assert outside == "Keyframe outside counter"
+    let huge_packet = packet("9007199254740992", "video", "K__")
+    let huge = probe_error("{\"packets\":[$huge_packet]}", "counter", only)
+    assert huge == "Invalid number: 9007199254740992"
+    let missing = keyframes_from_probe("{\"packets\":[{\"codec_type\":\"video\",\"flags\":\"K__\"}]}", "counter", only)?
+    assert missing.is_empty()
+}
+
+test "json renderer matches the two-space layout and number format" {
+    let spans: Vec<Span> = [
+        Span { length: 188, offset: 0, seconds: "10" },
+        Span { length: 376, offset: 188, seconds: "10.005333" },
+    ]
+    let frames: Vec<Frame> = [Frame { length: 3948, offset: 564, seconds: 2, segment: 0 }]
+    let clip = json_text(ClipIndex {
+        audio_bit_rate: 31953,
+        bit_rate: 70126,
+        keyframes: move frames,
+        seconds: 60,
+        segments: move spans,
+        video_bit_rate: 33057,
+    })
+    let expected = "{\n  \"audio_bit_rate\": 31953,\n  \"bit_rate\": 70126,\n  \"keyframes\": [\n    {\n      \"length\": 3948,\n      \"offset\": 564,\n      \"seconds\": 2,\n      \"segment\": 0\n    }\n  ],\n  \"seconds\": 60,\n  \"segments\": [\n    {\n      \"length\": 188,\n      \"offset\": 0,\n      \"seconds\": 10\n    },\n    {\n      \"length\": 376,\n      \"offset\": 188,\n      \"seconds\": 10.005333\n    }\n  ],\n  \"video_bit_rate\": 33057\n}\n"
+    assert clip == expected
+    let track_spans: Vec<Span> = [Span { length: 188, offset: 0, seconds: "10.005333" }]
+    let tracks: Vec<Track> = [Track { is_default: true, language: "en", name: "English", segments: move track_spans }]
+    let video_frames: Vec<Frame> = [Frame { length: 188, offset: 0, seconds: 2, segment: 0 }]
+    let video_spans: Vec<Span> = [Span { length: 188, offset: 0, seconds: "10" }]
+    let video = json_text(VideoIndex {
+        audio: move tracks,
+        keyframes: move video_frames,
+        segments: move video_spans,
+    })
+    let expected_video = "{\n  \"audio\": [\n    {\n      \"default\": true,\n      \"language\": \"en\",\n      \"name\": \"English\",\n      \"segments\": [\n        {\n          \"length\": 188,\n          \"offset\": 0,\n          \"seconds\": 10.005333\n        }\n      ]\n    }\n  ],\n  \"keyframes\": [\n    {\n      \"length\": 188,\n      \"offset\": 0,\n      \"seconds\": 2,\n      \"segment\": 0\n    }\n  ],\n  \"segments\": [\n    {\n      \"length\": 188,\n      \"offset\": 0,\n      \"seconds\": 10\n    }\n  ]\n}\n"
+    assert video == expected_video
+}
+
+test "asset checks reject each broken stream and keyframe boundary" {
+    let good: Vec<u8> = Vec.filled(188, 0u8)
+    good[0] = 0x47
+    let one: Vec<TestSpan> = [TestSpan { length: 188, offset: 0, seconds: 10.0 }]
+    assert stream_problem(good, one, 1, 10.0) == ""
+    let wrong_offset: Vec<TestSpan> = [TestSpan { length: 188, offset: 1, seconds: 10.0 }]
+    assert stream_problem(good, wrong_offset, 1, 10.0) == "segment offset"
+    let wrong_sync: Vec<u8> = Vec.filled(188, 0u8)
+    assert stream_problem(wrong_sync, one, 1, 10.0) == "segment sync"
+    let zero_length: Vec<TestSpan> = [TestSpan { length: 0, offset: 0, seconds: 10.0 }]
+    assert stream_problem(good, zero_length, 1, 10.0) == "segment length or seconds"
+    let zero_seconds: Vec<TestSpan> = [TestSpan { length: 188, offset: 0, seconds: 0.0 }]
+    assert stream_problem(good, zero_seconds, 1, 10.0) == "segment length or seconds"
+    let odd: Vec<u8> = Vec.filled(189, 0u8)
+    odd[0] = 0x47
+    let odd_span: Vec<TestSpan> = [TestSpan { length: 189, offset: 0, seconds: 10.0 }]
+    assert stream_problem(odd, odd_span, 1, 10.0) == "segment packet multiple"
+    let short: Vec<u8> = Vec.filled(187, 0u8)
+    short[0] = 0x47
+    assert stream_problem(short, one, 1, 10.0) == "stream length"
+    assert stream_problem(good, one, 1, 10.5) == "duration"
+    assert stream_problem(good, one, 2, 10.0) == "segment count"
+
+    let good_frame: Vec<TestFrame> = [TestFrame { length: 188, offset: 0, seconds: 2.0, segment: 0 }]
+    assert keyframe_problem(good, one, good_frame) == ""
+    let no_frames: Vec<TestFrame> = []
+    assert keyframe_problem(good, one, no_frames) == "no keyframes"
+    let bad_segment: Vec<TestFrame> = [TestFrame { length: 188, offset: 0, seconds: 2.0, segment: 1 }]
+    assert keyframe_problem(good, one, bad_segment) == "segment index"
+    let bad_range: Vec<TestFrame> = [TestFrame { length: 376, offset: 0, seconds: 2.0, segment: 0 }]
+    assert keyframe_problem(good, one, bad_range) == "keyframe range"
+    let bad_multiple: Vec<TestFrame> = [TestFrame { length: 100, offset: 0, seconds: 2.0, segment: 0 }]
+    assert keyframe_problem(good, one, bad_multiple) == "keyframe packet multiple"
+    let bad_sync: Vec<u8> = Vec.filled(188, 0u8)
+    assert keyframe_problem(bad_sync, one, good_frame) == "keyframe sync"
+}

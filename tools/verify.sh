@@ -13,7 +13,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/putilator-verify.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
 export PUTILATOR="$work/putilator"
 (cd tools/embed && "$BLOOD" run embed.main --release --offline --frozen -- 0.0.0)
-for project in tools/embed app tools/compare tools/package/scan; do
+for project in tools/embed app tools/compare tools/package/scan tools/release/gate tools/clips; do
     (
         cd "$project"
         "$BLOOD" check --offline --frozen
@@ -45,7 +45,7 @@ done
 COMPARE="$work/compare" node --test --test-concurrency=1 tools/compare/capture/*.test.mjs
 tools/package/test.sh
 node --test --test-concurrency=1 tools/release/*.test.mjs
-node --test --test-concurrency=1 tests/wire/*.test.mjs tests/assets.test.mjs
+node --test --test-concurrency=1 tests/wire/*.test.mjs
 PUTILATOR="$work/putemu" node --test --test-concurrency=1 tests/contracts/*.test.mjs
 npm --prefix npm ci --ignore-scripts --no-audit --no-fund
 npm --prefix npm run check

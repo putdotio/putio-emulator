@@ -820,7 +820,7 @@ priv fn files_add_details(w: World, c: Call, f: File, suffix: str, has_mp4: bool
     if files_asks(c, "media_info", suffix) { fields.insert("media_info", files_media_info(f)) }
 }
 
-/// What `tools/clips.mjs` wrote about the clip.
+/// What `tools/clips` wrote about the clip.
 priv fn files_clip() -> str { asset_bytes("counter.json").to_str() ?? "{}" }
 
 priv fn clip_duration(clip: str) -> str {
