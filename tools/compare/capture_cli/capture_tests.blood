@@ -22,7 +22,6 @@ priv fn binary_from_env() -> str needs { std.sys.Env } fails { Failed } {
     chosen
 }
 
-
 const CAP_TEST_FAKE: str = r#"#!/bin/sh
 unset PWD
 keys=$(/usr/bin/env | sed 's/=.*//' | sort | paste -sd, -)
@@ -94,7 +93,6 @@ priv fn cap_test_contains(ids: Vec<u64>, value: u64) -> bool {
     false
 }
 
-
 priv fn cap_test_send_reason(
     mut side: CapSide,
     method: str,
@@ -163,7 +161,6 @@ priv fn cap_test_write_exec(path: str, text: str) needs { std.sys.Fs } fails { F
     if written is .Err(error) { fail error }
     if closed is .Err(error) { fail error }
 }
-
 
 /// Answers one request for each status, and names an upload in every answer. It gives up after
 /// 10 seconds, so a client that failed cannot leave the test waiting.
@@ -444,8 +441,6 @@ test "capture file writes only new private files" {
         assert std.sys.Fs.read_text("/capture/putemu.json")? == "new"
     }
 }
-
-
 
 priv fn cap_test_upload_began() -> () needs { std.sys.Clock, std.sys.Net, std.tasks.Tasks } fails { Failed } {
     let listener = try { std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})? } catch {

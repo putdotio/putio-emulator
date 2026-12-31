@@ -2390,7 +2390,6 @@ pub fn capture_with(program: str, folder: str) -> u8
     }
 }
 
-
 /// Standalone entry with the same command line as `tools/compare/capture/main.mjs`.
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Clock } {
     capture(std.os.args())
