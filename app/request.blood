@@ -87,7 +87,9 @@ priv fn record_call(mut w: World, q: Request, missing: Option<str>) {
 priv fn select_fault(mut w: World, mut q: Request, op: Operation, ms: u64) {
     q.fault = fault_choose(mut w, op.name, fault_target(op, q.call))
     let _ = fault_before(mut w, mut q.fault)
-    q.wake = ms + fault_delay(q.fault)
+    let delay = fault_delay(q.fault)
+    // `ms` has no fraction, so without one more a delay would end early.
+    if delay > 0 { q.wake = ms + delay + 1 }
     q.phase = .Before
 }
 
