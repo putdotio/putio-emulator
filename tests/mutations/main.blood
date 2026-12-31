@@ -20,6 +20,9 @@ priv fn contracts() -> Vec<Defect> {
         Defect { area: "auth", before: "let _ = try w.auth.codes.remove(index)", after: "let _ = index",
             name: "account::a_code_gives_its_token_once_also_when_the_reply_gets_lost",
             diagnostic: "spent code: wanted 404, got 200" },
+        Defect { area: "history", before: "\"application/x-bittorrent\"", after: "\"application/octet-stream\"",
+            name: "uploads::same_named_torrents_keep_their_own_bytes_in_history",
+            diagnostic: "the torrent content type is wrong" },
     ]
 }
 

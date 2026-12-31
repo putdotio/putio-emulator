@@ -1,0 +1,631 @@
+/// Native ports of tests/contracts/uploads.test.mjs, transfers section.
+namespace putilator_native
+
+priv const TRANSFERS_LINK: str = "https://example.com/films/Tide%20Pools.mp4"
+priv const TRANSFERS_MAGNET: str = "magnet:?xt=urn:btih:0000&dn=Night+Train"
+priv const TRANSFERS_SETTINGS: str = "/v2/account/settings"
+
+priv fn transfers_t_add(site: UplSite, url: str) -> u64 needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let body = "{\"url\":${upl_quote(url)},\"save_parent_id\":${UPL_FILMS}}"
+    let reply = upl_post(site, "/v2/transfers/add", body)?
+    let transfer = upl_vget(reply, "transfer")?
+    upl_vu(transfer, "id")?
+}
+
+priv fn transfers_t_transfer(site: UplSite, id: u64) -> std.json.Value needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let body = upl_read_body(site, "/v2/transfers/${id}")?
+    upl_vget(body, "transfer")?
+}
+
+priv fn transfers_t_list(site: UplSite) -> std.json.Value needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    upl_read_body(site, "/v2/transfers/list")?
+}
+
+priv fn transfers_t_count(site: UplSite) -> u64 needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let body = upl_read_body(site, "/v2/transfers/count")?
+    upl_vu(body, "count")?
+}
+
+priv fn transfers_t_ids(list: std.json.Value) -> Vec<u64> fails { Failed } {
+    let transfers = upl_varr(list, "transfers")?
+    let out: Vec<u64> = []
+    for i in 0..transfers.len() {
+        out.push(upl_vu(upl_vat(transfers, i)?, "id")?)
+    }
+    out
+}
+
+priv fn transfers_t_history(site: UplSite) -> std.json.Value needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let body = upl_read_body(site, "/v2/events/list")?
+    upl_varr(body, "events")?
+}
+
+priv fn transfers_t_message(site: UplSite, id: u64) -> Option<str> needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let transfer = transfers_t_transfer(site, id)?
+    upl_vopt_str(transfer, "error_message")
+}
+
+priv fn transfers_t_save_history(site: UplSite, enabled: bool) -> () needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let flag = if enabled { "true" } else { "false" }
+    let _ = upl_post(site, TRANSFERS_SETTINGS, "{\"history_enabled\":${flag}}")?
+}
+
+priv fn transfers_t_check_progress(site: UplSite, id: u64, status: str, percent: u64, completion: u64, label: str) -> () needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let transfer = transfers_t_transfer(site, id)?
+    let got_status = upl_vstr(transfer, "status")?
+    let got_percent = upl_vu(transfer, "percent_done")?
+    let got_completion = upl_vu(transfer, "completion_percent")?
+    upl_check(got_status == status && got_percent == percent && got_completion == completion,
+        "$label: got [$got_status, $got_percent, $got_completion]")?
+}
+
+priv fn transfers_t_ids_equal(a: Vec<u64>, b: Vec<u64>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn transfers_t_strings_equal(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() {
+        return false
+    }
+    for i in 0..a.len() {
+        if a[i] != b[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn transfers_t_array_range_equal(a: std.json.Value, start: u64, b: std.json.Value) -> bool fails { Failed } {
+    if !a.is_array() || !b.is_array() {
+        return false
+    }
+    if a.len() < start || a.len() - start != b.len() {
+        return false
+    }
+    for i in 0..b.len() {
+        if !same_value(upl_vat(a, start + i)?, upl_vat(b, i)?) {
+            return false
+        }
+    }
+    true
+}
+
+priv fn transfers_t_deleted_ids(v: std.json.Value) -> Vec<u64> fails { Failed } {
+    let array = upl_varr(v, "deleted_ids")?
+    let out: Vec<u64> = []
+    for i in 0..array.len() {
+        let item = upl_vat(array, i)?
+        let .Some(value) = item.as_u64() else {
+            fail Failed { message: "deleted_ids is not whole numbers" }
+        }
+        out.push(value)
+    }
+    out
+}
+
+priv fn transfers_t_has_tide_pools(names: Vec<str>) -> u64 {
+    let count: u64 = 0
+    for name in names {
+        if name.starts_with("Tide Pools") {
+            count += 1
+        }
+    }
+    count
+}
+
+priv fn transfers_case_clock_finishes(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Fs } fails { Failed } {
+    upl_at(site, "10:00:00")?
+    let original = transfers_t_history(site)?
+    let id = transfers_t_add(site, TRANSFERS_LINK)?
+    let times: Vec<str> = ["10:00:00", "10:00:02", "10:00:07", "10:00:13", "10:00:20"]
+    let statuses: Vec<str> = ["IN_QUEUE", "DOWNLOADING", "DOWNLOADING", "COMPLETING", "COMPLETED"]
+    let percents: Vec<u64> = [0, 0, 50, 100, 100]
+    let completions: Vec<u64> = [0, 0, 0, 50, 100]
+    for i in 0..5 {
+        upl_at(site, times[i].clone())?
+        transfers_t_check_progress(site, id, statuses[i].clone(), percents[i], completions[i], times[i].clone())?
+    }
+    upl_at(site, "12:00:00")?
+    let done = transfers_t_transfer(site, id)?
+    upl_check(upl_vstr(done, "finished_at")? == "2030-01-01T10:00:14", "the finish time is wrong")?
+    upl_check(upl_vbool(done, "userfile_exists")?, "the user file does not exist")?
+    let file = upl_vu(done, "file_id")?
+    let details_body = upl_read_body(site, "/v2/files/${file}")?
+    let details = upl_vget(details_body, "file")?
+    let video = upl_video()?
+    upl_check(upl_vstr(details, "name")? == "Tide Pools.mp4", "the file name is wrong")?
+    upl_check(upl_vu(details, "parent_id")? == UPL_FILMS, "the file parent is wrong")?
+    upl_check(upl_vu(details, "size")? == video.len(), "the file size is wrong")?
+    let events = transfers_t_history(site)?
+    upl_check(events.len() == original.len() + 1, "the history length is wrong")?
+    upl_check(transfers_t_array_range_equal(events, 1, original)?, "the older events changed")?
+    let expected_text = "{\"type\":\"transfer_completed\",\"id\":4,\"user_id\":1,\"created_at\":\"2030-01-01T10:00:14\",\"file_id\":${file},\"source\":\"${TRANSFERS_LINK}\",\"transfer_name\":\"Tide Pools.mp4\",\"transfer_size\":${video.len()}}"
+    let expected = upl_parse_value(expected_text)?
+    upl_check(same_value(upl_vat(events, 0)?, expected), "the completion event is wrong")?
+    let hls = upl_read_ans(site, "/v2/files/${file}/hls/media.m3u8")?
+    upl_check(hls.status == 200, "the completed file has no stream")?
+    upl_at(site, "09:00:00")?
+    transfers_t_check_progress(site, id, "COMPLETED", 100, 100, "after turning back")?
+    let _ = upl_post(site, "/v2/files/delete", "{\"file_ids\":\"${file}\"}")?
+    let after = transfers_t_transfer(site, id)?
+    upl_check(!upl_vbool(after, "userfile_exists")?, "the user file still exists")?
+    let later = transfers_t_history(site)?
+    upl_check(same_value(later, events), "deleting the file changed history")?
+}
+
+priv fn transfers_case_history_on(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    upl_at(site, "10:00:00")?
+    let original = transfers_t_history(site)?
+    let first = transfers_t_add(site, TRANSFERS_LINK)?
+    upl_at(site, "10:00:13")?
+    let invalid = "{\"history_enabled\":false,\"played_threshold_percent\":101}"
+    let refused = upl_post_ans(site, TRANSFERS_SETTINGS, invalid)?
+    upl_check(upl_is_error(refused, 400, "INVALID_VALUE"), "the invalid setting returned ${refused.status} ${refused.text}")?
+    let settings_body = upl_read_body(site, TRANSFERS_SETTINGS)?
+    let settings = upl_vget(settings_body, "settings")?
+    upl_check(upl_vbool(settings, "history_enabled")?, "the invalid setting changed history")?
+    let unchanged = transfers_t_history(site)?
+    upl_check(same_value(unchanged, original), "the invalid setting changed history events")?
+    transfers_t_save_history(site, false)?
+    upl_check(transfers_t_history(site)?.len() == 0, "turning history off kept events")?
+    upl_at(site, "10:00:14")?
+    let completed = transfers_t_transfer(site, first)?
+    upl_check(upl_vstr(completed, "status")? == "COMPLETED", "the first transfer did not complete")?
+    upl_check(transfers_t_history(site)?.len() == 0, "a transfer completed while history was off")?
+    let second = transfers_t_add(site, TRANSFERS_MAGNET)?
+    upl_at(site, "10:00:27")?
+    transfers_t_save_history(site, true)?
+    upl_check(transfers_t_history(site)?.len() == 0, "turning history on kept old events")?
+    upl_at(site, "10:00:28")?
+    let events = transfers_t_history(site)?
+    upl_check(events.len() == 1, "the second transfer made ${events.len()} events")?
+    let event = upl_vat(events, 0)?
+    let second_done = transfers_t_transfer(site, second)?
+    upl_check(upl_vu(event, "file_id")? == upl_vu(second_done, "file_id")?, "the event file id is wrong")?
+    upl_check(upl_vstr(event, "source")? == TRANSFERS_MAGNET, "the event source is wrong")?
+    upl_check(upl_vstr(event, "transfer_name")? == "Night Train", "the event name is wrong")?
+    let oldest = upl_vat(original, 0)?
+    upl_check(upl_vu(event, "id")? > upl_vu(oldest, "id")?, "the event id did not grow")?
+    transfers_t_save_history(site, true)?
+    let same = transfers_t_history(site)?
+    upl_check(same_value(same, events), "saving history again changed the events")?
+    upl_reset(site)?
+    let reset = transfers_t_history(site)?
+    upl_check(same_value(reset, original), "reset changed the original history")?
+}
+
+priv fn transfers_case_failed_retry(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    upl_at(site, "10:00:00")?
+    let good = transfers_t_add(site, TRANSFERS_LINK)?
+    let bad = transfers_t_add(site, "https://fail.example/film.mp4")?
+    upl_at(site, "10:01:00")?
+    let failed = transfers_t_transfer(site, bad)?
+    upl_check(upl_vstr(failed, "status")? == "ERROR", "the bad transfer did not fail")?
+    upl_check(upl_vnull(failed, "file_id"), "the failed transfer has a file")?
+    let _ = upl_vstr(failed, "error_message")?
+    let retry = "/v2/transfers/retry"
+    let good_reply = upl_post_ans(site, retry, "{\"id\":${good}}")?
+    upl_check(good_reply.status == 403, "retrying a good transfer returned ${good_reply.status}")?
+    let missing_reply = upl_post_ans(site, retry, "{\"id\":1}")?
+    upl_check(missing_reply.status == 404, "retrying a missing transfer returned ${missing_reply.status}")?
+    let again = upl_post_ans(site, retry, "{\"id\":${bad}}")?
+    upl_check(again.status == 200, "retrying a failed transfer returned ${again.status}")?
+    let .Some(body) = again.json else {
+        fail Failed { message: "retry returned no JSON" }
+    }
+    let transfer = upl_vget(body, "transfer")?
+    upl_check(upl_vstr(transfer, "status")? == "IN_QUEUE", "the retried transfer is not in queue")?
+    upl_check(upl_vnull(transfer, "error_message"), "the retried transfer kept its error")?
+    upl_at(site, "10:01:03")?
+    let retried = transfers_t_transfer(site, bad)?
+    upl_check(upl_vstr(retried, "status")? == "DOWNLOADING", "the retried transfer is not downloading")?
+}
+
+priv fn transfers_case_failure_reason(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    upl_at(site, "10:00:00")?
+    let chosen = transfers_t_add(site, "https://fail.example/sample.mkv?reason=Source%20offline#part")?
+    let plain = transfers_t_add(site, "https://fail.example/sample.mkv")?
+    let blank = transfers_t_add(site, "https://fail.example/sample.mkv?reason=%20")?
+    let good = transfers_t_add(site, "https://example.com/films/Tide%20Pools.mp4?reason=Source%20offline")?
+    upl_check(transfers_t_message(site, chosen)?.is_none(), "the chosen failure has a reason too early")?
+    upl_at(site, "10:00:07")?
+    upl_check(transfers_t_message(site, chosen)? == .Some("Source offline"), "the chosen reason is wrong")?
+    upl_check(transfers_t_message(site, plain)? == .Some("putemu fails every download from fail.example"), "the plain reason is wrong")?
+    upl_check(transfers_t_message(site, blank)? == .Some("putemu fails every download from fail.example"), "the blank reason is wrong")?
+    let chosen_transfer = transfers_t_transfer(site, chosen)?
+    upl_check(upl_vstr(chosen_transfer, "name")? == "sample.mkv", "the chosen transfer name is wrong")?
+    upl_at(site, "10:00:14")?
+    let good_done = transfers_t_transfer(site, good)?
+    upl_check(upl_vstr(good_done, "status")? == "COMPLETED", "the good transfer did not complete")?
+    upl_check(transfers_t_message(site, good)?.is_none(), "the good transfer has a reason")?
+    let again = upl_post_ans(site, "/v2/transfers/retry", "{\"id\":${chosen}}")?
+    upl_check(again.status == 200, "retrying the chosen transfer returned ${again.status}")?
+    let .Some(retry_body) = again.json else {
+        fail Failed { message: "retry returned no JSON" }
+    }
+    let retried = upl_vget(retry_body, "transfer")?
+    upl_check(upl_vnull(retried, "error_message"), "the retried transfer kept a reason")?
+    upl_at(site, "10:00:21")?
+    upl_check(transfers_t_message(site, chosen)? == .Some("Source offline"), "the retried reason is wrong")?
+}
+
+priv fn transfers_case_pages(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let added: Vec<u64> = []
+    for count in 0..5 {
+        added.push(transfers_t_add(site, TRANSFERS_MAGNET)?)
+    }
+    let all = transfers_t_list(site)?
+    let all_ids = transfers_t_ids(all)?
+    upl_check(transfers_t_ids_equal(all_ids, added), "the list order is wrong")?
+    upl_check(upl_vnull(all, "total"), "the unpaged list has a total")?
+    let zero = upl_read_body(site, "/v2/transfers/list?per_page=0")?
+    upl_check(same_value(zero, all), "per_page=0 differs from the unpaged list")?
+    let first_transfers = upl_varr(all, "transfers")?
+    let first_transfer = upl_vat(first_transfers, 0)?
+    upl_check(upl_vstr(first_transfer, "name")? == "Night Train", "the first transfer name is wrong")?
+    upl_check(upl_vstr(first_transfer, "type")? == "TORRENT", "the first transfer type is wrong")?
+    let page = upl_read_body(site, "/v2/transfers/list?per_page=2")?
+    upl_check(upl_vu(page, "total")? == 5, "the page total is wrong")?
+    let found = transfers_t_ids(page)?
+    loop {
+        let cursor: Option<str> = upl_vopt_str(page, "cursor")
+        if cursor is .Some(next_cursor) {
+            page = upl_post(site, "/v2/transfers/list/continue", "{\"cursor\":${upl_quote(next_cursor)}}")?
+            let page_ids = transfers_t_ids(page)?
+            upl_check(page_ids.len() <= 2, "a page has ${page_ids.len()} items")?
+            for id in page_ids {
+                found.push(id)
+            }
+            upl_check(found.len() <= added.len(), "the pages never end")?
+        } else {
+            break
+        }
+    }
+    let expected: Vec<u64> = []
+    let at = added.len()
+    while at > 0 {
+        at -= 1
+        expected.push(added[at])
+    }
+    upl_check(transfers_t_ids_equal(found, expected), "the paged ids are wrong")?
+    let bad = upl_post_ans(site, "/v2/transfers/list/continue", "{\"cursor\":\"nope\"}")?
+    upl_check(bad.status == 400, "a bad cursor returned ${bad.status}")?
+}
+
+priv fn transfers_case_cancel_clean(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    upl_at(site, "10:00:00")?
+    let _ = upl_post(site, "/v2/events/delete", "{}")?
+    let first = transfers_t_add(site, TRANSFERS_LINK)?
+    let second = transfers_t_add(site, TRANSFERS_LINK)?
+    let failed = transfers_t_add(site, "https://fail.example/")?
+    upl_at(site, "11:00:00")?
+    let active = transfers_t_add(site, TRANSFERS_LINK)?
+    let files: Vec<u64> = []
+    for id in [second, first] {
+        files.push(upl_vu(transfers_t_transfer(site, id)?, "file_id")?)
+    }
+    let clean = "/v2/transfers/clean"
+    let one = upl_post(site, clean, "{\"transfer_ids\":\"${first},${active}\"}")?
+    let first_deleted = transfers_t_deleted_ids(one)?
+    upl_check(transfers_t_ids_equal(first_deleted, [first]), "the first clean deleted the wrong ids")?
+    let two = upl_post(site, clean, "{}")?
+    let second_deleted = transfers_t_deleted_ids(two)?
+    upl_check(transfers_t_ids_equal(second_deleted, [second]), "the second clean deleted the wrong ids")?
+    upl_check(transfers_t_count(site)? == 2, "the transfer count is wrong")?
+    let _ = upl_post(site, "/v2/transfers/cancel", "{\"transfer_ids\":\"${active}\"}")?
+    upl_at(site, "12:00:00")?
+    let remaining = transfers_t_list(site)?
+    upl_check(transfers_t_ids_equal(transfers_t_ids(remaining)?, [failed]), "the remaining transfers are wrong")?
+    let names = upl_names(site, UPL_FILMS)?
+    let tide = transfers_t_has_tide_pools(names)
+    upl_check(tide == 2, "there are $tide Tide Pools files, not 2")?
+    let events = transfers_t_history(site)?
+    let completed: Vec<u64> = []
+    for i in 0..events.len() {
+        let event = upl_vat(events, i)?
+        if upl_vstr(event, "type")? == "transfer_completed" {
+            completed.push(upl_vu(event, "file_id")?)
+        }
+    }
+    upl_check(transfers_t_ids_equal(completed, files), "the completed history files are wrong")?
+}
+
+priv fn transfers_case_clear_account(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    upl_at(site, "10:00:00")?
+    let _ = transfers_t_add(site, TRANSFERS_LINK)?
+    upl_at(site, "11:00:00")?
+    let active = transfers_t_add(site, TRANSFERS_LINK)?
+    let _ = upl_post(site, "/v2/account/clear", "{\"finished_transfers\":true}")?
+    let remaining = transfers_t_list(site)?
+    upl_check(transfers_t_ids_equal(transfers_t_ids(remaining)?, [active]), "finished transfers were not cleared")?
+    let _ = upl_post(site, "/v2/account/clear", "{\"active_transfers\":true}")?
+    upl_check(transfers_t_count(site)? == 0, "active transfers were not cleared")?
+}
+
+priv fn transfers_t_add_many(site: UplSite, urls: str) -> UplAnswer needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    upl_post_ans(site, "/v2/transfers/add-multi", "{\"urls\":${upl_quote(urls)}}")?
+}
+
+priv fn transfers_case_bad_links(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let payload = "[{\"url\":${upl_quote(TRANSFERS_LINK)}},{\"url\":\"nope\"},{\"url\":\"\"},{\"url\":${upl_quote(TRANSFERS_MAGNET)},\"save_parent_id\":1001},{\"url\":${upl_quote(TRANSFERS_MAGNET)},\"save_parent_id\":999999}]"
+    let sent = transfers_t_add_many(site, payload)?
+    upl_check(sent.status == 200, "add-multi returned ${sent.status}: ${sent.text}")?
+    let .Some(body) = sent.json else {
+        fail Failed { message: "add-multi returned no JSON" }
+    }
+    let transfers = upl_varr(body, "transfers")?
+    upl_check(transfers.len() == 1, "add-multi started ${transfers.len()} transfers")?
+    let errors = upl_varr(body, "errors")?
+    let kinds: Vec<str> = []
+    for i in 0..errors.len() {
+        kinds.push(upl_vstr(upl_vat(errors, i)?, "error_type")?)
+    }
+    let expected: Vec<str> = [
+        "UNSUPPORTED_URI_SCHEME",
+        "EMPTY_URL",
+        "PARENT_NOT_A_FOLDER",
+        "PARENT_NOT_FOUND",
+    ]
+    upl_check(transfers_t_strings_equal(kinds, expected), "the add-multi errors are wrong")?
+    upl_check(transfers_t_count(site)? == 1, "add-multi started extra transfers")?
+    let cases: Vec<(str, u64)> = [
+        ("nope", 400),
+        ("[{\"url\":${upl_quote(TRANSFERS_LINK)}},{\"url\":${upl_quote(TRANSFERS_LINK)},\"save_parent_id\":\"101\"}]", 400),
+        ("[{\"url\":${upl_quote(TRANSFERS_LINK)},\"new\":1}]", 501),
+    ]
+    for pair in cases {
+        let reply = transfers_t_add_many(site, pair.0)?
+        upl_check(reply.status == pair.1, "add-multi returned ${reply.status}, not ${pair.1}")?
+    }
+    let many = "["
+    for i in 0..101 {
+        if i > 0 {
+            many.push(",")
+        }
+        many.push("{\"url\":${upl_quote(TRANSFERS_LINK)}}")
+    }
+    many.push("]")
+    let too_many = transfers_t_add_many(site, many)?
+    upl_check(too_many.status == 403, "101 urls returned ${too_many.status}")?
+    upl_check(transfers_t_count(site)? == 1, "the refused add-multi started a transfer")?
+}
+
+priv fn transfers_case_reannounce(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    upl_at(site, "10:00:00")?
+    let link = transfers_t_add(site, TRANSFERS_LINK)?
+    let magnet = transfers_t_add(site, TRANSFERS_MAGNET)?
+    let ask_link = upl_post_ans(site, "/v2/transfers/reannounce", "{\"id\":${link}}")?
+    upl_check(ask_link.status == 400 && upl_error_type(ask_link) == .Some("NOT_TORRENT"),
+        "reannouncing a link is wrong")?
+    let ask_magnet = upl_post_ans(site, "/v2/transfers/reannounce", "{\"id\":${magnet}}")?
+    upl_check(ask_magnet.status == 200 && upl_error_type(ask_magnet).is_none(),
+        "reannouncing a magnet is wrong")?
+    upl_at(site, "11:00:00")?
+    let ask_old = upl_post_ans(site, "/v2/transfers/reannounce", "{\"id\":${magnet}}")?
+    upl_check(ask_old.status == 400 && upl_error_type(ask_old) == .Some("TORRENT_NOT_ACTIVE"),
+        "reannouncing a finished torrent is wrong")?
+}
+
+priv fn transfers_t_callback_body(site: UplSite, port: u16)
+    needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Process } fails { Failed } {
+    upl_at(site, "10:00:00")?
+    let callback = "http://127.0.0.1:${port}/done"
+    let one = "{\"url\":${upl_quote(TRANSFERS_LINK)},\"callback_url\":${upl_quote(callback)}}"
+    let failing = "{\"url\":\"https://fail.example/\",\"callback_url\":${upl_quote(callback)}}"
+    let plain = "{\"url\":${upl_quote(TRANSFERS_LINK)},\"callback_url\":null}"
+    let _ = upl_post(site, "/v2/transfers/add", one)?
+    let multi = "[${one},${failing},${plain}]"
+    let _ = upl_post(site, "/v2/transfers/add-multi", "{\"urls\":${upl_quote(multi)}}")?
+    upl_at(site, "11:00:00")?
+    let list = transfers_t_list(site)?
+    let transfers = upl_varr(list, "transfers")?
+    upl_check(transfers.len() >= 4, "the list has fewer than four transfers")?
+    let statuses: Vec<str> = ["COMPLETED", "COMPLETED", "ERROR", "COMPLETED"]
+    let callbacks: Vec<Option<str>> = [
+        .Some(callback.clone()),
+        .Some(callback.clone()),
+        .Some(callback.clone()),
+        .None,
+    ]
+    for i in 0..4 {
+        let item = upl_vat(transfers, i)?
+        let status = upl_vstr(item, "status")?
+        let got_callback = upl_vopt_str(item, "callback_url")
+        upl_check(status == statuses[i], "transfer $i status is $status")?
+        upl_check(got_callback == callbacks[i], "transfer $i callback is wrong")?
+    }
+    let wrong = "[{\"url\":${upl_quote(TRANSFERS_LINK)},\"callback_url\":1}]"
+    let bad = upl_post_ans(site, "/v2/transfers/add-multi", "{\"urls\":${upl_quote(wrong)}}")?
+    upl_check(bad.status == 400, "a numeric callback returned ${bad.status}")?
+    let extra: Vec<str> = ["--unknown"]
+    let lines = upl_cli_log(site, extra)?
+    upl_check(lines.len() == 0, "the CLI printed log lines for --unknown")?
+}
+
+priv const TRANSFERS_MARKER: str = "putilator-own-callback-marker"
+
+priv fn transfers_t_accept_one(listener: std.os.Fd) -> Option<std.os.Fd> needs { std.sys.Net } fails { Failed } {
+    let got: Option<std.os.Fd> = try {
+        Option.Some(std.sys.Net.accept_nonblocking(listener)?)
+    } catch {
+        std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. } => Option.None,
+        std.sys.IoError { kind, .. } => fail Failed { message: "accepting a callback: $kind" },
+    }
+    got
+}
+
+priv fn transfers_t_accept_within(listener: std.os.Fd) -> std.os.Fd needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let end = std.sys.Clock.now() + DEADLINE_NS
+    loop {
+        let next = transfers_t_accept_one(listener)?
+        match next {
+            .Some(fd) => return fd,
+            .None => {},
+        }
+        if std.sys.Clock.now() >= end {
+            fail Failed { message: "the callback listener saw no connection" }
+        }
+        std.sys.Clock.sleep(std.time.nanos(1_000_000))
+    }
+}
+
+priv fn transfers_t_read_marker(accepted: std.os.Fd) -> std.bytes.Bytes needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let marker = std.bytes.of_str(TRANSFERS_MARKER)
+    let out = std.bytes.Bytes.new()
+    let end = std.sys.Clock.now() + DEADLINE_NS
+    while out.len() < marker.len() {
+        let got: Option<u64> = try {
+            Option.Some(std.sys.Net.recv_upto(accepted, mut out, 4096)?)
+        } catch {
+            std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. } => Option.None,
+            std.sys.IoError { kind, .. } => fail Failed { message: "reading the callback marker: $kind" },
+        }
+        match got {
+            .Some(0) => fail Failed { message: "the callback connection ended before the marker" },
+            .Some(_) => {
+                if out.len() > marker.len() {
+                    fail Failed { message: "the callback connection sent more than the marker" }
+                }
+            },
+            .None => {
+                if std.sys.Clock.now() >= end {
+                    fail Failed { message: "the callback connection sent no marker within 10000 ms" }
+                }
+                std.sys.Clock.sleep(std.time.nanos(1_000_000))
+            },
+        }
+    }
+    upl_check(std.bytes.eq(out.view_of(), marker.view_of()), "the callback connection sent another marker")?
+    out
+}
+
+priv fn transfers_t_callback_with_child(site: UplSite, port: u16, move child: std.sys.IoChild) -> std.sys.Exit
+    needs { std.sys.Env, std.sys.Net, std.sys.Process, std.sys.Clock } fails { Failed } {
+    let body_result: Result<(), Failed> = try {
+        transfers_t_callback_body(site, port)?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    let exit = stop_child_status(move child)
+    body_result?
+    exit
+}
+
+priv fn transfers_t_callback_own(listener: std.os.Fd, port: u16)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let patience = std.os.Timespec { sec: 10, nsec: 0 }
+    let own = try {
+        std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(patience))?
+    } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "cannot connect to the listener: $kind" },
+    }
+    defer std.sys.Net.close_quiet(move own)
+    let marker = std.bytes.of_str(TRANSFERS_MARKER)
+    try { std.sys.Net.send(own, marker.view_of())? } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "cannot send the own marker: $kind" },
+    }
+    let accepted = transfers_t_accept_within(listener)?
+    defer std.sys.Net.close_quiet(move accepted)
+    let _ = transfers_t_read_marker(accepted)?
+    let extra = transfers_t_accept_one(listener)?
+    match extra {
+        .Some(fd) => {
+            std.sys.Net.close_quiet(move fd)
+            fail Failed { message: "the listener saw more than one caller" }
+        },
+        .None => {},
+    }
+}
+
+priv fn transfers_run_callback() needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } fails { Failed } {
+    let binary = upl_binary()?
+    let folder = try { std.r#test.TempDir.with_prefix("putilator-native-transfers")? } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "cannot make a temporary directory: $kind" },
+    }
+    defer std.r#test.TempDir.close_quiet(move folder)
+    let options = std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 8, v6_only: .None }
+    let listener = try {
+        std.sys.Net.listen(std.sys.SocketAddr.localhost(0), options)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "cannot listen on loopback: $kind" },
+    }
+    defer std.sys.Net.close_quiet(move listener)
+    try { std.sys.Net.set_nonblocking(listener, true)? } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "cannot set the listener non-blocking: $kind" },
+    }
+    let port = try {
+        std.sys.Net.local_port(listener)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "cannot read the listener port: $kind" },
+    }
+    let world = start(binary, folder.path())?
+    let site = upl_site(world)
+    let child = world.child
+    let exit = transfers_t_callback_with_child(site, port, child)?
+    let stopped_ok = match exit {
+        .Code { code } => code == 0,
+        _ => false,
+    }
+    upl_check(stopped_ok, "the emulator did not stop cleanly")?
+    transfers_t_callback_own(listener, port)?
+}
+
+// Tests
+
+test "transfers::the_clock_finishes_a_transfer_and_its_file_plays" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => transfers_case_clock_finishes(site)? })? }
+}
+
+test "transfers::history_records_only_transfers_that_finish_while_it_is_on" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => transfers_case_history_on(site)? })? }
+}
+
+test "transfers::a_failed_transfer_can_start_again" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => transfers_case_failed_retry(site)? })? }
+}
+
+test "transfers::a_failed_transfer_says_the_reason_that_its_link_gives" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => transfers_case_failure_reason(site)? })? }
+}
+
+test "transfers::lists_the_newest_first_in_pages" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => transfers_case_pages(site)? })? }
+}
+
+test "transfers::cancels_and_cleans" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => transfers_case_cancel_clean(site)? })? }
+}
+
+test "transfers::clears_transfers_with_the_account" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => transfers_case_clear_account(site)? })? }
+}
+
+test "transfers::says_which_links_are_wrong" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => transfers_case_bad_links(site)? })? }
+}
+
+test "transfers::only_an_active_torrent_asks_its_trackers_again" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => transfers_case_reannounce(site)? })? }
+}
+
+test "transfers::keeps_a_callback_address_and_never_calls_it" {
+    provide { ContractHost } { transfers_run_callback()? }
+}

@@ -1,0 +1,1200 @@
+/// Shared support for the native upload and transfer contract tests.
+///
+/// The helpers here stay private to this lane's tests: they speak the same HTTP
+/// surface as tests/contracts/uploads.test.mjs over real loopback sockets and
+/// keep every child and temporary directory bounded and cleaned up.
+namespace putilator_native
+
+pub const UPL_MB: u64 = 1_048_576
+pub const UPL_FILMS: u64 = 101
+pub const UPL_PART: str = "application/offset+octet-stream"
+pub const UPL_NAME_B64: str = "VGlkZS5iaW4="
+pub const UPL_TORRENT_B64: str = "VGlkZS50b3JyZW50"
+pub const UPL_FILMS_B64: str = "MTAx"
+pub const UPL_LAST_CHUNK: str = "0\r\n\r\n"
+
+pub struct UplSite {
+    pub folder: str
+    pub url: str
+    pub port: u16
+    pub token: str
+    pub secret: str
+    pub video: str
+}
+
+pub struct UplAnswer {
+    pub status: u64
+    pub text: str
+    pub json: Option<std.json.Value>
+}
+
+pub struct UplFormReply {
+    pub status: u64
+    pub json: std.json.Value
+}
+
+pub struct UplRaw {
+    fd: std.os.Fd
+}
+
+pub struct UplRawReply {
+    pub status: u64
+    pub headers: Map<str, str>
+    pub bytes: std.bytes.Bytes
+}
+
+pub struct UplLogEntry {
+    pub operation: Option<str>
+    pub status: Option<u64>
+    pub unknown: bool
+    pub file: Option<u64>
+    pub fault: std.json.Value
+}
+
+pub struct UplFaultInfo {
+    pub operation: str
+    pub times: u64
+    pub acted: u64
+    pub waiting: u64
+}
+
+pub fn upl_site(world: World) -> UplSite {
+    UplSite {
+        folder: world.folder.clone(),
+        url: world.url.clone(),
+        port: world.port,
+        token: world.token.clone(),
+        secret: world.secret.clone(),
+        video: world.video.clone(),
+    }
+}
+
+pub fn upl_check(ok: bool, message: str) -> () fails { Failed } {
+    if !ok {
+        fail Failed { message: message.clone() }
+    }
+}
+
+pub fn upl_pattern(length: u64) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(length)
+    for place in 0..length {
+        let value = (place * 7) / 5
+        out.push((value % 256).to_u8())
+    }
+    out
+}
+
+pub fn upl_quote(text: str) -> str {
+    std.json.encode(text)
+}
+
+pub fn upl_replace_all(text: str, from: str, to: str) -> str {
+    if from.is_empty() {
+        return text.clone()
+    }
+    let out = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let rest = text[at..text.len()]
+        if rest.starts_with(from) {
+            out.push(to)
+            at += from.len()
+        } else {
+            let next = std.text.decode_char(text, at)
+            out.push(text[at..at + next.len].clone())
+            at += next.len
+        }
+    }
+    out
+}
+
+pub fn upl_is_digits(text: str) -> bool {
+    if text.is_empty() {
+        return false
+    }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b < '0' || b > '9' {
+            return false
+        }
+    }
+    true
+}
+
+priv fn upl_whole_key(key: str) -> bool {
+    key == "id" || key == "user_id" || key == "file_id" || key == "parent_id"
+        || key == "save_parent_id" || key == "size" || key == "transfer_size"
+        || key == "percent_done" || key == "completion_percent" || key == "count"
+        || key == "total" || key == "times" || key == "acted"
+}
+
+priv fn upl_integer_token(token: str) -> bool {
+    if token.is_empty() {
+        return false
+    }
+    let start: u64 = if token.byte(0) == '-' { 1 } else { 0 }
+    if start == token.len() {
+        return false
+    }
+    for i in start..token.len() {
+        let b = token.byte(i)
+        if b < '0' || b > '9' {
+            return false
+        }
+    }
+    true
+}
+
+/// Rejects whole-number fields that JSON text wrote as a fraction or exponent.
+pub fn upl_check_whole(text: str) -> () fails { Failed } {
+    let n = text.len()
+    let i: u64 = 0
+    while i < n {
+        if text.byte(i) != '"' {
+            i += 1
+            continue
+        }
+        let start = i + 1
+        let j = start
+        let closed = false
+        while j < n {
+            let b = text.byte(j)
+            if b == '\\' {
+                j += 2
+                continue
+            }
+            if b == '"' {
+                closed = true
+                break
+            }
+            j += 1
+        }
+        if !closed {
+            return
+        }
+        let key = text[start..j].clone()
+        let after = j + 1
+        let k = after
+        while k < n {
+            let b = text.byte(k)
+            if b == ' ' || b == '\t' || b == '\r' || b == '\n' {
+                k += 1
+            } else {
+                break
+            }
+        }
+        if k < n && text.byte(k) == ':' {
+            k += 1
+            while k < n {
+                let b = text.byte(k)
+                if b == ' ' || b == '\t' || b == '\r' || b == '\n' {
+                    k += 1
+                } else {
+                    break
+                }
+            }
+            if k < n && (text.byte(k) == '-' || (text.byte(k) >= '0' && text.byte(k) <= '9')) {
+                let value_start = k
+                while k < n {
+                    let b = text.byte(k)
+                    if (b >= '0' && b <= '9') || b == '-' || b == '+' || b == '.' || b == 'e' || b == 'E' {
+                        k += 1
+                    } else {
+                        break
+                    }
+                }
+                let token = text[value_start..k].clone()
+                if upl_whole_key(key) && !upl_integer_token(token) {
+                    fail Failed { message: "$key is not a whole number: $token" }
+                }
+                i = k
+                continue
+            }
+        }
+        i = j + 1
+    }
+}
+
+pub fn upl_parse_value(text: str) -> std.json.Value fails { Failed } {
+    upl_check_whole(text)?
+    try { std.json.Value.parse(text)? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the reply is not JSON: $text" },
+    }
+}
+
+pub fn upl_vget(v: std.json.Value, key: str) -> std.json.Value fails { Failed } {
+    try { v.get(key)? } catch {
+        NotFound => fail Failed { message: "the reply has no $key" },
+    }
+}
+
+pub fn upl_vstr(v: std.json.Value, key: str) -> str fails { Failed } {
+    let field = upl_vget(v, key)?
+    let .Some(text) = field.as_str() else {
+        fail Failed { message: "$key is not a string" }
+    }
+    text
+}
+
+pub fn upl_vu(v: std.json.Value, key: str) -> u64 fails { Failed } {
+    let field = upl_vget(v, key)?
+    let .Some(number) = field.as_u64() else {
+        fail Failed { message: "$key is not a whole number" }
+    }
+    number
+}
+
+pub fn upl_vbool(v: std.json.Value, key: str) -> bool fails { Failed } {
+    let field = upl_vget(v, key)?
+    let .Some(value) = field.as_bool() else {
+        fail Failed { message: "$key is not a boolean" }
+    }
+    value
+}
+
+pub fn upl_vopt_str(v: std.json.Value, key: str) -> Option<str> {
+    if v.get_view(key) is .Some(field) {
+        field.as_str()
+    } else {
+        .None
+    }
+}
+
+pub fn upl_vopt_u(v: std.json.Value, key: str) -> Option<u64> {
+    if v.get_view(key) is .Some(field) {
+        field.as_u64()
+    } else {
+        .None
+    }
+}
+
+pub fn upl_vnull(v: std.json.Value, key: str) -> bool {
+    if v.get_view(key) is .Some(field) {
+        field.is_null()
+    } else {
+        true
+    }
+}
+
+pub fn upl_varr(v: std.json.Value, key: str) -> std.json.Value fails { Failed } {
+    let field = upl_vget(v, key)?
+    if !field.is_array() {
+        fail Failed { message: "$key is not an array" }
+    }
+    field
+}
+
+pub fn upl_vat(v: std.json.Value, index: u64) -> std.json.Value fails { Failed } {
+    try { v.at(index)? } catch {
+        NotFound => fail Failed { message: "the array has no item $index" },
+    }
+}
+
+
+// HTTP over loopback
+
+priv fn upl_connect(site: UplSite) -> std.os.Fd needs { std.sys.Net } fails { Failed } {
+    let patience = std.os.Timespec { sec: 10, nsec: 0 }
+    try {
+        std.sys.Net.connect(std.sys.SocketAddr.localhost(site.port), .Some(patience))?
+    } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "cannot connect to 127.0.0.1:${site.port}: $kind" },
+    }
+}
+
+priv fn upl_send_all(fd: std.os.Fd, bytes: [u8]) needs { std.sys.Net } fails { Failed } {
+    try { std.sys.Net.send(fd, bytes)? } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "sending a request: $kind" },
+    }
+}
+
+priv fn upl_set_nonblocking(fd: std.os.Fd, on: bool) needs { std.sys.Net } fails { Failed } {
+    try { std.sys.Net.set_nonblocking(fd, on)? } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "setting a socket non-blocking: $kind" },
+    }
+}
+
+priv fn upl_ignore_read_error(kind: std.sys.IoKind) -> bool {
+    match kind {
+        .BrokenPipe => true,
+        .Other { code } => code == std.os.ECONNRESET,
+        _ => false,
+    }
+}
+
+priv fn upl_read_all(fd: std.os.Fd) -> std.bytes.Bytes needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let out = std.bytes.Bytes.new()
+    let end = std.sys.Clock.now() + DEADLINE_NS
+    loop {
+        let got: Option<u64> = try {
+            Option.Some(std.sys.Net.recv_upto(fd, mut out, 65_536)?)
+        } catch {
+            std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. } => Option.None,
+            std.sys.IoError { kind, .. } => {
+                if upl_ignore_read_error(kind) {
+                    return out
+                }
+                fail Failed { message: "reading a reply: $kind" }
+            },
+        }
+        match got {
+            .Some(0) => return out,
+            .Some(_) => {
+                if out.len() > 16_777_216 {
+                    fail Failed { message: "the reply is too large" }
+                }
+            },
+            .None => {
+                if std.sys.Clock.now() >= end {
+                    fail Failed { message: "a reply took more than 10000 ms" }
+                }
+                std.sys.Clock.sleep(std.time.nanos(1_000_000))
+            },
+        }
+    }
+}
+
+priv fn upl_find_header_end(raw: [u8]) -> Option<u64> {
+    if raw.len() < 4 {
+        return .None
+    }
+    for i in 0..(raw.len() - 3) {
+        if raw[i] == '\r' && raw[i + 1] == '\n' && raw[i + 2] == '\r' && raw[i + 3] == '\n' {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn upl_parse_reply(data: std.bytes.Bytes, method: str) -> UplRawReply fails { Failed } {
+    let end = upl_find_header_end(data.view_of()) ?? {
+        fail Failed { message: "the emulator sent no whole reply header" }
+    }
+    let head = try { std.text.from_utf8_slice(data.view_range(0, end))? } catch {
+        std.Malformed { .. } => fail Failed { message: "the reply header is not UTF-8" },
+    }
+    let lines = head.split("\r\n")
+    if lines.len() == 0 {
+        fail Failed { message: "the reply has no status line" }
+    }
+    let status_parts = lines[0].split(" ")
+    if status_parts.len() < 2 {
+        fail Failed { message: "the reply has no status code" }
+    }
+    let status = try { std.num.parse_u64(status_parts[1])? } catch {
+        std.Malformed { .. } => fail Failed { message: "the reply status is malformed" },
+        std.Overflow { .. } => fail Failed { message: "the reply status is too large" },
+    }
+    let headers: Map<str, str> = Map.new()
+    for i in 1..lines.len() {
+        let line = lines[i]
+        if line.is_empty() {
+            continue
+        }
+        let colon = line.find(":") ?? {
+            fail Failed { message: "the reply has a header without a colon" }
+        }
+        let name = std.text.ascii_lower_str(line[0..colon].clone())
+        let value = line[colon + 1..line.len()].trim()
+        headers.insert(move name, move value)
+    }
+    let body = std.bytes.Bytes.new()
+    body.push_bytes(data.view_range(end + 4, data.len()))
+    if method != "HEAD" && headers.lookup("content-length") is .Some(text) {
+        let length = try { std.num.parse_u64(text)? } catch {
+            std.Malformed { .. } => fail Failed { message: "the reply content-length is malformed" },
+            std.Overflow { .. } => fail Failed { message: "the reply content-length is too large" },
+        }
+        if body.len() != length {
+            fail Failed { message: "the length of the reply is ${body.len()}, not $length" }
+        }
+    }
+    UplRawReply { status, headers, bytes: body }
+}
+
+pub fn upl_reply_header(reply: UplRawReply, name: str) -> str {
+    reply.headers.get(name) ?? ""
+}
+
+/// Sends one whole HTTP/1.1 request over loopback and reads the reply to EOF.
+pub fn upl_request(
+    site: UplSite,
+    method: str,
+    path: str,
+    headers: Vec<(str, str)>,
+    body: [u8],
+) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    if !path.starts_with("/") {
+        fail Failed { message: "only a path of this world" }
+    }
+    let fd = upl_connect(site)?
+    let head = std.bytes.Bytes.new()
+    head.push_str("$method $path HTTP/1.1\r\n")
+    head.push_str("Host: 127.0.0.1:${site.port}\r\n")
+    head.push_str("Connection: close\r\n")
+    for pair in headers {
+        head.push_str("${pair.0}: ${pair.1}\r\n")
+    }
+    if body.len() > 0 || method != "GET" {
+        head.push_str("Content-Length: ${body.len()}\r\n")
+    }
+    head.push_str("\r\n")
+    let outcome: Result<Reply, Failed> = try {
+        upl_send_all(fd, head.view_of())?
+        if body.len() > 0 {
+            upl_send_all(fd, body)?
+        }
+        upl_set_nonblocking(fd, true)?
+        let raw = upl_read_all(fd)?
+        let parsed = upl_parse_reply(raw, method)?
+        .Ok(Reply { status: parsed.status, headers: parsed.headers, body: parsed.bytes })
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    std.sys.Net.close_quiet(move fd)
+    match outcome {
+        .Ok(reply) => reply,
+        .Err(Failed { message }) => fail Failed { message },
+    }
+}
+
+// Raw connections
+
+pub fn upl_raw_open(site: UplSite, head: str) -> UplRaw needs { std.sys.Net } fails { Failed } {
+    let fd = upl_connect(site)?
+    let outcome: Result<(), Failed> = try {
+        upl_send_all(fd, std.bytes.of_str(head).view_of())?
+        upl_set_nonblocking(fd, true)?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    match outcome {
+        .Ok(_) => UplRaw { fd },
+        .Err(Failed { message }) => {
+            std.sys.Net.close_quiet(move fd)
+            fail Failed { message }
+        },
+    }
+}
+
+pub fn upl_raw_write(mut raw: UplRaw, bytes: [u8]) needs { std.sys.Net } fails { Failed } {
+    let outcome: Result<(), Failed> = try {
+        upl_set_nonblocking(raw.fd, false)?
+        upl_send_all(raw.fd, bytes)?
+        upl_set_nonblocking(raw.fd, true)?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    match outcome {
+        .Ok(_) => {},
+        .Err(Failed { message }) => {
+            let _ = try {
+                std.sys.Net.set_nonblocking(raw.fd, true)?
+                true
+            } catch {
+                std.sys.IoError { .. } => false,
+            }
+            fail Failed { message }
+        },
+    }
+}
+
+pub fn upl_raw_try_write(mut raw: UplRaw, bytes: [u8]) needs { std.sys.Net } {
+    let _ = try {
+        upl_raw_write(mut raw, bytes)?
+        true
+    } catch {
+        Failed { .. } => false,
+    }
+}
+
+pub fn upl_raw_close(move raw: UplRaw) needs { std.sys.Net } {
+    std.sys.Net.close_quiet(move raw.fd)
+}
+
+pub fn upl_raw_rest_text(move raw: UplRaw) -> str needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let outcome: Result<std.bytes.Bytes, Failed> = try {
+        .Ok(upl_read_all(raw.fd)?)
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    std.sys.Net.close_quiet(move raw.fd)
+    match outcome {
+        .Ok(bytes) => std.text.from_utf8_lossy(bytes.view_of()),
+        .Err(Failed { message }) => fail Failed { message },
+    }
+}
+
+pub fn upl_raw_reply(move raw: UplRaw, method: str) -> UplRawReply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let outcome: Result<UplRawReply, Failed> = try {
+        let bytes = upl_read_all(raw.fd)?
+        .Ok(upl_parse_reply(bytes, method)?)
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    std.sys.Net.close_quiet(move raw.fd)
+    match outcome {
+        .Ok(reply) => reply,
+        .Err(Failed { message }) => fail Failed { message },
+    }
+}
+
+// Requests with the account token
+
+pub fn upl_answer(reply: Reply) -> UplAnswer fails { Failed } {
+    let text = std.text.from_utf8_lossy(reply.body.view_of())
+    let parsed: Option<std.json.Value> = try {
+        .Some(std.json.Value.parse(text)?)
+    } catch {
+        std.json.Bad { .. } => .None,
+    }
+    if parsed is .Some(_) {
+        upl_check_whole(text)?
+    }
+    UplAnswer { status: reply.status, text, json: parsed }
+}
+
+pub fn upl_get_ans(site: UplSite, path: str) -> UplAnswer needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let headers: Vec<(str, str)> = []
+    let reply = upl_request(site, "GET", path, headers, [])?
+    upl_answer(reply)?
+}
+
+pub fn upl_read_ans(site: UplSite, path: str) -> UplAnswer needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let sep = if path.contains("?") { "&" } else { "?" }
+    upl_get_ans(site, "${path}${sep}oauth_token=${site.token}")?
+}
+
+pub fn upl_get_auth_ans(site: UplSite, path: str, token: str) -> UplAnswer needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let headers: Vec<(str, str)> = [("authorization", "Bearer $token")]
+    let reply = upl_request(site, "GET", path, headers, [])?
+    upl_answer(reply)?
+}
+
+pub fn upl_post_ans(site: UplSite, path: str, body_json: str) -> UplAnswer needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let headers: Vec<(str, str)> = [
+        ("authorization", "Bearer ${site.token}"),
+        ("content-type", "application/json"),
+    ]
+    let body = std.bytes.of_str(body_json)
+    let reply = upl_request(site, "POST", path, headers, body.view_of())?
+    upl_answer(reply)?
+}
+
+pub fn upl_post_body(site: UplSite, path: str, body_json: str, status: u64) -> std.json.Value needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let ans = upl_post_ans(site, path, body_json)?
+    upl_check(ans.status == status, "${path}: ${ans.text}")?
+    let .Some(value) = ans.json else {
+        fail Failed { message: "$path returned no JSON: ${ans.text}" }
+    }
+    value
+}
+
+pub fn upl_post(site: UplSite, path: str, body_json: str) -> std.json.Value needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    upl_post_body(site, path, body_json, 200)?
+}
+
+pub fn upl_get_body(site: UplSite, path: str) -> std.json.Value needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let ans = upl_get_ans(site, path)?
+    upl_check(ans.status == 200, "${path}: ${ans.text}")?
+    let .Some(value) = ans.json else {
+        fail Failed { message: "$path returned no JSON: ${ans.text}" }
+    }
+    value
+}
+
+pub fn upl_read_body(site: UplSite, path: str) -> std.json.Value needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let ans = upl_read_ans(site, path)?
+    upl_check(ans.status == 200, "${path}: ${ans.text}")?
+    let .Some(value) = ans.json else {
+        fail Failed { message: "$path returned no JSON: ${ans.text}" }
+    }
+    value
+}
+
+pub fn upl_is_error(ans: UplAnswer, status: u64, kind: str) -> bool {
+    if ans.status != status {
+        return false
+    }
+    let .Some(body) = ans.json else {
+        return false
+    }
+    if body.get_view("error_type") is .Some(field) {
+        match field.as_str() {
+            .Some(text) => text == kind,
+            .None => false,
+        }
+    } else {
+        false
+    }
+}
+
+pub fn upl_error_type(ans: UplAnswer) -> Option<str> {
+    let .Some(body) = ans.json else {
+        return .None
+    }
+    if body.get_view("error_type") is .Some(field) {
+        field.as_str()
+    } else {
+        .None
+    }
+}
+
+pub fn upl_error_message(ans: UplAnswer) -> Option<str> {
+    let .Some(body) = ans.json else {
+        return .None
+    }
+    if body.get_view("error_message") is .Some(field) {
+        field.as_str()
+    } else {
+        .None
+    }
+}
+
+// Controls
+
+pub fn upl_control(site: UplSite, method: str, name: str, body_json: str) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let headers: Vec<(str, str)> = [
+        ("authorization", "Bearer ${site.secret}"),
+        ("content-type", "application/json"),
+    ]
+    let body = std.bytes.of_str(body_json)
+    let reply = upl_request(site, method, "/_putemu/$name", headers, body.view_of())?
+    if reply.status != 200 {
+        let text = std.text.from_utf8_lossy(reply.body.view_of())
+        fail Failed { message: "$method $name: status ${reply.status}: $text" }
+    }
+    reply
+}
+
+pub fn upl_at(site: UplSite, time: str) -> () needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let _ = upl_control(site, "POST", "clock", "{\"now\":\"2030-01-01T${time}Z\"}")?
+}
+
+pub fn upl_reset(site: UplSite) -> () needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let _ = upl_control(site, "POST", "reset", "")?
+}
+
+pub fn upl_set_fault(site: UplSite, operation: str, effect_json: str, times: Option<u64>) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let tail = match times {
+        .Some(count) => ",\"times\":$count",
+        .None => "",
+    }
+    let _ = upl_control(site, "POST", "fault", "{\"operation\":\"${operation}\",\"effect\":${effect_json}${tail}}")?
+}
+
+pub fn upl_fault(site: UplSite, operation: str, effect_json: str) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    upl_set_fault(site, operation, effect_json, .None)?
+}
+
+pub fn upl_release(site: UplSite, operation: str) -> u64 needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = upl_control(site, "POST", "fault/release", "{\"operation\":\"${operation}\"}")?
+    let text = std.text.from_utf8_lossy(reply.body.view_of())
+    json_u64_field(text, "released")?
+}
+
+pub fn upl_faults(site: UplSite) -> Vec<UplFaultInfo> needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = upl_control(site, "GET", "fault", "")?
+    let text = std.text.from_utf8_lossy(reply.body.view_of())
+    let body = upl_parse_value(text)?
+    let array = upl_varr(body, "faults")?
+    let out: Vec<UplFaultInfo> = []
+    for i in 0..array.len() {
+        let item = upl_vat(array, i)?
+        out.push(UplFaultInfo {
+            operation: upl_vstr(item, "operation")?,
+            times: upl_vopt_u(item, "times") ?? 0,
+            acted: upl_vu(item, "acted")?,
+            waiting: upl_vu(item, "waiting")?,
+        })
+    }
+    out
+}
+
+pub fn upl_wait_held(site: UplSite) -> () needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let end = std.sys.Clock.now() + DEADLINE_NS
+    loop {
+        let faults = upl_faults(site)?
+        if faults.len() > 0 && faults[0].waiting == 1 {
+            return
+        }
+        if std.sys.Clock.now() >= end {
+            fail Failed { message: "a held request never happened" }
+        }
+        std.sys.Clock.sleep(std.time.nanos(5_000_000))
+    }
+}
+
+pub fn upl_new_world(site: UplSite, options_json: str) -> UplSite needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = upl_control(site, "POST", "world", options_json)?
+    let text = std.text.from_utf8_lossy(reply.body.view_of())
+    upl_site_from_json(site.folder, text)?
+}
+
+priv fn upl_site_from_json(folder: str, text: str) -> UplSite fails { Failed } {
+    let body = upl_parse_value(text)?
+    let url = upl_vstr(body, "url")?
+    let token = upl_vstr(body, "token")?
+    let secret = upl_vstr(body, "secret")?
+    let video = upl_vstr(body, "video")?
+    let prefix = "http://127.0.0.1:"
+    if !url.starts_with(prefix) {
+        fail Failed { message: "the emulator names a host other than 127.0.0.1" }
+    }
+    let digits = url[prefix.len()..].clone()
+    let port = try { std.num.parse_u16(digits)? } catch {
+        std.Malformed { .. } => fail Failed { message: "the emulator start line has a malformed port" },
+        std.Overflow { .. } => fail Failed { message: "the emulator start line has an out-of-range port" },
+    }
+    UplSite { folder: folder.clone(), url, port, token, secret, video }
+}
+
+// Log and records
+
+priv fn upl_parse_log_entry(value: std.json.Value) -> UplLogEntry {
+    let operation = upl_vopt_str(value, "operation")
+    let status = upl_vopt_u(value, "status")
+    let unknown = upl_vopt_bool(value, "unknown") ?? false
+    let file = upl_vopt_u(value, "file")
+    let fault = if value.get_view("fault") is .Some(field) {
+        field.to_owned()
+    } else {
+        std.json.Value.Null
+    }
+    UplLogEntry { operation, status, unknown, file, fault }
+}
+
+pub fn upl_vopt_bool(v: std.json.Value, key: str) -> Option<bool> {
+    if v.get_view(key) is .Some(field) {
+        field.as_bool()
+    } else {
+        .None
+    }
+}
+
+pub fn upl_log(site: UplSite) -> Vec<UplLogEntry> needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = upl_control(site, "GET", "log", "")?
+    let text = std.text.from_utf8_lossy(reply.body.view_of())
+    let body = upl_parse_value(text)?
+    let array = upl_varr(body, "requests")?
+    let out: Vec<UplLogEntry> = []
+    for i in 0..array.len() {
+        out.push(upl_parse_log_entry(upl_vat(array, i)?))
+    }
+    out
+}
+
+pub fn upl_wait_left(site: UplSite, operation: str) -> UplLogEntry needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let end = std.sys.Clock.now() + DEADLINE_NS
+    loop {
+        let entries = upl_log(site)?
+        for i in 0..entries.len() {
+            let .Some(entry) = entries.get_cloned(i) else { continue }
+            if entry.status is .None {
+                match entry.operation {
+                    .Some(name) => if name == operation {
+                        return entry
+                    },
+                    .None => {},
+                }
+            }
+        }
+        if std.sys.Clock.now() >= end {
+            fail Failed { message: "an entry without a status never happened" }
+        }
+        std.sys.Clock.sleep(std.time.nanos(5_000_000))
+    }
+}
+
+pub fn upl_records(site: UplSite) -> Vec<std.json.Value> needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = upl_control(site, "GET", "records", "")?
+    let text = std.text.from_utf8_lossy(reply.body.view_of())
+    let body = upl_parse_value(text)?
+    let array = upl_varr(body, "requests")?
+    let out: Vec<std.json.Value> = []
+    for i in 0..array.len() {
+        out.push(upl_vat(array, i)?)
+    }
+    out
+}
+
+// Command line
+
+pub fn upl_binary() -> str needs { std.sys.Env } fails { Failed } {
+    binary_from_env()?
+}
+
+priv fn upl_cli_command(site: UplSite, args: Vec<str>) -> std.sys.Command needs { std.sys.Env } fails { Failed } {
+    let binary = upl_binary()?
+    let cmd = std.sys.command(binary)
+    std.sys.arg(mut cmd, "--json")
+    std.sys.arg(mut cmd, "--port")
+    std.sys.arg(mut cmd, "${site.port}")
+    for arg in args {
+        std.sys.arg(mut cmd, arg)
+    }
+    std.sys.in_dir(mut cmd, site.folder)
+    cmd.env = .Some(["HOME=${site.folder}", "XDG_CACHE_HOME=${site.folder}/cache", "TMPDIR=${site.folder}"])
+    std.sys.timeout(mut cmd, DEADLINE_NS)
+    cmd
+}
+
+pub fn upl_cli_run(site: UplSite, args: Vec<str>) -> str needs { std.sys.Env, std.sys.Process } fails { Failed } {
+    let cmd = upl_cli_command(site, args)?
+    let out = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.Nonzero { output } => fail Failed { message: "the command failed: ${output.stderr}" },
+        std.sys.IoError { kind, .. } => fail Failed { message: "the command could not run: $kind" },
+    }
+    out.stdout
+}
+
+pub fn upl_cli_log(site: UplSite, extra: Vec<str>) -> Vec<UplLogEntry> needs { std.sys.Env, std.sys.Process } fails { Failed } {
+    let args: Vec<str> = ["log"]
+    for arg in extra {
+        args.push(arg.clone())
+    }
+    let stdout = upl_cli_run(site, args)?
+    let out: Vec<UplLogEntry> = []
+    for line in stdout.split("\n") {
+        if line.is_empty() {
+            continue
+        }
+        let value = upl_parse_value(line)?
+        out.push(upl_parse_log_entry(value))
+    }
+    out
+}
+
+// Worlds and cleanup
+
+pub fn upl_case_args<E>(args: Vec<str>, body: (UplSite) -> () fails E)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Failed, E } {
+    let binary = upl_binary()?
+    let folder = try { std.r#test.TempDir.with_prefix("putilator-native-uploads")? } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "cannot make a temporary directory: $kind" },
+    }
+    defer std.r#test.TempDir.close_quiet(move folder)
+    let world = start_with_args(binary, folder.path(), args)?
+    let site = upl_site(world)
+    defer stop(move world)
+    body(site)?
+}
+
+pub fn upl_case_two<E>(body: (UplSite, UplSite) -> () fails E)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Failed, E } {
+    let binary = upl_binary()?
+    let folder = try { std.r#test.TempDir.with_prefix("putilator-native-uploads")? } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "cannot make a temporary directory: $kind" },
+    }
+    defer std.r#test.TempDir.close_quiet(move folder)
+    let world = start(binary, folder.path())?
+    let site = upl_site(world)
+    defer stop(move world)
+    let folder2 = try { std.r#test.TempDir.with_prefix("putilator-native-uploads")? } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "cannot make a temporary directory: $kind" },
+    }
+    defer std.r#test.TempDir.close_quiet(move folder2)
+    let world2 = start(binary, folder2.path())?
+    let site2 = upl_site(world2)
+    defer stop(move world2)
+    body(site, site2)?
+}
+
+// Downloads, follows and uploads
+
+pub fn upl_path(site: UplSite, link: str) -> str fails { Failed } {
+    let path = if link.starts_with("/") {
+        link.clone()
+    } else if link.starts_with("${site.url}/") {
+        link[site.url.len()..].clone()
+    } else {
+        fail Failed { message: "a reply links to another host: $link" }
+    }
+    let clean = try {
+        let at = path.find("#")?
+        path[0..at].clone()
+    } catch {
+        NotFound => path.clone(),
+    }
+    if !clean.starts_with("/") {
+        fail Failed { message: "a reply links to another host: $link" }
+    }
+    clean
+}
+
+pub fn upl_follow(site: UplSite, link: str) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let path = upl_path(site, link)?
+    let headers: Vec<(str, str)> = []
+    let mut_reply = upl_request(site, "GET", path, headers, [])?
+    let count: u64 = 0
+    while count < 10 && mut_reply.status >= 300 && mut_reply.status <= 399 {
+        let next = upl_path(site, reply_header(mut_reply, "location"))?
+        let headers2: Vec<(str, str)> = []
+        mut_reply = upl_request(site, "GET", next, headers2, [])?
+        count += 1
+    }
+    if mut_reply.status != 200 {
+        fail Failed { message: "following $link returned ${mut_reply.status}" }
+    }
+    mut_reply
+}
+
+pub fn upl_download(site: UplSite, id: u64) -> std.bytes.Bytes needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = upl_follow(site, "/v2/files/${id}/download?oauth_token=${site.token}")?
+    reply.body
+}
+
+pub fn upl_download_token(site: UplSite) -> str needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let body = upl_read_body(site, "/v2/account/info?download_token=1")?
+    let info = upl_vget(body, "info")?
+    let token = upl_vstr(info, "download_token")?
+    upl_check(token != site.token, "the download token is the account token")?
+    token
+}
+
+pub fn upl_latest_event(site: UplSite) -> std.json.Value needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let body = upl_read_body(site, "/v2/events/list?per_page=1")?
+    let events = upl_varr(body, "events")?
+    upl_vat(events, 0)?
+}
+
+pub fn upl_download_torrent(site: UplSite, event: std.json.Value) -> std.bytes.Bytes needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let token = upl_download_token(site)?
+    let id = upl_vu(event, "id")?
+    let source = upl_vstr(event, "source")?
+    let expected = "${site.url}/v2/events/${id}/torrent?oauth_token=${token}"
+    upl_check(source == expected, "the event source is $source")?
+    let reply = upl_follow(site, source)?
+    reply.body
+}
+
+pub fn upl_names(site: UplSite, folder: u64) -> Vec<str> needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let body = upl_read_body(site, "/v2/files/list?parent_id=${folder}")?
+    let files = upl_varr(body, "files")?
+    let out: Vec<str> = []
+    for i in 0..files.len() {
+        let file = upl_vat(files, i)?
+        out.push(upl_vstr(file, "name")?)
+    }
+    out
+}
+
+pub fn upl_has_name(names: Vec<str>, wanted: str) -> bool {
+    for name in names {
+        if name == wanted {
+            return true
+        }
+    }
+    false
+}
+
+pub fn upl_form(name: str, parent: u64, content: [u8]) -> std.bytes.Bytes {
+    let part = "--x\r\ncontent-disposition: form-data; name="
+    let out = std.bytes.Bytes.new()
+    out.push_str("${part}\"file\"; filename=\"blob\"\r\n\r\n")
+    out.push_bytes(content)
+    out.push_str("\r\n${part}\"filename\"\r\n\r\n${name}\r\n${part}\"parent_id\"\r\n\r\n${parent}\r\n--x--\r\n")
+    out
+}
+
+pub fn upl_begin_form(site: UplSite, token: str, length: u64) -> UplRaw needs { std.sys.Net } fails { Failed } {
+    let head = "POST /v2/files/upload HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nAuthorization: Bearer ${token}\r\nContent-Length: ${length}\r\nContent-Type: multipart/form-data; boundary=x\r\n\r\n"
+    upl_raw_open(site, head)?
+}
+
+pub fn upl_send_form(site: UplSite, body: std.bytes.Bytes, token: str) -> UplFormReply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let raw = upl_begin_form(site, token, body.len())?
+    let wrote: Result<(), Failed> = try {
+        upl_raw_write(mut raw, body.view_of())?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    match wrote {
+        .Err(Failed { message }) => {
+            upl_raw_close(move raw)
+            fail Failed { message }
+        },
+        .Ok(_) => {},
+    }
+    let reply = upl_raw_reply(move raw, "POST")?
+    let text = std.text.from_utf8_lossy(reply.bytes.view_of())
+    UplFormReply { status: reply.status, json: upl_parse_value(text)? }
+}
+
+pub fn upl_upload(site: UplSite, name: str, content: [u8]) -> UplFormReply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let body = upl_form(name, UPL_FILMS, content)
+    upl_send_form(site, body, site.token)?
+}
+
+// Resumable uploads
+
+pub fn upl_path_of(site: UplSite, address: str) -> str fails { Failed } {
+    if !address.starts_with("${site.url}/") {
+        fail Failed { message: "an upload address names another host: $address" }
+    }
+    address[site.url.len()..].clone()
+}
+
+pub fn upl_tus(
+    site: UplSite,
+    method: str,
+    address: str,
+    headers: Vec<(str, str)>,
+    body: [u8],
+) -> UplRawReply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let path = upl_path_of(site, address)?
+    let head = std.bytes.Bytes.new()
+    head.push_str("$method $path HTTP/1.1\r\n")
+    head.push_str("host: 127.0.0.1:${site.port}\r\n")
+    head.push_str("connection: close\r\n")
+    head.push_str("authorization: token ${site.token}\r\n")
+    head.push_str("origin: http://localhost:3000\r\n")
+    head.push_str("tus-resumable: 1.0.0\r\n")
+    if method != "HEAD" {
+        head.push_str("content-length: ${body.len()}\r\n")
+    }
+    for pair in headers {
+        head.push_str("${pair.0}: ${pair.1}\r\n")
+    }
+    head.push_str("\r\n")
+    let raw = upl_raw_open(site, std.text.from_utf8_lossy(head.view_of()))?
+    if body.len() > 0 {
+        let wrote: Result<(), Failed> = try {
+            upl_raw_write(mut raw, body)?
+            .Ok(())
+        } catch {
+            Failed { message } => .Err(Failed { message }),
+        }
+        match wrote {
+            .Ok(_) => {},
+            .Err(Failed { message }) => {
+                upl_raw_close(move raw)
+                fail Failed { message }
+            },
+        }
+    }
+    upl_raw_reply(move raw, method)?
+}
+
+pub fn upl_create(site: UplSite, name: str, parent: str, length: u64) -> UplRawReply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let headers: Vec<(str, str)> = [
+        ("upload-length", "${length}"),
+        ("upload-metadata", "callback_url ,name ${name},parent_id ${parent},type "),
+    ]
+    upl_tus(site, "POST", "${site.url}/files/", headers, [])?
+}
+
+pub fn upl_begin(site: UplSite, length: u64) -> str needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let created = upl_create(site, UPL_NAME_B64, UPL_FILMS_B64, length)?
+    upl_check(created.status == 201, "creating an upload returned ${created.status}")?
+    let location = upl_reply_header(created, "location")
+    upl_check(!location.is_empty(), "creating an upload returned no location")?
+    location
+}
+
+pub fn upl_patch(site: UplSite, address: str, offset: u64, bytes: [u8]) -> UplRawReply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let headers: Vec<(str, str)> = [
+        ("upload-offset", "${offset}"),
+        ("content-type", UPL_PART),
+    ]
+    upl_tus(site, "PATCH", address, headers, bytes)?
+}
+
+pub fn upl_head(site: UplSite, address: str) -> UplRawReply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let headers: Vec<(str, str)> = []
+    upl_tus(site, "HEAD", address, headers, [])?
+}
+
+pub fn upl_patch_some(site: UplSite, address: str, content: [u8], sent: u64) -> UplRaw needs { std.sys.Net } fails { Failed } {
+    let path = upl_path_of(site, address)?
+    let head = "PATCH $path HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\nAuthorization: token ${site.token}\r\nUpload-Offset: 0\r\nContent-Length: ${content.len()}\r\nContent-Type: ${UPL_PART}\r\n\r\n"
+    let raw = upl_raw_open(site, head)?
+    upl_raw_try_write(mut raw, content[0..sent])
+    raw
+}
+
+pub fn upl_patch_without_end(
+    site: UplSite,
+    address: str,
+    bytes: [u8],
+    offset: u64,
+    end: str,
+) -> UplRaw needs { std.sys.Net } fails { Failed } {
+    let path = upl_path_of(site, address)?
+    let hex = std.text.fmt_hex_u64(bytes.len, 1)
+    let head = "PATCH $path HTTP/1.1\r\nHost: 127.0.0.1\r\nTransfer-Encoding: chunked\r\nAuthorization: token ${site.token}\r\nUpload-Offset: ${offset}\r\nConnection: close\r\nContent-Type: ${UPL_PART}\r\n\r\n${hex}\r\n"
+    let raw = upl_raw_open(site, head)?
+    let chunk = std.bytes.Bytes.new()
+    chunk.push_bytes(bytes)
+    chunk.push_str("\r\n${end}")
+    let wrote: Result<(), Failed> = try {
+        upl_raw_write(mut raw, chunk.view_of())?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    match wrote {
+        .Err(Failed { message }) => {
+            upl_raw_close(move raw)
+            fail Failed { message }
+        },
+        .Ok(_) => {},
+    }
+    raw
+}
+
+pub fn upl_offset_of(site: UplSite, address: str) -> u64 needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = upl_head(site, address)?
+    upl_check(reply.status == 200, "HEAD returned ${reply.status}")?
+    let offset = upl_reply_header(reply, "upload-offset")
+    upl_check(upl_is_digits(offset), "upload-offset is $offset")?
+    try { std.num.parse_u64(offset)? } catch {
+        std.Malformed { .. } => fail Failed { message: "upload-offset is $offset" },
+        std.Overflow { .. } => fail Failed { message: "upload-offset is too large" },
+    }
+}
+
+pub fn upl_has_content(site: UplSite, id: str, content: [u8]) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    upl_check(upl_is_digits(id), "file id is $id")?
+    let file_id = try { std.num.parse_u64(id)? } catch {
+        std.Malformed { .. } => fail Failed { message: "file id is $id" },
+        std.Overflow { .. } => fail Failed { message: "file id is too large" },
+    }
+    let body = upl_read_body(site, "/v2/files/${id}")?
+    let file = upl_vget(body, "file")?
+    upl_check(upl_vstr(file, "name")? == "Tide.bin", "the file name is not Tide.bin")?
+    upl_check(upl_vu(file, "parent_id")? == UPL_FILMS, "the file parent is not Films")?
+    let downloaded = upl_download(site, file_id)?
+    upl_check(std.bytes.eq(downloaded.view_of(), content), "the downloaded bytes differ")?
+}
+
+pub fn upl_add_torrent(site: UplSite, bytes: [u8]) -> str needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let created = upl_create(site, UPL_TORRENT_B64, UPL_FILMS_B64, bytes.len())?
+    upl_check(created.status == 201, "creating a torrent upload returned ${created.status}")?
+    let done = upl_patch(site, upl_reply_header(created, "location"), 0, bytes)?
+    upl_check(done.status == 204, "finishing a torrent upload returned ${done.status}")?
+    upl_check(upl_reply_header(done, "putio-file-id").is_empty(), "a torrent upload made a file")?
+    let id = upl_reply_header(done, "putio-transfer-id")
+    upl_check(upl_is_digits(id), "putio-transfer-id is $id")?
+    id
+}
+
+pub fn upl_is_stored(site: UplSite, bytes: u64) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let room = 64 * UPL_MB - bytes
+    let answers: Vec<u64> = []
+    for length in [room, room + 1] {
+        let created = upl_create(site, UPL_NAME_B64, UPL_FILMS_B64, length)?
+        answers.push(created.status)
+    }
+    upl_check(answers.len() == 2 && answers[0] == 201 && answers[1] == 413,
+        "not ${bytes} bytes: ${answers[0]}, ${answers[1]}")?
+}
+
+pub fn upl_video() -> Vec<u8> needs { std.sys.Fs } fails { Failed } {
+    try { std.sys.Fs.read("../../assets/counter.mp4")? } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "cannot read the sample video: $kind" },
+    }
+}
