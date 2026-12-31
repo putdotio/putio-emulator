@@ -1,0 +1,217 @@
+namespace putilator
+
+priv fn updates_test_call(operation: str, session: str, action: str, text: str) -> Call {
+    let c = Call {
+        operation: operation.clone(),
+        method: "POST",
+        path: "/socket/sockjs/000/$session/$action",
+        base: "http://putemu.test",
+        now: 1_767_607_200,
+    }
+    c.form.insert("text", text.clone())
+    move c
+}
+
+priv fn updates_test_open(mut w: World, session: str) -> UpdatesConnection {
+    let r = updates_reply(mut w, updates_test_call("updates.open", session, "xhr_streaming", ""))
+    if r.updates is .Some(connection) { return connection.clone() }
+    UpdatesConnection {}
+}
+
+priv fn updates_test_send(mut w: World, session: str, text: str) -> u16 {
+    updates_reply(mut w, updates_test_call("updates.send", session, "xhr_send", text)).status
+}
+
+/// Opens a connection and reads its first bytes and its `o`.
+priv fn updates_test_started(mut w: World, session: str) -> UpdatesConnection {
+    let connection = updates_test_open(mut w, session)
+    let _ = updates_drain(mut w, mut connection, 0, 0)
+    let _ = updates_drain(mut w, mut connection, 0, 0)
+    move connection
+}
+
+priv fn updates_test_row(id: u64, parent: u64, name: str) -> UpdatesRow {
+    UpdatesRow { id, parent, json: "{\"id\":$id,\"name\":\"$name\"}" }
+}
+
+/// A signed in client that has read its `o` and knows nothing yet.
+priv fn updates_test_session() -> Updates {
+    let u = Updates {}
+    u.sessions.push(UpdatesSession { name: "000/one", connection: 1, is_new: false, is_signed_in: true })
+    move u
+}
+
+priv fn updates_test_connection() -> UpdatesConnection {
+    UpdatesConnection { session: "000/one", number: 1, is_started: true }
+}
+
+test "updates say that there is no web socket" {
+    let w = World {}
+    let r = updates_reply(mut w, updates_test_call("updates.info", "", "", ""))
+    assert r.status == 200
+    assert r.body.to_str()? == "{\"cookie_needed\":false,\"entropy\":1,\"origins\":[\"*:*\"],\"websocket\":false}"
+}
+
+test "updates open with 2 KB and then an o" {
+    let w = World {}
+    let connection = updates_test_open(mut w, "one")
+    let first = updates_drain(mut w, mut connection, 0, 0)
+    assert first.text.len() == 2049 && first.text.ends_with("h\n") && !first.close
+    let second = updates_drain(mut w, mut connection, 0, 0)
+    assert second.text == "o\n" && !second.close
+    let third = updates_drain(mut w, mut connection, 0, 0)
+    assert third.text == "" && !third.close
+}
+
+test "updates beat only after a quiet time" {
+    let w = World {}
+    let connection = updates_test_started(mut w, "one")
+    assert updates_drain(mut w, mut connection, 0, 4_999).text == ""
+    assert updates_drain(mut w, mut connection, 0, 5_000).text == "h\n"
+    assert updates_drain(mut w, mut connection, 0, 9_999).text == ""
+    assert updates_drain(mut w, mut connection, 0, 10_000).text == "h\n"
+}
+
+test "updates refuse a wrong token and forget the session" {
+    let w = World {}
+    let connection = updates_test_started(mut w, "one")
+    assert updates_test_send(mut w, "one", "[\"nope\"]") == 204
+    assert updates_test_send(mut w, "one", "[\"putemu-push-token\"]") == 404
+    let last = updates_drain(mut w, mut connection, 0, 0)
+    assert last.text == "c[4001,\"Unauthorized\"]\n" && last.close
+    let after = updates_drain(mut w, mut connection, 0, 60_000)
+    assert after.text == "" && after.close
+    assert updates_test_send(mut w, "one", "[\"putemu-push-token\"]") == 404
+}
+
+test "updates refuse other messages without ending the session" {
+    let w = World {}
+    assert updates_test_send(mut w, "one", "[\"putemu-push-token\"]") == 404
+    let connection = updates_test_started(mut w, "one")
+    assert updates_test_send(mut w, "one", "") == 400
+    assert updates_test_send(mut w, "one", "{\"a\":1}") == 400
+    assert updates_test_send(mut w, "one", "[1]") == 400
+    assert updates_test_send(mut w, "one", "[]") == 501
+    assert updates_test_send(mut w, "one", "[\"putemu-push-token\",\"more\"]") == 501
+    assert updates_test_send(mut w, "one", "[\"putemu-push-token\"]") == 204
+    assert updates_test_send(mut w, "one", "[\"putemu-push-token\"]") == 501
+    assert !updates_drain(mut w, mut connection, 0, 0).close
+}
+
+test "only the last connection of a session hears updates" {
+    let w = World {}
+    let old = updates_test_started(mut w, "one")
+    let other = updates_test_started(mut w, "two")
+    let new = updates_test_open(mut w, "one")
+    let last = updates_drain(mut w, mut old, 0, 0)
+    assert last.text == "c[2010,\"Another connection still open\"]\n" && last.close
+    assert !updates_drain(mut w, mut other, 0, 0).close
+    let _ = updates_drain(mut w, mut new, 0, 0)
+    // The session is not new, so there is no second `o`.
+    let next = updates_drain(mut w, mut new, 0, 0)
+    assert next.text == "" && !next.close
+}
+
+test "a client that comes back hears what it missed" {
+    let w = World { files: sample_files() }
+    let old = updates_test_started(mut w, "one")
+    assert updates_test_send(mut w, "one", "[\"putemu-push-token\"]") == 204
+    assert updates_drain(mut w, mut old, 0, 0).text == ""
+    updates_disconnect(mut w, old, 1_000)
+    let .Some(i) = file_index(w.files, 1001) else {
+        assert false
+        return
+    }
+    w.files.items[i].name = "New.mp4"
+    updates_tick(mut w, 30_999)
+    let new = updates_test_open(mut w, "one")
+    let _ = updates_drain(mut w, mut new, 0, 30_999)
+    let text = updates_drain(mut w, mut new, 0, 30_999).text
+    assert text.starts_with("a[") && text.contains("file_update") && text.contains("New.mp4")
+    assert updates_drain(mut w, mut new, 0, 31_000).text == ""
+}
+
+test "updates forget a client that stays away" {
+    let w = World {}
+    let old = updates_test_started(mut w, "one")
+    updates_disconnect(mut w, old, 1_000)
+    updates_tick(mut w, 31_000)
+    let _ = updates_test_open(mut w, "two")
+    assert updates_test_send(mut w, "one", "[\"putemu-push-token\"]") == 404
+    let late = updates_drain(mut w, mut old, 0, 31_000)
+    assert late.text == "" && late.close
+}
+
+test "an old connection cannot end the wait of a new one" {
+    let w = World {}
+    let old = updates_test_started(mut w, "one")
+    let _ = updates_test_open(mut w, "one")
+    updates_disconnect(mut w, old, 20_000)
+    assert w.updates.sessions[0].asked_ms == 0
+}
+
+test "a reset ends updates, even when the numbers start again" {
+    let w = World {}
+    let old = updates_test_started(mut w, "one")
+    let next = World { generation: 1 }
+    let new = updates_test_open(mut next, "one")
+    assert new.number == old.number
+    let last = updates_drain(mut next, mut old, 0, 0)
+    assert last.text == "" && last.close
+    assert !updates_drain(mut next, mut new, 0, 0).close
+}
+
+test "updates name every change of a file" {
+    let old = UpdatesSnapshot { files: [
+        updates_test_row(1, 101, "same"), updates_test_row(2, 101, "old"),
+        updates_test_row(3, 101, "moved"), updates_test_row(4, 101, "gone"),
+    ] }
+    let new = UpdatesSnapshot { files: [
+        updates_test_row(1, 101, "same"), updates_test_row(2, 101, "new"),
+        updates_test_row(3, 102, "moved"), updates_test_row(5, 101, "made"),
+    ] }
+    let updates = updates_between(old, new)
+    assert updates.len() == 4
+    assert updates[0] == "{\"type\":\"file_update\",\"value\":{\"id\":2,\"name\":\"new\"}}"
+    assert updates[1] == "{\"type\":\"file_move\",\"value\":{\"old_parent_id\":101,\"id\":3,\"name\":\"moved\"}}"
+    assert updates[2] == "{\"type\":\"file_create\",\"value\":{\"id\":5,\"name\":\"made\"}}"
+    assert updates[3] == "{\"type\":\"file_delete\",\"value\":{\"id\":4,\"name\":\"gone\"}}"
+}
+
+test "updates count transfers only when their number changes" {
+    let old = UpdatesSnapshot { transfers: [updates_test_row(1, 0, "a")] }
+    let swapped = UpdatesSnapshot { transfers: [updates_test_row(2, 0, "b")] }
+    let updates = updates_between(old, swapped)
+    assert updates.len() == 2
+    assert updates[0].contains("transfer_create") && updates[1].contains("transfer_delete")
+    let changed = UpdatesSnapshot { transfers: [updates_test_row(1, 0, "c")] }
+    let update = updates_between(old, changed)
+    assert update.len() == 1 && update[0].contains("transfer_update")
+    let gone = updates_between(old, UpdatesSnapshot {})
+    assert gone.len() == 2
+    assert gone[1] == "{\"type\":\"transfers_count\",\"value\":0}"
+}
+
+test "updates say when a conversion starts or changes, not when it goes" {
+    let none = UpdatesSnapshot {}
+    let one = UpdatesSnapshot { conversions: [updates_test_row(1, 0, "a")] }
+    let two = UpdatesSnapshot { conversions: [updates_test_row(1, 0, "b")] }
+    assert updates_between(none, one).len() == 1
+    assert updates_between(one, two)[0] == "{\"type\":\"mp4_update\",\"value\":{\"id\":1,\"name\":\"b\"}}"
+    assert updates_between(one, one).is_empty()
+    assert updates_between(one, none).is_empty()
+}
+
+test "changes between two looks become one frame with the last state" {
+    let u = updates_test_session()
+    let connection = updates_test_connection()
+    let first = UpdatesSnapshot { transfers: [updates_test_row(1, 0, "a")] }
+    let _ = updates_advance(mut u, mut connection, move first, 0)
+    // It had other names in between, and nobody looked.
+    let last = UpdatesSnapshot { transfers: [updates_test_row(1, 0, "z")] }
+    let chunk = updates_advance(mut u, mut connection, last.clone(), 5_000)
+    assert chunk.text == "a[\"{\\\"type\\\":\\\"transfer_update\\\",\\\"value\\\":{\\\"id\\\":1,\\\"name\\\":\\\"z\\\"}}\"]\n"
+    // News is a word too, so the next heartbeat waits.
+    assert updates_advance(mut u, mut connection, last.clone(), 9_999).text == ""
+    assert updates_advance(mut u, mut connection, move last, 10_000).text == "h\n"
+}

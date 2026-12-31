@@ -1,0 +1,410 @@
+namespace putilator
+
+/// These keep the memory small. They are not limits of put.io.
+priv const ACCOUNT_CONFIG_KEYS: u64 = 1111
+priv const ACCOUNT_CONFIG_VALUE: u64 = 44_444
+
+priv const ACCOUNT_USER_ID: u64 = 1
+priv const ACCOUNT_DAY: i64 = 86_400
+
+/// Signs a client in for live updates.
+priv const ACCOUNT_PUSH_TOKEN: str = "putemu-push-token"
+
+/// The name, the kind and the first value (as JSON) of each setting that a client can change.
+priv const ACCOUNT_SETTINGS: [(str, str, str); 29] = [
+    ("beta_user", "flag", "false"),
+    ("callback_url", "text", "\"\""),
+    ("dark_theme", "flag", "false"),
+    ("default_download_folder", "number", "0"),
+    ("diagnostics_enabled", "flag", "false"),
+    ("dont_autoselect_subtitles", "flag", "false"),
+    ("fluid_layout", "flag", "false"),
+    ("hide_subtitles", "flag", "false"),
+    ("history_enabled", "flag", "true"),
+    ("is_invisible", "flag", "false"),
+    ("locale", "text", "null"),
+    ("login_mails_enabled", "flag", "true"),
+    ("next_episode", "flag", "true"),
+    ("played_threshold_percent", "number", "83"),
+    ("product_analytics_enabled", "flag", "false"),
+    ("pushover_token", "text", "\"\""),
+    ("show_optimistic_usage", "flag", "false"),
+    ("sort_by", "sort", "\"NAME_ASC\""),
+    ("start_from", "flag", "true"),
+    ("subtitle_languages", "text", "[\"eng\",null]"),
+    ("theater_mode", "flag", "false"),
+    ("theme", "theme", "\"auto\""),
+    ("transfer_sort_by", "text", "null"),
+    ("trash_enabled", "flag", "true"),
+    ("tunnel_route_name", "text", "\"default\""),
+    ("two_factor_enabled", "two_factor", "false"),
+    ("use_private_download_ip", "flag", "false"),
+    ("use_start_from", "flag", "true"),
+    ("video_player", "text", "null"),
+]
+
+pub struct Account {
+    /// `active`, `inactive` or `stranger`.
+    pub status: str = "active",
+    pub days_until_files_are_deleted: Option<u64> = .None,
+    pub username: str = "robin",
+    pub mail: str = "robin@example.com",
+    pub disk_size: u64 = 111_222_333_444,
+    pub sort_by: str = "NAME_ASC",
+    pub history_enabled: bool = true,
+    pub two_factor: bool = false,
+    /// The other settings that a client changed, as JSON. `account_setting` reads all of them.
+    pub changed: Map<str, str> = Map.new(),
+    /// What clients keep for themselves, as JSON.
+    pub config: Map<str, str> = account_first_config(),
+}
+
+priv fn account_first_config() -> Map<str, str> {
+    let config: Map<str, str> = Map.new()
+    config.insert("autoplay_next_video", "true")
+    config
+}
+
+/// The JSON of a setting, or an empty text for a name that is not a setting.
+pub fn account_setting(a: Account, name: str) -> str {
+    match name {
+        "sort_by" => quote(a.sort_by),
+        "history_enabled" => account_bool(a.history_enabled),
+        "two_factor_enabled" => account_bool(a.two_factor),
+        _ => a.changed.get_cloned(name) ?? account_first_setting(name),
+    }
+}
+
+pub fn account_is_on(a: Account, name: str) -> bool {
+    account_setting(a, name) == "true"
+}
+
+/// Where a new transfer saves its file when its client names no folder.
+pub fn default_download_folder(a: Account) -> u64 {
+    std.num.parse_u64(account_setting(a, "default_download_folder")) ?? 0
+}
+
+priv fn account_first_setting(name: str) -> str {
+    for row in ACCOUNT_SETTINGS {
+        if row.0 == name { return row.2.clone() }
+    }
+    ""
+}
+
+priv fn account_bool(on: bool) -> str {
+    if on { "true" } else { "false" }
+}
+
+pub fn account_reply(mut w: World, c: Call) -> Reply {
+    match c.operation {
+        "account.info" => account_info(w, c),
+        "account.settings" => ok("\"settings\":${account_settings_json(w.account)}"),
+        "account.settings.save" => account_save_settings(mut w, c),
+        "account.confirmations" => ok("\"confirmations\":[]"),
+        "account.routes" => account_routes(c),
+        // The sample account has no plan, and nothing else about payments is known.
+        "account.plan" => ok("\"expiration_date\":null,\"extend_30\":null,\"extend_365\":null,\"has_pending_payment\":false,\"last_payment\":null,\"pending_bitpay\":null,\"plan\":null"),
+        "account.ifttt" => ok("\"enabled\":false"),
+        "rss.list" => ok("\"feeds\":[]"),
+        "account.clear" => account_clear(mut w, c),
+        "config" => ok("\"config\":${account_object_json(w.account.config)}"),
+        "config.save" => account_save_config(mut w, c),
+        "config.get" => account_config_value(w.account, c.key),
+        "config.set" => account_set_config(mut w, c),
+        "config.delete" => {
+            let _ = w.account.config.remove(c.key)
+            ok("")
+        },
+        "media.avatar" => Reply { content_type: "image/png", body: asset_bytes("icon.png") },
+        _ => unknown("putemu does not answer ${c.operation} yet"),
+    }
+}
+
+priv fn account_settings_json(a: Account) -> str {
+    let out: str = "{"
+    for row in ACCOUNT_SETTINGS {
+        if out.len() > 1 { out.push(",") }
+        out.push(quote(row.0))
+        out.push(":")
+        out.push(account_setting(a, row.0))
+    }
+    out.push("}")
+    out
+}
+
+/// An object of values that are JSON already, with its keys in order.
+priv fn account_object_json(values: Map<str, str>) -> str {
+    let keys = values.keys()
+    keys.sort()
+    let out: str = "{"
+    for key in keys {
+        if out.len() > 1 { out.push(",") }
+        out.push(quote(key))
+        out.push(":")
+        out.push(values.get_cloned(key) ?? "null")
+    }
+    out.push("}")
+    out
+}
+
+priv fn account_text_is_on(text: str) -> bool {
+    match text {
+        "1" | "true" | "True" | "yes" => true,
+        _ => false,
+    }
+}
+
+/// A flag of the body. The same name in the address does not count.
+priv fn account_form_flag(c: Call, name: str) -> bool {
+    account_text_is_on(c.form.get_cloned(name) ?? "")
+}
+
+/// A flag of the address that only `1` turns on.
+priv fn account_strict_flag(c: Call, name: str) -> bool {
+    (c.query.get_cloned(name) ?? "") == "1"
+}
+
+/// The text of a JSON string, or nothing for any other JSON.
+priv fn account_string(raw: str) -> Option<str> {
+    if !raw.starts_with("\"") { return .None }
+    (try std.json.decode<str>(raw)).ok()
+}
+
+/// JSON without the spaces that its client sent.
+priv fn account_compact(raw: str) -> str {
+    let .Some(value) = (try std.json.Value.parse(raw)).ok() else { return raw.clone() }
+    value.encode()
+}
+
+/// A form also gives `{}` as its JSON, so only the header tells them apart.
+priv fn account_sent_json(c: Call) -> bool {
+    let header = std.text.ascii_lower_str(c.headers.get_cloned("content-type") ?? "")
+    header.starts_with("application/json") && !c.json.is_empty() && c.json != "null"
+}
+
+// Settings
+
+/// Reads each setting with the type that it has now, as JSON or as a form.
+/// One wrong value leaves all settings as they are.
+priv fn account_save_settings(mut w: World, c: Call) -> Reply {
+    let dropped: Vec<str> = []
+    for name in c.form.keys() {
+        if account_first_setting(name).is_empty() { dropped.push(quote(name)) }
+    }
+    if !dropped.is_empty() {
+        dropped.sort()
+        let names = std.text.join(dropped, ", ")
+        return unknown("putemu does not change [$names] yet")
+    }
+    // Two-factor changes only with a code. A client can also send the value back as it is.
+    let two_factor = w.account.two_factor
+    let wanted = json_raw(c.json, "two_factor_enabled").trim()
+    if wanted.starts_with("{") {
+        let code = account_string(json_raw(wanted, "code").trim()) ?? ""
+        if auth_two_factor_error(code) is .Some(error) { return error.clone() }
+        two_factor = json_raw(wanted, "enable").trim() == "true"
+    } else if c.form.get_cloned("two_factor_enabled") is .Some(text) {
+        if account_text_is_on(text) != two_factor {
+            return unknown("putemu changes two-factor only with a code, as JSON")
+        }
+    }
+    let changes: Vec<(str, str)> = []
+    for row in ACCOUNT_SETTINGS {
+        let name = row.0.clone()
+        if name == "two_factor_enabled" { continue }
+        let .Some(text) = c.form.get_cloned(name) else { continue }
+        let raw = json_raw(c.json, name).trim()
+        let .Some(value) = account_new_value(name, row.1, text, raw) else {
+            return api_error(400, "INVALID_VALUE", "Invalid value for $name")
+        }
+        if name == "callback_url" && !account_valid_callback(value) {
+            return api_error(400, "INVALID_CALLBACK_URL", "Invalid callback URL")
+        }
+        changes.push((name, value))
+    }
+    w.account.two_factor = two_factor
+    for change in changes {
+        account_change(mut w, change.0, change.1)
+    }
+    ok("")
+}
+
+/// The JSON of a new value, or nothing if the setting cannot have it.
+/// `raw` is empty when the client sent a form.
+priv fn account_new_value(name: str, kind: str, text: str, raw: str) -> Option<str> {
+    match kind {
+        "flag" => {
+            if name == "history_enabled" && !accepts(.Flag, text) { return .None }
+            if raw.is_empty() { return .Some(account_bool(account_text_is_on(text))) }
+            if raw == "true" || raw == "false" { .Some(raw.clone()) } else { .None }
+        },
+        "number" => {
+            let .Some(number) = (try std.num.parse_u64(text)).ok() else { return .None }
+            if name == "played_threshold_percent" && number > 100 { return .None }
+            .Some("$number")
+        },
+        "sort" => if account_is_sort(text) { .Some(quote(text)) } else { .None },
+        "theme" => if text == "dark" || text == "light" || text == "auto" { .Some(quote(text)) } else { .None },
+        _ => {
+            if !raw.is_empty() { return .Some(account_compact(raw)) }
+            if name == "subtitle_languages" { return .Some(account_codes_json(text)) }
+            .Some(quote(text))
+        },
+    }
+}
+
+priv fn account_is_sort(text: str) -> bool {
+    match text {
+        "NAME_ASC" | "NAME_DESC" | "SIZE_ASC" | "SIZE_DESC" | "DATE_ASC" | "DATE_DESC" => true,
+        "MODIFIED_ASC" | "MODIFIED_DESC" | "TYPE_ASC" | "TYPE_DESC" | "WATCH_ASC" | "WATCH_DESC" => true,
+        _ => false,
+    }
+}
+
+priv fn account_codes_json(text: str) -> str {
+    let codes: Vec<str> = []
+    for code in text.split(",") {
+        if !code.is_empty() { codes.push(quote(code)) }
+    }
+    let list = std.text.join(codes, ",")
+    "[$list]"
+}
+
+priv fn account_valid_callback(raw: str) -> bool {
+    let .Some(text) = account_string(raw) else { return false }
+    if text.is_empty() { return true }
+    let .Some(url) = (try std.url.parse(text)).ok() else { return false }
+    let scheme = std.text.ascii_lower_str(url.scheme)
+    (scheme == "http" || scheme == "https") && !url.host.is_empty()
+}
+
+priv fn account_change(mut w: World, name: str, value: str) {
+    match name {
+        "sort_by" => { w.account.sort_by = account_string(value) ?? "NAME_ASC" },
+        "history_enabled" => {
+            w.account.history_enabled = value == "true"
+            if !w.account.history_enabled { clear_history(mut w.transfers) }
+        },
+        _ => {
+            if name == "start_from" && value == "false" { account_clear_positions(mut w.files) }
+            w.account.changed.insert(name.clone(), value.clone())
+        },
+    }
+}
+
+/// Files in the trash lose their positions too.
+priv fn account_clear_positions(mut files: Files) {
+    for file in mut files.items { file.start_from = 0 }
+    for entry in mut files.trash {
+        for file in mut entry.files { file.start_from = 0 }
+    }
+}
+
+// Clear
+
+/// Clears only what the client names. No feeds exist, so their flags change nothing.
+priv fn account_clear(mut w: World, c: Call) -> Reply {
+    if account_form_flag(c, "files") {
+        // The root stays. Everything else is below it.
+        w.files.items.retain { file => file.id == 0 }
+    }
+    if account_form_flag(c, "trash") { w.files.trash.clear() }
+    if account_form_flag(c, "history") { clear_history(mut w.transfers) }
+    let active = account_form_flag(c, "active_transfers")
+    let finished = account_form_flag(c, "finished_transfers")
+    if active || finished { clear_transfers(mut w.transfers, active, finished) }
+    if account_form_flag(c, "friends") { clear_friends(mut w.sharing) }
+    ok("")
+}
+
+// Config
+
+priv fn account_save_config(mut w: World, c: Call) -> Reply {
+    if !account_sent_json(c) { return unknown("putemu reads a config only as JSON") }
+    let raw = json_raw(c.json, "config").trim()
+    if !raw.starts_with("{") { return invalid_value("config") }
+    let sent = json_pairs(raw)
+    let config: Map<str, str> = Map.new()
+    for key in sent.keys() {
+        config.insert(key.clone(), account_compact(sent.get_cloned(key) ?? "null"))
+    }
+    account_replace_config(mut w.account, move config)
+}
+
+priv fn account_set_config(mut w: World, c: Call) -> Reply {
+    let raw = json_raw(c.json, "value").trim()
+    if raw.is_empty() { return invalid_value("value") }
+    let config = w.account.config.clone()
+    config.insert(c.key.clone(), account_compact(raw))
+    account_replace_config(mut w.account, move config)
+}
+
+priv fn account_replace_config(mut a: Account, move config: Map<str, str>) -> Reply {
+    let is_large = config.len() > ACCOUNT_CONFIG_KEYS
+    for value in config.values_view() {
+        if value.len() > ACCOUNT_CONFIG_VALUE { is_large = true }
+    }
+    if is_large { return api_error(413, "PUTEMU_TOO_LARGE", "putemu keeps no config of this size") }
+    a.config = move config
+    ok("")
+}
+
+priv fn account_config_value(a: Account, key: str) -> Reply {
+    let value = a.config.get_cloned(key) ?? "null"
+    ok("\"value\":$value")
+}
+
+// Info
+
+priv fn account_routes(c: Call) -> Reply {
+    let host = if c.base.starts_with("http://") { c.base[7..].clone() } else { c.base.clone() }
+    ok("\"routes\":[{\"description\":\"Default\",\"hosts\":[${quote(host)}],\"name\":\"default\"}]")
+}
+
+priv fn account_trash_size(files: Files) -> u64 {
+    let size: u64 = 0
+    for entry in files.trash {
+        for file in entry.files {
+            if file.kind != "FOLDER" { size += file_size(file) }
+        }
+    }
+    size
+}
+
+/// Everything that takes space of the account outside the trash.
+priv fn account_used(w: World) -> u64 {
+    if file_index(w.files, 0) is .Some(root) {
+        files_tree_size(w.files, w.files.items[root])
+    } else { 0u64 }
+}
+
+priv fn account_info(w: World, c: Call) -> Reply {
+    let a = w.account.clone()
+    let used = account_used(w)
+    let avail = std.u64.saturating_sub(a.disk_size, used)
+    let avatar = "${c.base}/avatars/${a.username}.png"
+    let deleted_at: str = "null"
+    if a.days_until_files_are_deleted is .Some(days) {
+        deleted_at = quote(time_text(c.now + days.to_i64() * ACCOUNT_DAY))
+    }
+    let active = a.status == "active"
+    let info: str = "{\"account_active\":$active,\"account_status\":${quote(a.status)}"
+    info.push(",\"avatar_url\":${quote(avatar)},\"can_create_sub_account\":false")
+    info.push(",\"disk\":{\"avail\":$avail,\"size\":${a.disk_size},\"used\":$used}")
+    info.push(",\"family_owner\":${quote(a.username)},\"files_will_be_deleted_at\":$deleted_at")
+    info.push(",\"is_eligible_for_friend_invitation\":false,\"is_sub_account\":false")
+    info.push(",\"mail\":${quote(a.mail)},\"monthly_bandwidth_usage\":0")
+    info.push(",\"password_last_changed_at\":null,\"private_download_host_ip\":null")
+    info.push(",\"settings\":${account_settings_json(a)},\"trash_size\":${account_trash_size(w.files)}")
+    info.push(",\"user_id\":$ACCOUNT_USER_ID,\"username\":${quote(a.username)},\"warnings\":{}")
+    if account_strict_flag(c, "download_token") {
+        info.push(",\"download_token\":${quote(w.download_token)}")
+    }
+    if account_strict_flag(c, "features") { info.push(",\"features\":{}") }
+    if account_strict_flag(c, "intercom") { info.push(",\"user_hash\":\"putemu-user-hash\"") }
+    if account_strict_flag(c, "profitwell") { info.push(",\"paddle_user_id\":null") }
+    if account_strict_flag(c, "push_token") { info.push(",\"push_token\":${quote(ACCOUNT_PUSH_TOKEN)}") }
+    if account_strict_flag(c, "pas") { info.push(",\"pas\":{\"user_hash\":\"putemu-user-hash\"}") }
+    info.push("}")
+    ok("\"info\":$info")
+}

@@ -1,0 +1,315 @@
+namespace putilator
+
+/// 2026-01-05T12:00:00Z
+priv const ACCOUNT_TEST_NOW: i64 = 1_767_614_400
+
+priv fn account_test_call(operation: str) -> Call {
+    Call { operation: operation.clone(), base: "http://127.0.0.1:9000", scope: "account", now: ACCOUNT_TEST_NOW }
+}
+
+/// Sends JSON the way the server hands it over: typed in `json`, and as text in `form`.
+priv fn account_test_json(mut w: World, operation: str, key: str, json: str) -> Reply {
+    let c = account_test_call(operation)
+    c.key = key.clone()
+    c.json = json.clone()
+    c.headers.insert("content-type", "application/json")
+    let pairs = json_pairs(json)
+    for name in pairs.keys() {
+        let raw = pairs.get_cloned(name) ?? ""
+        c.form.insert(name.clone(), account_string(raw) ?? raw)
+    }
+    account_reply(mut w, c)
+}
+
+priv fn account_test_form(mut w: World, operation: str, name: str, value: str) -> Reply {
+    let c = account_test_call(operation)
+    c.headers.insert("content-type", "application/x-www-form-urlencoded")
+    c.form.insert(name.clone(), value.clone())
+    account_reply(mut w, c)
+}
+
+priv fn account_test_save(mut w: World, json: str) -> Reply {
+    account_test_json(mut w, "account.settings.save", "", json)
+}
+
+priv fn account_test_body(r: Reply) -> str { r.body.to_str() ?? "" }
+
+priv fn account_test_error(r: Reply) -> str { json_text(account_test_body(r), "error_type") }
+
+priv fn account_test_info(mut w: World, options: Vec<str>) -> str {
+    let c = account_test_call("account.info")
+    for name in options { c.query.insert(name.clone(), "1") }
+    json_raw(account_test_body(account_reply(mut w, c)), "info")
+}
+
+/// A root with one folder, one watched video in it, and one watched video in the trash.
+priv fn account_test_world() -> World {
+    let w = World {}
+    w.files.items = [
+        File { id: 0, name: "Your Files", kind: "FOLDER" },
+        File { id: 101, name: "Films", kind: "FOLDER" },
+        File { id: 1001, parent: 101, name: "Tide.mp4", kind: "VIDEO", start_from: 7 },
+    ]
+    w.files.trash = [
+        Trashed { files: [File { id: 1002, name: "Old.mp4", kind: "VIDEO", start_from: 9 }], deleted_at: 0 },
+    ]
+    w
+}
+
+test "account settings start with the sample values" {
+    let w = World {}
+    let r = account_reply(mut w, account_test_call("account.settings"))
+    assert r.status == 200
+    let settings = json_raw(account_test_body(r), "settings")
+    assert json_pairs(settings).len() == 29
+    assert json_raw(settings, "played_threshold_percent") == "83"
+    assert json_raw(settings, "subtitle_languages") == r#"["eng",null]"#
+    assert json_raw(settings, "sort_by") == r#""NAME_ASC""#
+    assert json_raw(settings, "history_enabled") == "true"
+    assert json_raw(settings, "two_factor_enabled") == "false"
+}
+
+test "an invalid callback changes no setting" {
+    let w = World {}
+    assert account_test_save(mut w, r#"{"callback_url":"https://example.com/done"}"#).status == 200
+    for url in ["not-a-url", "ftp://example.com/x", "http://"] {
+        let sent = "{\"callback_url\":${quote(url)},\"dark_theme\":true}"
+        let r = account_test_save(mut w, sent)
+        assert r.status == 400
+        assert account_test_error(r) == "INVALID_CALLBACK_URL"
+    }
+    assert account_test_error(account_test_save(mut w, r#"{"callback_url":null}"#)) == "INVALID_CALLBACK_URL"
+    assert !account_is_on(w.account, "dark_theme")
+    assert account_setting(w.account, "callback_url") == r#""https://example.com/done""#
+    assert account_test_save(mut w, r#"{"callback_url":""}"#).status == 200
+    assert account_setting(w.account, "callback_url") == r#""""#
+}
+
+test "a setting that would be dropped is refused by name" {
+    let w = World {}
+    for name in ["username", "mail", "password", "current_password", "nope"] {
+        let r = account_test_save(mut w, "{${quote(name)}:\"x\",\"dark_theme\":true}")
+        assert r.status == 501
+        assert json_text(account_test_body(r), "error_message").contains(name)
+        assert !account_is_on(w.account, "dark_theme")
+    }
+}
+
+test "a value of the wrong type changes no setting" {
+    let w = World {}
+    for sent in [
+        r#"{"beta_user":true,"dark_theme":"true"}"#,
+        r#"{"beta_user":true,"dark_theme":1}"#,
+        r#"{"beta_user":true,"played_threshold_percent":101}"#,
+        r#"{"beta_user":true,"default_download_folder":-1}"#,
+        r#"{"beta_user":true,"sort_by":"RANDOM"}"#,
+        r#"{"beta_user":true,"theme":"blue"}"#,
+    ] {
+        let r = account_test_save(mut w, sent)
+        assert r.status == 400
+        assert account_test_error(r) == "INVALID_VALUE"
+        assert !account_is_on(w.account, "beta_user")
+    }
+    assert account_test_save(mut w, r#"{"played_threshold_percent":100}"#).status == 200
+    assert account_test_save(mut w, r#"{"played_threshold_percent":0}"#).status == 200
+    assert account_setting(w.account, "played_threshold_percent") == "0"
+}
+
+test "JSON keeps the type of a setting and a form reads it as text" {
+    let w = World {}
+    assert account_test_save(mut w, r#"{"subtitle_languages":["tur", null],"locale":null,"sort_by":"SIZE_DESC"}"#).status == 200
+    assert account_setting(w.account, "subtitle_languages") == r#"["tur",null]"#
+    assert account_setting(w.account, "locale") == "null"
+    assert w.account.sort_by == "SIZE_DESC"
+
+    let save = "account.settings.save"
+    assert account_test_form(mut w, save, "subtitle_languages", "tur,,eng").status == 200
+    assert account_setting(w.account, "subtitle_languages") == r#"["tur","eng"]"#
+    assert account_test_form(mut w, save, "dark_theme", "yes").status == 200
+    assert account_is_on(w.account, "dark_theme")
+    assert account_test_form(mut w, save, "dark_theme", "0").status == 200
+    assert !account_is_on(w.account, "dark_theme")
+}
+
+test "two-factor changes only with the right code" {
+    let w = World {}
+    assert account_test_save(mut w, r#"{"two_factor_enabled":false,"dark_theme":true}"#).status == 200
+    assert account_is_on(w.account, "dark_theme")
+    assert account_test_save(mut w, r#"{"two_factor_enabled":true}"#).status == 501
+    assert account_test_form(mut w, "account.settings.save", "two_factor_enabled", "1").status == 501
+    for sent in [
+        r#"{"two_factor_enabled":{"enable":true,"code":"000000"}}"#,
+        r#"{"two_factor_enabled":{"enable":true,"code":123456}}"#,
+        r#"{"two_factor_enabled":{"enable":true}}"#,
+    ] {
+        let r = account_test_save(mut w, sent)
+        assert r.status == 400
+        assert account_test_error(r) == "invalid_code"
+        assert !w.account.two_factor
+    }
+    let on = r#"{"two_factor_enabled":{"enable":true,"code":"123456"},"theme":"blue"}"#
+    assert account_test_save(mut w, on).status == 400
+    assert !w.account.two_factor
+    assert account_test_save(mut w, r#"{"two_factor_enabled":{"enable":true,"code":"123456"}}"#).status == 200
+    assert w.account.two_factor
+    assert account_test_save(mut w, r#"{"two_factor_enabled":true}"#).status == 200
+    assert account_test_save(mut w, r#"{"two_factor_enabled":false}"#).status == 501
+    assert account_test_save(mut w, r#"{"two_factor_enabled":{"enable":false,"code":"123456"}}"#).status == 200
+    assert !w.account.two_factor
+}
+
+test "turning resume off clears positions, also in the trash" {
+    let w = account_test_world()
+    assert account_test_save(mut w, r#"{"start_from":true}"#).status == 200
+    assert w.files.items[2].start_from == 7
+    assert account_test_save(mut w, r#"{"start_from":false}"#).status == 200
+    assert w.files.items[2].start_from == 0
+    assert w.files.trash[0].files[0].start_from == 0
+}
+
+test "turning history off clears its events" {
+    let w = World {}
+    w.transfers.history.events = [HistoryEvent { id: 1, name: "Tide.mp4" }]
+    assert account_test_save(mut w, r#"{"history_enabled":true}"#).status == 200
+    assert account_test_form(mut w, "account.settings.save", "history_enabled", "maybe").status == 400
+    assert w.account.history_enabled && w.transfers.history.events.len() == 1
+    assert account_test_save(mut w, r#"{"history_enabled":false,"theme":"blue"}"#).status == 400
+    assert w.transfers.history.events.len() == 1
+    assert account_test_save(mut w, r#"{"history_enabled":false}"#).status == 200
+    assert !w.account.history_enabled
+    assert w.transfers.history.events.is_empty()
+    assert account_test_save(mut w, r#"{"history_enabled":true}"#).status == 200
+    assert w.transfers.history.events.is_empty()
+}
+
+test "a new download folder is where transfers go" {
+    let w = World {}
+    assert default_download_folder(w.account) == 0
+    assert account_test_save(mut w, r#"{"default_download_folder":101}"#).status == 200
+    assert default_download_folder(w.account) == 101
+}
+
+test "clear removes only what the body names" {
+    let w = account_test_world()
+    let c = account_test_call("account.clear")
+    c.query.insert("files", "1")
+    c.form.insert("trash", "false")
+    assert account_reply(mut w, c).status == 200
+    assert w.files.items.len() == 3 && w.files.trash.len() == 1
+
+    assert account_test_json(mut w, "account.clear", "", r#"{"trash":true,"files":false}"#).status == 200
+    assert w.files.items.len() == 3 && w.files.trash.is_empty()
+
+    w.transfers.history.events = [HistoryEvent { id: 1 }]
+    assert account_test_json(mut w, "account.clear", "", r#"{"history":false}"#).status == 200
+    assert w.transfers.history.events.len() == 1
+    assert account_test_json(mut w, "account.clear", "", r#"{"history":true}"#).status == 200
+    assert w.transfers.history.events.is_empty()
+
+    assert account_test_json(mut w, "account.clear", "", r#"{"files":true}"#).status == 200
+    assert w.files.items.len() == 1 && w.files.items[0].id == 0
+}
+
+test "a config keeps its types and refuses what is not an object" {
+    let w = World {}
+    let sent = r#"{"config":{"theme":"dark","volume":0.5,"on":true,"list":[1, "1"],"none":null}}"#
+    assert account_test_json(mut w, "config.save", "", sent).status == 200
+    let config = json_raw(account_test_body(account_reply(mut w, account_test_call("config"))), "config")
+    assert config == r#"{"list":[1,"1"],"none":null,"on":true,"theme":"dark","volume":0.5}"#
+    for wrong in [r#"{"config":"dark"}"#, r#"{"config":[]}"#, "{}"] {
+        let r = account_test_json(mut w, "config.save", "", wrong)
+        assert r.status == 400
+        assert account_test_error(r) == "BadRequest"
+    }
+    assert account_test_form(mut w, "config.save", "config", "{}").status == 501
+    assert w.account.config.len() == 5
+}
+
+test "one config value is set, read and deleted" {
+    let w = World {}
+    let read = account_test_call("config.get")
+    read.key = "volume"
+    assert json_raw(account_test_body(account_reply(mut w, read)), "value") == "null"
+    assert account_test_json(mut w, "config.set", "volume", "{}").status == 400
+    assert !w.account.config.contains("volume")
+    assert account_test_json(mut w, "config.set", "volume", r#"{"value":"5"}"#).status == 200
+    assert json_raw(account_test_body(account_reply(mut w, read)), "value") == r#""5""#
+    assert account_test_json(mut w, "config.set", "volume", r#"{"value":5}"#).status == 200
+    assert json_raw(account_test_body(account_reply(mut w, read)), "value") == "5"
+    assert account_test_json(mut w, "config.delete", "volume", "{}").status == 200
+    assert !w.account.config.contains("volume")
+    assert w.account.config.contains("autoplay_next_video")
+}
+
+test "a config that is too large replaces nothing" {
+    let w = World {}
+    let value = "x"
+    while value.len() <= ACCOUNT_CONFIG_VALUE {
+        let twice = value.clone()
+        value.push(twice)
+    }
+    let sent = "{\"value\":${quote(value)}}"
+    let r = account_test_json(mut w, "config.set", "big", sent)
+    assert r.status == 413
+    assert account_test_error(r) == "PUTEMU_TOO_LARGE"
+    assert !w.account.config.contains("big")
+
+    for i in 1..ACCOUNT_CONFIG_KEYS { w.account.config.insert("key-$i", "1") }
+    assert w.account.config.len() == ACCOUNT_CONFIG_KEYS
+    assert account_test_json(mut w, "config.set", "one-more", r#"{"value":1}"#).status == 413
+    assert account_test_json(mut w, "config.set", "key-1", r#"{"value":2}"#).status == 200
+}
+
+test "account info says when the files of an expired account go" {
+    let w = World {}
+    let info = account_test_info(mut w, [])
+    assert json_raw(info, "account_active") == "true"
+    assert json_raw(info, "files_will_be_deleted_at") == "null"
+    w.account.status = "inactive"
+    w.account.days_until_files_are_deleted = .Some(23)
+    let expired = account_test_info(mut w, [])
+    assert json_raw(expired, "account_active") == "false"
+    assert json_text(expired, "account_status") == "inactive"
+    assert json_text(expired, "files_will_be_deleted_at") == "2026-01-28T12:00:00"
+}
+
+test "account info gives tokens only when asked with 1" {
+    let w = World {}
+    let plain = account_test_info(mut w, [])
+    for name in ["download_token", "features", "user_hash", "paddle_user_id", "push_token", "pas"] {
+        assert json_raw(plain, name) == ""
+    }
+    let c = account_test_call("account.info")
+    c.query.insert("download_token", "true")
+    let loose = json_raw(account_test_body(account_reply(mut w, c)), "info")
+    assert json_raw(loose, "download_token") == ""
+    let full = account_test_info(mut w, ["download_token", "features", "intercom", "profitwell", "push_token", "pas"])
+    assert json_text(full, "download_token") == w.download_token
+    assert json_text(full, "push_token") == "putemu-push-token"
+    assert json_raw(full, "paddle_user_id") == "null"
+    assert json_raw(full, "pas") == r#"{"user_hash":"putemu-user-hash"}"#
+}
+
+test "a full disk has nothing left" {
+    let w = account_test_world()
+    w.account.disk_size = 0
+    let disk = json_raw(account_test_info(mut w, []), "disk")
+    assert json_raw(disk, "avail") == "0"
+    assert json_raw(disk, "size") == "0"
+}
+
+test "small account answers keep their shape" {
+    let w = World {}
+    let answers: Vec<(str, str)> = [
+        ("rss.list", r#"{"status":"OK","feeds":[]}"#),
+        ("account.ifttt", r#"{"status":"OK","enabled":false}"#),
+        ("account.confirmations", r#"{"status":"OK","confirmations":[]}"#),
+        ("account.routes", r#"{"status":"OK","routes":[{"description":"Default","hosts":["127.0.0.1:9000"],"name":"default"}]}"#),
+    ]
+    for answer in answers {
+        assert account_test_body(account_reply(mut w, account_test_call(answer.0))) == answer.1
+    }
+    let avatar = account_reply(mut w, account_test_call("media.avatar"))
+    assert avatar.content_type == "image/png" && !avatar.body.is_empty()
+    assert account_reply(mut w, account_test_call("account.nope")).status == 501
+}

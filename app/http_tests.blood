@@ -1,0 +1,142 @@
+namespace putilator
+
+test "list flags and account flags read only their declared fields" {
+    let c = Call {}
+    for value in ["1", "true", "True", "yes", "0", "false", ""] {
+        let on = value != "0" && value != "false" && value != ""
+        assert accepts(.Flag, value) && accepts(.StrictFlag, value)
+        c.query.insert("breadcrumbs", value.clone())
+        c.query.insert("features", value.clone())
+        c.form.insert("history", value.clone())
+        assert flag(c, "breadcrumbs") == on
+        assert account_strict_flag(c, "features") == (value == "1")
+        assert account_form_flag(c, "history") == on
+    }
+    assert !accepts(.Flag, "TRUE") && !accepts(.StrictFlag, "TRUE")
+    c.query.insert("history", "1")
+    c.form.insert("breadcrumbs", "1")
+    c.form.insert("features", "1")
+    assert !account_form_flag(c, "history")
+    assert !account_strict_flag(c, "features")
+    assert !flag(c, "breadcrumbs")
+}
+
+test "unknown list options include invalid values and fields in the wrong place" {
+    let c = Call {}
+    c.query.insert("oauth_token", "x")
+    c.query.insert("breadcrumbs", "1")
+    c.query.insert("invisible", "1")
+    c.query.insert("per_page", "many")
+    c.query.insert("stream_url_parent", "on")
+    c.query.insert("parent_id", "first")
+    c.form.insert("parent_id", "0")
+    let ops = operations()
+    let .Some(i) = resolve(ops, "GET", "/v2/files/list") else { assert false; return }
+    assert std.text.join(unknown_fields(ops[i].query, c.query, true), ",") == "invisible,parent_id,per_page,stream_url_parent"
+    assert std.text.join(unknown_fields(ops[i].form, c.form, false), ",") == "parent_id"
+    assert resolve(ops, "TRACE", "/v2/files/list") is .None
+}
+
+test "ranges clip at the last byte and preserve malformed requests" {
+    assert byte_range("bytes=0-99", 1000) == .Some((0, 100))
+    assert byte_range("bytes=990-2000", 1000) == .Some((990, 1000))
+    assert byte_range("bytes=5-", 1000) == .Some((5, 1000))
+    assert byte_range("bytes=-10", 1000) == .Some((990, 1000))
+    assert byte_range("bytes=-5000", 1000) == .Some((0, 1000))
+    for header in ["bytes=1000-", "bytes=-0"] {
+        assert byte_range(header, 1000) == .Some((1000, 1000))
+    }
+    for header in ["", "bytes=9-3", "bytes=0-1,4-5", "lines=0-1"] {
+        assert byte_range(header, 1000) is .None
+    }
+}
+
+test "chunk framing survives every split, including inside the trailer" {
+    let raw = b"2;ext=1\r\nab\r\n3\r\ncde\r\n0\r\nOther: ignored\r\n\r\n"
+    for split in 0..raw.len {
+        let reader = BodyReader { phase: .Size }
+        let out = std.bytes.Bytes.new()
+        for part in [raw[0..split], raw[split..raw.len]] {
+            let at: u64 = 0
+            loop {
+                match body_next(mut reader, part, mut at) {
+                    .Piece { start, end } => out.push_bytes(part[start..end]),
+                    .More | .End => break,
+                    .Bad => { assert false; break },
+                }
+            }
+            assert at == part.len
+        }
+        assert reader.phase is .Done
+        assert std.bytes.to_str(out.view_of())? == "abcde"
+    }
+}
+
+test "invalid chunk sizes and missing separators cannot complete an upload" {
+    for bad in ["+1\r\n", "10000000000000000\r\n", "g\r\n", "2\n", "0\r\nno-colon\r\n"] {
+        let reader = BodyReader { phase: .Size }
+        let at: u64 = 0
+        assert body_next(mut reader, bad, mut at) is .Bad
+    }
+    let reader = BodyReader { phase: .Separator }
+    let at: u64 = 0
+    assert body_next(mut reader, "0\r\n", mut at) is .Bad
+}
+
+test "byte ranges distinguish impossible from malformed requests" {
+    let whole = json_reply(200, "abcd")
+    range_reply(mut whole, "bytes=3-1")
+    assert whole.status == 200 && whole.body.len() == 4
+    let part = json_reply(200, "abcd")
+    range_reply(mut part, "bytes=-2")
+    assert part.status == 206 && std.bytes.to_str(part.body.view_of())? == "cd"
+    assert part.headers.get("content-range")? == "bytes 2-3/4"
+    let impossible = json_reply(200, "abcd")
+    range_reply(mut impossible, "bytes=4-")
+    assert impossible.status == 416 && impossible.headers.get("content-range")? == "bytes */4"
+}
+
+test "visitor checks include the page when a browser names one" {
+    let headers: Map<str,str> = Map.new()
+    assert !local_request(headers)
+    headers.insert("host", "tv.localhost:8080")
+    assert local_request(headers)
+    headers.insert("sec-fetch-site", "cross-site")
+    assert !local_request(headers)
+    headers.insert("origin", "https://[::1]:8000")
+    assert local_request(headers)
+    headers.insert("referer", "http://localhost.example.invalid/")
+    assert !local_request(headers)
+    assert !local_host("example.invalid@localhost")
+    assert !local_host("127.0.0.999")
+}
+
+test "guest, account and torrent routes distinguish token scopes" {
+    let w = World {}
+    let c = Call { token: w.token.clone() }
+    assert identify(w, mut c, "guest") is .Some(_)
+    assert identify(w, mut c, "torrent") is .None
+    c.token = w.download_token.clone()
+    assert identify(w, mut c, "torrent") is .None
+    assert identify(w, mut c, "account") is .Some(_)
+    expire_links(mut w)
+    assert identify(w, mut c, "torrent") is .Some(_)
+}
+
+test "a delayed control cannot reset a newer generation" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Random.Fixed, CliTestNet } {
+        let server = Server { secret: "synthetic", json: true }
+        server.worlds.push(World { generation: 2 })
+        let q = Request { world: 1, generation: 1, phase: .Control }
+        q.call.path = "/_putemu/reset"
+        q.call.method = "POST"
+        let listeners = Vec.new_linear<std.os.Fd>()
+        let forbidden = world_control(mut server, mut listeners, 0, q)
+        q.call.headers.insert("authorization", "Bearer synthetic")
+        let stale = world_control(mut server, mut listeners, 0, q)
+        for fd in move listeners { std.sys.Net.close_quiet(move fd) }
+        assert forbidden.status == 403
+        assert stale.status == 400
+        assert server.worlds[0].generation == 2
+    }
+}

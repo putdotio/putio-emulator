@@ -1,0 +1,307 @@
+/// Replaces everything that must differ between two accounts by its meaning.
+namespace compare
+
+const HEADERS: [str; 12] = [
+    "access-control-allow-credentials",
+    "access-control-allow-origin",
+    "access-control-expose-headers",
+    "cache-control",
+    "content-disposition",
+    "content-range",
+    "content-type",
+    "location",
+    "accept-ranges",
+    "tus-resumable",
+    "upload-length",
+    "upload-offset",
+]
+const PREFLIGHT_HEADERS: [str; 5] = [
+    "access-control-allow-origin",
+    "access-control-allow-credentials",
+    "access-control-allow-headers",
+    "access-control-allow-methods",
+    "access-control-max-age",
+]
+/// The part of an address after one of these is a key.
+const KEYED: [str; 7] = ["playlist", "stream-new", "stream", "subtitles", "screenshots", "thumbnails", "avatars"]
+const ORIGIN: str = "http://127.0.0.1:4330"
+const RANGE: str = "#EXT-X-BYTERANGE:"
+const KEYFRAMES: str = "#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH="
+
+/// The reply with its status, headers and body, without anything of the account.
+priv fn plain_reply(account: Account, reply: Reply) -> Node {
+    let keys: Vec<str> = []
+    let headers: Vec<Member> = []
+    for name in HEADERS {
+        if reply.header(name) is .Some(value) {
+            let text = plain_text(account, value, mut keys)
+            headers.push(member(name, .Text(move text)))
+        }
+    }
+    let body = plain_body(account, reply, mut keys)
+    object([member("status", number(reply.status)), member("headers", object(move headers)), member("body", move body)])
+}
+
+/// What a browser asks before it sends a request. Only these headers matter then.
+priv fn plain_preflight(reply: Reply) -> Node {
+    let headers: Vec<Node> = []
+    for name in PREFLIGHT_HEADERS {
+        match reply.header(name) {
+            .Some(value) => headers.push(.Text(value.clone()))
+            .None => headers.push(.Null)
+        }
+    }
+    object([member("status", number(reply.status)), member("headers", .List(move headers))])
+}
+
+priv fn plain_body(account: Account, reply: Reply, mut keys: Vec<str>) -> Node {
+    let media = reply.header("content-type") ?? ""
+    if media.starts_with("application/json") {
+        return match reply.body {
+            .Json(node) => plain_node(account, "", node, mut keys)
+            .Text(text) => {
+                let parsed = try parse_node(text)
+                match parsed {
+                    .Ok(node) => plain_node(account, "", node, mut keys)
+                    .Err(_) => .Text("not JSON")
+                }
+            }
+            .Bytes { .. } => .Text("not JSON")
+        }
+    }
+    if is_lines(media) {
+        let found: Vec<Node> = []
+        for line in lines_of(body_text(reply)) {
+            let text = plain_text(account, line, mut keys)
+            found.push(.Text(move text))
+        }
+        return .List(move found)
+    }
+    if is_vlc(media) {
+        let text = body_text(reply).replace("&amp;", "&")
+        let titles = tagged(account, text, "title", mut keys)
+        let locations = tagged(account, text, "location", mut keys)
+        return .List([.List(move titles), .List(move locations)])
+    }
+    if media.starts_with("text/html") || media.starts_with("image/") { return .Text("not compared") }
+    let bytes = body_bytes(reply)
+    if media == "video/MP2T" {
+        let first: Node = match bytes.first_byte { .Some(value) => number(value), .None => .Null }
+        return object([member("first_byte", move first), member("empty", .Bool(bytes.length == 0))])
+    }
+    object([member("length", number(bytes.length)), member("crc32", number(bytes.crc32))])
+}
+
+priv struct Sum { length: u64, crc32: u64, first_byte: Option<u64> }
+
+priv fn body_bytes(reply: Reply) -> Sum {
+    match reply.body {
+        .Bytes { length, crc32, first_byte } => Sum { length, crc32, first_byte }
+        .Text(text) => {
+            let first_byte: Option<u64> = if text.is_empty() { .None } else { .Some(text.byte(0).to_u64()) }
+            Sum { length: text.len(), crc32: std.hash.crc32(text).to_u64(), first_byte }
+        }
+        // The reader refuses a JSON body with another type.
+        .Json(_) => Sum { length: 0, crc32: 0, first_byte: .None }
+    }
+}
+
+priv fn body_text(reply: Reply) -> str {
+    match reply.body { .Text(text) => text.clone(), _ => "" }
+}
+
+priv fn lines_of(text: str) -> Vec<str> {
+    let found: Vec<str> = []
+    if text.is_empty() { return found }
+    let parts = text.split("\n")
+    for index in 0..parts.len() {
+        // A line break at the end does not begin another line.
+        if index + 1 == parts.len() && parts[index].is_empty() { break }
+        let line = parts[index].strip_suffix("\r") ?? parts[index].clone()
+        found.push(move line)
+    }
+    found
+}
+
+/// The text of every `<tag>`.
+priv fn tagged(account: Account, text: str, tag: str, mut keys: Vec<str>) -> Vec<Node> {
+    let found: Vec<Node> = []
+    let parts = text.split("<$tag>")
+    for index in 1..parts.len() {
+        if cut(parts[index], "</") is .Some(pair) {
+            let plain = plain_text(account, pair.before, mut keys)
+            found.push(.Text(move plain))
+        }
+    }
+    found
+}
+
+priv fn plain_node(account: Account, name: str, node: Node, mut keys: Vec<str>) -> Node {
+    match node {
+        .Object(members) => {
+            let found: Vec<Member> = []
+            for one in members {
+                let inner = plain_node(account, one.name, one.value, mut keys)
+                found.push(member(one.name, move inner))
+            }
+            .Object(move found)
+        }
+        .List(items) => {
+            let found: Vec<Node> = []
+            for item in items {
+                if !is_moved_root(account, item.item(0)) {
+                    let inner = plain_node(account, name, item, mut keys)
+                    found.push(move inner)
+                }
+            }
+            .List(move found)
+        }
+        .Number(text) => {
+            if is_moved_root(account, node) { return number(0) }
+            match file_name(account, text) {
+                .Some(file) => .Text("<$file>")
+                .None => .Number(text.clone())
+            }
+        }
+        .Text(text) => {
+            if text == account.username { return .Text("<username>") }
+            let plain = if name == "key" || name == "default" || name == "cursor" {
+                key(text, mut keys)
+            } else {
+                plain_text(account, text, mut keys)
+            }
+            .Text(move plain)
+        }
+        .Null => .Null
+        .Bool(on) => .Bool(on)
+    }
+}
+
+/// Whether this is the folder of the comparison, when that is not the root folder itself.
+priv fn is_moved_root(account: Account, node: Node) -> bool {
+    match node.whole() { .Some(id) => id > 0 && id == account.root, .None => false }
+}
+
+priv fn file_name(account: Account, text: str) -> Option<str> {
+    match whole_number(text) {
+        .Some(id) => if id > 0 { account.names.get_cloned(id) } else { .None }
+        .None => .None
+    }
+}
+
+priv fn plain_text(account: Account, text: str, mut keys: Vec<str>) -> str {
+    // Byte positions depend on the program that cut the video.
+    if text.starts_with(RANGE) { return "${RANGE}<range>" }
+    if text.starts_with(KEYFRAMES) && !text.contains("=<") {
+        let rest = match cut(text, ",") { .Some(pair) => pair.after.clone(), .None => "" }
+        let line = "${KEYFRAMES}<number>,$rest"
+        return plain_text(account, line, mut keys)
+    }
+    if time_form(text) is .Some(form) { return "<time $form>" }
+    let start = text.find("http") ?? text.len()
+    if !text[start..].starts_with("http://") && !text[start..].starts_with("https://") { return text.clone() }
+    if text.contains("/v2/docs") || text == ORIGIN { return text.clone() }
+    let end = text.find_from("\"", start) ?? text.len()
+    let before = text[..start].clone()
+    let after = text[end..].clone()
+    let address = text[start..end].clone()
+    let plain = plain_address(account, address, mut keys)
+    "${before}${plain}${after}"
+}
+
+priv fn plain_address(account: Account, address: str, mut keys: Vec<str>) -> str {
+    let (front, query) = halves(address, "?")
+    let (_, rest) = halves(front, "://")
+    let (_, path) = halves(rest, "/")
+    let plain = "<put.io>"
+    let previous = ""
+    for part in path.split("/") {
+        plain.push("/")
+        match file_name(account, part) {
+            .Some(file) => plain.push("<$file>")
+            .None => {
+                if has(KEYED, previous) {
+                    let name = key(part, mut keys)
+                    plain.push(name)
+                } else {
+                    plain.push(part)
+                }
+            }
+        }
+        previous = part.clone()
+    }
+    let mark = "?"
+    for pair in query.split("&") {
+        if pair.is_empty() { continue }
+        let (name, value) = halves(pair, "=")
+        let meaning = option_meaning(account, name, value)
+        plain.push("${mark}${name}=${meaning}")
+        mark = "&"
+    }
+    plain
+}
+
+priv fn option_meaning(account: Account, name: str, value: str) -> str {
+    if name == "u" { return "<key>" }
+    if name != "oauth_token" { return value.clone() }
+    if value == account.token { return "<account token>" }
+    if value == account.download_token { return "<download token>" }
+    "<other token>"
+}
+
+/// The text before and after the first `mark`. Without it, all is before.
+priv fn halves(text: str, mark: str) -> (str, str) {
+    match cut(text, mark) {
+        .Some(pair) => (pair.before.clone(), pair.after.clone())
+        .None => (text.clone(), "")
+    }
+}
+
+/// Numbers keys by first use, so two uses of one key stay equal.
+priv fn key(text: str, mut keys: Vec<str>) -> str {
+    for index in 0..keys.len() {
+        if keys[index] == text { return "<key ${index + 1}>" }
+    }
+    keys.push(text.clone())
+    "<key ${keys.len()}>"
+}
+
+/// The form of a time without the time itself.
+priv fn time_form(text: str) -> Option<str> {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    for index in 0..text.len() {
+        let sign = text.byte(index)
+        if sign >= '0' && sign <= '9' { out.push_byte('0') } else { out.push_byte(sign) }
+    }
+    let form = out.to_str() ?? ""
+    if form.len() > 10 && form.starts_with("0000-00-00") && form.contains("00:00:00") { .Some(form) } else { .None }
+}
+
+/// Numbers the keys again, because a question can leave a part of the reply out.
+priv fn number_keys(node: Node, mut keys: Vec<str>) -> Node {
+    match node {
+        .Object(members) => {
+            let found: Vec<Member> = []
+            for one in members {
+                let inner = number_keys(one.value, mut keys)
+                found.push(member(one.name, move inner))
+            }
+            .Object(move found)
+        }
+        .List(items) => {
+            let found: Vec<Node> = []
+            for item in items {
+                let inner = number_keys(item, mut keys)
+                found.push(move inner)
+            }
+            .List(move found)
+        }
+        .Text(text) => {
+            let .Some(start) = cut(text, "<key ") else { return node.clone() }
+            let .Some(end) = cut(start.after, ">") else { return node.clone() }
+            let name = key(end.before, mut keys)
+            .Text("${start.before}${name}${end.after}")
+        }
+        _ => node.clone()
+    }
+}

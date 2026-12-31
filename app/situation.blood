@@ -1,0 +1,469 @@
+namespace putilator
+
+/// The names that `builtin_situation` knows, as an error shows them.
+priv const SITUATION_NAMES: str = "expired-account, lost-file, multi-audio, one-503"
+
+/// JavaScript reads larger numbers wrong, and new files need IDs after it.
+priv const SITUATION_LAST_ID: u64 = 4_503_599_627_370_496
+
+/// The date of a file that has none.
+priv const SITUATION_DATE: str = "2026-01-05T12:00:00"
+
+/// Why a situation cannot start.
+priv struct SituationRefused {
+    message: str
+}
+
+/// What is wrong in a world from its start. Without files, the world keeps the sample.
+priv struct Situation {
+    status: str = "active"
+    days_until_files_are_deleted: Option<u64> = .None
+    has_files: bool = false
+    /// Each folder comes before the files in it.
+    files: Vec<SituationFile> = []
+    lost_files: Vec<u64> = []
+    multi_audio: bool = false
+    /// A JSON array.
+    faults: str = "[]"
+}
+
+/// A file that a situation describes. One with `files` is a folder.
+priv struct SituationFile {
+    id: Option<u64> = .None
+    parent: u64 = 0
+    name: Option<str> = .None
+    is_folder: bool = false
+    created_at: Option<str> = .None
+    updated_at: Option<str> = .None
+    sort_by: Option<str> = .None
+    start_from: Option<u64> = .None
+    shared_by: Option<str> = .None
+    text: Option<str> = .None
+    /// JSON with `code`, `name` and `default`.
+    language: Option<str> = .None
+}
+
+/// Changes a new world that has the sample files. `raw` is the JSON that a test sent: null, the
+/// name of a situation or a situation. A name never opens a file. The answer is empty, or it
+/// says what is wrong. Then the world is only half changed, so the caller throws it away.
+pub fn apply_situation(mut w: World, raw: str) -> str {
+    try {
+        let json = situation_json(raw)?
+        let situation = situation_read(json)?
+        situation_apply(mut w, situation)?
+        ""
+    } catch {
+        std.json.Bad { at, .. } => "the JSON of the situation is wrong at byte $at",
+        SituationRefused { message } => message.clone(),
+        FaultRefused { reason } => reason.clone(),
+    }
+}
+
+/// What is wrong with a name that is neither a file nor a situation.
+pub fn situation_unknown(name: str) -> str {
+    "$name is not a file or a situation: $SITUATION_NAMES"
+}
+
+/// The object that `raw` stands for.
+priv fn situation_json(raw: str) -> str fails { std.json.Bad, SituationRefused } {
+    let c = std.json.Cursor.new(raw)
+    let rest = c
+    rest.skip_value()?
+    if !rest.at_end() { fail SituationRefused { message: "there is something after the situation" } }
+    let kind = c.kind()?
+    if kind is .Null { return "{}" }
+    if kind is .Str {
+        let name = c.as_str()?
+        let known = builtin_situation(name)
+        if known.is_empty() { fail SituationRefused { message: situation_unknown(name) } }
+        return known
+    }
+    raw.clone()
+}
+
+// Reading
+
+priv fn situation_read(json: str) -> Situation fails { std.json.Bad, SituationRefused } {
+    let situation = Situation {}
+    let seen: Vec<str> = []
+    let members = std.json.Cursor.new(json)
+    while members.next_field()? is .Some(member) {
+        let name = member.key_str()?
+        situation_once(seen, name)?
+        match name {
+            "account" => { situation_read_account(member.value, mut situation)? }
+            "files" => {
+                if !situation_is_null(member.value)? {
+                    situation.has_files = true
+                    situation_read_files(member.value, 0, mut situation.files)?
+                }
+            }
+            "lost_files" => {
+                let items = member.value
+                while items.next_elem()? is .Some(item) {
+                    situation.lost_files.push(situation_number(item, name, std.u64.MAX)?)
+                }
+            }
+            "multi_audio" => { situation.multi_audio = situation_flag(member.value, name)? }
+            "faults" => { situation.faults = std.text.from_utf8_slice(member.value.raw()?) ?? "" }
+            _ => { fail situation_unknown_field(name) }
+        }
+        seen.push(move name)
+    }
+    situation
+}
+
+priv fn situation_read_account(
+    c: std.json.Cursor,
+    mut situation: Situation,
+) fails { std.json.Bad, SituationRefused } {
+    let seen: Vec<str> = []
+    let members = c
+    while members.next_field()? is .Some(member) {
+        let name = member.key_str()?
+        situation_once(seen, name)?
+        match name {
+            "status" => {
+                let status = situation_text(member.value, name)?
+                let known: Vec<str> = ["active", "inactive", "stranger"]
+                if !known.contains(status) {
+                    fail SituationRefused {
+                        message: "unknown variant `$status`, expected active, inactive or stranger",
+                    }
+                }
+                situation.status = move status
+            }
+            "days_until_files_are_deleted" => {
+                situation.days_until_files_are_deleted = if situation_is_null(member.value)? {
+                    .None
+                } else {
+                    .Some(situation_number(member.value, name, 65_535)?)
+                }
+            }
+            _ => { fail situation_unknown_field(name) }
+        }
+        seen.push(move name)
+    }
+}
+
+priv fn situation_read_files(
+    c: std.json.Cursor,
+    parent: u64,
+    mut files: Vec<SituationFile>,
+) fails { std.json.Bad, SituationRefused } {
+    let items = c
+    while items.next_elem()? is .Some(item) {
+        situation_read_file(item, parent, mut files)?
+    }
+}
+
+/// Adds a file, and then everything below it.
+priv fn situation_read_file(
+    c: std.json.Cursor,
+    parent: u64,
+    mut files: Vec<SituationFile>,
+) fails { std.json.Bad, SituationRefused } {
+    let file = SituationFile { parent }
+    // The files can come before the ID of their folder.
+    let below: Option<std.json.Cursor> = .None
+    let seen: Vec<str> = []
+    let members = c
+    while members.next_field()? is .Some(member) {
+        let name = member.key_str()?
+        situation_once(seen, name)?
+        let value = member.value
+        let is_null = situation_is_null(value)?
+        match name {
+            "id" => { file.id = .Some(situation_number(value, name, std.u64.MAX)?) }
+            "name" => { file.name = .Some(situation_text(value, name)?) }
+            "files" => { if !is_null { below = .Some(value) } }
+            "created_at" => { if !is_null { file.created_at = .Some(situation_text(value, name)?) } }
+            "updated_at" => { if !is_null { file.updated_at = .Some(situation_text(value, name)?) } }
+            "sort_by" => { if !is_null { file.sort_by = .Some(situation_text(value, name)?) } }
+            "start_from" => {
+                if !is_null { file.start_from = .Some(situation_number(value, name, std.u64.MAX)?) }
+            }
+            "shared_by" => { if !is_null { file.shared_by = .Some(situation_text(value, name)?) } }
+            "text" => { if !is_null { file.text = .Some(situation_text(value, name)?) } }
+            "language" => { if !is_null { file.language = .Some(situation_read_language(value)?) } }
+            _ => { fail situation_unknown_field(name) }
+        }
+        seen.push(move name)
+    }
+    let .Some(id) = file.id else { fail SituationRefused { message: "missing field `id`" } }
+    if file.name.is_none() { fail SituationRefused { message: "missing field `name`" } }
+    file.is_folder = below.is_some()
+    files.push(move file)
+    if below is .Some(inside) { situation_read_files(inside, id, mut files)? }
+}
+
+priv fn situation_read_language(c: std.json.Cursor) -> str fails { std.json.Bad, SituationRefused } {
+    let code: Option<str> = .None
+    let title: Option<str> = .None
+    let is_default = false
+    let seen: Vec<str> = []
+    let members = c
+    while members.next_field()? is .Some(member) {
+        let name = member.key_str()?
+        situation_once(seen, name)?
+        match name {
+            "code" => { code = .Some(situation_text(member.value, name)?) }
+            "name" => { title = .Some(situation_text(member.value, name)?) }
+            "default" => { is_default = situation_flag(member.value, name)? }
+            _ => { fail situation_unknown_field(name) }
+        }
+        seen.push(move name)
+    }
+    let .Some(short) = code else { fail SituationRefused { message: "missing field `code`" } }
+    let .Some(long) = title else { fail SituationRefused { message: "missing field `name`" } }
+    "{\"code\":${quote(short)},\"name\":${quote(long)},\"default\":$is_default}"
+}
+
+priv fn situation_once(seen: Vec<str>, name: str) fails { SituationRefused } {
+    if seen.contains(name) { fail SituationRefused { message: "duplicate field `$name`" } }
+}
+
+priv fn situation_unknown_field(name: str) -> SituationRefused {
+    SituationRefused { message: "unknown field `$name`" }
+}
+
+priv fn situation_is_null(c: std.json.Cursor) -> bool fails { std.json.Bad } {
+    let kind = c.kind()?
+    kind is .Null
+}
+
+priv fn situation_text(c: std.json.Cursor, name: str) -> str fails { SituationRefused } {
+    try { c.as_str()? } catch {
+        std.json.Bad { .. } => fail SituationRefused { message: "$name is a text" },
+    }
+}
+
+priv fn situation_flag(c: std.json.Cursor, name: str) -> bool fails { SituationRefused } {
+    try { c.as_bool()? } catch {
+        std.json.Bad { .. } => fail SituationRefused { message: "$name is true or false" },
+    }
+}
+
+priv fn situation_number(c: std.json.Cursor, name: str, most: u64) -> u64 fails { SituationRefused } {
+    let number: u64 = try { c.as_u64()? } catch {
+        std.json.Bad { .. } => fail SituationRefused { message: "$name is a whole number from 0" },
+    }
+    if number > most { fail SituationRefused { message: "$name is at most $most" } }
+    number
+}
+
+// Applying
+
+priv fn situation_apply(
+    mut w: World,
+    situation: Situation,
+) fails { SituationRefused, FaultRefused } {
+    if situation.has_files { situation_replace_files(mut w.files, situation.files)? }
+
+    let videos: Set<u64> = Set.new()
+    for file in w.files.items {
+        if file.kind == "VIDEO" { videos.insert(file.id) }
+    }
+    let lost = situation.lost_files.clone()
+    lost.sort()
+    lost.dedup()
+    for id in lost {
+        if !videos.contains(id) {
+            fail SituationRefused { message: "file $id is not a video that can get lost" }
+        }
+    }
+
+    w.faults = faults_from_json(situation.faults)?
+    w.lost_files = move lost
+    w.multi_audio = situation.multi_audio
+    w.account.status = situation.status.clone()
+    w.account.days_until_files_are_deleted = situation.days_until_files_are_deleted
+}
+
+/// Puts the files of a situation in place of the sample. Only the root stays.
+priv fn situation_replace_files(
+    mut files: Files,
+    own: Vec<SituationFile>,
+) fails { SituationRefused } {
+    files.items.retain { file => file.id == 0 }
+    files.trash.clear()
+    // All videos share one asset, so its checksum is counted once.
+    let video_crc32 = VIDEO_CRC
+    let subtitle_crc32 = SUBTITLE_CRC
+    let taken: Set<u64> = Set.new()
+    taken.insert(0)
+    for described in own {
+        let id = described.id ?? 0
+        if id > SITUATION_LAST_ID {
+            fail SituationRefused { message: "the ID $id is larger than $SITUATION_LAST_ID" }
+        }
+        let file = situation_file(described, id)?
+        if file.asset == "counter.mp4" { file.crc32 = video_crc32 }
+        if file.asset == "counter.srt" { file.crc32 = subtitle_crc32 }
+        if !taken.insert(id) { fail SituationRefused { message: "two files have the ID $id" } }
+        if id >= files.next_id { files.next_id = id + 1 }
+        files.items.push(move file)
+    }
+    files.items.sort_by { a, b => a.id.cmp(b.id) }
+}
+
+/// The caller adds the checksum of an asset.
+priv fn situation_file(described: SituationFile, id: u64) -> File fails { SituationRefused } {
+    let name = described.name.clone() ?? ""
+    let bytes = std.bytes.Bytes.new()
+    if described.text is .Some(text) { bytes.push_str(text) }
+    // The type of a file comes from its name, as for an upload.
+    let file = uploaded_file(name, described.parent, 0, move bytes)
+    file.id = id
+    file.uploaded = described.text.is_some()
+    if described.is_folder {
+        file.kind = "FOLDER"
+        file.mime = "application/x-directory"
+    }
+
+    let is_video = file.kind == "VIDEO"
+    let is_text = file.kind == "TEXT"
+    situation_fits(name, "start_from", described.start_from.is_some(), is_video)?
+    situation_fits(name, "sort_by", described.sort_by.is_some(), described.is_folder)?
+    situation_fits(name, "text", described.text.is_some(), is_text)?
+    situation_fits(name, "language", described.language.is_some(), is_text)?
+
+    if described.sort_by is .Some(wanted) {
+        if !situation_sorts(wanted) {
+            fail SituationRefused { message: "$name cannot sort by $wanted" }
+        }
+        file.sort_by = wanted.clone()
+    }
+    if described.shared_by is .Some(friend) {
+        // A world keeps an empty name for a file that nobody shared.
+        if friend.is_empty() {
+            fail SituationRefused { message: "$name has an empty shared_by" }
+        }
+        file.shared_by = friend.clone()
+    }
+    file.created_at = situation_date(name, described.created_at)?
+    file.updated_at = if described.updated_at.is_some() {
+        situation_date(name, described.updated_at)?
+    } else {
+        file.created_at.clone()
+    }
+    file.start_from = described.start_from ?? 0
+    file.language = described.language.clone() ?? ""
+    if is_video { file.asset = "counter.mp4" }
+    if is_text && described.text.is_none() { file.asset = "counter.srt" }
+    file
+}
+
+priv fn situation_fits(
+    name: str,
+    field: str,
+    is_there: bool,
+    fits: bool,
+) fails { SituationRefused } {
+    if is_there && !fits { fail SituationRefused { message: "$name cannot have $field" } }
+}
+
+priv fn situation_sorts(sort_by: str) -> bool {
+    match sort_by {
+        "NAME_ASC" | "NAME_DESC" | "SIZE_ASC" | "SIZE_DESC" | "DATE_ASC" | "DATE_DESC" => true,
+        "MODIFIED_ASC" | "MODIFIED_DESC" | "TYPE_ASC" | "TYPE_DESC" => true,
+        "WATCH_ASC" | "WATCH_DESC" => true,
+        _ => false,
+    }
+}
+
+// Dates
+
+priv fn situation_date(name: str, time: Option<str>) -> str fails { SituationRefused } {
+    let .Some(text) = time else { return SITUATION_DATE.clone() }
+    let .Some(date) = situation_civil(text) else {
+        fail SituationRefused { message: "$name has a wrong date: $text" }
+    }
+    date
+}
+
+/// A date and maybe a time, in whole seconds. The time can have an offset, which changes
+/// nothing. A `Z` is wrong, because the time of a file names no zone.
+priv fn situation_civil(text: str) -> Option<str> {
+    let ascii: [u8] = text
+    for sign in ascii {
+        if sign > 127 { return .None }
+    }
+    let day = ""
+    let at: u64 = 8
+    if situation_has(text, 4, '-') {
+        if text.len() < 10 { return .None }
+        day = text[0..10].clone()
+        at = 10
+    } else {
+        if text.len() < 8 { return .None }
+        day = "${text[0..4]}-${text[4..6]}-${text[6..8]}"
+    }
+    if (try std.time.parse_date(day)).is_err() { return .None }
+    if at == text.len() { return .Some("${day}T00:00:00") }
+    if !situation_has(text, at, 'T') && !situation_has(text, at, 't') && !situation_has(text, at, ' ') {
+        return .None
+    }
+    let .Some(time) = situation_clock(text, at + 1) else { return .None }
+    .Some("${day}T${time}")
+}
+
+/// The time from `from` to the end, as `12:00:00`. Minutes and seconds can be missing.
+priv fn situation_clock(text: str, from: u64) -> Option<str> {
+    let at = from
+    if !situation_two(text, at, 23) { return .None }
+    let hour = text[at..at + 2].clone()
+    let minute = "00"
+    let second = "00"
+    at += 2
+    let has_colons = situation_has(text, at, ':')
+    if has_colons || situation_digit(text, at) {
+        if has_colons { at += 1 }
+        if !situation_two(text, at, 59) { return .None }
+        minute = text[at..at + 2].clone()
+        at += 2
+        let has_seconds = if has_colons { situation_has(text, at, ':') } else { situation_digit(text, at) }
+        if has_seconds {
+            if has_colons { at += 1 }
+            if !situation_two(text, at, 60) { return .None }
+            second = text[at..at + 2].clone()
+            // A leap second is the last second of its minute.
+            if second == "60" { second = "59" }
+            at += 2
+            if situation_has(text, at, '.') || situation_has(text, at, ',') {
+                let first = at + 1
+                at = first
+                while situation_digit(text, at) { at += 1 }
+                if at == first || at - first > 9 { return .None }
+            }
+        }
+    }
+    if at < text.len() && !situation_offset(text, at) { return .None }
+    .Some("$hour:$minute:$second")
+}
+
+/// Whether everything from `from` is an offset like `+03`, `+0300` or `+03:00`.
+priv fn situation_offset(text: str, from: u64) -> bool {
+    if !situation_has(text, from, '+') && !situation_has(text, from, '-') { return false }
+    let at = from + 1
+    if !situation_two(text, at, 23) { return false }
+    at += 2
+    if at == text.len() { return true }
+    if situation_has(text, at, ':') { at += 1 }
+    situation_two(text, at, 59) && at + 2 == text.len()
+}
+
+priv fn situation_has(text: str, at: u64, sign: u8) -> bool {
+    at < text.len() && text.byte(at) == sign
+}
+
+priv fn situation_digit(text: str, at: u64) -> bool {
+    at < text.len() && text.byte(at) >= '0' && text.byte(at) <= '9'
+}
+
+/// Whether two digits are at `at`, and their number is not above `most`.
+priv fn situation_two(text: str, at: u64, most: u64) -> bool {
+    if !situation_digit(text, at) || !situation_digit(text, at + 1) { return false }
+    let number = std.num.parse_u64(text[at..at + 2]) ?? 100
+    number <= most
+}

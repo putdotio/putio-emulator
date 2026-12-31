@@ -1,0 +1,429 @@
+namespace putilator
+
+/// A made-up time: 48 hours.
+priv const SHARING_LINK_SECONDS: i64 = 172_800
+
+/// A new world has one friend and shares nothing.
+pub struct Sharing {
+    pub friends: Vec<str> = [],
+    pub links: Vec<ShareLink> = [],
+    /// How many links there were, so that no later one repeats a revoked one.
+    pub links_made: u64 = 0,
+}
+
+/// Opens one file or folder to everyone who has its token.
+@derive(Copy)
+pub struct ShareLink {
+    pub id: u64 = 0,
+    pub file: u64 = 0,
+    pub made_at: i64 = 0,
+}
+
+/// Ends a request early with the error that the client gets.
+priv struct SharingRefusal {
+    reply: Reply
+}
+
+pub fn sample_sharing() -> Sharing { Sharing { friends: ["kim"] } }
+
+pub fn clear_friends(mut s: Sharing) { s.friends.clear() }
+
+/// The link that a token opens, unless it ended or its file is gone.
+pub fn guest_session(w: World, token: str, now: i64) -> Option<u64> {
+    for link in w.sharing.links {
+        if sharing_token(w, link) == token {
+            if file_index(w.files, link.file) is .None { return .None }
+            if now < sharing_ends_at(link) { return .Some(link.id) }
+            return .None
+        }
+    }
+    .None
+}
+
+pub fn sharing_reply(mut w: World, c: Call) -> Reply {
+    sharing_answer(mut w, c) catch { SharingRefusal { reply } => reply }
+}
+
+priv fn sharing_answer(mut w: World, c: Call) -> Reply fails { SharingRefusal } {
+    match c.operation {
+        "friends.list" => sharing_friends(w, c),
+        "friends.requests" => ok("\"friends\":[]"),
+        "friends.requests.count" => ok("\"count\":0"),
+        "sharing.files" => ok("\"shared\":[]"),
+        "sharing.shared-with-v2" => sharing_shared_with(w, c)?,
+        "sharing.links" => sharing_links(w),
+        "sharing.links.create" => sharing_create_link(mut w, c)?,
+        "sharing.links.revoke" => sharing_revoke_link(mut w, c)?,
+        "sharing.public" => sharing_public(w, c)?,
+        "sharing.public.files" => sharing_guest_list(w, c)?,
+        "sharing.public.url" => sharing_guest_url(w, c)?,
+        "sharing.public.stream" => sharing_guest_stream(mut w, c)?,
+        "sharing.public.mp4" => sharing_guest_mp4(mut w, c)?,
+        _ => unknown("putemu does not know ${c.operation} yet"),
+    }
+}
+
+priv fn sharing_friends(w: World, c: Call) -> Reply {
+    let friends: Vec<str> = []
+    for i in 0..w.sharing.friends.len() {
+        let name = w.sharing.friends[i].clone()
+        let avatar = quote("${c.base}/avatars/$name.png")
+        friends.push("{\"avatar_url\":$avatar,\"has_received_files\":false,\"has_shared_files\":false,\"id\":${i + 2},\"name\":${quote(name)}}")
+    }
+    ok("\"total\":${friends.len()},\"friends\":[${std.text.join(friends, ",")}]")
+}
+
+priv fn sharing_shared_with(w: World, c: Call) -> Reply fails { SharingRefusal } {
+    let message = "putemu only knows shared-with-v2 for owned folders below the root"
+    if c.id == 0 { return unknown(message) }
+    let .Some(place) = file_index(w.files, c.id) else {
+        fail SharingRefusal { reply: not_found() }
+    }
+    if w.files.items[place].kind != "FOLDER" || sharing_is_friends(w.files, place) {
+        return unknown(message)
+    }
+    ok("\"share_type\":\"friends\",\"shares\":[]")
+}
+
+/// Whether the file, or a folder above it, belongs to a friend.
+priv fn sharing_is_friends(files: Files, place: u64) -> bool {
+    let at = place
+    while true {
+        if !files.items[at].shared_by.is_empty() { return true }
+        let parent = files.items[at].parent
+        if parent == 0 { return false }
+        let .Some(above) = file_index(files, parent) else { return false }
+        at = above
+    }
+    false
+}
+
+/// A link that has ended stays in the list until its owner revokes it.
+priv fn sharing_links(w: World) -> Reply {
+    let links: Vec<str> = []
+    for link in w.sharing.links {
+        if sharing_link_json(w, link) is .Some(json) { links.push(json.clone()) }
+    }
+    ok("\"public_shares\":[${std.text.join(links, ",")}]")
+}
+
+/// Each request makes another link, also for the same file.
+priv fn sharing_create_link(mut w: World, c: Call) -> Reply fails { SharingRefusal } {
+    if c.id == 0 {
+        return api_error(400, "PUBLIC_SHARE_FOLDER_ROOT_NOT_ALLOWED", "The root folder cannot have a link")
+    }
+    let link = ShareLink { id: w.sharing.links_made + 1, file: c.id, made_at: c.now }
+    let .Some(json) = sharing_link_json(w, link) else {
+        fail SharingRefusal { reply: sharing_file_error(404, "FileNotFound", "File not found.", c.id) }
+    }
+    w.sharing.links_made += 1
+    w.sharing.links.push(link)
+    ok("\"public_share\":$json")
+}
+
+/// Other links to the same file go on.
+priv fn sharing_revoke_link(mut w: World, c: Call) -> Reply fails { SharingRefusal } {
+    let id = c.id
+    let before = w.sharing.links.len()
+    w.sharing.links.retain { link => link.id != id }
+    if w.sharing.links.len() == before { fail SharingRefusal { reply: not_found() } }
+    ok("")
+}
+
+priv fn sharing_public(w: World, c: Call) -> Reply fails { SharingRefusal } {
+    let link = sharing_guest_link(w, c)?
+    let .Some(json) = sharing_link_json(w, link) else {
+        fail SharingRefusal { reply: not_found() }
+    }
+    ok("\"public_share\":$json")
+}
+
+priv fn sharing_guest_list(w: World, c: Call) -> Reply fails { SharingRefusal } {
+    let link = sharing_guest_link(w, c)?
+    let wanted: Option<u64> = match c.query.lookup("parent_id") {
+        .None => .Some(link.file),
+        .Some(text) => sharing_number(text),
+    }
+    let .Some(parent_id) = wanted else { fail SharingRefusal { reply: not_found() } }
+    let .Some(parent) = sharing_file_below(w.files, link.file, parent_id) else {
+        fail SharingRefusal { reply: not_found() }
+    }
+    let types = c.query.lookup("file_type") ?? ""
+    let wanted_types: Vec<str> = if types.is_empty() { [] } else { types.split(",") }
+    for kind in wanted_types {
+        if !sharing_is_type(kind) { fail SharingRefusal { reply: invalid_value("file_type") } }
+    }
+    let children: Vec<u64> = []
+    for i in 0..w.files.items.len() {
+        if w.files.items[i].id == 0 || w.files.items[i].parent != parent_id { continue }
+        if wanted_types.is_empty() || wanted_types.contains(w.files.items[i].kind) { children.push(i) }
+    }
+    let sort_by = c.query.lookup("sort_by") ?? sharing_folder_sort(w, parent)
+    sharing_sort(w.files, mut children, sort_by)
+
+    // The options of a list are about its folder, so its files get none.
+    let plain = Call { operation: "files.details", query: Map.new(), form: Map.new(), ..c.clone() }
+    let files: Vec<str> = []
+    for i in children { files.push(file_json(w, plain, w.files.items[i])) }
+    let parent_json = sharing_parent_json(w, c, link, parent)
+    let fields = "\"cursor\":null,\"files\":[${std.text.join(files, ",")}],\"total\":${files.len()},\"parent\":$parent_json"
+    if flag(c, "breadcrumbs") {
+        fields.push(",\"breadcrumbs\":${sharing_breadcrumbs(w.files, link.file, parent)}")
+    }
+    ok(fields)
+}
+
+priv fn sharing_guest_url(w: World, c: Call) -> Reply fails { SharingRefusal } {
+    let link = sharing_guest_content(w, c)?
+    ok("\"url\":${quote(sharing_stream_url(w, c, link, c.id, "stream"))}")
+}
+
+/// Sends the same bytes and ranges as `/stream`, but a guest does not change when the owner
+/// first opened the file.
+priv fn sharing_guest_stream(mut w: World, c: Call) -> Reply fails { SharingRefusal } {
+    let _ = sharing_guest_content(w, c)?
+    let .Some(place) = file_index(w.files, c.id) else {
+        fail SharingRefusal { reply: not_found() }
+    }
+    let accessed = w.files.items[place].first_accessed_at.clone()
+    let reply = playback_reply(mut w, Call { operation: "media.content", ..c.clone() })
+    w.files.items[place].first_accessed_at = move accessed
+    move reply
+}
+
+priv fn sharing_guest_mp4(mut w: World, c: Call) -> Reply fails { SharingRefusal } {
+    let _ = sharing_guest_content(w, c)?
+    playback_reply(mut w, Call { operation: "files.mp4.stream", ..c.clone() })
+}
+
+/// The link of a guest who may have the bytes of the file in the path.
+priv fn sharing_guest_content(w: World, c: Call) -> ShareLink fails { SharingRefusal } {
+    let link = sharing_guest_link(w, c)?
+    let .Some(place) = sharing_file_below(w.files, link.file, c.id) else {
+        fail SharingRefusal { reply: not_found() }
+    }
+    if w.files.items[place].kind == "FOLDER" {
+        fail SharingRefusal { reply: sharing_file_error(400, "NotFile", "The ID does not belong to a file.", c.id) }
+    }
+    if w.lost_files.contains(c.id) {
+        fail SharingRefusal { reply: sharing_file_error(410, "FILE_LOST", "The content of this file is lost", c.id) }
+    }
+    link
+}
+
+/// The number of a login can equal the id of a link, so the scope decides first.
+priv fn sharing_guest_link(w: World, c: Call) -> ShareLink fails { SharingRefusal } {
+    if c.scope != "guest" { fail SharingRefusal { reply: unauthorized() } }
+    for link in w.sharing.links {
+        if link.id == c.session { return link }
+    }
+    fail SharingRefusal { reply: not_found() }
+}
+
+/// The place of a file, if it is what the link opens or somewhere below it.
+priv fn sharing_file_below(files: Files, root: u64, id: u64) -> Option<u64> {
+    let found = file_index(files, id)
+    let current = id
+    while current != root {
+        if current == 0 { return .None }
+        let .Some(at) = file_index(files, current) else { return .None }
+        current = files.items[at].parent
+    }
+    found
+}
+
+/// The folders from the one that the link opens down to the parent of `place`.
+priv fn sharing_breadcrumbs(files: Files, root: u64, place: u64) -> str {
+    let crumbs: Vec<str> = []
+    let current = files.items[place].id
+    let at = place
+    while current != root {
+        current = files.items[at].parent
+        let .Some(above) = file_index(files, current) else { break }
+        at = above
+        crumbs.push("[$current,${quote(files.items[at].name)}]")
+    }
+    crumbs.reverse()
+    "[${std.text.join(crumbs, ",")}]"
+}
+
+/// The folder of a guest's list. Nothing in it may name what is above the link or let the
+/// guest use a token of the owner.
+priv fn sharing_parent_json(w: World, c: Call, link: ShareLink, place: u64) -> str {
+    let query: Map<str, str> = Map.new()
+    for option in ["codecs", "media_info", "mp4_status", "video_metadata", "stream_url"] {
+        if flag(c, "${option}_parent") { query.insert(option.clone(), "1") }
+    }
+    // For the folder of a list, the status of the copy brings its address too.
+    if flag(c, "mp4_status_parent") { query.insert("mp4_stream_url", "1") }
+    let details = Call { operation: "files.details", query: move query, form: Map.new(), ..c.clone() }
+    let id = w.files.items[place].id
+    let fields = json_pairs(file_json(w, details, w.files.items[place]))
+    if id == link.file { fields.insert("parent_id", "null") }
+    if fields.contains("stream_url") {
+        fields.insert("stream_url", quote(sharing_stream_url(w, c, link, id, "stream")))
+    }
+    if fields.contains("mp4_stream_url") {
+        fields.insert("mp4_stream_url", quote(sharing_stream_url(w, c, link, id, "mp4/stream")))
+    }
+    let members: Vec<str> = []
+    fields.for_each { key, value => members.push("${quote(key)}:$value") }
+    "{${std.text.join(members, ",")}}"
+}
+
+priv fn sharing_stream_url(w: World, c: Call, link: ShareLink, file: u64, path: str) -> str {
+    "${c.base}/v2/public_share/files/$file/$path?oauth_token=${sharing_token(w, link)}"
+}
+
+/// Nothing when its file is gone.
+priv fn sharing_link_json(w: World, link: ShareLink) -> Option<str> {
+    let .Some(place) = file_index(w.files, link.file) else { return .None }
+    let kind = quote(w.files.items[place].kind)
+    let name = quote(w.files.items[place].name)
+    let made = quote(time_text(link.made_at))
+    let ends = quote(time_text(sharing_ends_at(link)))
+    let owner = quote(w.account.username)
+    let push_token = quote("${sharing_token_start(w)}-link-push-${link.id}")
+    let token = quote(sharing_token(w, link))
+    .Some("{\"created_at\":$made,\"expiration_date\":$ends,\"id\":${link.id},\"owner\":{\"name\":$owner},\"push_token\":$push_token,\"token\":$token,\"user_file\":{\"file_type\":$kind,\"id\":${link.file},\"name\":$name}}")
+}
+
+priv fn sharing_ends_at(link: ShareLink) -> i64 { link.made_at + SHARING_LINK_SECONDS }
+
+priv fn sharing_token(w: World, link: ShareLink) -> str { "${sharing_token_start(w)}-link-${link.id}" }
+
+priv fn sharing_token_start(w: World) -> str {
+    std.text.strip_suffix(w.token, "-token") ?? w.token.clone()
+}
+
+priv fn sharing_file_error(status: u16, kind: str, message: str, id: u64) -> Reply {
+    api_error_extra(status, kind, message, "{\"file_id\":$id}")
+}
+
+priv fn sharing_number(text: str) -> Option<u64> {
+    try { .Some(std.num.parse_u64(text)?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
+}
+
+priv fn sharing_is_type(kind: str) -> bool {
+    match kind {
+        "FOLDER" | "FILE" | "AUDIO" | "VIDEO" | "IMAGE" | "ARCHIVE" | "PDF" | "TEXT" | "SWF" => true,
+        _ => false,
+    }
+}
+
+priv fn sharing_folder_sort(w: World, place: u64) -> str {
+    let own = w.files.items[place].sort_by.clone()
+    if !own.is_empty() { return own }
+    if w.account.sort_by.is_empty() { "NAME_ASC" } else { w.account.sort_by.clone() }
+}
+
+/// What a sort compares, so that it reads each file once.
+priv struct SharingRow {
+    place: u64
+    id: u64
+    name: str
+    text: str
+    number: u64
+    is_last: bool
+}
+
+/// Files that are equal go by name, also in a descending order.
+priv fn sharing_sort(files: Files, mut places: Vec<u64>, sort_by: str) {
+    let is_descending = sort_by.ends_with("_DESC")
+    let field = std.text.strip_suffix(sort_by, "_DESC") ?? (std.text.strip_suffix(sort_by, "_ASC") ?? sort_by.clone())
+    let rows: Vec<SharingRow> = []
+    for place in places {
+        let is_folder = files.items[place].kind == "FOLDER"
+        let text = match field {
+            "DATE" => files.items[place].created_at.clone(),
+            "MODIFIED" => files.items[place].updated_at.clone(),
+            "TYPE" => files.items[place].kind.clone(),
+            _ => "",
+        }
+        let number: u64 = match field {
+            "SIZE" => sharing_size(files, place),
+            "WATCH" => if is_folder { 0 } else { files.items[place].start_from },
+            _ => 0,
+        }
+        rows.push(SharingRow {
+            place,
+            id: files.items[place].id,
+            name: std.text.lower(files.items[place].name),
+            text: move text,
+            number,
+            is_last: field == "WATCH" && is_folder,
+        })
+    }
+    let by_name = field == "NAME"
+    rows.sort_by { a, b =>
+        let order = if by_name {
+            sharing_name_order(a.name, b.name)
+        } else {
+            a.number.cmp(b.number).then(std.text.cmp(a.text, b.text))
+        }
+        let directed = if is_descending { order.reverse() } else { order }
+        let folders = std.Ord.cmp(a.is_last, b.is_last)
+        folders.then(directed).then(std.text.cmp(a.name, b.name)).then(a.id.cmp(b.id))
+    }
+    places.clear()
+    for row in rows { places.push(row.place) }
+}
+
+/// Puts `episode 9` before `episode 10`, and a number before a text.
+priv fn sharing_name_order(a: str, b: str) -> Ordering {
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < a.len() && j < b.len() {
+        let end_a = sharing_part_end(a, i)
+        let end_b = sharing_part_end(b, j)
+        let part_a = a[i..end_a].clone()
+        let part_b = b[j..end_b].clone()
+        let number_a = sharing_digits(part_a)
+        let number_b = sharing_digits(part_b)
+        let order: Ordering = match (number_a, number_b) {
+            (.Some(x), .Some(y)) => x.cmp(y),
+            (.Some(_), .None) => .Less,
+            (.None, .Some(_)) => .Greater,
+            (.None, .None) => std.text.cmp(part_a, part_b),
+        }
+        if !(order is .Equal) { return order }
+        i = end_a
+        j = end_b
+    }
+    let has_more_a = i < a.len()
+    let has_more_b = j < b.len()
+    std.Ord.cmp(has_more_a, has_more_b)
+}
+
+/// A number that is too large for this program sorts as a text.
+priv fn sharing_digits(part: str) -> Option<u64> {
+    if std.text.is_ascii_digit(part.byte(0)) { sharing_number(part) } else { .None }
+}
+
+/// Where the digits, or the other signs, that begin at `from` end.
+priv fn sharing_part_end(name: str, from: u64) -> u64 {
+    let digits = std.text.is_ascii_digit(name.byte(from))
+    let end = from + 1
+    while end < name.len() && std.text.is_ascii_digit(name.byte(end)) == digits { end += 1 }
+    end
+}
+
+/// The size of a file, or of everything below a folder.
+priv fn sharing_size(files: Files, place: u64) -> u64 {
+    let size: u64 = 0
+    let next: Vec<u64> = [place]
+    let at: u64 = 0
+    while at < next.len() {
+        let here = next[at]
+        at += 1
+        if files.items[here].kind != "FOLDER" {
+            size += file_size(files.items[here])
+            continue
+        }
+        let folder = files.items[here].id
+        for i in 0..files.items.len() {
+            if files.items[i].id != 0 && files.items[i].parent == folder { next.push(i) }
+        }
+    }
+    size
+}

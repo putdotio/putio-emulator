@@ -1,0 +1,161 @@
+/// The report, and the rules for what it may show of a file.
+namespace compare
+
+pub struct Report { pub text: str, pub is_clean: bool }
+
+const HIDDEN_NAME: str = "<hidden name>"
+const HIDDEN_TEXT: str = "<hidden text>"
+
+/// A field name is shown when it looks like one of the API. An ID, a token or a file name does not.
+priv fn safe_name(name: str) -> str {
+    if name.is_empty() || name.len() > 40 { return HIDDEN_NAME }
+    let digits: u64 = 0
+    for index in 0..name.len() {
+        let sign = name.byte(index)
+        if sign >= '0' && sign <= '9' {
+            digits += 1
+        } else if (sign < 'a' || sign > 'z') && sign != '_' && sign != '-' {
+            return HIDDEN_NAME
+        }
+    }
+    if digits > 2 { HIDDEN_NAME } else { name.clone() }
+}
+
+/// A label or an option is shown when no part of it can be an ID, a token or an address.
+priv fn safe_text(text: str) -> str {
+    if text.is_empty() || text.len() > 120 { return HIDDEN_TEXT }
+    if text.contains("//") || text.contains(MADE_UP) { return HIDDEN_TEXT }
+    let digits: u64 = 0
+    let word: u64 = 0
+    for index in 0..text.len() {
+        let sign = text.byte(index)
+        let is_digit = sign >= '0' && sign <= '9'
+        let is_letter = std.text.is_ascii_alpha(sign)
+        if !is_digit && !is_letter && !is_mark(sign) { return HIDDEN_TEXT }
+        digits = if is_digit { digits + 1 } else { 0 }
+        word = if is_digit || is_letter { word + 1 } else { 0 }
+        if digits > 4 || word > 20 { return HIDDEN_TEXT }
+    }
+    text.clone()
+}
+
+priv fn is_mark(sign: u8) -> bool {
+    match sign {
+        ' ' | '+' | '=' | ',' | '.' | ':' | ';' | '_' | '-' | '/' | '(' | ')' | '?' | '\'' => true
+        _ => false
+    }
+}
+
+/// The short words of a path. Any other part can be a key.
+priv fn path_shape(path: str) -> str {
+    let (address, _) = halves(path, "?")
+    let shape = ""
+    let parts = address.split("/")
+    for index in 0..parts.len() {
+        if index > 0 { shape.push("/") }
+        if is_plain_part(parts[index]) { shape.push(parts[index]) } else { shape.push("*") }
+    }
+    shape
+}
+
+priv fn is_plain_part(part: str) -> bool {
+    if part.len() >= 16 { return false }
+    for index in 0..part.len() {
+        let sign = part.byte(index)
+        if (sign < 'a' || sign > 'z') && sign != '-' { return false }
+    }
+    true
+}
+
+priv fn describe(one: Difference) -> str {
+    if one.number == 0 { return "${one.question}: ${one.shown} ${one.what}" }
+    let label = safe_text(one.question)
+    "question ${one.number} ($label): ${one.shown} ${one.what}"
+}
+
+priv fn describe_unknown(one: Unknown) -> str {
+    let names = ""
+    for index in 0..one.options.len() {
+        if index > 0 { names.push(", ") }
+        names.push(safe_name(one.options[index]))
+    }
+    let method = safe_text(one.method)
+    let path = path_shape(one.path)
+    "$method $path has a part that putemu does not know [$names]"
+}
+
+priv fn origin_name(origin: Origin) -> str {
+    match origin { .Synthetic => "synthetic", .Sanitized => "sanitized", .PutIo => "put.io" }
+}
+
+priv fn compare_captures(live: Capture, ours: Capture, tables: Tables) -> Report {
+    let out = ""
+    let (live_answers, live_asked) = answers_of(live, tables)
+    let (our_answers, our_asked) = answers_of(ours, tables)
+    let known_count: u64 = 0
+    let news: Vec<str> = []
+    for one in differences(live_answers, our_answers) {
+        let line = describe(one)
+        match reason(tables, one.question, one.field) {
+            .Some(why) => {
+                known_count += 1
+                out.push("known  $line: $why\n")
+            }
+            .None => news.push(move line)
+        }
+    }
+    for line in news { out.push("NEW    $line\n") }
+    for one in tables.not_sent { out.push("not sent  ${one.operation} ${one.option}: ${one.reason}\n") }
+    for one in tables.not_compared { out.push("not compared  ${one.operation} ${one.option}: ${one.reason}\n") }
+
+    let problems: Vec<str> = []
+    for one in ours.unknown { problems.push(describe_unknown(one)) }
+    if ours.logged < our_asked.len() { problems.push("the log has fewer requests than the questions, so it can miss an unknown one") }
+    let both = answered_by_both(our_asked, live_asked)
+    for problem in unproven(ours.operations, both, tables.not_sent) { problems.push(safe_problem(problem)) }
+    for line in problems { out.push("NEW    $line\n") }
+
+    let documented: u64 = 0
+    let assumed: u64 = 0
+    for one in ours.operations {
+        match one.evidence {
+            .Documented => { documented += 1 }
+            .Assumed => { assumed += 1 }
+            .Live => {}
+        }
+    }
+    out.push("$documented documented and $assumed assumed operations make no claim here\n")
+    out.push("${live_answers.len()} questions, $known_count known and ${news.len()} new differences, ${problems.len()} unproven\n")
+    let live_origin = origin_name(live.origin)
+    let our_origin = origin_name(ours.origin)
+    if live.origin == Origin.PutIo {
+        out.push("Live side put.io, putemu side $our_origin. Only a clean run is evidence for live answers\n")
+        return Report { text: move out, is_clean: news.is_empty() && problems.is_empty() }
+    }
+    out.push("Two local captures: live side $live_origin, putemu side $our_origin. This proves nothing about put.io itself\n")
+    Report { text: move out, is_clean: news.is_empty() && problems.is_empty() }
+}
+
+/// A problem names an operation and an option of the file, with our words around them.
+priv fn safe_problem(problem: str) -> str {
+    let shown = safe_text(problem)
+    if shown == HIDDEN_TEXT { "an operation of putemu has an unproven part with a name that is not shown" } else { shown }
+}
+
+priv fn answers_of(capture: Capture, tables: Tables) -> (Vec<Answer>, Vec<Asked>) {
+    let answers: Vec<Answer> = []
+    let asked: Vec<Asked> = []
+    for question in capture.questions {
+        if question.label == PREFLIGHT {
+            answers.push(Answer { question: question.label.clone(), plain: plain_preflight(question.reply) })
+            continue
+        }
+        let plain = plain_reply(capture.account, question.reply)
+        let part = compared_part(question, plain)
+        asked.push(asked_of(question, part, tables.known))
+        let keys: Vec<str> = []
+        let numbered = number_keys(part, mut keys)
+        answers.push(Answer { question: question.label.clone(), plain: move numbered })
+    }
+    (move answers, move asked)
+}

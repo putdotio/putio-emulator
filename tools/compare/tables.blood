@@ -1,0 +1,117 @@
+/// The differences that stay, and what no question covers, each with its reason. The questions are in
+/// capture/areas.mjs.
+namespace compare
+
+/// A difference that stays for now: the question, the exact fields and the reason.
+pub struct Known { pub question: str, pub fields: Vec<str>, pub reason: str }
+
+/// What the questions leave out: the operation, the option and the reason.
+pub struct Excuse { pub operation: str, pub option: str, pub reason: str }
+
+pub struct Tables { pub known: Vec<Known>, pub not_sent: Vec<Excuse>, pub not_compared: Vec<Excuse> }
+
+const MESSAGE: str = "body error_message"
+const OWN_WORDS: str = "putemu says it in its own words, because this program never prints live text"
+const EXPOSED: str = "headers access-control-expose-headers"
+const EXPOSED_REASON: str = "put.io names other headers there, and no web page sends this form"
+const TUS_REASON: str = "putemu names only the headers that the web app reads"
+const LATER: str = "body file content_type"
+const LATER_REASON: str = "the reply of put.io can have another type than the file has later"
+const TORRENT: str = "it could start a download in the account"
+const CURSOR: str = "a cursor selects files that the comparison cannot check before it changes them"
+const WITH_CURSOR: str = "it works only together with a cursor"
+const NEXT: str = "put.io can suggest a file from another folder, and putemu treats every type alike"
+
+priv fn known(question: str, move fields: Vec<str>, reason: str) -> Known {
+    Known { question: question.clone(), fields: move fields, reason: reason.clone() }
+}
+
+priv fn excuse(operation: str, option: str, reason: str) -> Excuse {
+    Excuse { operation: operation.clone(), option: option.clone(), reason: reason.clone() }
+}
+
+pub fn Tables.current() -> Tables {
+    Tables { known: known_differences(), not_sent: options_not_sent(), not_compared: answers_not_compared() }
+}
+
+priv fn known_differences() -> Vec<Known> {
+    [
+        known("list only NOPE", [MESSAGE], OWN_WORDS),
+        known("search for a long text", [MESSAGE], OWN_WORDS),
+        known("shared with you, only NOPE", [MESSAGE], OWN_WORDS),
+        known("shared with you", ["body files", "body total"], "the test account has a friend who shares files, the sample account does not"),
+        known("next video after the last one", ["status", "body status", "body next_file", "body error_id", "body error_message", "body error_type", "body error_uri", "body extra", "body status_code"], "put.io can suggest a video from another folder"),
+        known("VLC playlist of a folder", ["headers content-disposition"], "put.io names this playlist in a way that no client shows"),
+        known("VLC playlist of a folder of folders", ["body error_message", "body error_type"], "no client and no document names this error"),
+        known("downloaded video", ["headers content-disposition"], "put.io makes the browser save the file, putemu shows it"),
+        known("HLS video playlist without a token", ["body", "headers access-control-allow-credentials", "headers access-control-allow-origin", "headers access-control-expose-headers", "headers content-type"], "put.io sends a web page here"),
+        known("create a folder with no name", [MESSAGE], OWN_WORDS),
+        known("create a folder with a name with a slash", [MESSAGE], OWN_WORDS),
+        known("create a folder with a long name", [MESSAGE], OWN_WORDS),
+        known("rename to no name", [MESSAGE], OWN_WORDS),
+        known("rename to a name with a slash", [MESSAGE], OWN_WORDS),
+        known("rename to a long name", [MESSAGE], OWN_WORDS),
+        known("watch status with nothing", [MESSAGE], OWN_WORDS),
+        known("upload a subtitle", [EXPOSED], EXPOSED_REASON),
+        known("upload a subtitle", [LATER], LATER_REASON),
+        known("upload a text", [EXPOSED], EXPOSED_REASON),
+        known("upload an unknown type", [EXPOSED], EXPOSED_REASON),
+        known("upload without an extension", [EXPOSED], EXPOSED_REASON),
+        known("upload to a taken name", [EXPOSED], EXPOSED_REASON),
+        known("upload to a taken name", [LATER], LATER_REASON),
+        known("upload into a missing folder", [EXPOSED], EXPOSED_REASON),
+        known("upload into a file", [EXPOSED], EXPOSED_REASON),
+        known("begin a tus upload", [EXPOSED], TUS_REASON),
+        known("send half of a tus upload", [EXPOSED], TUS_REASON),
+        known("ask how far a tus upload came", [EXPOSED], TUS_REASON),
+        known("send a wrong part of a tus upload", [EXPOSED], TUS_REASON),
+        known("send a wrong part of a tus upload", ["headers content-type"], "putemu says every error in JSON"),
+        known("send the rest of a tus upload", [EXPOSED], TUS_REASON),
+        known("restore what is gone", [MESSAGE], OWN_WORDS),
+        known("delete what is gone", [MESSAGE], OWN_WORDS),
+        known("delete from the trash after skip_trash=1", [MESSAGE], OWN_WORDS),
+        known("delete from the trash after skip_trash=true", [MESSAGE], OWN_WORDS),
+        known("delete from the trash after skip_trash=True", [MESSAGE], OWN_WORDS),
+        known("delete from the trash after skip_trash=yes", [MESSAGE], OWN_WORDS),
+        known("shared files", ["body shared"], "the test account shares files, the sample account does not"),
+    ]
+}
+
+priv fn options_not_sent() -> Vec<Excuse> {
+    [
+        excuse("files.move", "cursor", CURSOR),
+        excuse("files.move", "exclude_ids", WITH_CURSOR),
+        excuse("files.delete", "cursor", CURSOR),
+        excuse("files.delete", "exclude_ids", WITH_CURSOR),
+        excuse("files.watch-status", "cursor", CURSOR),
+        excuse("files.watch-status", "exclude_ids", WITH_CURSOR),
+        excuse("trash.restore", "cursor", CURSOR),
+        excuse("trash.restore", "exclude_ids", WITH_CURSOR),
+        excuse("trash.delete", "cursor", CURSOR),
+        excuse("trash.delete", "exclude_ids", WITH_CURSOR),
+        excuse("files.next", "file_type=FOLDER", NEXT),
+        excuse("files.next", "file_type=FILE", NEXT),
+        excuse("files.next", "file_type=AUDIO", NEXT),
+        excuse("files.next", "file_type=IMAGE", NEXT),
+        excuse("files.next", "file_type=ARCHIVE", NEXT),
+        excuse("files.next", "file_type=PDF", NEXT),
+        excuse("files.next", "file_type=TEXT", NEXT),
+        excuse("files.next", "file_type=SWF", NEXT),
+    ]
+}
+
+/// Answers of operations that are `Live`, but that were never compared.
+priv fn answers_not_compared() -> Vec<Excuse> {
+    [
+        excuse("files.upload", "a .torrent file", TORRENT),
+        excuse("uploads.append", "a .torrent file", TORRENT),
+    ]
+}
+
+/// Why this field of this question may differ.
+priv fn reason(tables: Tables, question: str, field: str) -> Option<str> {
+    for one in tables.known {
+        if one.question == question && has(one.fields, field) { return .Some(one.reason.clone()) }
+    }
+    .None
+}

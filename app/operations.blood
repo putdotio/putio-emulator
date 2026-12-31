@@ -1,0 +1,726 @@
+namespace putilator
+
+/// What the value of an option has to look like.
+pub enum OptionKind {
+    Flag
+    /// A flag that only `1` turns on.
+    StrictFlag
+    /// A whole number from 0.
+    Number
+    /// A whole number that can be below 0.
+    Integer
+    Seconds
+    Text
+    OneOf { values: Vec<str> }
+    /// The bytes of an upload.
+    File
+}
+
+pub struct OperationOption {
+    pub name: str
+    pub kind: OptionKind
+}
+
+/// One request that putilator answers.
+pub struct Operation {
+    pub area: str = ""
+    pub name: str
+    pub method: str
+    pub path: str
+    /// `public`, `account`, `media`, `subtitle`, `guest` or `torrent`.
+    /// `media`, `subtitle` and `torrent` take an account or a download token.
+    pub access: str
+    /// `live`, `documented` or `assumed`. Only a comparison with put.io makes an answer `live`.
+    pub evidence: str
+    pub query: Vec<OperationOption>
+    pub form: Vec<OperationOption>
+}
+
+/// Every operation, in the order that `putemu operations` lists them.
+pub fn operations() -> Vec<Operation> {
+    let ops: Vec<Operation> = []
+    op_register(mut ops, "auth", op_area_auth())
+    op_register(mut ops, "account", op_area_account())
+    op_register(mut ops, "files", op_area_files())
+    op_register(mut ops, "playback", op_area_playback())
+    op_register(mut ops, "files", op_area_organize())
+    op_register(mut ops, "uploads", op_area_uploads())
+    op_register(mut ops, "transfers", op_area_transfers())
+    op_register(mut ops, "playback", op_area_conversions())
+    op_register(mut ops, "updates", op_area_updates())
+    op_register(mut ops, "files", op_area_trash())
+    op_register(mut ops, "transfers", op_area_history())
+    op_register(mut ops, "sharing", op_area_sharing())
+    ops
+}
+
+priv fn op_register(mut ops: Vec<Operation>, area: str, move entries: Vec<Operation>) {
+    for i in 0..entries.len() { entries[i].area = area.clone() }
+    ops.append_move(move entries)
+}
+
+/// The index of the operation that answers a request. `path` has no query string.
+/// `HEAD` asks for the same answer as `GET`, unless it has an operation of its own.
+pub fn resolve(ops: Vec<Operation>, method: str, path: str) -> Option<u64> {
+    if op_find(ops, method, path) is .Some(index) {
+        return .Some(index)
+    }
+    if method == "HEAD" {
+        return op_find(ops, "GET", path)
+    }
+    .None
+}
+
+/// A JSON array of the objects that `putemu --json operations` prints one per line.
+/// Keys are in alphabetical order, as they are there. `access` is not part of that output.
+pub fn operations_json(ops: Vec<Operation>) -> str {
+    let out: str = "["
+    for i in 0..ops.len() {
+        if i > 0 {
+            out.push(",")
+        }
+        out.push("{\"evidence\":")
+        out.push(std.json.encode(ops[i].evidence))
+        out.push(",\"form\":")
+        out.push(op_options_json(ops[i].form))
+        out.push(",\"method\":")
+        out.push(std.json.encode(ops[i].method))
+        out.push(",\"name\":")
+        out.push(std.json.encode(ops[i].name))
+        out.push(",\"path\":")
+        out.push(std.json.encode(ops[i].path))
+        out.push(",\"query\":")
+        out.push(op_options_json(ops[i].query))
+        out.push("}")
+    }
+    out.push("]")
+    out
+}
+
+priv fn op_options_json(options: Vec<OperationOption>) -> str {
+    let sorted: Vec<OperationOption> = options.clone()
+    sorted.sort_by { a, b => a.name.cmp(b.name) }
+    let out: str = "{"
+    for i in 0..sorted.len() {
+        if i > 0 {
+            out.push(",")
+        }
+        out.push(std.json.encode(sorted[i].name))
+        out.push(":")
+        out.push(op_kind_json(sorted[i].kind))
+    }
+    out.push("}")
+    out
+}
+
+priv fn op_kind_json(kind: OptionKind) -> str {
+    match kind {
+        .Flag => "\"flag\""
+        .StrictFlag => "\"strict_flag\""
+        .Number => "\"number\""
+        .Integer => "\"integer\""
+        .Seconds => "\"seconds\""
+        .Text => "\"text\""
+        .OneOf(values) => "{\"one_of\":${std.json.encode(values)}}"
+        .File => "\"file\""
+    }
+}
+
+priv fn op_find(ops: Vec<Operation>, method: str, path: str) -> Option<u64> {
+    for i in 0..ops.len() {
+        if ops[i].method == method && op_path_matches(ops[i].path, path) {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+/// Compares segment by segment. Both sides must end together, so a final `/` counts.
+priv fn op_path_matches(template: str, path: str) -> bool {
+    let t: u64 = 0
+    let p: u64 = 0
+    while true {
+        let t_end = op_segment_end(template, t)
+        let p_end = op_segment_end(path, p)
+        if !op_segment_matches(template, t, t_end, path, p, p_end) {
+            return false
+        }
+        if t_end == template.len() || p_end == path.len() {
+            return t_end == template.len() && p_end == path.len()
+        }
+        t = t_end + 1
+        p = p_end + 1
+    }
+    false
+}
+
+priv fn op_segment_end(text: str, from: u64) -> u64 {
+    for i in from..text.len() {
+        if text.byte(i) == '/' {
+            return i
+        }
+    }
+    text.len()
+}
+
+/// `{id}` takes a whole number, and any other `{name}` takes text that is not empty.
+priv fn op_segment_matches(template: str, t: u64, t_end: u64, path: str, p: u64, p_end: u64) -> bool {
+    if t < t_end && template.byte(t) == '{' {
+        let is_id = t_end - t == 4 && template.byte(t + 1) == 'i' && template.byte(t + 2) == 'd'
+        return if is_id { op_is_id(path, p, p_end) } else { p < p_end }
+    }
+    if t_end - t != p_end - p {
+        return false
+    }
+    for i in 0..(t_end - t) {
+        if template.byte(t + i) != path.byte(p + i) {
+            return false
+        }
+    }
+    true
+}
+
+/// Whether the segment fits a `u64`. A leading `+` and leading zeros are fine, as in putemu.
+priv fn op_is_id(path: str, from: u64, to: u64) -> bool {
+    let at = from
+    if at < to && path.byte(at) == '+' {
+        at += 1
+    }
+    if at == to {
+        return false
+    }
+    let value: u64 = 0
+    while at < to {
+        let c: u8 = path.byte(at)
+        if c < '0' || c > '9' {
+            return false
+        }
+        let digit: u64 = (c - '0').to_u64()
+        if value > (std.u64.MAX - digit) / 10 {
+            return false
+        }
+        value = value * 10 + digit
+        at += 1
+    }
+    true
+}
+
+priv fn op_option(move name: str, move kind: OptionKind) -> OperationOption {
+    OperationOption { name, kind }
+}
+
+priv fn op_entry(
+    move name: str,
+    move method: str,
+    move path: str,
+    move access: str,
+    move evidence: str,
+    move query: Vec<OperationOption>,
+    move form: Vec<OperationOption>,
+) -> Operation {
+    Operation { name, method, path, access, evidence, query, form }
+}
+
+priv fn op_sorts() -> Vec<str> {
+    [
+        "NAME_ASC",
+        "NAME_DESC",
+        "SIZE_ASC",
+        "SIZE_DESC",
+        "DATE_ASC",
+        "DATE_DESC",
+        "MODIFIED_ASC",
+        "MODIFIED_DESC",
+        "TYPE_ASC",
+        "TYPE_DESC",
+        "WATCH_ASC",
+        "WATCH_DESC",
+    ]
+}
+
+priv fn op_file_types() -> Vec<str> {
+    [
+        "FOLDER",
+        "FILE",
+        "AUDIO",
+        "VIDEO",
+        "IMAGE",
+        "ARCHIVE",
+        "PDF",
+        "TEXT",
+        "SWF",
+    ]
+}
+
+priv fn op_list_options() -> Vec<OperationOption> {
+    [
+        op_option("parent_id", .Integer),
+        op_option("per_page", .Number),
+        op_option("file_type", .Text),
+        op_option("sort_by", .OneOf(op_sorts())),
+        op_option("breadcrumbs", .Flag),
+        op_option("total", .Flag),
+        op_option("codecs_parent", .Flag),
+        op_option("media_info_parent", .Flag),
+        op_option("media_metadata", .Flag),
+        op_option("media_metadata_parent", .Flag),
+        op_option("mp4_status", .Flag),
+        op_option("mp4_status_parent", .Flag),
+        op_option("mp4_stream_url", .Flag),
+        op_option("mp4_stream_url_parent", .Flag),
+        op_option("stream_url", .Flag),
+        op_option("stream_url_parent", .Flag),
+        op_option("video_metadata", .Flag),
+        op_option("video_metadata_parent", .Flag),
+        op_option("content_type", .Text),
+        op_option("hidden", .Flag),
+        op_option("no_cursor", .Flag),
+    ]
+}
+
+priv fn op_selection() -> Vec<OperationOption> {
+    [
+        op_option("file_ids", .Text),
+        op_option("cursor", .Text),
+        op_option("exclude_ids", .Text),
+    ]
+}
+
+priv fn op_guest_list_options() -> Vec<OperationOption> {
+    [
+        op_option("parent_id", .Integer),
+        op_option("sort_by", .OneOf(op_sorts())),
+        op_option("file_type", .Text),
+        op_option("breadcrumbs", .Flag),
+        op_option("codecs_parent", .Flag),
+        op_option("media_info_parent", .Flag),
+        op_option("mp4_status_parent", .Flag),
+        op_option("video_metadata_parent", .Flag),
+        op_option("stream_url_parent", .Flag),
+    ]
+}
+
+priv fn op_cleared() -> Vec<OperationOption> {
+    [
+        op_option("active_transfers", .Flag),
+        op_option("files", .Flag),
+        op_option("finished_transfers", .Flag),
+        op_option("friends", .Flag),
+        op_option("history", .Flag),
+        op_option("rss_feeds", .Flag),
+        op_option("rss_logs", .Flag),
+        op_option("trash", .Flag),
+    ]
+}
+
+priv fn op_settings() -> Vec<OperationOption> {
+    [
+        op_option("beta_user", .Flag),
+        op_option("callback_url", .Text),
+        op_option("dark_theme", .Flag),
+        op_option("default_download_folder", .Number),
+        op_option("diagnostics_enabled", .Flag),
+        op_option("dont_autoselect_subtitles", .Flag),
+        op_option("fluid_layout", .Flag),
+        op_option("hide_subtitles", .Flag),
+        op_option("history_enabled", .Flag),
+        op_option("is_invisible", .Flag),
+        op_option("locale", .Text),
+        op_option("login_mails_enabled", .Flag),
+        op_option("next_episode", .Flag),
+        op_option("played_threshold_percent", .Number),
+        op_option("product_analytics_enabled", .Flag),
+        op_option("pushover_token", .Text),
+        op_option("show_optimistic_usage", .Flag),
+        op_option("sort_by", .OneOf(op_sorts())),
+        op_option("start_from", .Flag),
+        op_option("subtitle_languages", .Text),
+        op_option("theater_mode", .Flag),
+        op_option("theme", .OneOf(["dark", "light", "auto"])),
+        op_option("transfer_sort_by", .Text),
+        op_option("trash_enabled", .Flag),
+        op_option("tunnel_route_name", .Text),
+        op_option("two_factor_enabled", .Text),
+        op_option("use_private_download_ip", .Flag),
+        op_option("use_start_from", .Flag),
+        op_option("video_player", .Text),
+    ]
+}
+
+priv fn op_area_auth() -> Vec<Operation> {
+    [
+        op_entry("auth.code.create", "GET", "/v2/oauth2/oob/code", "public", "documented", [
+            op_option("app_id", .Number),
+            op_option("client_name", .Text),
+        ], []),
+        op_entry("auth.code.check", "GET", "/v2/oauth2/oob/code/{code}", "public", "documented", [], []),
+        op_entry("auth.code.link", "POST", "/v2/oauth2/oob/code", "account", "assumed", [], [op_option("code", .Text)]),
+        op_entry("auth.token.validate", "GET", "/v2/oauth2/validate", "public", "live", [], []),
+        op_entry("auth.login", "PUT", "/v2/oauth2/authorizations/clients/{client}", "public", "assumed", [
+            op_option("callback_url", .Text),
+            op_option("client_name", .Text),
+            op_option("client_secret", .Text),
+        ], []),
+        op_entry(
+            "auth.two-factor.verify", "POST", "/v2/two_factor/verify/totp", "public", "assumed",
+            [],
+            [op_option("code", .Text)],
+        ),
+        op_entry("auth.two-factor.generate", "POST", "/v2/two_factor/generate/totp", "account", "assumed", [], []),
+        op_entry(
+            "auth.two-factor.recovery-codes", "GET", "/v2/two_factor/recovery_codes", "account", "assumed",
+            [],
+            [],
+        ),
+        op_entry(
+            "auth.two-factor.recovery-codes.refresh", "POST", "/v2/two_factor/recovery_codes/refresh", "account", "assumed",
+            [],
+            [],
+        ),
+        op_entry(
+            "auth.password.forgot", "POST", "/v2/registration/password/forgot", "public", "assumed",
+            [],
+            [op_option("mail", .Text)],
+        ),
+        op_entry("auth.password.reset", "POST", "/v2/registration/password/reset", "public", "assumed", [], [
+            op_option("key", .Text),
+            op_option("password", .Text),
+        ]),
+        op_entry("auth.logout", "POST", "/v2/oauth/grants/logout", "account", "assumed", [], []),
+        op_entry("auth.apps", "GET", "/v2/oauth/grants/", "account", "live", [], []),
+        op_entry("auth.apps.short-path", "GET", "/v2/oauth/grants", "account", "live", [], []),
+        op_entry("auth.apps.revoke", "POST", "/v2/oauth/grants/{id}/delete", "account", "assumed", [], []),
+        op_entry("auth.apps.icon", "GET", "/v2/oauth/apps/{id}/icon", "account", "assumed", [], []),
+        op_entry("auth.apps.popular", "GET", "/v2/oauth/apps/popular", "account", "live", [], []),
+        op_entry("auth.sessions", "GET", "/v2/oauth/clients/", "account", "live", [], []),
+        op_entry("auth.sessions.short-path", "GET", "/v2/oauth/clients", "account", "live", [], []),
+        op_entry("auth.sessions.revoke", "POST", "/v2/oauth/clients/{id}/delete", "account", "assumed", [], []),
+        op_entry("auth.sessions.revoke-all", "POST", "/v2/oauth/clients/delete-all", "account", "assumed", [], []),
+    ]
+}
+
+priv fn op_area_account() -> Vec<Operation> {
+    [
+        op_entry("account.info", "GET", "/v2/account/info", "account", "live", [
+            op_option("download_token", .StrictFlag),
+            op_option("features", .StrictFlag),
+            op_option("intercom", .StrictFlag),
+            op_option("pas", .StrictFlag),
+            op_option("platform", .Text),
+            op_option("profitwell", .StrictFlag),
+            op_option("push_token", .StrictFlag),
+            op_option("sharing", .StrictFlag),
+        ], []),
+        op_entry("account.settings", "GET", "/v2/account/settings", "account", "live", [], []),
+        op_entry("account.settings.save", "POST", "/v2/account/settings", "account", "assumed", [], op_settings()),
+        op_entry(
+            "account.confirmations", "GET", "/v2/account/confirmation/list", "account", "live",
+            [op_option("type", .Text)],
+            [],
+        ),
+        op_entry("account.routes", "GET", "/v2/tunnel/routes", "account", "live", [], []),
+        op_entry("account.plan", "GET", "/v2/payment/info", "account", "assumed", [], []),
+        op_entry("account.ifttt", "GET", "/v2/ifttt-client/status", "account", "assumed", [], []),
+        op_entry("rss.list", "GET", "/v2/rss/list", "account", "live", [], []),
+        op_entry("account.clear", "POST", "/v2/account/clear", "account", "assumed", [], op_cleared()),
+        op_entry("config", "GET", "/v2/config", "account", "live", [], []),
+        op_entry("config.save", "PUT", "/v2/config", "account", "documented", [], [op_option("config", .Text)]),
+        op_entry("config.get", "GET", "/v2/config/{key}", "account", "live", [], []),
+        op_entry("config.set", "PUT", "/v2/config/{key}", "account", "assumed", [], [op_option("value", .Text)]),
+        op_entry("config.delete", "DELETE", "/v2/config/{key}", "account", "assumed", [], []),
+        op_entry("media.avatar", "GET", "/avatars/{key}", "public", "assumed", [], []),
+    ]
+}
+
+priv fn op_area_files() -> Vec<Operation> {
+    [
+        op_entry("files.list", "GET", "/v2/files/list", "account", "live", op_list_options(), []),
+        op_entry(
+            "files.list.shared-with-you", "GET", "/v2/files/list/items-shared-with-you", "account", "documented",
+            op_list_options(),
+            [],
+        ),
+        op_entry(
+            "files.list.continue", "POST", "/v2/files/list/continue", "account", "live",
+            [op_option("per_page", .Number)],
+            [
+                op_option("cursor", .Text),
+                op_option("per_page", .Number),
+            ],
+        ),
+        op_entry("files.details", "GET", "/v2/files/{id}", "account", "live", [
+            op_option("codecs", .Flag),
+            op_option("media_info", .Flag),
+            op_option("media_metadata", .Flag),
+            op_option("mp4_status", .Flag),
+            op_option("mp4_stream_url", .Flag),
+            op_option("start_from", .Flag),
+            op_option("stream_url", .Flag),
+            op_option("video_metadata", .Flag),
+        ], []),
+        op_entry("files.search", "GET", "/v2/files/search", "account", "live", [
+            op_option("query", .Text),
+            op_option("per_page", .Number),
+            op_option("file_type", .Text),
+            op_option("type", .Text),
+        ], []),
+        op_entry(
+            "files.search.continue", "POST", "/v2/files/search/continue", "account", "live",
+            [op_option("per_page", .Number)],
+            [
+                op_option("cursor", .Text),
+                op_option("per_page", .Number),
+            ],
+        ),
+        op_entry(
+            "files.next", "GET", "/v2/files/{id}/next-file", "account", "live",
+            [op_option("file_type", .OneOf(op_file_types()))],
+            [],
+        ),
+        op_entry("media.screenshot", "GET", "/screenshots/{key}", "public", "assumed", [], []),
+        op_entry("media.thumbnail", "GET", "/thumbnails/{key}", "public", "assumed", [], []),
+        op_entry("media.icon", "GET", "/images/file_types/{key}", "public", "assumed", [], []),
+    ]
+}
+
+priv fn op_area_playback() -> Vec<Operation> {
+    [
+        op_entry(
+            "files.subtitles", "GET", "/v2/files/{id}/subtitles", "account", "live",
+            [op_option("languages", .Text)],
+            [],
+        ),
+        op_entry(
+            "files.subtitles.download", "GET", "/v2/files/{id}/subtitles/{key}", "subtitle", "live",
+            [op_option("format", .OneOf(["webvtt"]))],
+            [],
+        ),
+        op_entry("files.start-from", "GET", "/v2/files/{id}/start-from", "account", "live", [], []),
+        op_entry(
+            "files.start-from.set", "POST", "/v2/files/{id}/start-from/set", "account", "live",
+            [],
+            [op_option("time", .Seconds)],
+        ),
+        op_entry(
+            "files.start-from.save", "POST", "/v2/files/{id}/start-from", "account", "live",
+            [],
+            [op_option("time", .Seconds)],
+        ),
+        op_entry("files.start-from.clear", "POST", "/v2/files/{id}/start-from/delete", "account", "live", [], []),
+        op_entry("files.url", "GET", "/v2/files/{id}/url", "account", "live", [], []),
+        op_entry("files.download", "GET", "/v2/files/{id}/download", "media", "live", [], []),
+        op_entry("files.xspf", "GET", "/v2/files/{id}/xspf", "media", "live", [], []),
+        op_entry("files.start-from.delete", "GET", "/v2/files/{id}/start-from/delete", "account", "live", [], []),
+        op_entry("files.stream", "GET", "/v2/files/{id}/stream", "media", "live", [], []),
+        op_entry("files.hls", "GET", "/v2/files/{id}/hls/media.m3u8", "media", "live", [
+            op_option("max_subtitle_count", .Integer),
+            op_option("original", .Flag),
+            op_option("subtitle_key", .OneOf(["all"])),
+            op_option("subtitle_languages", .Text),
+        ], []),
+        op_entry("media.hls.video", "GET", "/hls/playlist/{key}/index-v1-a1.m3u8", "media", "live", [], []),
+        op_entry("media.hls.keyframes", "GET", "/hls/playlist/{key}/iframes-v1-a1.m3u8", "media", "live", [], []),
+        op_entry("media.hls.audio", "GET", "/hls/playlist/{key}/index-a1.m3u8", "media", "assumed", [], []),
+        op_entry("media.hls.audio-second", "GET", "/hls/playlist/{key}/index-a2.m3u8", "media", "assumed", [], []),
+        op_entry("media.hls.subtitles", "GET", "/hls/playlist/{key}/index.m3u8", "media", "live", [], []),
+        op_entry("media.hls.segment", "GET", "/hls/stream-new/{key}/{segment}", "media", "live", [], []),
+        op_entry("media.hls.audio-segment", "GET", "/hls/stream-audio/{key}/{segment}", "media", "assumed", [], []),
+        op_entry("media.hls.subtitle-segment", "GET", "/hls/stream/{key}/{segment}", "media", "live", [], []),
+        op_entry("media.content", "GET", "/stream/{id}", "media", "live", [
+            op_option("u", .Text),
+            op_option("stream", .OneOf(["1"])),
+        ], []),
+        op_entry("media.download", "GET", "/download/{id}", "media", "live", [op_option("u", .Text)], []),
+    ]
+}
+
+priv fn op_area_organize() -> Vec<Operation> {
+    [
+        op_entry("files.create-folder", "POST", "/v2/files/create-folder", "account", "live", [], [
+            op_option("name", .Text),
+            op_option("parent_id", .Number),
+        ]),
+        op_entry("files.rename", "POST", "/v2/files/rename", "account", "live", [], [
+            op_option("file_id", .Number),
+            op_option("name", .Text),
+        ]),
+        op_entry("files.move", "POST", "/v2/files/move", "account", "live", [], [
+            op_option("file_ids", .Text),
+            op_option("cursor", .Text),
+            op_option("exclude_ids", .Text),
+            op_option("parent_id", .Number),
+        ]),
+        op_entry("files.delete", "POST", "/v2/files/delete", "account", "live", [
+            op_option("partial_delete", .Flag),
+            op_option("skip_nonexistents", .Flag),
+            op_option("skip_owner_check", .Flag),
+            op_option("skip_trash", .Flag),
+        ], op_selection()),
+        op_entry("files.set-sort-by", "POST", "/v2/files/set-sort-by", "account", "live", [], [
+            op_option("file_id", .Number),
+            op_option("sort_by", .OneOf(op_sorts())),
+        ]),
+        op_entry(
+            "files.remove-sort-by-settings", "POST", "/v2/files/remove-sort-by-settings", "account", "assumed",
+            [],
+            [],
+        ),
+        op_entry("files.watch-status", "POST", "/v2/files/watch-status", "account", "live", [], [
+            op_option("file_ids", .Text),
+            op_option("cursor", .Text),
+            op_option("exclude_ids", .Text),
+            op_option("watched", .Text),
+        ]),
+    ]
+}
+
+priv fn op_area_uploads() -> Vec<Operation> {
+    [
+        op_entry("files.upload", "POST", "/v2/files/upload", "account", "live", [], [
+            op_option("file", .File),
+            op_option("filename", .Text),
+            op_option("parent_id", .Number),
+        ]),
+        op_entry("uploads.create", "POST", "/files/", "account", "live", [], []),
+        op_entry("uploads.offset", "HEAD", "/files/{upload}", "account", "live", [], []),
+        op_entry("uploads.append", "PATCH", "/files/{upload}", "account", "live", [], [op_option("body", .File)]),
+    ]
+}
+
+priv fn op_area_transfers() -> Vec<Operation> {
+    [
+        op_entry(
+            "transfers.list", "GET", "/v2/transfers/list", "account", "documented",
+            [op_option("per_page", .Number)],
+            [],
+        ),
+        op_entry(
+            "transfers.list.continue", "POST", "/v2/transfers/list/continue", "account", "documented",
+            [op_option("per_page", .Number)],
+            [
+                op_option("cursor", .Text),
+                op_option("per_page", .Number),
+            ],
+        ),
+        op_entry("transfers.count", "GET", "/v2/transfers/count", "account", "live", [], []),
+        op_entry("transfers.details", "GET", "/v2/transfers/{id}", "account", "documented", [], []),
+        op_entry("transfers.add", "POST", "/v2/transfers/add", "account", "documented", [], [
+            op_option("url", .Text),
+            op_option("save_parent_id", .Number),
+            op_option("callback_url", .Text),
+        ]),
+        op_entry(
+            "transfers.add-multi", "POST", "/v2/transfers/add-multi", "account", "documented",
+            [],
+            [op_option("urls", .Text)],
+        ),
+        op_entry(
+            "transfers.cancel", "POST", "/v2/transfers/cancel", "account", "documented",
+            [],
+            [op_option("transfer_ids", .Text)],
+        ),
+        op_entry(
+            "transfers.clean", "POST", "/v2/transfers/clean", "account", "documented",
+            [],
+            [op_option("transfer_ids", .Text)],
+        ),
+        op_entry(
+            "transfers.retry", "POST", "/v2/transfers/retry", "account", "documented",
+            [],
+            [op_option("id", .Number)],
+        ),
+        op_entry(
+            "transfers.reannounce", "POST", "/v2/transfers/reannounce", "account", "documented",
+            [],
+            [op_option("id", .Number)],
+        ),
+    ]
+}
+
+priv fn op_area_conversions() -> Vec<Operation> {
+    [
+        op_entry("files.mp4", "GET", "/v2/files/{id}/mp4", "account", "documented", [], []),
+        op_entry("files.mp4.start", "POST", "/v2/files/{id}/mp4", "account", "documented", [], []),
+        op_entry("files.mp4.delete", "DELETE", "/v2/files/{id}/mp4", "account", "documented", [], []),
+        op_entry("files.convert-mp4", "POST", "/v2/files/convert_mp4", "account", "documented", [], [
+            op_option("file_ids", .Text),
+            op_option("cursor", .Text),
+            op_option("exclude_ids", .Text),
+        ]),
+        op_entry("mp4.queue", "GET", "/v2/mp4/queue", "account", "documented", [], []),
+        op_entry(
+            "files.put-mp4-to-my-folders", "GET", "/v2/files/{id}/put-mp4-to-my-folders", "account", "documented",
+            [],
+            [],
+        ),
+        op_entry("files.mp4.stream", "GET", "/v2/files/{id}/mp4/stream", "media", "documented", [], []),
+        op_entry("files.mp4.download", "GET", "/v2/files/{id}/mp4/download", "media", "documented", [], []),
+    ]
+}
+
+priv fn op_area_updates() -> Vec<Operation> {
+    [
+        op_entry("updates.info", "GET", "/socket/sockjs/info", "public", "documented", [op_option("t", .Text)], []),
+        op_entry(
+            "updates.open", "POST", "/socket/sockjs/{server}/{session}/xhr_streaming", "public", "documented",
+            [op_option("t", .Text)],
+            [],
+        ),
+        op_entry(
+            "updates.send", "POST", "/socket/sockjs/{server}/{session}/xhr_send", "public", "documented",
+            [op_option("t", .Text)],
+            [op_option("text", .Text)],
+        ),
+    ]
+}
+
+priv fn op_area_trash() -> Vec<Operation> {
+    [
+        op_entry("trash.list", "GET", "/v2/trash/list", "account", "live", [op_option("per_page", .Number)], []),
+        op_entry(
+            "trash.list.continue", "POST", "/v2/trash/list/continue", "account", "assumed",
+            [op_option("per_page", .Number)],
+            [
+                op_option("cursor", .Text),
+                op_option("per_page", .Number),
+            ],
+        ),
+        op_entry("trash.restore", "POST", "/v2/trash/restore", "account", "live", [], op_selection()),
+        op_entry("trash.delete", "POST", "/v2/trash/delete", "account", "live", [], op_selection()),
+        op_entry("trash.empty", "POST", "/v2/trash/empty", "account", "assumed", [], []),
+    ]
+}
+
+priv fn op_area_history() -> Vec<Operation> {
+    [
+        op_entry("history.list", "GET", "/v2/events/list", "account", "live", [
+            op_option("before", .Number),
+            op_option("per_page", .Number),
+        ], []),
+        op_entry("history.torrent", "GET", "/v2/events/{id}/torrent", "torrent", "documented", [], []),
+        op_entry("history.clear", "POST", "/v2/events/delete", "account", "assumed", [], []),
+        op_entry("history.delete", "POST", "/v2/events/delete/{id}", "account", "assumed", [], []),
+    ]
+}
+
+priv fn op_area_sharing() -> Vec<Operation> {
+    [
+        op_entry("friends.list", "GET", "/v2/friends/list", "account", "live", [], []),
+        op_entry("friends.requests", "GET", "/v2/friends/waiting-requests", "account", "live", [], []),
+        op_entry("friends.requests.count", "GET", "/v2/friends/waiting-requests-count", "account", "live", [], []),
+        op_entry("sharing.files", "GET", "/v2/files/shared", "account", "documented", [], []),
+        op_entry("sharing.shared-with-v2", "GET", "/v2/files/{id}/shared-with-v2", "account", "live", [], []),
+        op_entry("sharing.links", "GET", "/v2/public_share/list", "account", "live", [], []),
+        op_entry("sharing.links.create", "POST", "/v2/public_share/{id}", "account", "documented", [], []),
+        op_entry("sharing.links.revoke", "DELETE", "/v2/public_share/{id}", "account", "documented", [], []),
+        op_entry("sharing.public", "GET", "/v2/public_share", "guest", "assumed", [op_option("id", .Text)], []),
+        op_entry(
+            "sharing.public.files", "GET", "/v2/public_share/files/list", "guest", "assumed",
+            op_guest_list_options(),
+            [],
+        ),
+        op_entry("sharing.public.url", "GET", "/v2/public_share/files/{id}/url", "guest", "assumed", [], []),
+        op_entry("sharing.public.stream", "GET", "/v2/public_share/files/{id}/stream", "guest", "assumed", [], []),
+        op_entry("sharing.public.mp4", "GET", "/v2/public_share/files/{id}/mp4/stream", "guest", "assumed", [], []),
+    ]
+}

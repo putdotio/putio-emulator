@@ -1,0 +1,650 @@
+namespace putilator
+
+/// How many segments the sample video has, and each of its audio tracks.
+priv const FAULT_CLIP_SEGMENTS: u64 = 6
+
+/// Something that goes wrong on purpose, for one operation. With a file or a segment, it
+/// leaves the other requests of the operation alone.
+pub struct Fault {
+    pub id: u64 = 0,
+    pub operation: str = "",
+    /// A file, or the folder that a request lists.
+    pub file: Option<u64> = .None,
+    /// Counts from 1, as in the playlist.
+    pub segment: Option<u64> = .None,
+    /// `status`, `file_not_reachable`, `delay_ms`, `bytes_per_second`, `cut_after`,
+    /// `stall_after`, `change_byte`, `stop_upload_after`, `lose_reply`, `hold` or `hold_reply`.
+    pub kind: str = "",
+    /// The number of the effect. Bytes count from the start of the reply or the upload.
+    pub value: u64 = 0,
+    pub retry_after: Option<u64> = .None,
+    /// How many requests it still acts on. Without it, all of them.
+    pub times: Option<u64> = .None,
+    /// How many requests it changed.
+    pub acted: u64 = 0,
+    /// How many requests are on their way to its byte. They can still end before it.
+    pub under_way: u64 = 0,
+    /// How many requests it holds.
+    pub waiting: u64 = 0,
+    /// How often it let its held requests go on.
+    pub releases: u64 = 0,
+}
+
+pub struct Faults {
+    pub active: Vec<Fault> = [],
+    /// How many there were so far. The next one gets the ID after it.
+    pub count: u64 = 0,
+}
+
+/// Why a control changed nothing.
+pub struct FaultRefused {
+    pub reason: str,
+}
+
+/// The file or folder that a request is about, and the segment of its stream.
+pub struct FaultTarget {
+    pub file: Option<u64> = .None,
+    pub segment: Option<u64> = .None,
+}
+
+/// The one fault of a request. It counts when it acts. Until then, only a request that has
+/// its byte keeps it from the others.
+pub struct Chosen {
+    /// The effect, or empty when nothing goes wrong. See `Fault.kind`.
+    pub kind: str = "",
+    pub value: u64 = 0,
+    pub retry_after: Option<u64> = .None,
+    /// The effect as JSON for the log, from the moment that it acted.
+    pub mark: str = "",
+    pub id: u64 = 0,
+    pub generation: u64 = 0,
+    pub releases: u64 = 0,
+    pub is_held: bool = false,
+    pub is_under_way: bool = false,
+}
+
+/// When a fault can act.
+@derive(Copy)
+priv enum FaultMoment {
+    Before
+    Upload
+    Reply
+}
+
+// What a request is about.
+
+pub fn fault_target(operation: Operation, c: Call) -> FaultTarget {
+    if operation.path == "/v2/files/list" {
+        return FaultTarget { file: fault_listed_folder(c) }
+    }
+    let target = FaultTarget {}
+    if operation.path.contains("{id}") {
+        target.file = .Some(c.id)
+    } else if operation.path.starts_with("/hls/") {
+        // The keys are `video-1001` and `subtitle-1002`.
+        let parts = c.key.split("-")
+        if parts.len() > 1 {
+            target.file = fault_whole_number(parts[parts.len() - 1])
+        }
+    }
+    if operation.path.ends_with("/{segment}") {
+        // A segment is `seg-5-v1-a1.ts`.
+        let parts = c.path.split("/")
+        let name = parts[parts.len() - 1].replace(".", "-").split("-")
+        if name.len() > 1 && name[0] == "seg" {
+            target.segment = fault_whole_number(name[1])
+        }
+    }
+    target
+}
+
+/// A request that names no folder, or none that is a number, lists the root.
+priv fn fault_listed_folder(c: Call) -> Option<u64> {
+    let folder = c.query.get("parent_id") ?? "0"
+    if folder.starts_with("-") {
+        let digits = folder[1..].clone()
+        if digits.starts_with("+") { return .Some(0) }
+        return try {
+            // No fault can name a folder below 0.
+            if std.num.parse_u64(digits)? == 0 { .Some(0) } else { .None }
+        } catch {
+            std.Malformed { .. } => .Some(0),
+            std.Overflow { .. } => .None,
+        }
+    }
+    try { .Some(std.num.parse_u64(folder)?) } catch {
+        std.Malformed { .. } => .Some(0),
+        std.Overflow { .. } => .None,
+    }
+}
+
+priv fn fault_whole_number(text: str) -> Option<u64> {
+    try { .Some(std.num.parse_u64(text)?) } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+}
+
+// What a fault can be.
+
+/// Whether the address of a request names one file or folder.
+priv fn fault_has_file(operation: Operation) -> bool {
+    // A request that revokes a link has the ID of the link in the same place.
+    if operation.name == "sharing.links.create" || operation.path == "/v2/files/list" { return true }
+    let paths: Vec<str> = [
+        "/v2/files/{id}",
+        "/v2/public_share/files/{id}",
+        "/stream/{id}",
+        "/download/{id}",
+        "/hls/",
+    ]
+    for path in paths {
+        if operation.path.starts_with(path) { return true }
+    }
+    false
+}
+
+/// How many segments one stream has.
+priv fn fault_segments(operation: Operation) -> u64 {
+    match operation.path {
+        "/hls/stream-new/{key}/{segment}" | "/hls/stream-audio/{key}/{segment}" => FAULT_CLIP_SEGMENTS,
+        "/hls/stream/{key}/{segment}" => 1,
+        _ => 0,
+    }
+}
+
+priv fn fault_is_upload(operation: Operation) -> bool {
+    for option in operation.form {
+        if option.kind is .File { return true }
+    }
+    false
+}
+
+/// Refuses a fault that could never act.
+pub fn fault_check(fault: Fault) fails { FaultRefused } {
+    let known = operations()
+    for operation in known {
+        if operation.name == fault.operation {
+            fault_check_for(fault, operation)?
+            return
+        }
+    }
+    fail FaultRefused { reason: "a fault needs an operation from `putemu operations`" }
+}
+
+priv fn fault_check_for(fault: Fault, operation: Operation) fails { FaultRefused } {
+    let name = operation.name.clone()
+    if fault.kind == "stop_upload_after" && !fault_is_upload(operation) {
+        fail FaultRefused { reason: "only an upload can stop on its way" }
+    }
+    if fault.kind == "status" && (fault.value < 400 || fault.value > 599) {
+        fail FaultRefused { reason: "the status of a fault is from 400 to 599" }
+    }
+    if fault.retry_after.is_some() && fault.kind != "status" {
+        fail FaultRefused { reason: "retry_after_seconds requires a status fault" }
+    }
+    if fault.kind == "file_not_reachable" && name != "files.hls" {
+        fail FaultRefused { reason: "file_not_reachable requires files.hls" }
+    }
+    if fault.file.is_some() && !fault_has_file(operation) {
+        fail FaultRefused { reason: "a request for $name does not name one file" }
+    }
+    let last = fault_segments(operation)
+    if fault.segment is .Some(segment) {
+        if last == 0 { fail FaultRefused { reason: "$name has no segments" } }
+        if segment == 0 || segment > last {
+            fail FaultRefused { reason: "$name has only the segments from 1 to $last" }
+        }
+    }
+}
+
+// Faults as JSON.
+
+/// Reads one fault and checks it. It has no ID until it is on.
+pub fn fault_from_json(json: str) -> Fault fails { FaultRefused } {
+    let fault = try {
+        let c = std.json.Cursor.new(json)
+        fault_whole(c)?
+        fault_read(c)?
+    } catch {
+        std.json.Bad { at, .. } => fail FaultRefused { reason: "the JSON is wrong at byte $at" },
+        FaultRefused { reason } => fail FaultRefused { reason: reason.clone() },
+    }
+    fault_check(fault)?
+    fault
+}
+
+/// The faults of a situation, from a JSON array. They all stay and act in their order.
+pub fn faults_from_json(json: str) -> Faults fails { FaultRefused } {
+    let read = try {
+        let c = std.json.Cursor.new(json)
+        fault_whole(c)?
+        fault_read_all(c)?
+    } catch {
+        std.json.Bad { at, .. } => fail FaultRefused { reason: "the JSON is wrong at byte $at" },
+        FaultRefused { reason } => fail FaultRefused { reason: reason.clone() },
+    }
+    let faults = Faults {}
+    for fault in move read {
+        fault_check(fault)?
+        fault_push(mut faults, move fault)
+    }
+    faults
+}
+
+/// Refuses text after the value.
+priv fn fault_whole(c: std.json.Cursor) fails { std.json.Bad, FaultRefused } {
+    let rest = c
+    rest.skip_value()?
+    if !rest.at_end() { fail FaultRefused { reason: "there is something after the JSON" } }
+}
+
+priv fn fault_read_all(c: std.json.Cursor) -> Vec<Fault> fails { std.json.Bad, FaultRefused } {
+    let faults: Vec<Fault> = []
+    let items = c
+    while items.next_elem()? is .Some(item) {
+        faults.push(fault_read(item)?)
+    }
+    faults
+}
+
+priv fn fault_read(c: std.json.Cursor) -> Fault fails { std.json.Bad, FaultRefused } {
+    let fault = Fault {}
+    let seen: Vec<str> = []
+    let members = c
+    while members.next_field()? is .Some(member) {
+        let name = member.key_str()?
+        if seen.contains(name) { fail FaultRefused { reason: "a fault has $name twice" } }
+        match name {
+            "operation" => { fault.operation = member.value.as_str()? }
+            "file" => { fault.file = fault_optional(member.value, name, std.u64.MAX)? }
+            "segment" => { fault.segment = fault_optional(member.value, name, std.u64.MAX)? }
+            "effect" => { fault_read_effect(member.value, mut fault)? }
+            "retry_after_seconds" => {
+                fault.retry_after = fault_optional(member.value, name, 4_294_967_295)?
+            }
+            "times" => { fault.times = fault_optional(member.value, name, 4_294_967_295)? }
+            _ => { fail FaultRefused { reason: "a fault has no field $name" } }
+        }
+        seen.push(move name)
+    }
+    if !seen.contains("operation") { fail FaultRefused { reason: "operation is missing" } }
+    if !seen.contains("effect") { fail FaultRefused { reason: "effect is missing" } }
+    fault
+}
+
+/// An effect is a name, or an object with one name and its number.
+priv fn fault_read_effect(
+    c: std.json.Cursor,
+    mut fault: Fault,
+) fails { std.json.Bad, FaultRefused } {
+    if c.kind()? is .Str {
+        let kind = c.as_str()?
+        if !fault_is_plain(kind) {
+            fail FaultRefused { reason: "$kind is not an effect without a number" }
+        }
+        fault.kind = move kind
+        return
+    }
+    let count: u64 = 0
+    let members = c
+    while members.next_field()? is .Some(member) {
+        count += 1
+        let kind = member.key_str()?
+        if fault_is_plain(kind) {
+            member.value.as_null()?
+        } else {
+            let .Some(most) = fault_most(kind) else {
+                fail FaultRefused { reason: "$kind is not an effect" }
+            }
+            fault.value = fault_number(member.value, kind, most)?
+            if kind == "bytes_per_second" && fault.value == 0 {
+                fail FaultRefused { reason: "bytes_per_second is at least 1" }
+            }
+        }
+        fault.kind = move kind
+    }
+    if count != 1 { fail FaultRefused { reason: "a fault has one effect" } }
+}
+
+priv fn fault_is_plain(kind: str) -> bool {
+    match kind {
+        "file_not_reachable" | "lose_reply" | "hold" | "hold_reply" => true,
+        _ => false,
+    }
+}
+
+/// The largest number of an effect, for each effect that has one.
+priv fn fault_most(kind: str) -> Option<u64> {
+    match kind {
+        "status" => .Some(65_535),
+        "delay_ms" | "bytes_per_second" => .Some(4_294_967_295),
+        "cut_after" | "stall_after" | "change_byte" | "stop_upload_after" => .Some(std.u64.MAX),
+        _ => .None,
+    }
+}
+
+priv fn fault_optional(
+    c: std.json.Cursor,
+    name: str,
+    most: u64,
+) -> Option<u64> fails { std.json.Bad, FaultRefused } {
+    if c.kind()? is .Null { return .None }
+    .Some(fault_number(c, name, most)?)
+}
+
+priv fn fault_number(c: std.json.Cursor, name: str, most: u64) -> u64 fails { FaultRefused } {
+    let number: u64 = try { c.as_u64()? } catch {
+        std.json.Bad { .. } => fail FaultRefused { reason: "$name is a whole number from 0" },
+    }
+    if number > most { fail FaultRefused { reason: "$name is at most $most" } }
+    number
+}
+
+priv fn fault_effect_json(kind: str, value: u64) -> str {
+    if fault_is_plain(kind) { quote(kind) } else { "{${quote(kind)}:$value}" }
+}
+
+priv fn fault_option_json(number: Option<u64>) -> str {
+    match number {
+        .Some(n) => "$n",
+        .None => "null",
+    }
+}
+
+/// A JSON array of the faults that are on, with what each one did so far.
+pub fn fault_list_json(faults: Faults) -> str {
+    let out = "["
+    for i in 0..faults.active.len() {
+        if i > 0 { out.push(",") }
+        let fault = faults.active[i]
+        out.push("{\"acted\":${fault.acted},\"effect\":${fault_effect_json(fault.kind, fault.value)}")
+        out.push(",\"file\":${fault_option_json(fault.file)},\"operation\":${quote(fault.operation)}")
+        if fault.retry_after is .Some(seconds) {
+            out.push(",\"retry_after_seconds\":$seconds")
+        }
+        out.push(",\"segment\":${fault_option_json(fault.segment)}")
+        out.push(",\"times\":${fault_option_json(fault.times)},\"waiting\":${fault.waiting}}")
+    }
+    out.push("]")
+    out
+}
+
+// Turning faults on and off.
+
+priv fn fault_push(mut faults: Faults, move fault: Fault) {
+    faults.count += 1
+    let added = move fault
+    added.id = faults.count
+    faults.active.push(move added)
+}
+
+/// A spent fault stays only while it holds a request.
+priv fn fault_remove_spent(mut faults: Faults) {
+    faults.active.retain { fault => !fault_is_spent(fault) || fault.waiting > 0 }
+}
+
+priv fn fault_is_spent(fault: Fault) -> bool {
+    if fault.times is .Some(times) { times == 0 } else { false }
+}
+
+/// Whether it can take one more request.
+priv fn fault_is_free(fault: Fault) -> bool {
+    if fault.times is .Some(times) { times > fault.under_way } else { true }
+}
+
+/// Whether it acts on everything that the target names.
+priv fn fault_covers(fault: Fault, operation: str, file: Option<u64>, segment: Option<u64>) -> bool {
+    fault.operation == operation
+        && (fault.file.is_none() || fault.file == file)
+        && (fault.segment.is_none() || fault.segment == segment)
+}
+
+/// Turns on a checked fault. It replaces the faults that act only where this one acts too. A
+/// request that they hold stays held.
+pub fn fault_add(mut faults: Faults, move fault: Fault) {
+    for i in 0..faults.active.len() {
+        let is_replaced = fault_covers(
+            fault,
+            faults.active[i].operation,
+            faults.active[i].file,
+            faults.active[i].segment,
+        )
+        if is_replaced { faults.active[i].times = .Some(0) }
+    }
+    fault_remove_spent(mut faults)
+    fault_push(mut faults, move fault)
+}
+
+/// Ends every fault. Held requests go on.
+pub fn fault_clear(mut faults: Faults) {
+    faults.active.clear()
+}
+
+/// Lets the held requests go on and says how many there were.
+pub fn fault_release(mut faults: Faults, operation: str) -> u64 {
+    let released: u64 = 0
+    for i in 0..faults.active.len() {
+        if faults.active[i].operation == operation {
+            released += faults.active[i].waiting
+            faults.active[i].waiting = 0
+            faults.active[i].releases += 1
+        }
+    }
+    released
+}
+
+/// Answers a control of `/_putemu/`, by its name without that prefix. `.None` means that it
+/// is not one of the faults. The caller has checked the secret.
+pub fn fault_control(mut w: World, method: str, name: str, json: str) -> Option<Reply> {
+    let done = "{\"done\":true}"
+    match "$method $name" {
+        "GET fault" => .Some(json_reply(200, "{\"faults\":${fault_list_json(w.faults)}}")),
+        "POST fault" => {
+            let fault = try { fault_from_json(json)? } catch {
+                FaultRefused { reason } => return .Some(fault_refusal(reason)),
+            }
+            fault_add(mut w.faults, move fault)
+            .Some(json_reply(200, done))
+        }
+        "POST fault/clear" => {
+            fault_clear(mut w.faults)
+            .Some(json_reply(200, done))
+        }
+        "POST fault/release" => {
+            let operation = try {
+                let c = std.json.Cursor.new(json)
+                fault_whole(c)?
+                c.field("operation")?.as_str()?
+            } catch {
+                std.json.Bad { .. } => return .Some(fault_refusal("operation is missing")),
+                FaultRefused { reason } => return .Some(fault_refusal(reason)),
+            }
+            let released = fault_release(mut w.faults, operation)
+            .Some(json_reply(200, "{\"released\":$released}"))
+        }
+        _ => .None,
+    }
+}
+
+priv fn fault_refusal(reason: str) -> Reply {
+    json_reply(400, "{\"error\":${quote(reason)}}")
+}
+
+// The fault of one request.
+
+/// Chooses when a request arrives. The one that names the most comes first, and then the
+/// oldest one. Nothing counts so far.
+pub fn fault_choose(mut w: World, operation: str, target: FaultTarget) -> Chosen {
+    fault_remove_spent(mut w.faults)
+    let best: Option<u64> = .None
+    let fewest: u64 = 3
+    for i in 0..w.faults.active.len() {
+        let open: u64 = fault_open_names(w.faults.active[i])
+        let fits = fault_is_free(w.faults.active[i])
+            && fault_covers(w.faults.active[i], operation, target.file, target.segment)
+        if fits && open < fewest {
+            best = .Some(i)
+            fewest = open
+        }
+    }
+    let .Some(at) = best else { return Chosen {} }
+    Chosen {
+        kind: w.faults.active[at].kind.clone(),
+        value: w.faults.active[at].value,
+        retry_after: w.faults.active[at].retry_after,
+        id: w.faults.active[at].id,
+        generation: w.generation,
+    }
+}
+
+/// How many of file and segment a fault leaves open.
+priv fn fault_open_names(fault: Fault) -> u64 {
+    let open: u64 = 0
+    if fault.file.is_none() { open += 1 }
+    if fault.segment.is_none() { open += 1 }
+    open
+}
+
+/// Whether the effect has something to do. A request or a reply without its byte stays as it
+/// is. Without a length, nobody knows how many bytes come.
+priv fn fault_acts(chosen: Chosen, moment: FaultMoment, length: Option<u64>) -> bool {
+    let has_byte = if length is .Some(n) { chosen.value < n } else { true }
+    match chosen.kind {
+        "status" | "file_not_reachable" | "delay_ms" | "hold" => moment is .Before,
+        "stop_upload_after" => moment is .Upload && has_byte,
+        "lose_reply" | "hold_reply" => moment is .Reply,
+        "bytes_per_second" => moment is .Reply && length != .Some(0),
+        "cut_after" | "stall_after" | "change_byte" => moment is .Reply && has_byte,
+        _ => false,
+    }
+}
+
+/// The others act on a byte, which can come late or never.
+priv fn fault_acts_at_once(kind: str) -> bool {
+    match kind {
+        "status" | "file_not_reachable" | "delay_ms" | "hold" | "lose_reply" | "hold_reply" => true,
+        _ => false,
+    }
+}
+
+/// Where the chosen fault is, unless it ended or the world started again since.
+priv fn fault_index(w: World, chosen: Chosen) -> Option<u64> {
+    if chosen.id == 0 || chosen.generation != w.generation { return .None }
+    for i in 0..w.faults.active.len() {
+        if w.faults.active[i].id == chosen.id { return .Some(i) }
+    }
+    .None
+}
+
+/// Counts one request that it changed.
+priv fn fault_count(mut fault: Fault) {
+    fault.acted += 1
+    if fault.times is .Some(times) {
+        if times > 0 { fault.times = .Some(times - 1) }
+    }
+}
+
+/// Whether it does something now, or at one of the bytes that come now.
+priv fn fault_start(
+    mut w: World,
+    mut chosen: Chosen,
+    moment: FaultMoment,
+    length: Option<u64>,
+) -> bool {
+    if !fault_acts(chosen, moment, length) { return false }
+    let .Some(at) = fault_index(w, chosen) else { return false }
+    // Another request can have used it up since the choice.
+    if fault_is_spent(w.faults.active[at]) || !fault_is_free(w.faults.active[at]) { return false }
+    if fault_acts_at_once(chosen.kind) {
+        fault_count(mut w.faults.active[at])
+        chosen.mark = fault_effect_json(chosen.kind, chosen.value)
+        if chosen.kind == "hold" || chosen.kind == "hold_reply" {
+            w.faults.active[at].waiting += 1
+            chosen.releases = w.faults.active[at].releases
+            chosen.is_held = true
+        }
+    } else {
+        w.faults.active[at].under_way += 1
+        chosen.is_under_way = true
+    }
+    true
+}
+
+/// Call it before the request does its work. True means that the fault acts now: wait while
+/// `fault_waiting`, then sleep `fault_delay`, then send `fault_reply_now` instead of the work,
+/// if there is one.
+pub fn fault_before(mut w: World, mut chosen: Chosen) -> bool {
+    fault_start(mut w, mut chosen, .Before, .None)
+}
+
+/// Call it when the body of an upload comes next, after the access check. `length` is the
+/// Content-Length, if the client sent one. The answer is after how many bytes of the body to
+/// call `fault_act` and end the connection. A shorter upload has no such place.
+pub fn fault_upload(mut w: World, mut chosen: Chosen, length: Option<u64>) -> Option<u64> {
+    if fault_start(mut w, mut chosen, .Upload, length) { .Some(chosen.value) } else { .None }
+}
+
+/// Call it when the reply is ready. `length` is how many bytes of a body it sends: 0 for HEAD,
+/// 204 and 304, and `.None` for live updates. True means that the fault in `chosen` acts on
+/// this reply: wait while `fault_waiting`, then follow `kind`. False frees the fault for the
+/// next request and empties `kind`, so the reply goes out as it is.
+pub fn fault_reply(mut w: World, mut chosen: Chosen, length: Option<u64>) -> bool {
+    if fault_start(mut w, mut chosen, .Reply, length) { return true }
+    fault_leave(mut w, mut chosen)
+    chosen.kind = ""
+    false
+}
+
+/// Its byte is here. Call it right before the cut, the stall, the piece with the changed byte,
+/// the first slow piece or the end of an upload. Later calls do nothing.
+pub fn fault_act(mut w: World, mut chosen: Chosen) {
+    if !chosen.is_under_way { return }
+    chosen.is_under_way = false
+    chosen.mark = fault_effect_json(chosen.kind, chosen.value)
+    let .Some(at) = fault_index(w, chosen) else { return }
+    if w.faults.active[at].under_way > 0 { w.faults.active[at].under_way -= 1 }
+    if !fault_is_spent(w.faults.active[at]) { fault_count(mut w.faults.active[at]) }
+}
+
+/// Whether the request still waits for its release. A fault that is gone holds nothing.
+pub fn fault_waiting(w: World, chosen: Chosen) -> bool {
+    if !chosen.is_held { return false }
+    let .Some(at) = fault_index(w, chosen) else { return false }
+    w.faults.active[at].releases == chosen.releases
+}
+
+/// Call it when a request ends in any way, also when its client leaves. A fault that did not
+/// reach its byte is free for the next request. Later calls do nothing.
+pub fn fault_leave(mut w: World, mut chosen: Chosen) {
+    let is_waiting = fault_waiting(w, chosen)
+    let was_under_way = chosen.is_under_way
+    chosen.is_held = false
+    chosen.is_under_way = false
+    let .Some(at) = fault_index(w, chosen) else { return }
+    if is_waiting && w.faults.active[at].waiting > 0 { w.faults.active[at].waiting -= 1 }
+    if was_under_way && w.faults.active[at].under_way > 0 { w.faults.active[at].under_way -= 1 }
+}
+
+/// How many milliseconds the request waits before its work.
+pub fn fault_delay(chosen: Chosen) -> u64 {
+    if chosen.kind == "delay_ms" && !chosen.mark.is_empty() { chosen.value } else { 0 }
+}
+
+/// The error that replaces the work of the request, if its fault acted and has one.
+pub fn fault_reply_now(chosen: Chosen, operation: str) -> Option<Reply> {
+    if chosen.mark.is_empty() { return .None }
+    match chosen.kind {
+        "file_not_reachable" => {
+            .Some(api_error(503, "FILE_NOT_REACHABLE", "This file is temporarily unavailable."))
+        }
+        "status" => {
+            let reply = api_error(chosen.value.to_u16(), "PUTEMU_FAULT", "A fault for $operation is on")
+            if chosen.retry_after is .Some(seconds) {
+                reply.headers.insert("Retry-After", "$seconds")
+            }
+            .Some(move reply)
+        }
+        _ => .None,
+    }
+}

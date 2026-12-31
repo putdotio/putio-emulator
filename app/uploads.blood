@@ -1,0 +1,378 @@
+namespace putilator
+
+/// All uploaded bytes of one world. This keeps the memory small and is not a limit of put.io.
+pub const UPLOAD_BYTES_LIMIT: u64 = 67_108_864
+
+/// A made-up limit for the name of an upload.
+pub const UPLOAD_NAME_LIMIT: u64 = 222
+
+/// Why the engine refuses a request.
+@derive(Copy, std.Eq, std.Show)
+pub enum Uploads.Error {
+    /// The upload or its address does not exist, or it is from before a reset.
+    NotFound
+    /// The request began before a reset.
+    Reset
+    /// The client sends from another place than the upload has reached.
+    WrongOffset
+    /// The client goes on with this upload in another request.
+    Superseded
+    /// The upload is longer than its client said.
+    TooLong
+    /// The world keeps no more bytes. A resumable upload that hears this is gone.
+    NoRoom
+    /// The upload has no name.
+    NoName
+    /// Nobody knows what put.io does with this name.
+    UnknownName
+    /// The upload has no complete bytes that wait for an owner.
+    NotReady
+}
+
+/// The right to add bytes to an upload. Only the last one counts, because a client can come back
+/// before anyone hears that its old connection is gone.
+@derive(Copy, std.Eq)
+pub struct Uploads.Turn {
+    pub life: u64
+    pub id: u64
+    pub number: u64
+}
+
+/// What an upload became.
+@derive(Copy, std.Eq, std.Show)
+pub enum Uploads.Owner {
+    File { id: u64 }
+    Transfer { id: u64 }
+}
+
+/// Complete bytes that need a file, or a transfer if `is_torrent`. That first owner is already
+/// counted: it calls `release` with `blob` when it goes away for good.
+pub struct Uploads.Handoff {
+    pub blob: u64
+    pub name: str
+    pub parent: u64
+    pub length: u64
+    pub is_torrent: bool
+}
+
+pub enum Uploads.State {
+    Open
+    /// The caller makes the owner and reports it with `made`, before it lets go of the world.
+    Ready { handoff: Uploads.Handoff }
+    Made { owner: Uploads.Owner }
+}
+
+pub struct Uploads.Progress {
+    pub id: u64
+    pub offset: u64
+    pub length: u64
+    pub state: Uploads.State
+}
+
+/// The bytes of a form that is on its way.
+priv struct UploadForm {
+    id: u64
+    bytes: Vec<u8>
+}
+
+@derive(Copy)
+priv enum UploadStage {
+    Receiving
+    Ready { blob: u64 }
+    Made { owner: Uploads.Owner }
+}
+
+/// A `tus` upload. It stays after its end, so a client that lost the last reply finds the result.
+priv struct UploadSession {
+    id: u64
+    name: str
+    parent: u64
+    length: u64
+    bytes: Vec<u8>
+    turn: u64
+    stage: UploadStage
+}
+
+/// Complete bytes. They count until the last owner is gone, also after `take_bytes`.
+priv struct UploadBlob {
+    id: u64
+    bytes: Vec<u8>
+    length: u64
+    owners: u64
+}
+
+/// The uploads of one world, from its start to its next reset.
+pub struct Uploads {
+    /// A part of each address and turn. An old one must never lead to a new upload.
+    priv life: u64
+    priv limit: u64
+    priv count: u64
+    priv used: u64
+    priv forms: Vec<UploadForm>
+    priv sessions: Vec<UploadSession>
+    priv blobs: Vec<UploadBlob>
+}
+
+/// `life` has to be random and new for each world and each reset.
+pub fn Uploads.new(life: u64) -> Uploads {
+    Uploads.with_limit(life, UPLOAD_BYTES_LIMIT)
+}
+
+pub fn Uploads.with_limit(life: u64, limit: u64) -> Uploads {
+    Uploads {
+        life,
+        limit,
+        count: 0,
+        used: 0,
+        forms: [],
+        sessions: [],
+        blobs: [],
+    }
+}
+
+/// All bytes that count: of forms, of resumable uploads and of files and transfers.
+pub fn Uploads.stored(u: Uploads) -> u64 { u.used }
+
+/// The name in the address of a resumable upload.
+pub fn Uploads.address(u: Uploads, id: u64) -> str {
+    let text = u.address_start()
+    text.push_u64(id)
+    text
+}
+
+// Forms
+
+/// Starts a form. The caller always ends it with `leave`, also after `finish_form`.
+pub fn Uploads.begin_form(mut u: Uploads) -> Uploads.Turn {
+    u.count += 1
+    let id = u.count
+    u.forms.push(UploadForm { id, bytes: [] })
+    Uploads.Turn { life: u.life, id, number: 0 }
+}
+
+/// Ends the request of a turn. It forgets the bytes of a form that nobody took. A resumable
+/// upload stays, so its client can come back.
+pub fn Uploads.leave(mut u: Uploads, turn: Uploads.Turn) {
+    if turn.life != u.life { return }
+    if u.form_at(turn.id) is .Some(i) {
+        u.used -= u.forms[i].bytes.len()
+        let _ = try u.forms.swap_remove(i)
+    }
+}
+
+/// Hands over the bytes of a form that has arrived. The caller checks the folder first.
+pub fn Uploads.finish_form(mut u: Uploads, turn: Uploads.Turn, name: str, parent: u64) -> Uploads.Handoff fails { Uploads.Error } {
+    if turn.life != u.life { fail .Reset }
+    upload_check_name(name)?
+    let .Some(i) = u.form_at(turn.id) else { fail .NotFound }
+    let bytes: Vec<u8> = std.mem.replace(mut u.forms[i].bytes, [])
+    let _ = try u.forms.swap_remove(i)
+    let length = bytes.len()
+    let blob = u.add_blob(move bytes)
+    upload_handoff(blob, name, parent, length)
+}
+
+// Resumable uploads
+
+/// Starts a resumable upload. One without bytes is `Ready` at once.
+pub fn Uploads.create(mut u: Uploads, name: str, parent: u64, length: u64) -> Uploads.Progress fails { Uploads.Error } {
+    if length > u.room() { fail .NoRoom }
+    upload_check_name(name)?
+    u.count += 1
+    let id = u.count
+    u.sessions.push(UploadSession {
+        id,
+        name: name.clone(),
+        parent,
+        length,
+        bytes: [],
+        turn: 0,
+        stage: .Receiving,
+    })
+    let i = u.sessions.len() - 1
+    u.progress(i)
+}
+
+/// Where the client goes on. Its old connection adds nothing more. All bytes can be there without
+/// an owner, when that connection broke before its end.
+pub fn Uploads.probe(mut u: Uploads, address: str) -> Uploads.Progress fails { Uploads.Error } {
+    let i = u.session_of(address)?
+    u.sessions[i].turn += 1
+    u.progress(i)
+}
+
+/// Takes the turn from every earlier request. One with a wrong offset takes no turn.
+pub fn Uploads.resume(mut u: Uploads, address: str, offset: Option<u64>) -> Uploads.Turn fails { Uploads.Error } {
+    let i = u.session_of(address)?
+    let reached = u.offset_at(i)
+    if offset != .Some(reached) { fail .WrongOffset }
+    u.sessions[i].turn += 1
+    Uploads.Turn { life: u.life, id: u.sessions[i].id, number: u.sessions[i].turn }
+}
+
+/// Keeps the next bytes of a form or of a resumable upload. A resumable upload that finds no room
+/// goes away, because it can never end.
+pub fn Uploads.store(mut u: Uploads, turn: Uploads.Turn, piece: [u8]) fails { Uploads.Error } {
+    if turn.life != u.life { fail .Reset }
+    let length = piece.len()
+    let has_room = length <= u.room()
+    if u.form_at(turn.id) is .Some(form) {
+        if !has_room { fail .NoRoom }
+        u.forms[form].bytes.push_bytes(piece)
+        u.used += length
+        return
+    }
+    let i = u.current(turn)?
+    if length > u.sessions[i].length - u.offset_at(i) { fail .TooLong }
+    if !has_room {
+        u.used -= u.sessions[i].bytes.len()
+        let _ = try u.sessions.swap_remove(i)
+        fail .NoRoom
+    }
+    u.sessions[i].bytes.push_bytes(piece)
+    u.used += length
+}
+
+/// The end of a request that added bytes. It fails if another request has the turn by now.
+pub fn Uploads.finish_turn(mut u: Uploads, turn: Uploads.Turn) -> Uploads.Progress fails { Uploads.Error } {
+    if turn.life != u.life { fail .Reset }
+    let i = u.current(turn)?
+    u.progress(i)
+}
+
+/// Records what a `Ready` upload became. This works once for each upload. Until then, every
+/// `Ready` names the same `blob`.
+pub fn Uploads.made(mut u: Uploads, id: u64, owner: Uploads.Owner) -> Uploads.Progress fails { Uploads.Error } {
+    let .Some(i) = u.session_at(id) else { fail .NotFound }
+    if !(u.sessions[i].stage is .Ready(_)) { fail .NotReady }
+    u.sessions[i].stage = .Made(owner)
+    u.progress(i)
+}
+
+// Bytes with an owner
+
+/// The bytes of a file or a transfer. There are none after `take_bytes` or the last `release`.
+priv fn upload_content(u: Uploads, blob: u64) -> Option<[u8]> from { u } {
+    for i in 0..u.blobs.len() {
+        if u.blobs[i].id == blob && u.blobs[i].bytes.len() == u.blobs[i].length {
+            return .Some(u.blobs[i].bytes.view_of())
+        }
+    }
+    .None
+}
+
+/// Moves the bytes out, for an owner that keeps them itself. They still count until `release`.
+pub fn Uploads.take_bytes(mut u: Uploads, blob: u64) -> Option<Vec<u8>> {
+    let .Some(i) = u.blob_at(blob) else { return .None }
+    if u.blobs[i].bytes.len() != u.blobs[i].length { return .None }
+    let bytes: Vec<u8> = std.mem.replace(mut u.blobs[i].bytes, [])
+    .Some(move bytes)
+}
+
+/// Adds an owner. The bytes still count once. `false` means that they are gone.
+priv fn upload_retain(mut u: Uploads, blob: u64) -> bool {
+    let .Some(i) = u.blob_at(blob) else { return false }
+    u.blobs[i].owners += 1
+    true
+}
+
+/// Removes an owner. The last one frees the bytes. A file in the trash is still an owner.
+/// `false` means that they were gone before.
+pub fn Uploads.release(mut u: Uploads, blob: u64) -> bool {
+    let .Some(i) = u.blob_at(blob) else { return false }
+    u.blobs[i].owners -= 1
+    if u.blobs[i].owners == 0 {
+        u.used -= u.blobs[i].length
+        let _ = try u.blobs.swap_remove(i)
+    }
+    true
+}
+
+// Inside
+
+priv fn Uploads.room(u: Uploads) -> u64 { u.limit - u.used }
+
+priv fn Uploads.address_start(u: Uploads) -> str {
+    let text = ""
+    std.text.push_hex_u64(mut text, u.life, 16)
+    text.push("-")
+    text
+}
+
+priv fn Uploads.form_at(u: Uploads, id: u64) -> Option<u64> {
+    for i in 0..u.forms.len() {
+        if u.forms[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn Uploads.session_at(u: Uploads, id: u64) -> Option<u64> {
+    for i in 0..u.sessions.len() {
+        if u.sessions[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn Uploads.blob_at(u: Uploads, id: u64) -> Option<u64> {
+    for i in 0..u.blobs.len() {
+        if u.blobs[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// Only the exact address counts, so `-01` is not `-1`.
+priv fn Uploads.session_of(u: Uploads, address: str) -> u64 fails { Uploads.Error } {
+    let start = u.address_start()
+    if !address.starts_with(start) { fail .NotFound }
+    let tail: view str = address[start.len()..]
+    // No upload has the id 0.
+    let id = std.num.parse_u64(tail) ?? 0
+    if u.address(id) != address { fail .NotFound }
+    let .Some(i) = u.session_at(id) else { fail .NotFound }
+    i
+}
+
+/// The upload, but only for the request that has the last turn.
+priv fn Uploads.current(u: Uploads, turn: Uploads.Turn) -> u64 fails { Uploads.Error } {
+    let .Some(i) = u.session_at(turn.id) else { fail .NotFound }
+    if u.sessions[i].turn != turn.number { fail .Superseded }
+    i
+}
+
+priv fn Uploads.offset_at(u: Uploads, i: u64) -> u64 {
+    if u.sessions[i].stage is .Receiving { u.sessions[i].bytes.len() } else { u.sessions[i].length }
+}
+
+priv fn Uploads.add_blob(mut u: Uploads, move bytes: Vec<u8>) -> u64 {
+    u.count += 1
+    let id = u.count
+    let length = bytes.len()
+    u.blobs.push(UploadBlob { id, bytes: move bytes, length, owners: 1 })
+    id
+}
+
+priv fn Uploads.progress(mut u: Uploads, i: u64) -> Uploads.Progress {
+    let length = u.sessions[i].length
+    if u.sessions[i].stage is .Receiving && u.sessions[i].bytes.len() == length {
+        let bytes: Vec<u8> = std.mem.replace(mut u.sessions[i].bytes, [])
+        let complete = u.add_blob(move bytes)
+        u.sessions[i].stage = .Ready(complete)
+    }
+    let stage: UploadStage = u.sessions[i].stage
+    let state: Uploads.State = match stage {
+        .Receiving => .Open,
+        .Ready(blob) => .Ready(upload_handoff(blob, u.sessions[i].name, u.sessions[i].parent, length)),
+        .Made(owner) => .Made(owner),
+    }
+    Uploads.Progress { id: u.sessions[i].id, offset: u.offset_at(i), length, state: move state }
+}
+
+priv fn upload_check_name(name: str) fails { Uploads.Error } {
+    if name.is_empty() { fail .NoName }
+    if name.contains("/") || name.len() > UPLOAD_NAME_LIMIT { fail .UnknownName }
+}
+
+priv fn upload_handoff(blob: u64, name: str, parent: u64, length: u64) -> Uploads.Handoff {
+    let is_torrent = std.text.ascii_lower_str(name).ends_with(".torrent")
+    Uploads.Handoff { blob, name: name.clone(), parent, length, is_torrent }
+}

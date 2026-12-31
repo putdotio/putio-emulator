@@ -1,0 +1,553 @@
+namespace putilator
+
+// The numbers here are made up. They keep the memory small and say nothing about put.io.
+
+/// For the names and texts around the file of a form.
+priv const UPLOAD_TEXT_LIMIT: u64 = 16_384
+priv const UPLOAD_FIELD_LIMIT: u64 = 20
+priv const UPLOAD_HEADER_LIMIT: u64 = 32
+/// All bytes of a form up to its end, so also those before its first part.
+priv const UPLOAD_FORM_LIMIT: u64 = UPLOAD_BYTES_LIMIT + 1_048_576
+/// The body of a request that brings no file.
+priv const UPLOAD_SMALL_LIMIT: u64 = 1_048_576
+
+@derive(Copy)
+priv enum UploadKind {
+    Idle
+    /// `files.upload`
+    Form
+    /// `uploads.append`
+    Rest
+    /// `uploads.create` and `uploads.offset`
+    Small
+    Ended
+}
+
+/// What the next bytes of a form are.
+@derive(Copy)
+priv enum UploadStep {
+    Preamble
+    /// Right after a boundary: `--` ends the form.
+    Marker
+    Padding
+    Headers
+    Content
+    End
+}
+
+priv struct UploadRefusal { reply: Reply }
+
+/// Where a header starts and ends.
+@derive(Copy)
+priv struct UploadSpan { from: u64, to: u64 }
+
+/// One request on its way. It holds no bytes of the file, except a few that can be a boundary.
+pub struct UploadRequest {
+    priv kind: UploadKind = .Idle,
+    priv generation: u64 = 0,
+    priv turn: Option<Uploads.Turn> = .None,
+    /// Bytes that wait for more.
+    priv waiting: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv step: UploadStep = .Preamble,
+    /// A line break and the boundary.
+    priv marker: str = "",
+    priv total: u64 = 0,
+    /// How many of the waiting bytes have no end of the headers.
+    priv scanned: u64 = 0,
+    priv name: str = "",
+    priv is_file: bool = false,
+    priv text: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv text_length: u64 = 0,
+    priv fields: Map<str, str> = Map.new(),
+}
+
+/// The bytes that no file or transfer has so far. Those count for themselves.
+pub fn uploads_usage(u: Uploads) -> u64 { u.stored() }
+
+/// Starts an upload, after its access and its faults are clear. A reply refuses the request, and
+/// the caller then only discards the rest of the body.
+pub fn upload_begin(mut w: World, mut state: UploadRequest, c: Call) -> Option<Reply> {
+    state.generation = w.generation
+    try {
+        upload_start(mut w, mut state, c)?
+        .None
+    } catch { UploadRefusal { reply } => .Some(reply) }
+}
+
+/// Takes the next bytes of the body. A reply refuses the request, as in `upload_begin`.
+pub fn upload_piece(mut w: World, mut state: UploadRequest, piece: [u8]) -> Option<Reply> {
+    let refused: Option<Reply> = try {
+        upload_take(mut w, mut state, piece)?
+        .None
+    } catch { UploadRefusal { reply } => .Some(reply) }
+    if refused.is_some() { upload_leave(mut w, mut state) }
+    refused
+}
+
+/// Answers a request whose whole body is here. The fields of a form are in `c.form` afterwards.
+pub fn upload_end(mut w: World, mut state: UploadRequest, mut c: Call) -> Reply {
+    let reply = upload_answer(mut w, mut state, mut c) catch { UploadRefusal { reply } => reply }
+    upload_leave(mut w, mut state)
+    reply
+}
+
+/// Forgets a request, also one that has ended. The bytes of a form go away if no file took them.
+/// A resumable upload stays, so its client can come back.
+pub fn upload_leave(mut w: World, mut state: UploadRequest) {
+    if state.generation == w.generation {
+        if state.turn is .Some(turn) { w.uploads.leave(turn) }
+    }
+    state.turn = .None
+    state.kind = .Ended
+    state.waiting = std.bytes.Bytes.new()
+    state.text = std.bytes.Bytes.new()
+}
+
+// The steps of a request
+
+priv fn upload_start(mut w: World, mut state: UploadRequest, c: Call) fails { UploadRefusal } {
+    let content_type = c.headers.get("content-type") ?? ""
+    match c.operation {
+        "files.upload" => {
+            let .Some(boundary) = upload_boundary(content_type) else { fail upload_unknown_type() }
+            state.marker = "\r\n--${boundary}"
+            state.turn = .Some(w.uploads.begin_form())
+            state.kind = .Form
+        }
+        "uploads.append" => {
+            if content_type != "application/offset+octet-stream" { fail upload_unknown_type() }
+            let offset = upload_number(c.headers.get("upload-offset") ?? "")
+            let turn = w.uploads.resume(c.key, offset) catch { e => fail upload_refusal(e) }
+            state.turn = .Some(turn)
+            state.kind = .Rest
+        }
+        "uploads.create" | "uploads.offset" => { state.kind = .Small }
+        _ => fail UploadRefusal { reply: unknown("putemu does not know ${c.operation} of an upload yet") },
+    }
+}
+
+priv fn upload_take(mut w: World, mut state: UploadRequest, piece: [u8]) fails { UploadRefusal } {
+    if state.generation != w.generation { fail UploadRefusal { reply: reset_error() } }
+    match state.kind {
+        .Form => upload_form_piece(mut w, mut state, piece)?,
+        .Rest => upload_store(mut w, state.turn, piece)?,
+        .Small => {
+            if piece.len() > UPLOAD_SMALL_LIMIT - state.waiting.len() {
+                fail UploadRefusal { reply: too_large() }
+            }
+            state.waiting.push_bytes(piece)
+        }
+        .Idle | .Ended => {}
+    }
+}
+
+priv fn upload_answer(mut w: World, mut state: UploadRequest, mut c: Call) -> Reply fails { UploadRefusal } {
+    if state.generation != w.generation { fail UploadRefusal { reply: reset_error() } }
+    match state.kind {
+        .Form => {
+            if !(state.step is .End) { fail upload_broken() }
+            c.form = std.mem.replace(mut state.fields, Map.new())
+            upload_make_file(mut w, state.turn, c)?
+        }
+        .Rest => {
+            let .Some(turn) = state.turn else { fail UploadRefusal { reply: not_found() } }
+            let progress = w.uploads.finish_turn(turn) catch { e => fail upload_refusal(e) }
+            let done = upload_settle(mut w, move progress, c)?
+            let reply = upload_reply(204, done)
+            reply.headers.insert("upload-offset", "${done.offset}")
+            reply
+        }
+        .Small => {
+            let refused = read_fields(mut c, state.waiting)
+            if refused is .Some(reply) { fail UploadRefusal { reply: reply.clone() } }
+            if c.operation == "uploads.create" { upload_create(mut w, c)? } else { upload_offset(mut w, c)? }
+        }
+        .Idle | .Ended => fail UploadRefusal { reply: not_found() },
+    }
+}
+
+// Answers
+
+priv fn upload_make_file(mut w: World, turn: Option<Uploads.Turn>, c: Call) -> Reply fails { UploadRefusal } {
+    let .Some(form) = turn else { fail UploadRefusal { reply: not_found() } }
+    if !c.form.contains("file") { fail UploadRefusal { reply: invalid_value("file") } }
+    let parent = upload_parent(w, c.form)?
+    let given = c.form.get("filename") ?? ""
+    let name = if given.is_empty() { c.form.get("file") ?? "" } else { given }
+    let handoff = w.uploads.finish_form(form, name, parent) catch { e => fail upload_refusal(e) }
+    match upload_keep(mut w, handoff, parent, c)? {
+        .File(id) => {
+            let .Some(i) = file_index(w.files, id) else { fail UploadRefusal { reply: not_found() } }
+            ok("\"file\":${new_file_json(w, c, w.files.items[i])}")
+        }
+        .Transfer(id) => ok("\"transfer\":${transfer_json(w, id, c.now)}"),
+    }
+}
+
+priv fn upload_create(mut w: World, c: Call) -> Reply fails { UploadRefusal } {
+    let .Some(length) = upload_number(c.headers.get("upload-length") ?? "") else {
+        fail UploadRefusal { reply: invalid_value("Upload-Length") }
+    }
+    let .Some(fields) = upload_metadata(c.headers.get("upload-metadata") ?? "") else {
+        fail UploadRefusal { reply: invalid_value("Upload-Metadata") }
+    }
+    // The web app sends a type too. The file gets its type from its name.
+    let unknown_names: Vec<str> = []
+    for name in fields.keys_view() {
+        if name != "name" && name != "parent_id" && name != "type" { unknown_names.push(name.clone()) }
+    }
+    unknown_names.sort()
+    if !unknown_names.is_empty() {
+        fail UploadRefusal { reply: unknown("putemu does not know ${unknown_names[0]} of an upload yet") }
+    }
+    let parent = upload_parent(w, fields)?
+    upload_set_limit(mut w)
+    let progress = w.uploads.create(fields.get("name") ?? "", parent, length) catch { e => fail upload_refusal(e) }
+    let address = w.uploads.address(progress.id)
+    let done = upload_settle(mut w, move progress, c)?
+    let reply = upload_reply(201, done)
+    reply.headers.insert("location", "${c.base}/files/${address}")
+    reply
+}
+
+/// The client goes on from here, so its old connection adds nothing more. All bytes can be there
+/// without a file, when that connection broke before its end.
+priv fn upload_offset(mut w: World, c: Call) -> Reply fails { UploadRefusal } {
+    let progress = w.uploads.probe(c.key) catch { e => fail upload_refusal(e) }
+    let done = upload_settle(mut w, move progress, c)?
+    let reply = upload_reply(200, done)
+    reply.headers.insert("upload-offset", "${done.offset}")
+    reply.headers.insert("upload-length", "${done.length}")
+    reply.headers.insert("cache-control", "no-store")
+    reply
+}
+
+/// Everything that this reply says is in its headers.
+priv fn upload_reply(status: u16, progress: Uploads.Progress) -> Reply {
+    let reply = Reply { status, content_type: "" }
+    if progress.state is .Made(owner) {
+        match owner {
+            .File(id) => reply.headers.insert("putio-file-id", "${id}"),
+            .Transfer(id) => reply.headers.insert("putio-transfer-id", "${id}"),
+        }
+    }
+    reply
+}
+
+/// The folder that `parent_id` names, or the root folder.
+priv fn upload_parent(w: World, fields: Map<str, str>) -> u64 fails { UploadRefusal } {
+    if !fields.contains("parent_id") { return 0 }
+    let .Some(id) = upload_number(fields.get("parent_id") ?? "") else {
+        fail UploadRefusal { reply: invalid_value("parent_id") }
+    }
+    let extra = "{\"file_id\":${id}}"
+    let .Some(i) = file_index(w.files, id) else {
+        fail UploadRefusal { reply: api_error_extra(404, "FileNotFound", "File not found.", extra) }
+    }
+    if w.files.items[i].kind != "FOLDER" {
+        let message = "The ID does not belong to a folder."
+        fail UploadRefusal { reply: api_error_extra(400, "NotFolder", message, extra) }
+    }
+    id
+}
+
+// Bytes and their owners
+
+/// Files and transfers count their own bytes, so the engine gets only the room that they leave.
+priv fn upload_set_limit(mut w: World) {
+    let owned = files_usage(w.files) + transfer_usage(w.transfers)
+    let room = if owned < UPLOAD_BYTES_LIMIT { UPLOAD_BYTES_LIMIT - owned } else { 0 }
+    // The engine subtracts what it uses from its limit.
+    w.uploads.limit = std.num.max(room, uploads_usage(w.uploads))
+}
+
+priv fn upload_store(mut w: World, turn: Option<Uploads.Turn>, piece: [u8]) fails { UploadRefusal } {
+    let .Some(current) = turn else { fail UploadRefusal { reply: not_found() } }
+    upload_set_limit(mut w)
+    w.uploads.store(current, piece) catch { e => fail upload_refusal(e) }
+}
+
+/// Makes the file or the transfer. It counts the bytes from now on, so the engine lets them go.
+priv fn upload_keep(
+    mut w: World,
+    handoff: Uploads.Handoff,
+    parent: u64,
+    c: Call,
+) -> Uploads.Owner fails { UploadRefusal } {
+    let .Some(taken) = w.uploads.take_bytes(handoff.blob) else { fail UploadRefusal { reply: not_found() } }
+    let _ = w.uploads.release(handoff.blob)
+    let bytes = std.bytes.Bytes.from_vec(move taken)
+    if handoff.is_torrent {
+        return .Transfer(add_torrent(mut w, handoff.name, parent, c.now, move bytes, c.micros))
+    }
+    let file = uploaded_file(handoff.name, parent, c.now, move bytes, c.micros)
+    .File(add_file(mut w.files, move file))
+}
+
+/// Gives complete bytes their owner. The folder can be gone since the upload began.
+priv fn upload_settle(
+    mut w: World,
+    move progress: Uploads.Progress,
+    c: Call,
+) -> Uploads.Progress fails { UploadRefusal } {
+    if progress.state is .Ready(handoff) {
+        let parent = if file_index(w.files, handoff.parent).is_some() { handoff.parent } else { 0 }
+        let owner = upload_keep(mut w, handoff, parent, c)?
+        return w.uploads.made(progress.id, owner) catch { e => fail upload_refusal(e) }
+    }
+    progress
+}
+
+// Refusals
+
+priv fn upload_refusal(error: Uploads.Error) -> UploadRefusal {
+    let reply = match error {
+        .NotFound | .NotReady => not_found(),
+        .Reset => reset_error(),
+        .WrongOffset => api_error(409, "Conflict", "The upload does not go on at this offset"),
+        .Superseded => api_error(409, "Conflict", "The client goes on with this upload in another request"),
+        .TooLong => api_error(413, "PUTEMU_TOO_LARGE", "The upload is longer than its client said"),
+        .NoRoom => {
+            let limit = UPLOAD_BYTES_LIMIT / 1_048_576
+            api_error(413, "PUTEMU_TOO_LARGE", "putemu keeps at most ${limit} MB of uploads until a reset")
+        }
+        .NoName => invalid_value("filename"),
+        .UnknownName => unknown("putemu does not know what put.io does with this name"),
+    }
+    UploadRefusal { reply }
+}
+
+priv fn upload_unknown_type() -> UploadRefusal {
+    UploadRefusal { reply: unknown("putemu does not know this type of upload") }
+}
+
+priv fn upload_broken() -> UploadRefusal {
+    UploadRefusal { reply: not_understood(400, "BadRequest") }
+}
+
+priv fn upload_too_much() -> UploadRefusal {
+    UploadRefusal { reply: api_error(413, "PUTEMU_TOO_LARGE", "The form of the upload is too large") }
+}
+
+// Forms
+
+priv fn upload_form_piece(mut w: World, mut state: UploadRequest, piece: [u8]) fails { UploadRefusal } {
+    // Nothing after the end of a form counts.
+    if state.step is .End { return }
+    state.total += piece.len()
+    if state.total > UPLOAD_FORM_LIMIT { fail upload_too_much() }
+    let data = std.mem.replace(mut state.waiting, std.bytes.Bytes.new())
+    data.push_bytes(piece)
+    let done = upload_form_read(mut w, mut state, data)?
+    data.consume(done)
+    state.waiting = move data
+}
+
+/// Reads as far as it can and says how many bytes it needs no more.
+priv fn upload_form_read(mut w: World, mut state: UploadRequest, data: [u8]) -> u64 fails { UploadRefusal } {
+    let marker = state.marker.clone()
+    // The first boundary needs no line break.
+    let opening = marker[2..].clone()
+    let length = data.len()
+    let at: u64 = 0
+    loop {
+        match state.step {
+            .Preamble => {
+                let found = std.bytes.find(data, at, length, opening)
+                if found == length { return upload_tail(at, length, opening.len() - 1) }
+                at = found + opening.len()
+                state.step = .Marker
+            }
+            .Marker => {
+                if length - at < 2 { return at }
+                state.step = if data[at] == '-' && data[at + 1] == '-' { .End } else { .Padding }
+            }
+            .Padding => {
+                while at < length && (data[at] == ' ' || data[at] == '\t') { at += 1 }
+                if length - at < 2 { return at }
+                if data[at] != '\r' || data[at + 1] != '\n' { fail upload_broken() }
+                at += 2
+                state.scanned = 0
+                state.step = .Headers
+            }
+            .Headers => {
+                let found = std.bytes.find(data, at + state.scanned, length, "\r\n\r\n")
+                if found == length {
+                    state.scanned = upload_tail(at, length, 3) - at
+                    return at
+                }
+                upload_form_part(mut state, data[at..found])?
+                at = found + 4
+                state.step = .Content
+            }
+            .Content => {
+                let found = std.bytes.find(data, at, length, marker)
+                let is_whole = found < length
+                let end = if is_whole { found } else { upload_tail(at, length, marker.len() - 1) }
+                upload_form_content(mut w, mut state, data[at..end])?
+                if !is_whole { return end }
+                upload_form_field(mut state)?
+                at = found + marker.len()
+                state.step = .Marker
+            }
+            .End => return length,
+        }
+    }
+}
+
+/// Where the last `keep` bytes start, but not before `at`.
+priv fn upload_tail(at: u64, length: u64, keep: u64) -> u64 {
+    if length - at > keep { length - keep } else { at }
+}
+
+/// Starts a part with its headers.
+priv fn upload_form_part(mut state: UploadRequest, head: [u8]) fails { UploadRefusal } {
+    let .Some(span) = upload_disposition(head) else { fail upload_broken() }
+    let disposition = head[span.from..span.to]
+    state.name = upload_attribute(disposition, "name=")
+    state.is_file = state.name == "file"
+    state.text = std.bytes.Bytes.new()
+    if state.is_file { state.text.push_str(upload_attribute(disposition, "filename=")) }
+}
+
+priv fn upload_form_content(mut w: World, mut state: UploadRequest, bytes: [u8]) fails { UploadRefusal } {
+    if bytes.is_empty() { return }
+    if state.is_file {
+        upload_store(mut w, state.turn, bytes)?
+        return
+    }
+    state.text_length += bytes.len()
+    if state.text_length > UPLOAD_TEXT_LIMIT { fail upload_too_much() }
+    state.text.push_bytes(bytes)
+}
+
+/// Ends a part. The field of a file has the name of the file.
+priv fn upload_form_field(mut state: UploadRequest) fails { UploadRefusal } {
+    let text = std.text.from_utf8_lossy(state.text)
+    if state.fields.contains(state.name) {
+        fail UploadRefusal { reply: unknown("putemu reads each field of an upload only once") }
+    }
+    state.fields.insert(state.name.clone(), move text)
+    if state.fields.len() > UPLOAD_FIELD_LIMIT { fail upload_too_much() }
+}
+
+/// Checks the headers of a part and finds its `Content-Disposition`, which can be missing.
+priv fn upload_disposition(head: [u8]) -> Option<UploadSpan> {
+    let found: Option<UploadSpan> = .None
+    let count: u64 = 0
+    let at: u64 = 0
+    while at < head.len() {
+        let end = std.bytes.find(head, at, head.len(), "\r\n")
+        let colon = std.bytes.find_byte(head, at, end, ':')
+        if colon == at || colon == end { return .None }
+        for i in at..colon {
+            if !upload_is_token(head[i]) { return .None }
+        }
+        for i in colon + 1..end {
+            if (head[i] < ' ' && head[i] != '\t') || head[i] == 127 { return .None }
+        }
+        count += 1
+        if count > UPLOAD_HEADER_LIMIT { return .None }
+        let name = std.text.from_utf8_lossy(head[at..colon])
+        if found.is_none() && std.text.eq_ignore_ascii_case(name, "content-disposition") {
+            found = .Some(UploadSpan { from: colon + 1, to: end })
+        }
+        at = end + 2
+    }
+    .Some(found ?? UploadSpan { from: 0, to: 0 })
+}
+
+priv fn upload_is_token(byte: u8) -> bool {
+    if std.text.is_ascii_alpha(byte) || std.text.is_ascii_digit(byte) { return true }
+    match byte {
+        '!' | '#' | '$' | '%' | '&' | '\'' | '*' | '+' | '-' | '.' | '^' | '_' | '`' | '|' | '~' => true,
+        _ => false,
+    }
+}
+
+/// The value of an attribute, or an empty text. `name=` is not a part of `filename=`.
+priv fn upload_attribute(header: [u8], prefix: str) -> str {
+    let length = header.len()
+    let at: u64 = 0
+    loop {
+        let found = std.bytes.find(header, at, length, prefix)
+        if found == length { return "" }
+        at = found + prefix.len()
+        if found == 0 || header[found - 1] == ';' || std.bytes.is_space(header[found - 1]) { break }
+    }
+    let value = std.bytes.Bytes.new()
+    if at < length && header[at] == '"' {
+        at += 1
+        while at < length && header[at] != '"' {
+            if header[at] == '\\' && at + 1 < length && header[at + 1] == '"' { at += 1 }
+            value.push_byte(header[at])
+            at += 1
+        }
+        if at == length { return "" }
+    } else {
+        value.push_bytes(header[at..std.bytes.find_byte(header, at, length, ';')])
+    }
+    value.to_str() ?? ""
+}
+
+/// The boundary of a form, if this is the type of one.
+priv fn upload_boundary(content_type: str) -> Option<str> {
+    let at = content_type.find(";") ?? { return .None }
+    let mime = std.text.ascii_lower_str(content_type[0..at].trim())
+    if mime != "multipart/form-data" { return .None }
+    while at < content_type.len() {
+        let equal = content_type.find_from("=", at + 1) ?? { return .None }
+        let name = std.text.ascii_lower_str(content_type[at + 1..equal].trim())
+        let start = equal + 1
+        let value = ""
+        if start < content_type.len() && content_type.byte(start) == '"' {
+            let close = content_type.find_from("\"", start + 1) ?? { return .None }
+            value = content_type[start + 1..close].clone()
+            at = content_type.find_from(";", close) ?? content_type.len()
+        } else {
+            at = content_type.find_from(";", start) ?? content_type.len()
+            value = content_type[start..at].trim()
+        }
+        if name == "boundary" {
+            if value.is_empty() { return .None }
+            return .Some(value)
+        }
+    }
+    .None
+}
+
+// Headers of a resumable upload
+
+priv fn upload_number(text: str) -> Option<u64> {
+    let number = std.num.parse_u64(text) ?? { return .None }
+    .Some(number)
+}
+
+/// Reads `name dGV4dA==,other dGV4dA==`. A field without a value does not count.
+priv fn upload_metadata(text: str) -> Option<Map<str, str>> {
+    let fields: Map<str, str> = Map.new()
+    for part in text.split(",") {
+        let field = part.trim()
+        if field.is_empty() { continue }
+        let space = field.find(" ") ?? field.len()
+        let name = field[0..space].clone()
+        let code = if space < field.len() { field[space + 1..].clone() } else { "" }
+        let .Some(value) = upload_base64(code) else { return .None }
+        // The last one counts, also when it is empty.
+        if value.is_empty() {
+            let _ = fields.remove(name)
+        } else {
+            fields.insert(move name, move value)
+        }
+    }
+    .Some(fields)
+}
+
+/// Some clients leave out the `=` at the end.
+priv fn upload_base64(code: str) -> Option<str> {
+    let end = code.len()
+    while end > 0 && code.byte(end - 1) == '=' { end -= 1 }
+    let whole = code[0..end].clone()
+    while whole.len() % 4 != 0 { whole.push("=") }
+    base64_text(whole)
+}

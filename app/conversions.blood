@@ -1,0 +1,282 @@
+namespace putilator
+
+/// These keep a test short. They say nothing about put.io.
+priv const CONV_WAIT_US: i64 = 2_000_000
+priv const CONV_DURATION_US: i64 = 10_000_000
+priv const CONV_FAILURE_US: i64 = 5_000_000
+
+priv fn conversion_time(c: Call) -> i64 { c.now * 1_000_000 + c.micros }
+
+/// An end stays, also when a test turns the clock back.
+@derive(Copy, std.Eq)
+pub enum ConversionEnd {
+    Open
+    Completed
+    Failed
+}
+
+@derive(Copy)
+pub struct Conversion {
+    pub id: u64 = 0,
+    pub begins_at_us: i64 = 0,
+    pub fails: bool = false,
+    pub end: ConversionEnd = .Open,
+}
+
+/// The MP4 copies that a client asked for, in the order of their file IDs.
+pub struct Conversions {
+    pub items: Vec<Conversion> = [],
+}
+
+/// What a client hears about one conversion, as a JSON object.
+pub struct ConversionText {
+    pub id: u64 = 0,
+    pub json: str = "",
+}
+
+/// Why a file has no answer. `media_refusal` turns it into the reply of put.io.
+pub enum MediaRefusal {
+    Missing
+    BadCursor
+    BadValue { key: str }
+    Unknown { message: str }
+    Plain { status: u16, kind: str, message: str }
+    AboutFile { status: u16, kind: str, message: str, id: u64 }
+}
+
+pub fn media_refusal(e: MediaRefusal) -> Reply {
+    match e {
+        .Missing => not_found(),
+        .BadCursor => not_understood(400, "BadRequest"),
+        .BadValue { key } => invalid_value(key),
+        .Unknown { message } => unknown(message),
+        .Plain { status, kind, message } => api_error(status, kind, message),
+        .AboutFile { status, kind, message, id } => api_error_extra(status, kind, message, "{\"file_id\":${id}}"),
+    }
+}
+
+pub fn media_number(text: str) -> Option<u64> {
+    let n: Option<u64> = try std.num.parse_u64(text)
+    n
+}
+
+/// The index of the file or folder in the path.
+pub fn media_any_file(w: World, id: u64) -> u64 fails { MediaRefusal } {
+    let .Some(at) = file_index(w.files, id) else {
+        fail .AboutFile { status: 404, kind: "FileNotFound", message: "File not found.", id }
+    }
+    at
+}
+
+/// The index of the file in the path, which a folder is not.
+pub fn media_content_file(w: World, id: u64) -> u64 fails { MediaRefusal } {
+    let at = media_any_file(w, id)?
+    if w.files.items[at].kind == "FOLDER" {
+        fail .AboutFile { status: 400, kind: "NotFile", message: "The ID does not belong to a file.", id }
+    }
+    at
+}
+
+/// The name without its last extension.
+pub fn media_stem(name: str) -> str {
+    let parts: std.text.Pair = std.text.rsplit_once(name, ".") ?? std.text.Pair { before: name.clone(), after: "" }
+    parts.before.clone()
+}
+
+pub fn conversion_completed(w: World, id: u64) -> bool {
+    for x in w.conversions.items {
+        if x.id == id { return x.end == ConversionEnd.Completed }
+    }
+    false
+}
+
+/// Whether put.io makes an MP4 copy before it plays the video.
+pub fn needs_conversion(file: File) -> bool {
+    file.kind == "VIDEO" && file.mime != "video/mp4"
+}
+
+/// Every conversion with its state, for the updates of a socket.
+pub fn conversion_texts(w: World, now: i64, micros: i64 = 0) -> Vec<ConversionText> {
+    let texts: Vec<ConversionText> = []
+    for x in w.conversions.items {
+        texts.push(ConversionText { id: x.id, json: "{${conv_fields(x, now * 1_000_000 + micros)}}" })
+    }
+    texts
+}
+
+pub fn settle_conversions(mut w: World, now: i64, micros: i64 = 0) {
+    let now_us = now * 1_000_000 + micros
+    for i in 0..w.conversions.items.len() {
+        let x: Conversion = w.conversions.items[i]
+        let lasts = if x.fails { CONV_FAILURE_US } else { CONV_DURATION_US }
+        if x.end == ConversionEnd.Open && now_us - x.begins_at_us >= CONV_WAIT_US + lasts {
+            w.conversions.items[i].end = if x.fails { ConversionEnd.Failed } else { ConversionEnd.Completed }
+        }
+    }
+}
+
+/// The members of the JSON object of a conversion, without its braces.
+priv fn conv_fields(x: Conversion, now: i64) -> str {
+    if x.end == ConversionEnd.Failed {
+        return "\"id\":${x.id},\"status\":\"ERROR\""
+    }
+    if x.end == ConversionEnd.Completed {
+        let size = FILES_VIDEO_SIZE
+        return "\"id\":${x.id},\"percent_done\":100,\"size\":${size},\"status\":\"COMPLETED\""
+    }
+    let converted = now - x.begins_at_us - CONV_WAIT_US
+    if converted < 0 {
+        return "\"id\":${x.id},\"status\":\"IN_QUEUE\""
+    }
+    let percent = converted / (CONV_DURATION_US / 100)
+    "\"id\":${x.id},\"percent_done\":${percent},\"status\":\"CONVERTING\""
+}
+
+priv fn conv_status(w: World, id: u64, now: i64) -> Reply {
+    for x in w.conversions.items {
+        if x.id == id { return ok("\"mp4\":{${conv_fields(x, now)}}") }
+    }
+    ok("\"mp4\":{\"id\":${id},\"status\":\"NOT_AVAILABLE\"}")
+}
+
+/// Does nothing for a video that already has a copy or gets one.
+/// A name that starts with `fail` never gets a copy, and `fail-start` fails at once.
+priv fn conv_start(mut w: World, id: u64, name: str, now: i64) -> bool {
+    for x in w.conversions.items {
+        if x.id == id && x.end != ConversionEnd.Failed { return false }
+    }
+    let lower = std.text.lower(name)
+    let end: ConversionEnd = if lower.starts_with("fail-start") { .Failed } else { .Open }
+    w.conversions.items.retain { x => x.id != id }
+    w.conversions.items.push(Conversion { id, begins_at_us: now, fails: lower.starts_with("fail"), end })
+    w.conversions.items.sort_by_key { x => x.id }
+    true
+}
+
+/// The index of a video that has a copy.
+priv fn conv_completed_file(w: World, id: u64, status: u16) -> u64 fails { MediaRefusal } {
+    let at = media_any_file(w, id)?
+    if !conversion_completed(w, id) { fail conv_no_copy(status) }
+    at
+}
+
+priv fn conv_no_copy(status: u16) -> MediaRefusal {
+    .Plain { status, kind: "MP4_NOT_FOUND", message: "mp4 not found" }
+}
+
+/// The bytes of a finished copy. A guest of a public link gets the same ones.
+pub fn mp4_copy_reply(w: World, c: Call) -> Reply {
+    conv_stream(w, c) catch { e => media_refusal(e) }
+}
+
+priv fn conv_stream(w: World, c: Call) -> Reply fails { MediaRefusal } {
+    let at = conv_completed_file(w, c.id, 404)?
+    media_content("video/mp4", asset_bytes("counter.mp4"), "${media_stem(w.files.items[at].name)}.mp4")
+}
+
+pub fn conversion_answer(mut w: World, c: Call) -> Reply fails { MediaRefusal } {
+    match c.operation {
+        "files.mp4" => {
+            let _ = media_content_file(w, c.id)?
+            conv_status(w, c.id, conversion_time(c))
+        }
+        "files.mp4.start" => {
+            let at = media_content_file(w, c.id)?
+            if w.files.items[at].kind != "VIDEO" {
+                fail .Plain { status: 400, kind: "INVALID_MEDIA", message: "Only a video can become an MP4" }
+            }
+            if needs_conversion(w.files.items[at]) {
+                let name = w.files.items[at].name.clone()
+                let _ = conv_start(mut w, c.id, name, conversion_time(c))
+            }
+            conv_status(w, c.id, conversion_time(c))
+        }
+        "files.mp4.delete" => {
+            let _ = media_any_file(w, c.id)?
+            let before = w.conversions.items.len()
+            w.conversions.items.retain { x => x.id != c.id }
+            if w.conversions.items.len() == before { fail conv_no_copy(400) }
+            ok("")
+        }
+        "files.convert-mp4" => conv_start_many(mut w, c)?,
+        "mp4.queue" => conv_queue(w, conversion_time(c)),
+        "files.put-mp4-to-my-folders" => conv_save_copy(mut w, c)?,
+        "files.mp4.stream" | "files.mp4.download" => conv_stream(w, c)?,
+        _ => fail .Unknown { message: "putemu cannot answer ${c.operation}" },
+    }
+}
+
+/// Takes the chosen videos and the ones in chosen folders, if they need a copy.
+priv fn conv_start_many(mut w: World, c: Call) -> Reply fails { MediaRefusal } {
+    let next = conv_selected(w, c)?
+    let seen: Set<u64> = Set.new()
+    let count: u64 = 0
+    let done: u64 = 0
+    while done < next.len() {
+        let id: u64 = next[done]
+        done += 1
+        if !seen.insert(id) { continue }
+        let .Some(at) = file_index(w.files, id) else { continue }
+        if w.files.items[at].kind == "FOLDER" {
+            for child in w.files.items {
+                if child.parent == id && child.id != 0 { next.push(child.id) }
+            }
+        } else if needs_conversion(w.files.items[at]) {
+            let name = w.files.items[at].name.clone()
+            if conv_start(mut w, id, name, conversion_time(c)) { count += 1 }
+        }
+    }
+    ok("\"count\":${count}")
+}
+
+/// The files that a cursor lists, or the ones that the request names.
+priv fn conv_selected(w: World, c: Call) -> Vec<u64> fails { MediaRefusal } {
+    let cursor = c.form.get("cursor") ?? ""
+    if cursor.is_empty() { return conv_ids(c, "file_ids")? }
+    let .Some(listed) = listing_ids(w, cursor) else { fail .BadCursor }
+    let excluded = conv_ids(c, "exclude_ids")?
+    let chosen: Vec<u64> = []
+    for id in listed {
+        if !excluded.contains(id) { chosen.push(id) }
+    }
+    chosen
+}
+
+priv fn conv_ids(c: Call, key: str) -> Vec<u64> fails { MediaRefusal } {
+    let ids: Vec<u64> = []
+    let text = c.form.get(key) ?? ""
+    for part in text.split(",") {
+        if part.is_empty() { continue }
+        let .Some(id) = media_number(part.trim()) else { fail .BadValue { key: key.clone() } }
+        ids.push(id)
+    }
+    ids
+}
+
+priv fn conv_queue(w: World, now: i64) -> Reply {
+    let entries: Vec<str> = []
+    for x in w.conversions.items {
+        if x.end != ConversionEnd.Open { continue }
+        if file_index(w.files, x.id) is .Some(at) {
+            entries.push("{${conv_fields(x, now)},\"name\":${quote(w.files.items[at].name)}}")
+        }
+    }
+    ok("\"mp4s\":[${std.text.join(entries, ",")}]")
+}
+
+/// Puts the copy next to its video.
+priv fn conv_save_copy(mut w: World, c: Call) -> Reply fails { MediaRefusal } {
+    let at = conv_completed_file(w, c.id, 400)?
+    let copy = File {
+        parent: w.files.items[at].parent,
+        name: "${media_stem(w.files.items[at].name)}.mp4",
+        kind: "VIDEO",
+        mime: "video/mp4",
+        created_at: exact_time(c.now, c.micros),
+        updated_at: exact_time(c.now, c.micros),
+        asset: "counter.mp4",
+        crc32: VIDEO_CRC,
+    }
+    let _ = add_file(mut w.files, move copy)
+    ok("")
+}

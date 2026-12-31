@@ -1,0 +1,184 @@
+{
+  "format": "putemu-capture-1",
+  "origin": "synthetic",
+  "side": "live",
+  "account": {
+    "token": "made-up-live-account",
+    "download_token": "made-up-live-download",
+    "username": "made-up-live-user",
+    "root": 90,
+    "names": [
+      {
+        "id": 101,
+        "name": "Films"
+      },
+      {
+        "id": 102,
+        "name": "Films/Northbound (2019).mp4"
+      },
+      {
+        "id": 103,
+        "name": "Shows/Low Tide/Low Tide – Episode 1.mp4"
+      },
+      {
+        "id": 104,
+        "name": "Shows/Low Tide/Low Tide – Episode 2.mp4"
+      },
+      {
+        "id": 105,
+        "name": "Scratch"
+      }
+    ]
+  },
+  "questions": [
+    {
+      "question": "list a folder",
+      "method": "GET",
+      "path": "/v2/files/list?parent_id=101",
+      "form": "",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "json": {
+          "status": "OK",
+          "parent": {
+            "id": 101,
+            "name": "Films",
+            "parent_id": 90,
+            "file_type": "FOLDER",
+            "created_at": "2020-02-03T04:05:06"
+          },
+          "files": [
+            {
+              "id": 102,
+              "name": "Northbound (2019).mp4",
+              "parent_id": 101,
+              "file_type": "VIDEO",
+              "created_at": "2020-02-03T04:05:06",
+              "stream_url": "https://api.put.io/v2/files/102/stream?oauth_token=made-up-live-download"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "question": "list only NOPE",
+      "method": "GET",
+      "path": "/v2/files/list?parent_id=101&file_type=NOPE",
+      "form": "",
+      "status": 400,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "json": {
+          "status": "ERROR",
+          "status_code": 400,
+          "error_type": "MADE_UP",
+          "error_message": "Made-up words of the live side"
+        }
+      }
+    },
+    {
+      "question": "next video",
+      "method": "GET",
+      "path": "/v2/files/103/next-file?file_type=VIDEO",
+      "form": "",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "json": {
+          "status": "OK",
+          "next_file": {
+            "id": 104,
+            "name": "Low Tide – Episode 2.mp4"
+          }
+        }
+      }
+    },
+    {
+      "question": "move a folder",
+      "method": "POST",
+      "path": "/v2/files/move",
+      "form": "file_ids=105",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "json": {
+          "status": "OK",
+          "done": true
+        }
+      }
+    },
+    {
+      "question": "delete for good",
+      "method": "POST",
+      "path": "/v2/files/delete",
+      "form": "file_ids=105",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "json": {
+          "status": "OK",
+          "done": true
+        }
+      }
+    },
+    {
+      "question": "watch status with watched=1",
+      "method": "POST",
+      "path": "/v2/files/watch-status",
+      "form": "file_ids=105",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "json": {
+          "status": "OK",
+          "done": true
+        }
+      }
+    },
+    {
+      "question": "restore",
+      "method": "POST",
+      "path": "/v2/trash/restore",
+      "form": "file_ids=105",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "json": {
+          "status": "OK",
+          "done": true
+        }
+      }
+    },
+    {
+      "question": "delete from the trash",
+      "method": "POST",
+      "path": "/v2/trash/delete",
+      "form": "file_ids=105",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "json": {
+          "status": "OK",
+          "done": true
+        }
+      }
+    }
+  ]
+}

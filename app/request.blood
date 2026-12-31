@@ -1,0 +1,248 @@
+namespace putilator
+
+priv enum Phase { Head, Body, Before, Upload, Control, After, Discard, Write, End }
+
+priv struct Request {
+    world: u64,
+    generation: u64,
+    phase: Phase = .Head,
+    input: std.bytes.Bytes = std.bytes.Bytes.new(),
+    scan: u64 = 0,
+    reader: BodyReader = BodyReader {},
+    length: Option<u64> = .None,
+    body: std.bytes.Bytes = std.bytes.Bytes.new(),
+    call: Call = Call {},
+    index: Option<u64> = .None,
+    upload: UploadRequest = UploadRequest {},
+    uploading: bool = false,
+    cut: Option<u64> = .None,
+    received: u64 = 0,
+    discarded: u64 = 0,
+    complete: bool = false,
+    fault: Chosen = Chosen {},
+    logged: bool = false,
+    entry: LogEntry = LogEntry {},
+    wake: u64 = 0,
+    reply: Reply = Reply {},
+    output: std.bytes.Bytes = std.bytes.Bytes.new(),
+    offset: u64 = 0,
+    sent: u64 = 0,
+    stream_done: bool = false,
+    line: str = "",
+}
+
+priv fn begin_write(mut q: Request, move r: Reply) {
+    q.output.push_bytes(response_head(r).view_of())
+    q.reply = move r
+    if q.call.method == "HEAD" || q.reply.status == 204 || q.reply.status == 304 { q.reply.body.clear() }
+    q.phase = .Write
+}
+
+priv fn prepare_reply(mut w: World, mut q: Request, move r: Reply) {
+    let length: Option<u64> = if q.call.method == "HEAD" || r.status == 204 || r.status == 304 {
+        .Some(0)
+    } else if r.updates is .Some(_) { .None } else { .Some(r.body.len()) }
+    let _ = fault_reply(mut w, mut q.fault, length)
+    q.reply = move r
+    if !q.complete && (q.call.operation == "files.upload" || q.call.operation == "uploads.append") {
+        q.phase = .Discard
+    } else { q.phase = .After }
+}
+
+priv fn finish_entry(mut w: World, mut q: Request, status: Option<u16>, json: bool) {
+    if !q.logged || q.entry.number != 0 || q.generation != w.generation { return }
+    if !q.fault.mark.is_empty() { q.entry.mark(q.fault.mark) }
+    let unknown_reply = status is .Some(501)
+    q.entry = w.log.finish(q.entry, status, unknown_reply)
+    q.line = log_output(w, q.entry, json)
+}
+
+priv fn record_call(mut w: World, q: Request, missing: Option<str>) {
+    if !w.record { return }
+    let mime = q.call.headers.get("content-type") ?? ""
+    let json = q.body.len() > 0 && mime.starts_with("application/json")
+    let request = sent_request(q.call, json, missing)
+    let text = record_text(request, { t =>
+        auth_session(w, t).0 != "" || guest_session(w, t, q.call.now) is .Some(_) || w.expired_tokens.contains(t)
+    })
+    keep_record(mut w, text)
+}
+
+priv fn select_fault(mut w: World, mut q: Request, op: Operation, ms: u64) {
+    q.fault = fault_choose(mut w, op.name, fault_target(op, q.call))
+    let _ = fault_before(mut w, mut q.fault)
+    q.wake = ms + fault_delay(q.fault)
+    q.phase = .Before
+}
+
+priv fn headers_ready(mut w: World, mut q: Request, ops: Vec<Operation>, ms: u64) {
+    let parsed = http.next_head(q.input.view_of(), mut q.scan, http.ConnLimits { max_head: 65536, max_headers: 100 })
+    match parsed {
+        .More => return,
+        .Refused { status, .. } => { begin_write(mut q, Reply { status }); return },
+        .Whole { head: h, end } => {
+            if read_head(mut q.call, q.input.view_of(), h) is .Some(err) {
+                begin_write(mut q, move err)
+                return
+            }
+            q.input.consume(end)
+            if h.chunked { q.reader.phase = .Size }
+            else { q.length = .Some(h.content_length); q.reader.left = h.content_length }
+            if h.expect_continue { q.output.push_str("HTTP/1.1 100 Continue\r\n\r\n") }
+            if h.target.len > 16384 || too_many(q.call.query) {
+                let template = if resolve(ops, q.call.method, q.call.path) is .Some(i) {
+                    q.call.operation = ops[i].name.clone()
+                    ops[i].path.clone()
+                } else { q.call.path.clone() }
+                q.logged = !q.call.path.starts_with("/_putemu/")
+                q.entry = log_begin(q.call.method, template, q.call.operation, .None, .None)
+                prepare_reply(mut w, mut q, too_large())
+                return
+            }
+        },
+    }
+    q.phase = .Body
+    if q.call.path.starts_with("/_putemu/") { return }
+    if q.call.method == "OPTIONS" {
+        let reply = preflight(q.call)
+        cors(q.call, mut reply)
+        begin_write(mut q, move reply)
+        return
+    }
+    q.logged = true
+    q.index = resolve(ops, q.call.method, q.call.path)
+    let .Some(i) = q.index else {
+        q.entry = log_begin(q.call.method, q.call.path, "", .None, .None)
+        return
+    }
+    bind_path(mut q.call, ops[i])
+    let target = fault_target(ops[i], q.call)
+    q.entry = log_begin(q.call.method, ops[i].path, ops[i].name, target.file, target.segment)
+    q.entry.unknown_options = unknown_fields(ops[i].query, q.call.query, true)
+    if q.call.operation == "uploads.append" || q.call.operation == "files.upload" {
+        record_call(mut w, q, .Some("putemu keeps no copy of an upload"))
+        select_fault(mut w, mut q, ops[i], ms)
+    }
+}
+
+priv fn answer(mut w: World, mut q: Request, op: Operation) {
+    let reply = dispatch(mut w, mut q.call, op, mut q.upload)
+    if q.phase is .Upload { q.entry.unknown_options.append_move(unknown_fields(op.form, q.call.form, false)) }
+    prepare_reply(mut w, mut q, move reply)
+}
+
+priv fn before_work(mut w: World, mut q: Request, op: Operation) {
+    if fault_reply_now(q.fault, op.name) is .Some(reply) {
+        prepare_reply(mut w, mut q, move reply)
+        return
+    }
+    if op.area == "uploads" {
+        if identify(w, mut q.call, op.access) is .Some(err) {
+            prepare_reply(mut w, mut q, move err)
+            return
+        }
+        q.uploading = true
+        if upload_begin(mut w, mut q.upload, q.call) is .Some(err) {
+            prepare_reply(mut w, mut q, move err)
+            return
+        }
+        if op.name == "uploads.append" || op.name == "files.upload" {
+            q.cut = fault_upload(mut w, mut q.fault, q.length)
+            q.phase = .Upload
+            return
+        }
+    }
+    answer(mut w, mut q, op)
+}
+
+priv fn body_complete(mut w: World, mut q: Request, ops: Vec<Operation>, ms: u64) {
+    if q.call.path.starts_with("/_putemu/") { q.phase = .Control; return }
+    if q.phase is .Upload {
+        if q.index is .Some(i) { answer(mut w, mut q, ops[i]) }
+        return
+    }
+    let error = read_fields(mut q.call, q.body.view_of(), w.record)
+    let missing: Option<str> = if error is .Some(r) {
+        .Some(json_text(std.bytes.to_str(r.body.view_of()) ?? "", "error_message"))
+    } else { .None }
+    record_call(mut w, q, missing)
+    let .Some(i) = q.index else {
+        let reply = unknown("putemu does not know ${q.call.method} ${q.call.path} yet")
+        prepare_reply(mut w, mut q, move reply)
+        return
+    }
+    if error is .Some(reply) { prepare_reply(mut w, mut q, move reply); return }
+    if too_many(q.call.form) { prepare_reply(mut w, mut q, too_large()); return }
+    q.entry.unknown_options.append_move(unknown_fields(ops[i].form, q.call.form, false))
+    select_fault(mut w, mut q, ops[i], ms)
+}
+
+priv fn consume_body(mut w: World, mut q: Request, ops: Vec<Operation>, ms: u64) {
+    let at: u64 = 0
+    loop {
+        if q.cut is .Some(limit) && q.received == limit {
+            fault_act(mut w, mut q.fault)
+            q.phase = .End
+            return
+        }
+        match body_next(mut q.reader, q.input.view_of(), mut at) {
+            .More => { q.input.clear(); return },
+            .End => { q.complete = true; body_complete(mut w, mut q, ops, ms); return },
+            .Bad => { begin_write(mut q, Reply { status: 400 }); return },
+            .Piece { start, end } => {
+                if q.phase is .Upload {
+                    let count = if q.cut is .Some(limit) { std.num.min(end-start, limit-q.received) } else { end-start }
+                    let error = upload_piece(mut w, mut q.upload, q.input.view_range(start, start+count))
+                    if error is .Some(r) {
+                        q.input.consume(at)
+                        prepare_reply(mut w, mut q, move r)
+                        return
+                    }
+                    q.received += count
+                } else if q.body.len() + end - start > 1048576 {
+                    if q.logged { record_call(mut w, q, .Some("it has more than 1048576 bytes")) }
+                    if q.logged { prepare_reply(mut w, mut q, too_large()) }
+                    else { begin_write(mut q, too_large()) }
+                    return
+                } else {
+                    q.body.push_bytes(q.input.view_range(start, end))
+                }
+            },
+        }
+    }
+}
+
+/// Some clients finish writing before they listen for the refusal.
+priv fn discard_upload(mut q: Request) {
+    let at: u64 = 0
+    loop {
+        match body_next(mut q.reader, q.input.view_of(), mut at) {
+            .More => { q.input.clear(); return },
+            .Bad => { q.phase = .End; return },
+            .End => { q.phase = .After; return },
+            .Piece { start, end } => {
+                q.discarded += end - start
+                if q.discarded > 1073741824 { q.phase = .After; return }
+            },
+        }
+    }
+}
+
+priv fn advance_request(mut w: World, mut q: Request, ops: Vec<Operation>, ms: u64, json: bool) {
+    if q.phase is .Head { headers_ready(mut w, mut q, ops, ms) }
+    if q.phase is .Body { consume_body(mut w, mut q, ops, ms) }
+    if q.phase is .Before {
+        if fault_waiting(w, q.fault) || ms < q.wake { return }
+        if q.index is .Some(i) { before_work(mut w, mut q, ops[i]) }
+    }
+    if q.phase is .Upload { consume_body(mut w, mut q, ops, ms) }
+    if q.phase is .Discard { discard_upload(mut q) }
+    if q.phase is .After && !fault_waiting(w, q.fault) {
+        let status = q.reply.status
+        finish_entry(mut w, mut q, .Some(status), json)
+        if q.fault.kind == "lose_reply" { q.phase = .End; return }
+        let r = std.mem.replace(mut q.reply, Reply {})
+        cors(q.call, mut r)
+        begin_write(mut q, move r)
+    }
+}

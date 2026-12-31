@@ -1,0 +1,346 @@
+{
+  "format": "putemu-capture-1",
+  "origin": "synthetic",
+  "side": "putemu",
+  "account": {
+    "token": "made-up-putemu-account",
+    "download_token": "made-up-putemu-download",
+    "username": "made-up-putemu-user",
+    "root": 0,
+    "names": [
+      {
+        "id": 1001,
+        "name": "Films"
+      },
+      {
+        "id": 1002,
+        "name": "Films/Northbound (2019).mp4"
+      },
+      {
+        "id": 1003,
+        "name": "Shows/Low Tide/Low Tide – Episode 1.mp4"
+      },
+      {
+        "id": 1004,
+        "name": "Shows/Low Tide/Low Tide – Episode 2.mp4"
+      },
+      {
+        "id": 1005,
+        "name": "Scratch"
+      }
+    ]
+  },
+  "questions": [
+    {
+      "question": "list a folder",
+      "method": "GET",
+      "path": "/v2/files/list?parent_id=1001",
+      "form": "",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "json": {
+          "status": "OK",
+          "parent": {
+            "id": 1001,
+            "name": "Films",
+            "parent_id": 0,
+            "file_type": "FOLDER",
+            "created_at": "2021-03-04T05:06:07"
+          },
+          "files": [
+            {
+              "id": 1002,
+              "name": "Northbound (2019).mp4",
+              "parent_id": 1001,
+              "file_type": "VIDEO",
+              "created_at": "2021-03-04T05:06:07",
+              "stream_url": "http://127.0.0.1:7888/v2/files/1002/stream?oauth_token=made-up-putemu-download"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "question": "list only NOPE",
+      "method": "GET",
+      "path": "/v2/files/list?parent_id=1001&file_type=NOPE",
+      "form": "",
+      "status": 400,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "json": {
+          "status": "ERROR",
+          "status_code": 400,
+          "error_type": "MADE_UP",
+          "error_message": "Made-up words of putemu"
+        }
+      }
+    },
+    {
+      "question": "next video",
+      "method": "GET",
+      "path": "/v2/files/1003/next-file?file_type=VIDEO",
+      "form": "",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "json": {
+          "status": "OK",
+          "next_file": {
+            "id": 1004,
+            "name": "Low Tide – Episode 2.mp4"
+          }
+        }
+      }
+    },
+    {
+      "question": "move a folder",
+      "method": "POST",
+      "path": "/v2/files/move",
+      "form": "file_ids=1005",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "json": {
+          "status": "OK",
+          "done": true
+        }
+      }
+    },
+    {
+      "question": "delete for good",
+      "method": "POST",
+      "path": "/v2/files/delete",
+      "form": "file_ids=1005",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "json": {
+          "status": "OK",
+          "done": true
+        }
+      }
+    },
+    {
+      "question": "watch status with watched=1",
+      "method": "POST",
+      "path": "/v2/files/watch-status",
+      "form": "file_ids=1005",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "json": {
+          "status": "OK",
+          "done": true
+        }
+      }
+    },
+    {
+      "question": "restore",
+      "method": "POST",
+      "path": "/v2/trash/restore",
+      "form": "file_ids=1005",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "json": {
+          "status": "OK",
+          "done": true
+        }
+      }
+    },
+    {
+      "question": "delete from the trash",
+      "method": "POST",
+      "path": "/v2/trash/delete",
+      "form": "file_ids=1005",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "json": {
+          "status": "OK",
+          "done": true
+        }
+      }
+    }
+  ],
+  "operations": [
+    {
+      "name": "files.list",
+      "method": "GET",
+      "path": "/v2/files/list",
+      "evidence": "live",
+      "query": {
+        "parent_id": "integer"
+      },
+      "form": {}
+    },
+    {
+      "name": "files.next",
+      "method": "GET",
+      "path": "/v2/files/{id}/next-file",
+      "evidence": "live",
+      "query": {
+        "file_type": {
+          "one_of": [
+            "FOLDER",
+            "FILE",
+            "AUDIO",
+            "VIDEO",
+            "IMAGE",
+            "ARCHIVE",
+            "PDF",
+            "TEXT",
+            "SWF"
+          ]
+        }
+      },
+      "form": {}
+    },
+    {
+      "name": "files.move",
+      "method": "POST",
+      "path": "/v2/files/move",
+      "evidence": "live",
+      "query": {},
+      "form": {
+        "file_ids": "text",
+        "cursor": "text",
+        "exclude_ids": "text"
+      }
+    },
+    {
+      "name": "files.delete",
+      "method": "POST",
+      "path": "/v2/files/delete",
+      "evidence": "live",
+      "query": {},
+      "form": {
+        "file_ids": "text",
+        "cursor": "text",
+        "exclude_ids": "text"
+      }
+    },
+    {
+      "name": "files.watch-status",
+      "method": "POST",
+      "path": "/v2/files/watch-status",
+      "evidence": "live",
+      "query": {},
+      "form": {
+        "file_ids": "text",
+        "cursor": "text",
+        "exclude_ids": "text"
+      }
+    },
+    {
+      "name": "trash.restore",
+      "method": "POST",
+      "path": "/v2/trash/restore",
+      "evidence": "live",
+      "query": {},
+      "form": {
+        "file_ids": "text",
+        "cursor": "text",
+        "exclude_ids": "text"
+      }
+    },
+    {
+      "name": "trash.delete",
+      "method": "POST",
+      "path": "/v2/trash/delete",
+      "evidence": "live",
+      "query": {},
+      "form": {
+        "file_ids": "text",
+        "cursor": "text",
+        "exclude_ids": "text"
+      }
+    },
+    {
+      "name": "transfers.add",
+      "method": "POST",
+      "path": "/v2/transfers/add",
+      "evidence": "documented",
+      "query": {},
+      "form": {
+        "url": "text"
+      }
+    },
+    {
+      "name": "history.clear",
+      "method": "POST",
+      "path": "/v2/events/delete",
+      "evidence": "assumed",
+      "query": {},
+      "form": {}
+    }
+  ],
+  "log": [
+    {
+      "method": "GET",
+      "path": "/v2/files/list",
+      "unknown": false,
+      "unknown_options": []
+    },
+    {
+      "method": "GET",
+      "path": "/v2/files/list",
+      "unknown": false,
+      "unknown_options": []
+    },
+    {
+      "method": "GET",
+      "path": "/v2/files/1003/next-file",
+      "unknown": false,
+      "unknown_options": []
+    },
+    {
+      "method": "POST",
+      "path": "/v2/files/move",
+      "unknown": false,
+      "unknown_options": []
+    },
+    {
+      "method": "POST",
+      "path": "/v2/files/delete",
+      "unknown": false,
+      "unknown_options": []
+    },
+    {
+      "method": "POST",
+      "path": "/v2/files/watch-status",
+      "unknown": false,
+      "unknown_options": []
+    },
+    {
+      "method": "POST",
+      "path": "/v2/trash/restore",
+      "unknown": false,
+      "unknown_options": []
+    },
+    {
+      "method": "POST",
+      "path": "/v2/trash/delete",
+      "unknown": false,
+      "unknown_options": []
+    }
+  ]
+}

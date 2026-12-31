@@ -1,0 +1,57 @@
+namespace putilator
+
+priv fn identify(w: World, mut c: Call, access: str) -> Option<Reply> {
+    let (scope, id) = auth_session(w, c.token)
+    c.scope = move scope
+    c.session = id
+    if c.scope.is_empty() && !c.token.is_empty() {
+        if guest_session(w, c.token, c.now) is .Some(link) {
+            c.scope = "guest"
+            c.session = link
+        }
+    }
+    let allowed = match access {
+        "public" => true,
+        "account" => c.scope == "account",
+        "media" | "subtitle" | "torrent" => c.scope == "account" || c.scope == "download",
+        "guest" => c.scope == "guest",
+        _ => false,
+    }
+    if allowed { return .None }
+    if !c.scope.is_empty() { return .Some(not_understood(401, "invalid_scope")) }
+    if access == "media" { return .Some(api_error(401, "Unauthorized", "You have to login with proper credentials")) }
+    .Some(unauthorized())
+}
+
+priv fn dispatch(mut w: World, mut c: Call, op: Operation, mut upload: UploadRequest) -> Reply {
+    if identify(w, mut c, op.access) is .Some(err) { return move err }
+    auth_mark_used(mut w, c.scope, c.session, c.now)
+    settle_transfers(mut w, c.now, c.micros)
+    settle_conversions(mut w, c.now, c.micros)
+    let r = match op.area {
+        "account" => account_reply(mut w, c),
+        "auth" => auth_reply(mut w, c),
+        "files" => files_reply(mut w, c),
+        "transfers" => transfers_reply(mut w, c),
+        "updates" => updates_reply(mut w, c),
+        "playback" => playback_reply(mut w, c),
+        "sharing" => sharing_reply(mut w, c),
+        "uploads" => upload_end(mut w, mut upload, mut c),
+        _ => unknown("putemu does not know ${c.operation} yet"),
+    }
+    if r.status == 200 {
+        match c.operation {
+            "media.content" | "media.download" | "files.mp4.stream" | "files.mp4.download" |
+            "media.hls.segment" | "media.hls.audio-segment" | "sharing.public.stream" |
+            "sharing.public.mp4" | "history.torrent" | "media.avatar" | "media.icon" |
+            "media.screenshot" | "media.thumbnail" | "auth.apps.icon" => {
+                if r.headers.contains("content-disposition") {
+                    r.headers.insert("last-modified", "Mon, 05 Jan 2026 12:00:00 GMT")
+                }
+                range_reply(mut r, c.headers.get("range") ?? "")
+            },
+            _ => (),
+        }
+    }
+    move r
+}

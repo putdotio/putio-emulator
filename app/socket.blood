@@ -1,0 +1,114 @@
+namespace putilator
+
+priv fn flush_output(fd: std.os.Fd, mut q: Request) -> bool needs { std.sys.Net } {
+    if q.output.len() == 0 { return true }
+    let count = try { std.sys.Net.send_from(fd, q.output, q.offset)? } catch {
+        std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. } => return true,
+        std.sys.IoError { .. } => return false,
+    }
+    if count == 0 { return false }
+    q.offset += count
+    if q.offset == q.output.len() { q.offset = 0; q.output.clear() }
+    true
+}
+
+priv fn acted(mut w: World, mut q: Request) {
+    fault_act(mut w, mut q.fault)
+    if q.entry.number > 0 && !q.fault.mark.is_empty() {
+        w.log.mark(q.entry.number, q.fault.mark)
+    }
+}
+
+priv fn next_output(mut w: World, mut q: Request, ms: u64) -> bool {
+    if ms < q.wake { return true }
+    // A stream can be silent until its next heartbeat after sending exactly the limit.
+    let limit = q.fault.value
+    let bounded = q.fault.kind == "cut_after" || q.fault.kind == "stall_after"
+    if bounded && q.sent >= limit {
+        if q.fault.is_under_way {
+            acted(mut w, mut q)
+            q.wake = ms + 50
+            return true
+        }
+        return q.fault.kind == "stall_after"
+    }
+    if q.reply.body.len() == 0 {
+        if q.stream_done { return false }
+        let .Some(connection) = std.mem.replace(mut q.reply.updates, .None) else { return false }
+        settle_transfers(mut w, q.call.now, q.call.micros)
+        settle_conversions(mut w, q.call.now, q.call.micros)
+        let chunk = updates_drain(mut w, mut connection, q.call.now, ms, q.call.micros)
+        q.reply.updates = .Some(move connection)
+        q.stream_done = chunk.close
+        if chunk.text.is_empty() { q.wake = ms + 100; return !chunk.close }
+        q.reply.body.push_str(chunk.text)
+    }
+    let n = std.num.min(65536u64, q.reply.body.len())
+    if bounded {
+        n = std.num.min(n, limit - q.sent)
+    } else if q.fault.kind == "bytes_per_second" && limit != 0 {
+        let size = std.num.max(1u64, limit / 20)
+        if q.fault.is_under_way {
+            acted(mut w, mut q)
+            q.wake = ms + size * 1000 / limit
+            return true
+        }
+        q.wake = ms + size * 1000 / limit
+        n = std.num.min(n, size)
+    }
+    q.output.push_bytes(q.reply.body.view_range(0, n))
+    q.reply.body.consume(n)
+    if q.fault.kind == "change_byte" && limit >= q.sent && limit - q.sent < n {
+        acted(mut w, mut q)
+        let index = limit - q.sent
+        let changed = 255u8 - q.output.byte(index)
+        q.output.set(index, changed)
+    }
+    q.sent += n
+    true
+}
+
+priv fn release_request(mut w: World, mut q: Request, ms: u64, json: bool) {
+    if q.generation != w.generation { return }
+    if q.uploading { upload_leave(mut w, mut q.upload) }
+    if q.reply.updates is .Some(connection) { updates_disconnect(mut w, connection, ms) }
+    fault_leave(mut w, mut q.fault)
+    finish_entry(mut w, mut q, .None, json)
+}
+
+priv fn socket_step(fd: std.os.Fd, mut w: World, mut q: Request, ops: Vec<Operation>, ms: u64, wall: i64, json: bool) -> bool
+    needs { std.sys.Net } {
+    if q.phase is .Head { q.generation = w.generation }
+    // Controls finish reading their bounded body, then check authority and generation together.
+    if q.generation != w.generation && !q.call.path.starts_with("/_putemu/") {
+        if q.phase is .Write { return false }
+        let reply = reset_error()
+        if q.logged { cors(q.call, mut reply) }
+        q = Request { world: w.number, generation: w.generation }
+        begin_write(mut q, move reply)
+    }
+    let ns = w.clock_ns ?? wall
+    let fraction = (ns % 1000000000 + 1000000000) % 1000000000
+    q.call.now = ns / 1000000000
+    if ns < 0 && fraction != 0 { q.call.now -= 1 }
+    q.call.micros = fraction / 1000
+    if q.output.len() != 0 && !flush_output(fd, mut q) { return false }
+    if q.output.len() != 0 { return true }
+    if q.phase is .End { return false }
+    if q.phase is .Write && !q.fault.is_held && q.fault.kind != "stall_after" && q.reply.updates is .None {
+        return next_output(mut w, mut q, ms)
+    }
+    // Check for cancellation even when the world has put this request on hold.
+    let reading = q.phase is .Body || q.phase is .Head || q.phase is .Upload || q.phase is .Discard
+    if reading || q.input.len() < 65536 {
+        let got = try { std.sys.Net.recv_upto(fd, mut q.input, 65536)? } catch {
+            std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. } => 65537u64,
+            std.sys.IoError { .. } => return false,
+        }
+        if got == 0 { return false }
+    }
+    if q.phase is .Write { return next_output(mut w, mut q, ms) }
+    updates_tick(mut w, ms)
+    advance_request(mut w, mut q, ops, ms, json)
+    !(q.phase is .End)
+}

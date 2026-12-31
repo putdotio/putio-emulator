@@ -1,0 +1,125 @@
+/// How two replies differ. A difference has the place and the way, never a value of either side.
+namespace compare
+
+pub struct Difference {
+    /// The place of the question in the files, from 1.
+    pub number: u64
+    pub question: str
+    /// The exact place, to look up a known reason. It can hold a name of the account: do not print it.
+    pub field: str
+    pub shown: str
+    pub what: str
+}
+
+pub struct Answer { pub question: str, pub plain: Node }
+
+priv struct Field { field: str, shown: str, what: str }
+
+priv fn differences(live: Vec<Answer>, ours: Vec<Answer>) -> Vec<Difference> {
+    let found: Vec<Difference> = []
+    for index in 0..std.num.min(live.len(), ours.len()) {
+        let question = live[index].question.clone()
+        if question != ours[index].question {
+            found.push(Difference { number: index + 1, question: move question, field: "question", shown: "question", what: "is not the same on both sides" })
+            continue
+        }
+        let fields: Vec<Field> = []
+        compare_nodes("", "", live[index].plain, ours[index].plain, mut fields)
+        for one in fields {
+            found.push(Difference { number: index + 1, question: question.clone(), field: one.field.clone(), shown: one.shown.clone(), what: one.what.clone() })
+        }
+    }
+    if live.len() != ours.len() {
+        found.push(Difference { number: 0, question: "all questions", field: "number", shown: "number", what: "is not the same on both sides" })
+    }
+    found
+}
+
+priv fn below(field: str, name: str) -> str { if field.is_empty() { name.clone() } else { "$field $name" } }
+
+priv fn place_of(members: Vec<Member>, name: str) -> Option<u64> {
+    for index in 0..members.len() {
+        if members[index].name == name { return .Some(index) }
+    }
+    .None
+}
+
+priv fn compare_nodes(field: str, shown: str, live: Node, ours: Node, mut found: Vec<Field>) {
+    if live is .Object(left) {
+        if ours is .Object(right) {
+            compare_objects(field, shown, left, right, mut found)
+            return
+        }
+    }
+    if live is .List(left) {
+        if ours is .List(right) {
+            compare_lists(field, shown, left, right, mut found)
+            return
+        }
+    }
+    if is_same(live, ours) { return }
+    found.push(Field { field: field.clone(), shown: shown.clone(), what: way(live, ours) })
+}
+
+priv fn compare_objects(field: str, shown: str, live: Vec<Member>, ours: Vec<Member>, mut found: Vec<Field>) {
+    for one in live {
+        let inner = below(field, one.name)
+        let inner_shown = below(shown, safe_name(one.name))
+        match place_of(ours, one.name) {
+            .Some(at) => compare_nodes(inner, inner_shown, one.value, ours[at].value, mut found)
+            .None => found.push(Field { field: move inner, shown: move inner_shown, what: "is missing in putemu" })
+        }
+    }
+    for one in ours {
+        if place_of(live, one.name).is_none() {
+            found.push(Field { field: below(field, one.name), shown: below(shown, safe_name(one.name)), what: "is only in putemu" })
+        }
+    }
+}
+
+priv fn compare_lists(field: str, shown: str, live: Vec<Node>, ours: Vec<Node>, mut found: Vec<Field>) {
+    if live.len() != ours.len() {
+        let what = if live.len() > ours.len() { "has more items live than in putemu" } else { "has fewer items live than in putemu" }
+        found.push(Field { field: field.clone(), shown: shown.clone(), what })
+    }
+    for index in 0..std.num.min(live.len(), ours.len()) {
+        let inner = below(field, "$index")
+        let inner_shown = below(shown, "$index")
+        compare_nodes(inner, inner_shown, live[index], ours[index], mut found)
+    }
+}
+
+/// Says what kind of value is there, and nothing of the value.
+priv fn way(live: Node, ours: Node) -> str {
+    let left = meaning(live)
+    let right = meaning(ours)
+    if left != right { return "is $left live and $right in putemu" }
+    if left != "an address" { return "has another value" }
+    let (path, query) = address_parts(live)
+    let (other_path, other_query) = address_parts(ours)
+    if path != other_path { return "is an address with another path" }
+    if option_names(query) != option_names(other_query) { return "is an address with other options" }
+    "is an address with other values of its options"
+}
+
+priv fn meaning(node: Node) -> str {
+    let text = match node { .Text(text) => text.clone(), _ => return node.kind() }
+    if text.starts_with("<time ") { return "a time" }
+    if text.starts_with("<key ") { return "a key" }
+    if text.starts_with("<put.io>/") { return "an address" }
+    if text.starts_with("<Films") || text.starts_with("<Shows") || text.starts_with("<Scratch") { return "a sample file" }
+    "text"
+}
+
+priv fn address_parts(node: Node) -> (str, str) {
+    match node { .Text(text) => halves(text, "?"), _ => ("", "") }
+}
+
+priv fn option_names(query: str) -> str {
+    let names = ""
+    for pair in query.split("&") {
+        let (name, _) = halves(pair, "=")
+        names.push("$name&")
+    }
+    names
+}

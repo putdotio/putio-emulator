@@ -1,0 +1,151 @@
+namespace putilator
+
+pub fn time_text(now: i64) -> str {
+    let stamp = std.time.Timestamp { ns: std.num.clamp(now, -9223372036, 9223372036) * 1000000000 }
+    std.time.format_rfc3339(stamp)[0..19].clone()
+}
+
+pub fn exact_time(now: i64, micros: i64 = 0) -> str {
+    let padded = "${1000000 + micros}"
+    "${time_text(now)}.${padded[1..7]}"
+}
+
+pub fn url_encode(s: str) -> str {
+    let result = ""
+    std.enc.push_percent(mut result, s, .Component)
+    result
+}
+
+pub fn base64_text(s: str) -> Option<str> {
+    let bytes = std.enc.base64_decode_vec(s, .Standard) ?? (std.enc.base64_decode_vec(s, .StandardNoPad) ?? { return .None })
+    let text = std.text.from_utf8(bytes) ?? { return .None }
+    .Some(move text)
+}
+
+pub fn json_text(json: str, key: str) -> str {
+    let field = std.json.Cursor.new(json).field(key) ?? { return "" }
+    field.as_str() ?? ""
+}
+
+pub fn json_raw(json: str, key: str) -> str {
+    let field = std.json.Cursor.new(json).field(key) ?? { return "" }
+    let raw = field.raw() ?? { return "" }
+    std.text.from_utf8_slice(raw) ?? ""
+}
+
+pub fn object_fields(json: str) -> Option<Map<str, str>> {
+    let fields: Map<str, str> = Map.new()
+    let reader = std.json.Cursor.new(json)
+    loop {
+        let next = reader.next_field() ?? { return .None }
+        let .Some(field) = next else { break }
+        let name = field.key_str() ?? { return .None }
+        let raw = field.value.raw() ?? { return .None }
+        let value = std.text.from_utf8_slice(raw) ?? { return .None }
+        fields.insert(move name, move value)
+    }
+    if !reader.at_end() { return .None }
+    .Some(move fields)
+}
+
+pub fn json_pairs(json: str) -> Map<str, str> {
+    let .Some(fields) = object_fields(json) else { return Map.new() }
+    fields
+}
+
+priv fn form_decode(s: str) -> str {
+    let decoded = ""
+    std.enc.push_percent_decode_form_lossy(mut decoded, s)
+    decoded
+}
+
+priv fn pairs(text: str, record: bool = false) -> Map<str, str> {
+    let fields: Map<str, str> = Map.new()
+    for pair in text.split("&") {
+        if pair.is_empty() { continue }
+        let n = pair.find("=") ?? pair.len()
+        let value = if n < pair.len() { form_decode(pair[n+1..pair.len()]) } else { "" }
+        fields.insert(form_decode(pair[0..n]), move value)
+        if !record && fields.len() > 200 { break }
+    }
+    fields
+}
+
+priv fn too_many(fields: Map<str, str>) -> bool {
+    if fields.len() > 200 { return true }
+    for key in fields.keys_view() {
+        if key.len() > 200 { return true }
+    }
+    false
+}
+
+priv fn too_large() -> Reply { json_reply(413, "{\"status\":\"ERROR\"}") }
+
+priv fn read_fields(mut c: Call, body: [u8], record: bool = false) -> Option<Reply> {
+    if body.len == 0 { return .None }
+    let content = c.headers.get("content-type") ?? ""
+    let mime = content[0..(content.find(";") ?? content.len())]
+    let text = std.text.from_utf8_slice(body) ?? { return .Some(not_understood(400, "BadRequest")) }
+    if mime == "application/x-www-form-urlencoded" {
+        c.form = pairs(text, record)
+    } else if mime == "application/json" {
+        let .Some(raw) = object_fields(text) else {
+            return .Some(api_error(400, "BadRequest", "The body is not a JSON object"))
+        }
+        for key in raw.keys_view() {
+            let value = raw.get(key) ?? ""
+            c.form.insert(key.clone(), std.json.Cursor.new(value).as_str() ?? value.clone())
+        }
+        c.json = move text
+    } else if mime == "text/plain" && c.operation == "updates.send" {
+        c.form.insert("text", move text)
+    } else {
+        return .Some(unknown("putemu does not read a body of type '$mime' yet"))
+    }
+    .None
+}
+
+priv fn request_token(c: Call) -> str {
+    let auth = c.headers.get("authorization") ?? ""
+    if (try auth.find(" ")) is .Ok(n) {
+        let scheme = std.text.ascii_lower_str(auth[0..n].clone())
+        if scheme == "bearer" || scheme == "token" { return auth[n+1..auth.len()].clone() }
+    }
+    if c.query.lookup("oauth_token") is .Some(value) { return value.clone() }
+    if c.operation == "sharing.public" { return c.query.get("id") ?? "" }
+    ""
+}
+
+priv fn accepts(kind: OptionKind, value: str) -> bool {
+    match kind {
+        .Text | .File => true,
+        .Number => { let n: Option<u64> = try std.num.parse_u64(value); n is .Some(_) },
+        .Integer => { let n: Option<i64> = try std.num.parse_i64(value); n is .Some(_) },
+        .Seconds => {
+            let n = std.num.parse_f64(value) ?? { return false }
+            n.is_finite()
+        },
+        .OneOf(values) => values.contains(value),
+        .Flag | .StrictFlag => match value {
+            "1" | "true" | "True" | "yes" | "0" | "false" | "" => true,
+            _ => false,
+        },
+    }
+}
+
+priv fn unknown_fields(opts: Vec<OperationOption>, fields: Map<str, str>, query: bool) -> Vec<str> {
+    let names: Vec<str> = []
+    for key in fields.keys_view() {
+        if query && key == "oauth_token" { continue }
+        let known = false
+        for option in opts {
+            if option.name == key && accepts(option.kind, fields.get(key) ?? "") {
+                known = true
+                break
+            }
+        }
+        if !known { names.push(key.clone()) }
+    }
+    names.sort()
+    names
+}

@@ -1,0 +1,467 @@
+namespace putilator
+
+priv const UPHTTP_FORM: str = "multipart/form-data; boundary=x"
+priv const UPHTTP_REST: str = "application/offset+octet-stream"
+/// `Tide.bin` in the folder 101.
+priv const UPHTTP_TIDE: str = "callback_url ,name VGlkZS5iaW4=,parent_id MTAx,type "
+
+priv fn uphttp_world() -> World {
+    let w = World {}
+    w.files = sample_files()
+    w.uploads = Uploads.new(255)
+    w
+}
+
+priv fn uphttp_call(operation: str, key: str, headers: Vec<(str, str)>) -> Call {
+    let c = Call { operation: operation.clone(), key: key.clone(), base: "http://localhost:1", now: 1_700_000_000 }
+    for pair in headers { c.headers.insert(pair.0.clone(), pair.1.clone()) }
+    c
+}
+
+/// Sends a whole request in pieces of this size.
+priv fn uphttp_send(mut w: World, c: Call, body: [u8], size: u64) -> Reply {
+    let state = UploadRequest {}
+    let refused = upload_begin(mut w, mut state, c)
+    if refused is .Some(reply) { return reply.clone() }
+    let at: u64 = 0
+    while at < body.len() {
+        let end = std.num.min(at + size, body.len())
+        let stopped = upload_piece(mut w, mut state, body[at..end])
+        if stopped is .Some(reply) { return reply.clone() }
+        at = end
+    }
+    let call = c.clone()
+    upload_end(mut w, mut state, mut call)
+}
+
+priv fn uphttp_part(name: str, text: str) -> str {
+    "--x\r\ncontent-disposition: form-data; name=\"${name}\"\r\n\r\n${text}\r\n"
+}
+
+/// Ends a form after these parts.
+priv fn uphttp_close(parts: str) -> str { "${parts}--x--" }
+
+/// The form that the CLI sends: the file comes first.
+priv fn uphttp_form(name: str, parent: str, content: [u8]) -> std.bytes.Bytes {
+    let body = std.bytes.Bytes.new()
+    body.push_str("--x\r\nContent-Disposition: form-data; name=\"file\"; filename=\"blob\"\r\n\r\n")
+    body.push_bytes(content)
+    body.push_str("\r\n")
+    body.push_str(uphttp_part("filename", name))
+    body.push_str(uphttp_part("parent_id", parent))
+    body.push_str("--x--\r\n")
+    body
+}
+
+priv fn uphttp_upload(mut w: World, body: [u8], size: u64) -> Reply {
+    uphttp_send(mut w, uphttp_call("files.upload", "", [("content-type", UPHTTP_FORM)]), body, size)
+}
+
+priv fn uphttp_create(mut w: World, length: str, metadata: str) -> Reply {
+    let headers: Vec<(str, str)> = [("upload-length", length.clone()), ("upload-metadata", metadata.clone())]
+    uphttp_send(mut w, uphttp_call("uploads.create", "", headers), "", 1)
+}
+
+priv fn uphttp_patch_call(key: str, offset: str) -> Call {
+    uphttp_call("uploads.append", key, [("content-type", UPHTTP_REST), ("upload-offset", offset.clone())])
+}
+
+priv fn uphttp_patch(mut w: World, key: str, offset: str, body: [u8]) -> Reply {
+    uphttp_send(mut w, uphttp_patch_call(key, offset), body, 2)
+}
+
+priv fn uphttp_head(mut w: World, key: str) -> Reply {
+    uphttp_send(mut w, uphttp_call("uploads.offset", key, []), "", 1)
+}
+
+priv fn uphttp_header(reply: Reply, name: str) -> str { reply.headers.get(name) ?? "" }
+
+/// The last part of the address of a new upload.
+priv fn uphttp_key(reply: Reply) -> str {
+    uphttp_header(reply, "location").replace("http://localhost:1/files/", "")
+}
+
+priv fn uphttp_error(reply: Reply) -> str { json_text(reply.body.to_str() ?? "", "error_type") }
+priv fn uphttp_message(reply: Reply) -> str { json_text(reply.body.to_str() ?? "", "error_message") }
+
+/// Whether the file has these bytes in the folder 101.
+priv fn uphttp_has(w: World, id: str, content: [u8]) -> bool {
+    let number = std.num.parse_u64(id) ?? { return false }
+    let .Some(i) = file_index(w.files, number) else { return false }
+    let bytes = file_bytes(w.files.items[i])
+    w.files.items[i].parent == 101 && std.bytes.eq(bytes, content)
+}
+
+test "a form arrives in pieces of any size" {
+    // Parts of a boundary, and a boundary without its line break.
+    let content: Vec<u8> = b"a\r\n--\r\n-\r\r\n--y\x00\xff--x\r"
+    let body = uphttp_form("Tide.bin", "101", content)
+    for size in 1..=body.len() {
+        let w = uphttp_world()
+        let reply = uphttp_upload(mut w, body, size)
+        assert reply.status == 200
+        let file = json_raw(reply.body.to_str()?, "file")
+        assert json_text(file, "name") == "Tide.bin"
+        assert json_text(file, "created_at") == exact_time(1_700_000_000)
+        assert json_text(file, "updated_at") == exact_time(1_700_000_000)
+        assert uphttp_has(w, json_raw(file, "id"), content)
+        // The file counts its bytes now.
+        assert uploads_usage(w.uploads) == 0
+        assert files_usage(w.files) == content.len()
+    }
+}
+
+test "a form can have text around it and an empty file" {
+    let w = uphttp_world()
+    let body = std.bytes.Bytes.new()
+    body.push_str("before\r\n")
+    body.push_bytes(uphttp_form("", "101", ""))
+    body.push_str("after --x")
+    let reply = uphttp_upload(mut w, body, 3)
+    assert reply.status == 200
+    let file = json_raw(reply.body.to_str()?, "file")
+    // An empty name leaves the name of the part.
+    assert json_text(file, "name") == "blob"
+    assert uphttp_has(w, json_raw(file, "id"), "")
+}
+
+test "the fields of a form are in the call afterwards" {
+    let w = uphttp_world()
+    let c = uphttp_call("files.upload", "", [("content-type", UPHTTP_FORM)])
+    let state = UploadRequest {}
+    assert upload_begin(mut w, mut state, c) is .None
+    assert upload_piece(mut w, mut state, uphttp_form("Tide.bin", "101", "abc")) is .None
+    assert upload_end(mut w, mut state, mut c).status == 200
+    assert c.form.len() == 3
+    assert (c.form.get("file") ?? "") == "blob"
+    assert (c.form.get("parent_id") ?? "") == "101"
+}
+
+test "a form that makes no file keeps nothing" {
+    let w = uphttp_world()
+    let before = w.files.items.len()
+    let cases: Vec<(str, str, u16, str)> = [
+        ("Tide.bin", "1001", 400, "NotFolder"),
+        ("Tide.bin", "999999", 404, "FileNotFound"),
+        ("Tide.bin", "films", 400, "BadRequest"),
+        ("a/b", "101", 501, "PUTEMU_UNKNOWN_REQUEST"),
+    ]
+    for case in cases {
+        let reply = uphttp_upload(mut w, uphttp_form(case.0, case.1, "abc"), 7)
+        assert reply.status == case.2
+        assert uphttp_error(reply) == case.3
+        assert uploads_usage(w.uploads) == 0
+    }
+    let no_file = uphttp_close(uphttp_part("filename", "No.bin"))
+    let missing = uphttp_upload(mut w, no_file, 7)
+    assert missing.status == 400
+    assert uphttp_message(missing) == "Invalid value for key: 'file'"
+    assert w.files.items.len() == before
+}
+
+test "a broken form is refused" {
+    let w = uphttp_world()
+    let whole = uphttp_form("Tide.bin", "101", "abc")
+    let cut = whole.len() - 4
+    let bodies: Vec<str> = [
+        "",
+        "no boundary",
+        // The end of the form is missing.
+        std.text.from_utf8_lossy(whole.view_of()[0..cut]),
+        "--xy\r\n\r\n",
+        "--x\r\nno colon\r\n\r\nabc\r\n--x--",
+        "--x\r\nbad name: 1\r\n\r\nabc\r\n--x--",
+    ]
+    for body in bodies {
+        let reply = uphttp_upload(mut w, body, 5)
+        assert reply.status == 400
+        assert uphttp_error(reply) == "BadRequest"
+        assert uploads_usage(w.uploads) == 0
+    }
+}
+
+test "a form has limits" {
+    let w = uphttp_world()
+    let twice = uphttp_part("a", "1")
+    twice.push(uphttp_part("a", "2"))
+    assert uphttp_upload(mut w, uphttp_close(twice), 9).status == 501
+
+    let many = ""
+    for i in 0u64..20 { many.push(uphttp_part("f$i", "")) }
+    // It has no file, but it is not too large.
+    assert uphttp_upload(mut w, uphttp_close(many), 99).status == 400
+    many.push(uphttp_part("more", ""))
+    assert uphttp_upload(mut w, uphttp_close(many), 99).status == 413
+
+    let long = ""
+    for _ in 0..16_384 { long.push("a") }
+    assert uphttp_upload(mut w, uphttp_close(uphttp_part("a", long)), 999).status == 400
+    long.push("a")
+    let reply = uphttp_upload(mut w, uphttp_close(uphttp_part("a", long)), 999)
+    assert reply.status == 413
+    assert uphttp_error(reply) == "PUTEMU_TOO_LARGE"
+}
+
+test "a form that never begins has a limit and stays small" {
+    let w = uphttp_world()
+    let c = uphttp_call("files.upload", "", [("content-type", UPHTTP_FORM)])
+    let state = UploadRequest {}
+    assert upload_begin(mut w, mut state, c) is .None
+    let piece: Vec<u8> = Vec.filled(1_048_576, 0)
+    for _ in 0..65 { assert upload_piece(mut w, mut state, piece) is .None }
+    assert state.waiting.len() < 3
+    let refused = upload_piece(mut w, mut state, "a")
+    assert refused is .Some(_)
+    if refused is .Some(reply) { assert reply.status == 413 }
+}
+
+test "a client that leaves a form keeps nothing" {
+    let w = uphttp_world()
+    let c = uphttp_call("files.upload", "", [("content-type", UPHTTP_FORM)])
+    let body = uphttp_form("Left.bin", "101", "abcdefghijkl")
+    let cut = body.len() - 100
+    let state = UploadRequest {}
+    assert upload_begin(mut w, mut state, c) is .None
+    assert upload_piece(mut w, mut state, body.view_of()[0..cut]) is .None
+    assert uploads_usage(w.uploads) > 0
+    upload_leave(mut w, mut state)
+    assert uploads_usage(w.uploads) == 0
+    upload_leave(mut w, mut state)
+    assert upload_end(mut w, mut state, mut c).status == 404
+}
+
+test "leaving after the end keeps the file" {
+    let w = uphttp_world()
+    let c = uphttp_call("files.upload", "", [("content-type", UPHTTP_FORM)])
+    let state = UploadRequest {}
+    assert upload_begin(mut w, mut state, c) is .None
+    assert upload_piece(mut w, mut state, uphttp_form("Kept.bin", "101", "abc")) is .None
+    let reply = upload_end(mut w, mut state, mut c)
+    upload_leave(mut w, mut state)
+    assert uphttp_has(w, json_raw(json_raw(reply.body.to_str()?, "file"), "id"), "abc")
+    assert files_usage(w.files) == 3
+}
+
+test "a reset ends an upload on its way" {
+    let w = uphttp_world()
+    let c = uphttp_call("files.upload", "", [("content-type", UPHTTP_FORM)])
+    let state = UploadRequest {}
+    assert upload_begin(mut w, mut state, c) is .None
+    w.generation += 1
+    w.uploads = Uploads.new(256)
+    let refused = upload_piece(mut w, mut state, "--x")
+    assert refused is .Some(_)
+    if refused is .Some(reply) { assert uphttp_error(reply) == "PUTEMU_RESET" }
+
+    let late = UploadRequest {}
+    assert upload_begin(mut w, mut late, c) is .None
+    w.generation += 1
+    assert upload_end(mut w, mut late, mut c).status == 503
+}
+
+test "an upload needs a type that putemu knows" {
+    let w = uphttp_world()
+    let types: Vec<str> = ["", "text/plain", "multipart/form-data", "multipart/mixed; boundary=x", "multipart/form-data; boundary="]
+    for content_type in types {
+        let c = uphttp_call("files.upload", "", [("content-type", content_type.clone())])
+        assert uphttp_send(mut w, c, "", 1).status == 501
+    }
+    let key = uphttp_key(uphttp_create(mut w, "3", UPHTTP_TIDE))
+    let c = uphttp_call("uploads.append", key, [("content-type", "text/plain"), ("upload-offset", "0")])
+    assert uphttp_send(mut w, c, "abc", 3).status == 501
+}
+
+test "finds the boundary of a form" {
+    assert (upload_boundary("multipart/form-data; boundary=x") ?? "") == "x"
+    assert (upload_boundary("Multipart/Form-Data;charset=utf-8; Boundary=\"a;b\"") ?? "") == "a;b"
+    assert (upload_boundary("multipart/form-data; boundary=x; charset=utf-8") ?? "") == "x"
+    assert upload_boundary("multipart/form-data; boundary=\"x") is .None
+}
+
+test "reads the attributes of a part" {
+    let header = " form-data; filename=\"a \\\"b\\\"; name=c.bin\"; name=file"
+    assert upload_attribute(header, "filename=") == "a \"b\"; name=c.bin"
+    assert upload_attribute(" form-data; filename=\"x\"; name=\"file\"", "name=") == "file"
+    assert upload_attribute(" form-data; name=file; a=b", "name=") == "file"
+    assert upload_attribute(" form-data; filename=\"x\"", "name=") == ""
+    assert upload_attribute(" form-data; name=\"open", "name=") == ""
+}
+
+test "PATCH resumes a stopped upload at its reported offset" {
+    let w = uphttp_world()
+    let created = uphttp_create(mut w, "5", UPHTTP_TIDE)
+    assert created.status == 201 && created.body.is_empty()
+    assert uphttp_header(created, "location") == "http://localhost:1/files/00000000000000ff-1"
+    assert uphttp_header(created, "putio-file-id") == ""
+    let key = uphttp_key(created)
+
+    let first = uphttp_patch(mut w, key, "0", "abc")
+    assert first.status == 204
+    assert uphttp_header(first, "upload-offset") == "3"
+    assert uphttp_header(first, "putio-file-id") == ""
+
+    let last = uphttp_patch(mut w, key, "3", "de")
+    assert last.status == 204
+    assert uphttp_header(last, "upload-offset") == "5"
+    let id = uphttp_header(last, "putio-file-id")
+    assert uphttp_has(w, id, "abcde")
+    assert uploads_usage(w.uploads) == 0
+
+    let count = w.files.items.len()
+    let head = uphttp_head(mut w, key)
+    assert head.status == 200 && head.content_type == ""
+    assert uphttp_header(head, "upload-offset") == "5"
+    assert uphttp_header(head, "upload-length") == "5"
+    assert uphttp_header(head, "cache-control") == "no-store"
+    assert uphttp_header(head, "putio-file-id") == id
+    assert uphttp_patch(mut w, key, "0", "abcde").status == 409
+    assert uphttp_patch(mut w, key, "5", "x").status == 413
+    assert uphttp_header(uphttp_patch(mut w, key, "5", ""), "putio-file-id") == id
+    assert w.files.items.len() == count
+}
+
+test "a wrong offset does not disturb the upload on its way" {
+    let w = uphttp_world()
+    let key = uphttp_key(uphttp_create(mut w, "4", UPHTTP_TIDE))
+    let c = uphttp_patch_call(key, "0")
+    let state = UploadRequest {}
+    assert upload_begin(mut w, mut state, c) is .None
+    assert upload_piece(mut w, mut state, "ab") is .None
+    for offset in ["0", "1", "4", "-1", "two", ""] {
+        let wrong = uphttp_patch(mut w, key, offset, "x")
+        assert wrong.status == 409
+        assert uphttp_error(wrong) == "Conflict"
+    }
+    assert upload_piece(mut w, mut state, "cd") is .None
+    let done = upload_end(mut w, mut state, mut c)
+    assert done.status == 204
+    assert uphttp_has(w, uphttp_header(done, "putio-file-id"), "abcd")
+}
+
+test "a request never gets the result of the one that replaced it" {
+    let w = uphttp_world()
+    let key = uphttp_key(uphttp_create(mut w, "5", UPHTTP_TIDE))
+    let c = uphttp_patch_call(key, "0")
+    let old = UploadRequest {}
+    assert upload_begin(mut w, mut old, c) is .None
+    assert upload_piece(mut w, mut old, "abc") is .None
+    let id = uphttp_header(uphttp_patch(mut w, key, "3", "de"), "putio-file-id")
+    let late = upload_end(mut w, mut old, mut c)
+    assert late.status == 409
+    assert uphttp_header(late, "putio-file-id") == ""
+    assert uphttp_has(w, id, "abcde")
+}
+
+test "asking for the offset takes the turn and makes the file" {
+    let w = uphttp_world()
+    let key = uphttp_key(uphttp_create(mut w, "3", UPHTTP_TIDE))
+    let c = uphttp_patch_call(key, "0")
+    let old = UploadRequest {}
+    assert upload_begin(mut w, mut old, c) is .None
+    assert upload_piece(mut w, mut old, "abc") is .None
+    // The connection breaks before its end.
+    let head = uphttp_head(mut w, key)
+    upload_leave(mut w, mut old)
+    assert uphttp_header(head, "upload-offset") == "3"
+    assert uphttp_has(w, uphttp_header(head, "putio-file-id"), "abc")
+
+    let next = uphttp_key(uphttp_create(mut w, "3", UPHTTP_TIDE))
+    let again = uphttp_patch_call(next, "0")
+    let slow = UploadRequest {}
+    assert upload_begin(mut w, mut slow, again) is .None
+    assert uphttp_header(uphttp_head(mut w, next), "upload-offset") == "0"
+    let refused = upload_piece(mut w, mut slow, "abc")
+    assert refused is .Some(_)
+    if refused is .Some(reply) { assert reply.status == 409 }
+}
+
+test "leaving a resumable upload keeps its bytes" {
+    let w = uphttp_world()
+    let key = uphttp_key(uphttp_create(mut w, "3", UPHTTP_TIDE))
+    let c = uphttp_patch_call(key, "0")
+    let state = UploadRequest {}
+    assert upload_begin(mut w, mut state, c) is .None
+    assert upload_piece(mut w, mut state, "ab") is .None
+    upload_leave(mut w, mut state)
+    assert uphttp_header(uphttp_head(mut w, key), "upload-offset") == "2"
+    assert uphttp_patch(mut w, key, "2", "c").status == 204
+}
+
+test "refuses what does not fit" {
+    let w = uphttp_world()
+    let key = uphttp_key(uphttp_create(mut w, "3", UPHTTP_TIDE))
+    let long = uphttp_send(mut w, uphttp_patch_call(key, "0"), "long", 4)
+    assert long.status == 413
+    assert uphttp_header(uphttp_head(mut w, key), "upload-offset") == "0"
+    assert uphttp_patch(mut w, "", "0", "x").status == 404
+    assert uphttp_head(mut w, "00000000000000fe-1").status == 404
+
+    let cases: Vec<(str, str, u16, str)> = [
+        ("", UPHTTP_TIDE, 400, "Invalid value for key: 'Upload-Length'"),
+        ("-1", UPHTTP_TIDE, 400, "Invalid value for key: 'Upload-Length'"),
+        ("1", "name ?", 400, "Invalid value for key: 'Upload-Metadata'"),
+        ("1", "", 400, "Invalid value for key: 'filename'"),
+        ("1", "name VGlkZS5iaW4=,parent_id eA==", 400, "Invalid value for key: 'parent_id'"),
+        ("1", "name VGlkZS5iaW4=,parent_id MTAwMQ==", 400, "The ID does not belong to a folder."),
+        ("1", "name VGlkZS5iaW4=,parent_id OTk5OTk5", 404, "File not found."),
+        ("1", "z eA==,b eA==", 501, "putemu does not know b of an upload yet"),
+        ("67108865", UPHTTP_TIDE, 413, "putemu keeps at most 64 MB of uploads until a reset"),
+    ]
+    for case in cases {
+        let reply = uphttp_create(mut w, case.0, case.1)
+        assert reply.status == case.2
+        assert uphttp_message(reply) == case.3
+    }
+}
+
+test "files take room from uploads until they are gone" {
+    let w = uphttp_world()
+    assert uphttp_upload(mut w, uphttp_form("One.bin", "101", "abc"), 99).status == 200
+    assert uphttp_create(mut w, "67108862", UPHTTP_TIDE).status == 413
+    assert uphttp_create(mut w, "67108861", UPHTTP_TIDE).status == 201
+    w.files = sample_files()
+    assert uphttp_create(mut w, "67108864", UPHTTP_TIDE).status == 201
+}
+
+test "an empty file needs no bytes" {
+    let w = uphttp_world()
+    let created = uphttp_create(mut w, "0", UPHTTP_TIDE)
+    assert created.status == 201
+    assert uphttp_has(w, uphttp_header(created, "putio-file-id"), "")
+}
+
+test "a torrent file starts a transfer" {
+    let w = uphttp_world()
+    // Tide.torrent, without the padding that some clients leave out.
+    let key = uphttp_key(uphttp_create(mut w, "3", "name VGlkZS50b3JyZW50,parent_id MTAx"))
+    let done = uphttp_patch(mut w, key, "0", "abc")
+    assert uphttp_header(done, "putio-file-id") == ""
+    let id = std.num.parse_u64(uphttp_header(done, "putio-transfer-id"))?
+    assert json_text(transfer_json(w, id, 1_700_000_000), "name") == "Tide.torrent"
+    assert uploads_usage(w.uploads) == 0
+    assert transfer_usage(w.transfers) == 3
+
+    let sent = uphttp_upload(mut w, uphttp_form("Two.TORRENT", "101", "abcd"), 5)
+    assert sent.status == 200
+    assert json_text(json_raw(sent.body.to_str()?, "transfer"), "name") == "Two.TORRENT"
+    assert transfer_usage(w.transfers) == 7
+}
+
+test "a file goes to the root folder when its folder is gone" {
+    let w = uphttp_world()
+    let key = uphttp_key(uphttp_create(mut w, "3", UPHTTP_TIDE))
+    let i = file_index(w.files, 101) ?? { fail NotFound {} }
+    let _ = w.files.items.swap_remove(i)?
+    let id = std.num.parse_u64(uphttp_header(uphttp_patch(mut w, key, "0", "abc"), "putio-file-id"))?
+    let made = file_index(w.files, id) ?? { fail NotFound {} }
+    assert w.files.items[made].parent == 0
+}
+
+test "metadata can come without padding" {
+    let fields = upload_metadata(" name VGlkZS5iaW4 , type ,,parent_id MTAx") ?? Map.new()
+    assert fields.len() == 2
+    assert (fields.get("name") ?? "") == "Tide.bin"
+    assert (fields.get("parent_id") ?? "") == "101"
+    assert upload_metadata("name VGlk=ZS5i") is .None
+    assert upload_metadata("name  VGlk") is .None
+}

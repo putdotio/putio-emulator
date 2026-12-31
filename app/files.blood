@@ -1,0 +1,845 @@
+namespace putilator
+
+priv const FILES_SHARED_WITH_YOU: i64 = -2
+priv const FILES_FIRST_NEW_ID: u64 = 2001
+priv const FILES_DEFAULT_PAGE: u64 = 777
+/// A made-up limit for a name and for a search.
+priv const FILES_TEXT_LIMIT: u64 = 222
+priv const FILES_MADE_UP_DATE: str = "2026-01-05T12:00:00"
+
+priv const FILES_VIDEO: str = "counter.mp4"
+priv const FILES_SUBTITLE: str = "counter.srt"
+
+pub struct Files {
+    /// Sorted by ID. The root is the file 0.
+    pub items: Vec<File> = [],
+    /// The oldest first.
+    pub trash: Vec<Trashed> = [],
+    pub next_id: u64 = 2001,
+}
+
+/// A deleted file with everything below it, the file itself first.
+pub struct Trashed {
+    pub files: Vec<File> = [],
+    pub deleted_at: i64 = 0,
+}
+
+/// Why a request about files gets no answer.
+pub struct FilesRefusal {
+    pub reply: Reply
+}
+
+/// Answers everything about files, their folders and the trash.
+pub fn files_reply(mut w: World, c: Call) -> Reply {
+    files_answer(mut w, c) catch { FilesRefusal { reply } => reply }
+}
+
+priv fn files_answer(mut w: World, c: Call) -> Reply fails { FilesRefusal } {
+    match c.operation {
+        "files.list" => files_list(w, c)?,
+        "files.list.shared-with-you" => files_list_shared(w, c)?,
+        "files.list.continue" => ok(files_page(w, c, files_continued(c)?)),
+        "files.details" => files_details(w, c)?,
+        "files.search" => files_search(w, c)?,
+        "files.search.continue" => files_found(w, c, files_continued(c)?),
+        "files.next" => files_next(w, c)?,
+        "media.screenshot" | "media.thumbnail" => media_content("image/jpeg", asset_bytes("counter.jpg"), ""),
+        "media.icon" => media_content("image/png", asset_bytes("icon.png"), ""),
+        "trash.list" | "trash.list.continue" | "trash.restore" | "trash.delete" | "trash.empty" => trash_answer(mut w, c)?,
+        _ => organize_answer(mut w, c)?,
+    }
+}
+
+// Errors
+
+pub fn files_error(status: u16, kind: str, message: str, id: u64) -> FilesRefusal {
+    FilesRefusal { reply: api_error_extra(status, kind, message, "{\"file_id\":${id}}") }
+}
+
+pub fn files_missing(id: u64) -> FilesRefusal {
+    files_error(404, "FileNotFound", "File not found.", id)
+}
+
+// Names and types
+
+/// The text after the last dot, or nothing.
+priv fn files_extension(name: str) -> str {
+    let parts: std.text.Pair = std.text.rsplit_once(name, ".") ?? std.text.Pair { before: name.clone(), after: "" }
+    parts.after.clone()
+}
+
+priv fn files_mime(name: str) -> str {
+    match files_extension(name).lower() {
+        "jpeg" | "jpg" => "image/jpeg",
+        "mkv" => "video/x-matroska",
+        "mp3" => "audio/mpeg",
+        "mp4" => "video/mp4",
+        "pdf" => "application/pdf",
+        "png" => "image/png",
+        "srt" => "application/x-subrip",
+        "txt" => "text/plain",
+        "zip" => "application/zip",
+        _ => "application/octet-stream",
+    }
+}
+
+priv fn files_kind(mime: str) -> str {
+    match mime {
+        "video/mp4" | "video/x-matroska" => "VIDEO",
+        "application/x-subrip" | "text/plain" => "TEXT",
+        "application/pdf" => "PDF",
+        "application/zip" => "ARCHIVE",
+        "audio/mpeg" => "AUDIO",
+        "image/jpeg" | "image/png" => "IMAGE",
+        _ => "FILE",
+    }
+}
+
+priv fn files_is_kind(kind: str) -> bool {
+    match kind {
+        "FOLDER" | "FILE" | "AUDIO" | "VIDEO" | "IMAGE" | "ARCHIVE" | "PDF" | "TEXT" | "SWF" => true,
+        _ => false,
+    }
+}
+
+pub fn files_is_sort(sort_by: str) -> bool {
+    match sort_by {
+        "NAME_ASC" | "NAME_DESC" | "SIZE_ASC" | "SIZE_DESC" | "DATE_ASC" | "DATE_DESC" => true,
+        "MODIFIED_ASC" | "MODIFIED_DESC" | "TYPE_ASC" | "TYPE_DESC" | "WATCH_ASC" | "WATCH_DESC" => true,
+        _ => false,
+    }
+}
+
+priv fn files_has_property(edges: [u32], c: u32) -> bool {
+    let left: u64 = 0
+    let right = edges.len
+    while left < right {
+        let middle = (left + right) / 2
+        if edges[middle] <= c { left = middle + 1 } else { right = middle }
+    }
+    left % 2 == 1
+}
+
+/// Unicode default lowercasing expands dotted I and distinguishes final sigma.
+pub fn files_lower(text: str) -> str {
+    let expanded = text.replace("\u{130}", "i\u{307}")
+    if !expanded.contains("Σ") { return expanded.lower() }
+    let out = ""
+    let previous_cased = false
+    let pending = false
+    let marks = ""
+    for sign in expanded.chars() {
+        if files_has_property(CASE_IGNORABLE, sign) {
+            if pending { marks.push_char(sign) } else { out.push_char(sign) }
+            continue
+        }
+        let cased = files_has_property(CASED, sign)
+        if pending {
+            out.push(if cased { "σ" } else { "ς" })
+            out.push(std.mem.take(mut marks))
+        }
+        pending = previous_cased && sign == 0x3a3
+        if !pending { out.push_char(sign) }
+        previous_cased = cased
+    }
+    if pending { out.push("ς"); out.push(marks) }
+    out.lower()
+}
+
+/// The parts of a text between spaces, or between everything that is no letter or digit.
+pub fn files_words(text: str, only_spaces: bool) -> Vec<str> {
+    let words: Vec<str> = []
+    let word: str = ""
+    for sign in text.chars() {
+        let is_gap = if only_spaces { std.text.is_whitespace(sign) } else { !std.text.is_alphanumeric(sign) }
+        if !is_gap {
+            word.push_char(sign)
+        } else if !word.is_empty() {
+            words.push(std.mem.take(mut word))
+        }
+    }
+    if !word.is_empty() { words.push(move word) }
+    words
+}
+
+pub fn files_number(text: str) -> Option<u64> {
+    try { .Some(std.num.parse_u64(text)?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
+}
+
+// The store
+
+priv fn files_folder(id: u64, parent: u64, name: str, at: str, sort_by: str) -> File {
+    File {
+        id,
+        parent,
+        name: name.clone(),
+        kind: "FOLDER",
+        mime: "application/x-directory",
+        created_at: at.clone(),
+        updated_at: at.clone(),
+        sort_by: sort_by.clone(),
+    }
+}
+
+/// The checksums of the assets that many files share.
+@derive(Copy)
+priv struct FilesSums {
+    video: u32
+    subtitle: u32
+}
+
+priv fn files_sums() -> FilesSums {
+    FilesSums {
+        video: VIDEO_CRC,
+        subtitle: SUBTITLE_CRC,
+    }
+}
+
+/// A file with the sample content of its type. Only videos and texts have any.
+priv fn files_sample(id: u64, parent: u64, name: str, at: str, sums: FilesSums) -> File {
+    let mime = files_mime(name)
+    let kind = files_kind(mime)
+    let asset = match kind {
+        "VIDEO" => FILES_VIDEO,
+        "TEXT" => FILES_SUBTITLE,
+        _ => "",
+    }
+    let crc32: u32 = match kind {
+        "VIDEO" => sums.video,
+        "TEXT" => sums.subtitle,
+        _ => 0,
+    }
+    File {
+        id,
+        parent,
+        name: name.clone(),
+        kind: move kind,
+        mime: move mime,
+        created_at: at.clone(),
+        updated_at: at.clone(),
+        asset: asset.clone(),
+        crc32,
+    }
+}
+
+pub fn sample_files() -> Files {
+    let at = FILES_MADE_UP_DATE
+    let sums = files_sums()
+    let files = Files { next_id: FILES_FIRST_NEW_ID }
+    files.items.push(files_folder(0, 0, "Your Files", at, ""))
+    files.items.push(files_folder(101, 0, "Films", at, "NAME_ASC"))
+    files.items.push(files_folder(102, 0, "Shows", at, "NAME_ASC"))
+    files.items.push(files_folder(103, 102, "Low Tide", at, "NAME_ASC"))
+    let rows: Vec<(u64, u64, str)> = [
+        (1001, 101, "Northbound (2019).mp4"),
+        (1002, 101, "Northbound (2019).en.srt"),
+        (1003, 103, "Low Tide – Episode 1.mp4"),
+        (1004, 103, "Low Tide – Episode 2.mp4"),
+    ]
+    for row in rows { files.items.push(files_sample(row.0, row.1, row.2, at, sums)) }
+    files
+}
+
+pub fn file_index(files: Files, id: u64) -> Option<u64> {
+    for i in 0..files.items.len() {
+        if files.items[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// The root has the parent 0 too, but it is in no folder.
+pub fn files_is_child(file: File, folder: u64) -> bool {
+    file.id != 0 && file.parent == folder
+}
+
+/// Gives a file its ID. A taken name gets a code, like after a restore.
+pub fn add_file(mut files: Files, move file: File) -> u64 {
+    let id = files.next_id
+    files.next_id += 1
+    let added = move file
+    added.id = id
+    let at = added.updated_at.clone()
+    files.items.push(move added)
+    files_free_name(mut files, id, at)
+    id
+}
+
+/// Makes a folder and trusts the caller that its name is free.
+pub fn files_add_folder(mut files: Files, parent: u64, name: str, sort_by: str, now: i64, micros: i64 = 0) -> u64 {
+    let id = files.next_id
+    files.next_id += 1
+    files.items.push(files_folder(id, parent, name, exact_time(now, micros), sort_by))
+    id
+}
+
+pub fn uploaded_file(name: str, parent: u64, now: i64, move bytes: std.bytes.Bytes, micros: i64 = 0) -> File {
+    let mime = files_mime(name)
+    let crc32 = std.hash.crc32(bytes)
+    File {
+        parent,
+        name: name.clone(),
+        kind: files_kind(mime),
+        mime: move mime,
+        created_at: exact_time(now, micros),
+        updated_at: exact_time(now, micros),
+        bytes: move bytes,
+        crc32,
+        uploaded: true,
+    }
+}
+
+/// The size of one file. A folder has none of its own: see `files_tree_size`.
+pub fn file_size(f: File) -> u64 {
+    match f.asset {
+        "" => f.bytes.len(),
+        "counter.mp4" => FILES_VIDEO_SIZE,
+        "counter.srt" => FILES_SUBTITLE_SIZE,
+        _ => asset_bytes(f.asset).len(),
+    }
+}
+
+pub fn file_bytes(f: File) -> std.bytes.Bytes {
+    if f.asset.is_empty() { f.bytes.clone() } else { asset_bytes(f.asset) }
+}
+
+/// The size of a file, or of everything below a folder.
+pub fn files_tree_size(files: Files, f: File) -> u64 {
+    if f.kind != "FOLDER" { return file_size(f) }
+    let size: u64 = 0
+    let folders: Vec<u64> = [f.id]
+    while folders.try_pop() is .Some(folder) {
+        for file in files.items {
+            if !files_is_child(file, folder) { continue }
+            if file.kind == "FOLDER" { folders.push(file.id) } else { size += file_size(file) }
+        }
+    }
+    size
+}
+
+/// The bytes that clients uploaded, also in the trash. Samples take no memory of their own.
+pub fn files_usage(files: Files) -> u64 {
+    let used: u64 = 0
+    for file in files.items {
+        if file.uploaded { used += file.bytes.len() }
+    }
+    for entry in files.trash {
+        for file in entry.files {
+            if file.uploaded { used += file.bytes.len() }
+        }
+    }
+    used
+}
+
+/// Whether it is the video that `putemu` can stream.
+pub fn files_is_clip(f: File) -> bool {
+    if !f.asset.is_empty() { return f.asset == FILES_VIDEO }
+    if f.bytes.len() != FILES_VIDEO_SIZE { return false }
+    let clip = asset_bytes(FILES_VIDEO)
+    std.bytes.eq(f.bytes, clip)
+}
+
+/// Takes a file out, with everything below it. The file itself comes first.
+pub fn files_take_tree(mut files: Files, id: u64) -> Vec<File> {
+    let taken: Vec<File> = []
+    let next: Vec<u64> = [id]
+    while next.try_pop() is .Some(current) {
+        for file in files.items {
+            if files_is_child(file, current) { next.push(file.id) }
+        }
+        let .Some(at) = file_index(files, current) else { continue }
+        let file = files.items.remove(at) catch { NotFound {} => continue }
+        taken.push(move file)
+    }
+    taken
+}
+
+/// Adds a code to the name of a file until no other file next to it has the same one.
+pub fn files_free_name(mut files: Files, id: u64, updated_at: str) {
+    let .Some(at) = file_index(files, id) else { return }
+    let folder = files.items[at].parent
+    let taken: Set<str> = Set.new()
+    for other in files.items {
+        if other.id != id && files_is_child(other, folder) { let _ = taken.insert(files_lower(other.name)) }
+    }
+    let old = files.items[at].name.clone()
+    let is_folder = files.items[at].kind == "FOLDER"
+    let name = old.clone()
+    let number = id
+    while taken.contains(files_lower(name)) {
+        name = files_coded_name(old, is_folder, number)
+        number += 1
+    }
+    if name != old {
+        files.items[at].name = move name
+        files.items[at].updated_at = updated_at.clone()
+    }
+}
+
+priv fn files_coded_name(name: str, is_folder: bool, number: u64) -> str {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_u64_le(number)
+    let code = std.text.fmt_hex_u64(std.hash.crc32(bytes).to_u64(), 8)
+    let extension = if is_folder { "" } else { files_extension(name) }
+    if extension.is_empty() { "$name $code" } else { "${media_stem(name)} $code.$extension" }
+}
+
+// Lists
+
+priv enum FilesSource {
+    Folder { id: u64 }
+    Shared
+    Search { text: str }
+}
+
+/// One view of the files. A cursor is the text of it, so `putemu` keeps no list.
+priv struct FilesListing {
+    start: u64 = 0
+    size: u64 = 777
+    sort_by: str = "NAME_ASC"
+    types: str = ""
+    content_type: str = ""
+    source: FilesSource
+}
+
+priv fn files_cursor(listing: FilesListing, start: u64) -> str {
+    let source = match listing.source {
+        .Folder(id) => "folder:$id",
+        .Shared => "shared:",
+        .Search(text) => "search:$text",
+    }
+    "putemu:$start:${listing.size}:${listing.sort_by}:${listing.types}:${listing.content_type}:$source"
+}
+
+/// The text of a search comes last, because it can have a colon.
+priv fn files_of_cursor(cursor: str) -> Option<FilesListing> {
+    if !cursor.starts_with("putemu:") { return .None }
+    let parts = cursor.splitn(":", 8)
+    if parts.len() != 8 { return .None }
+    let .Some(start) = files_number(parts[1]) else { return .None }
+    let .Some(size) = files_number(parts[2]) else { return .None }
+    let source: FilesSource = match parts[6] {
+        "folder" => {
+            let .Some(id) = files_number(parts[7]) else { return .None }
+            .Folder(id)
+        }
+        "shared" => .Shared,
+        "search" => .Search(parts[7].clone()),
+        _ => return .None,
+    }
+    .Some(FilesListing {
+        start,
+        size,
+        sort_by: parts[3].clone(),
+        types: parts[4].clone(),
+        content_type: parts[5].clone(),
+        source: move source,
+    })
+}
+
+/// The IDs of everything that a cursor lists, also before its page.
+pub fn listing_ids(w: World, cursor: str) -> Option<Vec<u64>> {
+    let .Some(listing) = files_of_cursor(cursor) else { return .None }
+    let ids: Vec<u64> = []
+    for at in files_listed(w.files, listing) { ids.push(w.files.items[at].id) }
+    .Some(ids)
+}
+
+priv fn files_continued(c: Call) -> FilesListing fails { FilesRefusal } {
+    let .Some(listing) = files_of_cursor(c.form.get("cursor") ?? "") else {
+        fail FilesRefusal { reply: not_understood(400, "BadRequest") }
+    }
+    let size = files_page_size(c) ?? listing.size
+    FilesListing { size, ..listing.clone() }
+}
+
+pub fn files_page_size(c: Call) -> Option<u64> {
+    let .Some(size) = files_number(c.query.get("per_page") ?? (c.form.get("per_page") ?? "")) else { return .None }
+    if size > 0 { .Some(size) } else { .None }
+}
+
+priv fn files_types(c: Call) -> str fails { FilesRefusal } {
+    let types = c.query.get("file_type") ?? ""
+    if types.is_empty() { return types }
+    for kind in types.split(",") {
+        if !files_is_kind(kind) { fail FilesRefusal { reply: invalid_value("file_type") } }
+    }
+    types
+}
+
+priv fn files_matches(file: File, listing: FilesListing) -> bool {
+    let is_there = match listing.source {
+        .Folder(id) => files_is_child(file, id),
+        .Shared => !file.shared_by.is_empty(),
+        .Search(text) => file.id != 0 && files_has_words(file.name, text),
+    }
+    if !is_there { return false }
+    if !listing.types.is_empty() && !listing.types.split(",").contains(file.kind) { return false }
+    listing.content_type.is_empty() || listing.content_type == file.mime
+}
+
+/// Each word of the search has to start a word of the name.
+priv fn files_has_words(name: str, text: str) -> bool {
+    let names = files_words(files_lower(media_stem(name)), false)
+    for word in files_words(files_lower(text), true) {
+        let is_there = false
+        for part in names {
+            if part.starts_with(word) { is_there = true }
+        }
+        if !is_there { return false }
+    }
+    true
+}
+
+/// The places of the listed files, in the order of the list.
+priv fn files_listed(files: Files, listing: FilesListing) -> Vec<u64> {
+    let places: Vec<u64> = []
+    for i in 0..files.items.len() {
+        if files_matches(files.items[i], listing) { places.push(i) }
+    }
+    files_sorted(files, places, listing.sort_by)
+}
+
+/// A number sorts before a text, so `Episode 9` comes before `Episode 10`.
+@derive(Eq, Ord)
+priv enum FilesNamePart {
+    Number { value: u64 }
+    Text { value: str }
+}
+
+priv fn files_name_parts(lower: str) -> Vec<FilesNamePart> {
+    let parts: Vec<FilesNamePart> = []
+    let start: u64 = 0
+    while start < lower.len() {
+        let digits = std.text.is_ascii_digit(lower.byte(start))
+        let end = start + 1
+        while end < lower.len() && std.text.is_ascii_digit(lower.byte(end)) == digits { end += 1 }
+        let part: str = lower[start..end].clone()
+        let number: Option<u64> = if digits { files_number(part) } else { .None }
+        if number is .Some(value) {
+            parts.push(FilesNamePart.Number(value))
+        } else {
+            parts.push(FilesNamePart.Text(move part))
+        }
+        start = end
+    }
+    parts
+}
+
+/// What a sort compares. A field that the order does not use is the same in every row.
+priv struct FilesRow {
+    at: u64
+    id: u64
+    lower: str
+    /// Folders have no position, so they come after everything that can have one.
+    is_last: u64 = 0
+    parts: Vec<FilesNamePart> = []
+    number: u64 = 0
+    text: str = ""
+}
+
+priv fn files_row(files: Files, at: u64, field: str) -> FilesRow {
+    let lower = files_lower(files.items[at].name)
+    let is_folder = files.items[at].kind == "FOLDER"
+    let row = FilesRow { at, id: files.items[at].id, lower: lower.clone() }
+    match field {
+        "NAME" => { row.parts = files_name_parts(lower) }
+        "SIZE" => { row.number = files_tree_size(files, files.items[at]) }
+        "DATE" => { row.text = files.items[at].created_at.clone() }
+        "MODIFIED" => { row.text = files.items[at].updated_at.clone() }
+        "BEST" => { row.number = files.items[at].name.len() }
+        "TYPE" => { row.text = files.items[at].kind.clone() }
+        _ => {
+            if is_folder { row.is_last = 1 } else { row.number = files.items[at].start_from }
+        }
+    }
+    row
+}
+
+priv fn files_row_order(a: FilesRow, b: FilesRow, descending: bool) -> Ordering {
+    let group = a.is_last.cmp(b.is_last)
+    if !(group is .Equal) { return group }
+    let wanted = std.Ord.cmp(a.parts, b.parts).then(a.number.cmp(b.number)).then(a.text.cmp(b.text))
+    let order = if descending { wanted.reverse() } else { wanted }
+    order.then(a.lower.cmp(b.lower)).then(a.id.cmp(b.id))
+}
+
+/// `NAME_ASC` and its like. A search sorts by `BEST`, the shortest name first.
+pub fn files_sorted(files: Files, places: Vec<u64>, sort_by: str) -> Vec<u64> {
+    let pair: std.text.Pair = std.text.split_once(sort_by, "_") ?? std.text.Pair { before: sort_by.clone(), after: "ASC" }
+    let descending = pair.after == "DESC"
+    let rows: Vec<FilesRow> = []
+    for at in places { rows.push(files_row(files, at, pair.before)) }
+    rows.sort_by { a, b => files_row_order(a, b, descending) }
+    let sorted: Vec<u64> = []
+    for row in rows { sorted.push(row.at) }
+    sorted
+}
+
+/// The places of the files in a folder, by name.
+pub fn files_children(files: Files, folder: u64) -> Vec<u64> {
+    files_listed(files, FilesListing { source: .Folder(folder) })
+}
+
+/// The places of the folders above a file, from the root down.
+pub fn files_ancestors(files: Files, at: u64) -> Vec<u64> {
+    let folders: Vec<u64> = []
+    let place = at
+    while files.items[place].id != 0 {
+        let .Some(above) = file_index(files, files.items[place].parent) else { break }
+        folders.push(above)
+        place = above
+    }
+    folders.reverse()
+    folders
+}
+
+pub fn files_account_sort(w: World) -> str {
+    if files_is_sort(w.account.sort_by) { w.account.sort_by.clone() } else { "NAME_ASC" }
+}
+
+priv fn files_folder_sort(w: World, f: File) -> str {
+    if f.sort_by.is_empty() { files_account_sort(w) } else { f.sort_by.clone() }
+}
+
+// Answers
+
+/// The folder that a list is for. The root also stands for one that is no number.
+priv fn files_listed_folder(c: Call) -> i64 {
+    let folder = c.query.get("parent_id") ?? ""
+    try { std.num.parse_i64(folder)? } catch {
+        std.Malformed { .. } => 0,
+        std.Overflow { .. } => if folder.starts_with("-") { std.i64.MIN } else { std.i64.MAX },
+    }
+}
+
+priv fn files_list(w: World, c: Call) -> Reply fails { FilesRefusal } {
+    let folder = files_listed_folder(c)
+    if folder == FILES_SHARED_WITH_YOU { return files_list_shared(w, c)? }
+    if folder < 0 { fail FilesRefusal { reply: unknown("putemu has no folder $folder") } }
+    let .Some(at) = file_index(w.files, folder.to_u64()) else { fail FilesRefusal { reply: not_found() } }
+    let listing = FilesListing {
+        size: files_page_size(c) ?? FILES_DEFAULT_PAGE,
+        sort_by: c.query.get("sort_by") ?? files_folder_sort(w, w.files.items[at]),
+        types: files_types(c)?,
+        content_type: c.query.get("content_type") ?? "",
+        source: .Folder(folder.to_u64()),
+    }
+    let fields = files_page(w, c, listing)
+    fields.push(",\"parent\":${files_detailed_json(w, c, w.files.items[at], "_parent")}")
+    if w.files.items[at].kind == "FOLDER" {
+        fields.push(",\"total\":${files_listed(w.files, listing).len()}")
+    }
+    if flag(c, "breadcrumbs") {
+        let crumbs: Vec<str> = []
+        for above in files_ancestors(w.files, at) {
+            crumbs.push("[${w.files.items[above].id},${quote(w.files.items[above].name)}]")
+        }
+        fields.push(",\"breadcrumbs\":[${std.text.join(crumbs, ",")}]")
+    }
+    ok(fields)
+}
+
+/// Only a situation has files that a friend shared.
+priv fn files_list_shared(w: World, c: Call) -> Reply fails { FilesRefusal } {
+    let .Some(root) = file_index(w.files, 0) else { fail FilesRefusal { reply: not_found() } }
+    let listing = FilesListing {
+        size: files_page_size(c) ?? FILES_DEFAULT_PAGE,
+        sort_by: c.query.get("sort_by") ?? "NAME_ASC",
+        types: files_types(c)?,
+        content_type: c.query.get("content_type") ?? "",
+        source: .Shared,
+    }
+    let parent = files_fields(w, c, w.files.items[root], "")
+    parent.insert("id", "$FILES_SHARED_WITH_YOU")
+    parent.insert("name", "\"Items shared with you\"")
+    parent.insert("parent_id", "0")
+    parent.insert("folder_type", "\"SHARED_ROOT\"")
+    let fields = files_page(w, c, listing)
+    fields.push(",\"parent\":${files_object(parent)},\"total\":${files_listed(w.files, listing).len()}")
+    if flag(c, "breadcrumbs") { fields.push(",\"breadcrumbs\":[[0,${quote(w.files.items[root].name)}]]") }
+    ok(fields)
+}
+
+priv fn files_details(w: World, c: Call) -> Reply fails { FilesRefusal } {
+    let .Some(at) = file_index(w.files, c.id) else { fail FilesRefusal { reply: not_found() } }
+    ok("\"file\":${file_json(w, c, w.files.items[at])}")
+}
+
+priv fn files_search(w: World, c: Call) -> Reply fails { FilesRefusal } {
+    let text = c.query.get("query") ?? ""
+    if text.len() > FILES_TEXT_LIMIT {
+        fail FilesRefusal { reply: api_error(400, "SEARCH_TOO_LONG_QUERY", "The search text is too long") }
+    }
+    let size = files_page_size(c) ?? FILES_DEFAULT_PAGE
+    files_found(w, c, FilesListing { size, sort_by: "BEST", source: .Search(move text) })
+}
+
+priv fn files_found(w: World, c: Call, listing: FilesListing) -> Reply {
+    ok("${files_page(w, c, listing)},\"total\":${files_listed(w.files, listing).len()}")
+}
+
+priv fn files_next(w: World, c: Call) -> Reply fails { FilesRefusal } {
+    let .Some(at) = file_index(w.files, c.id) else { fail files_missing(c.id) }
+    let .Some(kind) = c.query.get_cloned("file_type") else { fail FilesRefusal { reply: invalid_value("file_type") } }
+    if c.id != 0 {
+        let is_after = false
+        for other in files_children(w.files, w.files.items[at].parent) {
+            if is_after && w.files.items[other].kind == kind {
+                let next = "\"id\":${w.files.items[other].id},\"name\":${quote(w.files.items[other].name)},\"parent_id\":${w.files.items[other].parent}"
+                return ok("\"next_file\":{$next}")
+            }
+            if other == at { is_after = true }
+        }
+    }
+    fail FilesRefusal { reply: not_found() }
+}
+
+/// The `cursor` and the `files` of one page, without braces.
+priv fn files_page(w: World, c: Call, listing: FilesListing) -> str {
+    let all = files_listed(w.files, listing)
+    let end = if listing.size > std.u64.MAX - listing.start { std.u64.MAX } else { listing.start + listing.size }
+    let is_list = c.operation == "files.list" || c.operation == "files.list.shared-with-you"
+    let is_paged = listing.start > 0 || files_page_size(c).is_some()
+    let has_more = end < all.len() && is_paged && !(is_list && flag(c, "no_cursor"))
+    let cursor = if has_more { quote(files_cursor(listing, end)) } else { "null" }
+    let is_search = listing.source is .Search(_)
+    let files: Vec<str> = []
+    for i in listing.start..std.num.min(end, all.len()) {
+        let fields = files_fields(w, c, w.files.items[all[i]], "")
+        if is_search { fields.insert("sender_name", quote(w.account.username)) }
+        files.push(files_object(fields))
+    }
+    "\"cursor\":$cursor,\"files\":[${std.text.join(files, ",")}]"
+}
+
+// One file as JSON
+
+/// The file with the parts that the flags of `files.details` and `files.list` ask for.
+/// Any other operation gets the plain file.
+pub fn file_json(w: World, c: Call, f: File) -> str { files_object(files_fields(w, c, f, "")) }
+
+/// A list names the flags of its folder with `suffix`.
+priv fn files_detailed_json(w: World, c: Call, f: File, suffix: str) -> str {
+    files_object(files_fields(w, c, f, suffix))
+}
+
+/// A reply about a file that is new has its exact times.
+pub fn new_file_json(w: World, c: Call, f: File) -> str {
+    let fields = files_fields(w, c, f, "")
+    fields.insert("created_at", quote(f.created_at))
+    fields.insert("updated_at", quote(f.updated_at))
+    files_object(fields)
+}
+
+/// `fields` has JSON values.
+pub fn files_object(fields: Map<str, str>) -> str {
+    let members: Vec<str> = []
+    fields.for_each { key, value => members.push("${quote(key)}:$value") }
+    "{${std.text.join(members, ",")}}"
+}
+
+priv fn files_text_or_null(text: str) -> str {
+    if text.is_empty() { "null" } else { quote(text) }
+}
+
+/// Most replies show a time without its fraction.
+priv fn files_whole_seconds(time: str) -> str {
+    let parts: std.text.Pair = std.text.split_once(time, ".") ?? std.text.Pair { before: time.clone(), after: "" }
+    quote(parts.before)
+}
+
+/// Whether the request asks for a part of the file with an option that its operation has.
+priv fn files_asks(c: Call, name: str, suffix: str) -> bool {
+    let has_option = match c.operation {
+        "files.details" => suffix.is_empty(),
+        "files.list" | "files.list.shared-with-you" => !suffix.is_empty() || (name != "codecs" && name != "media_info"),
+        _ => false,
+    }
+    has_option && flag(c, "$name$suffix")
+}
+
+/// The fields of a file with their JSON values.
+pub fn files_fields(w: World, c: Call, f: File, suffix: str) -> Map<str, str> {
+    let is_folder = f.kind == "FOLDER"
+    let is_video = f.kind == "VIDEO"
+    let icon = if is_video {
+        "${c.base}/thumbnails/thumbnail-${f.id}.jpg"
+    } else {
+        "${c.base}/images/file_types/${f.kind.lower()}.png"
+    }
+    let has_mp4 = conversion_completed(w, f.id)
+    let fields: Map<str, str> = Map.new()
+    fields.insert("content_type", quote(f.mime))
+    fields.insert("crc32", if is_folder { "null" } else { quote(std.text.fmt_hex_u64(f.crc32.to_u64(), 8)) })
+    fields.insert("created_at", files_whole_seconds(f.created_at))
+    fields.insert("extension", if is_folder { "null" } else { quote(files_extension(f.name)) })
+    fields.insert("file_type", quote(f.kind))
+    fields.insert("first_accessed_at", files_text_or_null(f.first_accessed_at))
+    fields.insert("folder_type", "\"REGULAR\"")
+    fields.insert("icon", quote(icon))
+    fields.insert("id", "${f.id}")
+    fields.insert("is_hidden", "false")
+    fields.insert("is_mp4_available", "$has_mp4")
+    fields.insert("is_shared", "${!f.shared_by.is_empty()}")
+    fields.insert("name", quote(f.name))
+    fields.insert("opensubtitles_hash", "null")
+    fields.insert("parent_id", if f.id == 0 { "null" } else { "${f.parent}" })
+    fields.insert("screenshot", if is_video { quote("${c.base}/screenshots/screenshot-${f.id}.jpg") } else { "null" })
+    fields.insert("sha1", "\"\"")
+    fields.insert("size", "${files_tree_size(w.files, f)}")
+    fields.insert("updated_at", files_whole_seconds(f.updated_at))
+    if is_folder { fields.insert("sort_by", quote(files_folder_sort(w, f))) }
+    if is_video {
+        fields.insert("start_from", "${f.start_from}")
+        files_add_details(w, c, f, suffix, has_mp4, mut fields)
+    }
+    fields
+}
+
+priv fn files_add_details(w: World, c: Call, f: File, suffix: str, has_mp4: bool, mut fields: Map<str, str>) {
+    let wants_status = files_asks(c, "mp4_status", suffix)
+    let wants_mp4 = files_asks(c, "mp4_stream_url", suffix)
+    if wants_status || (suffix.is_empty() && wants_mp4) {
+        fields.insert("mp4_size", if has_mp4 { "$FILES_VIDEO_SIZE" } else { "null" })
+        fields.insert("need_convert", "${needs_conversion(f)}")
+    }
+    if has_mp4 && (wants_mp4 || (!suffix.is_empty() && wants_status)) {
+        fields.insert("mp4_stream_url", quote("${c.base}/v2/files/${f.id}/mp4/stream?oauth_token=${w.download_token}"))
+    }
+    if files_asks(c, "stream_url", suffix) {
+        fields.insert("stream_url", quote("${c.base}/stream/${f.id}?u=file-${f.id}&stream=1&oauth_token=${w.download_token}"))
+    }
+    if files_asks(c, "media_metadata", suffix) {
+        fields.insert("media_metadata", files_video_metadata(f))
+    } else if files_asks(c, "video_metadata", suffix) {
+        fields.insert("video_metadata", files_video_metadata(f))
+    }
+    if files_asks(c, "codecs", suffix) && files_is_clip(f) {
+        fields.insert("content_type_and_codecs", quote("video/mp4; codecs=\"avc1.64001F, mp4a.40.2\""))
+    }
+    if files_asks(c, "media_info", suffix) { fields.insert("media_info", files_media_info(f)) }
+}
+
+/// What `tools/clips.mjs` wrote about the clip.
+priv fn files_clip() -> str { asset_bytes("counter.json").to_str() ?? "{}" }
+
+priv fn clip_duration(clip: str) -> str {
+    let seconds = json_raw(clip, "seconds")
+    if seconds.contains(".") { seconds } else { "$seconds.0" }
+}
+
+/// `putemu` knows only its own clip. It says nothing about other videos.
+priv fn files_video_metadata(f: File) -> str {
+    if !files_is_clip(f) { return "null" }
+    let seconds = clip_duration(files_clip())
+    "{\"aspect_ratio\":1.7777777777777777,\"codec\":\"h264\",\"duration\":$seconds,\"height\":360,\"width\":640}"
+}
+
+priv fn files_media_info(f: File) -> str {
+    if !files_is_clip(f) { return "null" }
+    let clip = files_clip()
+    let format = "{\"bit_rate\":${json_raw(clip, "bit_rate")},\"duration\":${clip_duration(clip)},\"name\":\"mp4\"}"
+    let video = "{\"bit_depth\":8,\"bit_rate\":${json_raw(clip, "video_bit_rate")},\"codec_name\":\"h264\",\"codec_type\":\"video\",\"dolby_vision_profile\":null,\"frame_rate\":24.0,\"hdr\":false,\"height\":360,\"level\":31,\"profile\":\"High\",\"rfc6381_codec\":\"avc1.64001F\",\"width\":640}"
+    let audio = "{\"channels\":2,\"codec_name\":\"aac\",\"codec_type\":\"audio\",\"default\":true,\"language\":null,\"rfc6381_codec\":\"mp4a.40.2\"}"
+    "{\"format\":$format,\"mime_type\":\"video/mp4\",\"playback_issues\":[],\"streams\":[$video,$audio]}"
+}

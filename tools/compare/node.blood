@@ -1,0 +1,187 @@
+/// JSON as this program compares it: the members of every object are in byte order.
+namespace compare
+
+/// Why a file was not compared. The text is ours and holds nothing from the file.
+pub struct Refused { pub reason: str }
+
+pub struct Member { pub name: str, pub value: Node }
+
+pub enum Node {
+    Null
+    Bool(bool)
+    /// The digits as the file writes them.
+    Number(str)
+    Text(str)
+    List(Vec<Node>)
+    Object(Vec<Member>)
+}
+
+priv fn refused(reason: str) -> Refused { Refused { reason: reason.clone() } }
+
+priv fn parse_node(text: str) -> Node fails { Refused } {
+    let doc = std.json.Doc.parse(text) catch {
+        std.json.Bad { at, .. } => fail refused("it is not JSON at byte $at")
+    }
+    node_from(doc.to_value())?
+}
+
+priv fn node_from(value: std.json.Value) -> Node fails { Refused } {
+    match value {
+        .Null => .Null
+        .Bool(on) => .Bool(on)
+        .Number(number) => .Number(number.text.clone())
+        .Str(text) => .Text(text.clone())
+        .List(items) => {
+            let found: Vec<Node> = []
+            for item in items.view_of() {
+                let node = node_from(item)?
+                found.push(move node)
+            }
+            .List(move found)
+        }
+        .Object { keys, values } => {
+            let found: Vec<Member> = []
+            for index in 0..keys.len() {
+                let node = node_from(values.get(index))?
+                found.push(Member { name: keys.get(index).clone(), value: move node })
+            }
+            found.sort_by({ a, b => a.name.cmp(b.name) })
+            for index in 1..found.len() {
+                if found[index - 1].name == found[index].name { fail refused("an object has one name twice") }
+            }
+            .Object(move found)
+        }
+    }
+}
+
+priv fn object(move members: Vec<Member>) -> Node {
+    members.sort_by({ a, b => a.name.cmp(b.name) })
+    .Object(move members)
+}
+
+priv fn member(name: str, move value: Node) -> Member { Member { name: name.clone(), value: move value } }
+
+priv fn number(value: u64) -> Node { .Number("$value") }
+
+/// A copy of a member. What is not there is null.
+pub fn Node.field(node: Node, name: str) -> Node {
+    if node is .Object(members) {
+        for one in members {
+            if one.name == name { return one.value.clone() }
+        }
+    }
+    .Null
+}
+
+/// A copy of an item. What is not there is null.
+pub fn Node.item(node: Node, index: u64) -> Node {
+    if node is .List(items) {
+        if index < items.len() { return items[index].clone() }
+    }
+    .Null
+}
+
+/// A copy of the object with one member set. Anything else becomes an object.
+pub fn Node.with(node: Node, name: str, move value: Node) -> Node {
+    let found: Vec<Member> = []
+    if node is .Object(members) {
+        for one in members {
+            if one.name != name { found.push(one.clone()) }
+        }
+    }
+    found.push(member(name, move value))
+    object(move found)
+}
+
+pub fn Node.kind(node: Node) -> str {
+    match node {
+        .Null => "null"
+        .Bool(_) => "a boolean"
+        .Number(_) => "a number"
+        .Text(_) => "text"
+        .List(_) => "a list"
+        .Object(_) => "an object"
+    }
+}
+
+/// The names and types of account data, never the data.
+pub fn Node.types(node: Node) -> Node {
+    match node {
+        .Object(members) => {
+            let found: Vec<Member> = []
+            for one in members {
+                let inner = one.value.types()
+                found.push(member(one.name, move inner))
+            }
+            .Object(move found)
+        }
+        .List(items) => {
+            let found: Vec<Node> = []
+            if items.len() > 0 {
+                let inner = items[0].types()
+                found.push(move inner)
+            }
+            .List(move found)
+        }
+        _ => .Text(node.kind())
+    }
+}
+
+/// The number, when it is a whole number from 0.
+pub fn Node.whole(node: Node) -> Option<u64> {
+    match node {
+        .Number(text) => whole_number(text)
+        _ => .None
+    }
+}
+
+priv fn whole_number(text: str) -> Option<u64> {
+    if text.is_empty() { return .None }
+    for index in 0..text.len() {
+        let sign = text.byte(index)
+        if sign < '0' || sign > '9' { return .None }
+    }
+    try {
+        let value = std.num.parse_u64(text)?
+        Option.Some(value)
+    } catch {
+        std.Malformed { .. } => Option<u64>.None
+        std.Overflow {} => Option<u64>.None
+    }
+}
+
+/// Whether two values that are not both lists or both objects are equal.
+priv fn is_same(left: Node, right: Node) -> bool {
+    match left {
+        .Null => right is .Null
+        .Bool(on) => match right { .Bool(other) => on == other, _ => false }
+        .Number(text) => match right { .Number(other) => is_same_number(text, other), _ => false }
+        .Text(text) => match right { .Text(other) => text == other, _ => false }
+        _ => false
+    }
+}
+
+/// `1.0` and `1.00` are equal. `1` and `1.0` are not: a client can read them in another way.
+priv fn is_same_number(left: str, right: str) -> bool {
+    if left == right { return true }
+    if !is_fraction(left) || !is_fraction(right) { return false }
+    try {
+        let one = std.num.parse_f64(left)?
+        let other = std.num.parse_f64(right)?
+        one == other
+    } catch {
+        std.Malformed { .. } => false
+    }
+}
+
+priv fn is_fraction(text: str) -> bool { text.contains(".") || text.contains("e") || text.contains("E") }
+
+priv fn has(list: [str], text: str) -> bool {
+    for one in list {
+        if one == text { return true }
+    }
+    false
+}
+
+/// The parts before and after the first `mark`.
+priv fn cut(text: str, mark: str) -> Option<std.text.Pair> { (try text.split_once(mark)).ok() }

@@ -1,0 +1,630 @@
+namespace putilator_scan
+
+const FOLDER_NAME: str = "putemu-1.2.3-linux-x64"
+const FINE: str = "Putio-Client-IP putio-file-id on the router.internal error http://127.0.0.1:7888 http://api.put.io/v2/docs"
+
+/// The parts of a made-up program that a test changes.
+struct Shape {
+    machine: u16 = 62
+    kind: u16 = 3
+    /// The type of a second segment. It covers the dynamic table.
+    segment: u32 = 2
+    tag: u64 = 0x6ffffffb
+    value: u64 = 0x08000000
+    /// The type of the only section, or 0 for no sections.
+    section: u32 = 0
+}
+
+/// A small ELF file: header, two segments, a dynamic table, a section and text.
+priv fn elf(s: Shape, text: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(b"\x7fELF\x02\x01\x01\x00")
+    b.push_u64_le(0)
+    b.push_u16_le(s.kind)
+    b.push_u16_le(s.machine)
+    b.push_u32_le(1)
+    b.push_u64_le(4096)
+    b.push_u64_le(64)
+    b.push_u64_le(if s.section == 0 { 0 } else { 208 })
+    b.push_u32_le(0)
+    b.push_u16_le(64)
+    b.push_u16_le(56)
+    b.push_u16_le(2)
+    b.push_u16_le(64)
+    b.push_u16_le(if s.section == 0 { 0 } else { 1 })
+    b.push_u16_le(0)
+    push_segment(mut b, 1, 0, 208)
+    push_segment(mut b, s.segment, 176, 32)
+    b.push_u64_le(s.tag)
+    b.push_u64_le(s.value)
+    b.push_u64_le(0)
+    b.push_u64_le(0)
+    b.push_u32_le(0)
+    b.push_u32_le(s.section)
+    for _ in 0..7 { b.push_u64_le(0) }
+    b.push_str(text)
+    b.into_vec()
+}
+
+priv fn push_segment(mut b: std.bytes.Bytes, kind: u32, offset: u64, size: u64) {
+    b.push_u32_le(kind)
+    b.push_u32_le(4)
+    b.push_u64_le(offset)
+    b.push_u64_le(0)
+    b.push_u64_le(0)
+    b.push_u64_le(size)
+    b.push_u64_le(size)
+    b.push_u64_le(8)
+}
+
+struct Entry {
+    path: str
+    kind: u8 = '0'
+    mode: str = "0000644"
+    link: str = ""
+    owner: str = "root"
+    content: Vec<u8> = []
+}
+
+priv fn push_field(mut b: std.bytes.Bytes, text: str, size: u64) {
+    b.push_str(text)
+    for _ in text.len()..size { b.push_byte(0) }
+}
+
+priv fn octal_text(value: u64, width: u64) -> str {
+    let digits: Vec<u8> = Vec.filled(width, '0')
+    let left = value
+    for i in 0..width {
+        digits[width - 1 - i] = '0' + (left % 8).to_u8()
+        left /= 8
+    }
+    std.text.from_utf8_lossy(digits)
+}
+
+priv fn push_entry(mut b: std.bytes.Bytes, e: Entry) {
+    let h = std.bytes.Bytes.new()
+    push_field(mut h, e.path, 100)
+    push_field(mut h, e.mode, 8)
+    push_field(mut h, "0000000", 8)
+    push_field(mut h, "0000000", 8)
+    push_field(mut h, octal_text(e.content.len(), 11), 12)
+    push_field(mut h, "00000000000", 12)
+    h.push_str("        ")
+    h.push_byte(e.kind)
+    push_field(mut h, e.link, 100)
+    push_field(mut h, "ustar", 6)
+    h.push_str("00")
+    push_field(mut h, e.owner, 32)
+    push_field(mut h, "root", 32)
+    push_field(mut h, "", 183)
+    let sum: u64 = 0
+    for i in 0..h.len() { sum += h.byte(i).to_u64() }
+    let digits = octal_text(sum, 6)
+    for i in 0..6 { h.set(148 + i, digits.byte(i)) }
+    h.set(154, 0)
+    b.push_bytes(h)
+    b.push_bytes(e.content)
+    while b.len() % 512 != 0 { b.push_byte(0) }
+}
+
+priv fn entries(program: Vec<u8>) -> Vec<Entry> {
+    [
+        Entry { path: "${FOLDER_NAME}/", kind: '5', mode: "0000755" },
+        Entry { path: "${FOLDER_NAME}/LIBRARY-LICENSES.txt", content: std.bytes.of_str("- musl\n") },
+        Entry { path: "${FOLDER_NAME}/LICENSE", content: std.bytes.of_str("MIT License\n") },
+        Entry { path: "${FOLDER_NAME}/putemu", kind: '2', mode: "0000777", link: "putilator" },
+        Entry { path: "${FOLDER_NAME}/putilator", mode: "0000755", content: program.clone() },
+    ]
+}
+
+priv fn tar_of(all: Vec<Entry>) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    for e in all { push_entry(mut b, e) }
+    for _ in 0..1024 { b.push_byte(0) }
+    b
+}
+
+/// Why the check refuses this archive, or nothing.
+priv fn refused_tar(tar: [u8], system: System = System.LinuxX64) -> str {
+    let want = Expected {
+        system: system,
+        folder: FOLDER_NAME.clone(),
+        license: std.bytes.of_str("MIT License\n"),
+        libraries: std.bytes.of_str("- musl\n"),
+        traces: ["/srv/build", "robins-pc", ""],
+    }
+    try {
+        check_archive(std.compress.gzip.compress(tar), want)?
+        ""
+    } catch {
+        Refused { why } => why.clone(),
+    }
+}
+
+priv fn refused(all: Vec<Entry>) -> str {
+    refused_tar(tar_of(all))
+}
+
+priv fn refused_text(text: str) -> str {
+    refused(entries(elf(Shape {}, text)))
+}
+
+priv fn refused_shape(system: System, s: Shape) -> str {
+    try {
+        check_program(system, "it", elf(s, "x"))?
+        ""
+    } catch {
+        Refused { why } => why.clone(),
+    }
+}
+
+test "a fine archive passes" {
+    assert refused_text(FINE) == ""
+}
+
+test "stops a program that shows something" {
+    for case in [
+        ("at /home/robin/putemu/src/main.blood", "a home folder"),
+        ("x\0/Users/robin/.cache\0", "a home folder"),
+        ("/srv/_work/putemu/src/main.blood", "a home folder"),
+        ("http://build.example.internal/", "a private host"),
+        ("connect to 192.168.1.20:80", "a private host"),
+        ("connect to 172.16.0.1:80", "a private host"),
+        ("connect to 100.64.0.1:80", "a private host"),
+        ("https://secret.put.io", "a private host"),
+        ("https://Secret.Put.IO.", "a private host"),
+        ("build.example.internalfailed", "a private host"),
+        ("ghp_abcdefghijklmnopqrstuvwxyz0123456789", "a token"),
+        ("token=ABCDEFGHIJ0123456789&x", "a token"),
+        ("closedABCDEFGHIJ0123456789failed", "a token"),
+        ("xeyJhbGciOi.eyJzdWIi.c2lnbmF0dXJl", "a token"),
+        ("\0__RNvCs1234_4core\0", "symbols"),
+        ("\0.symtab\0.strtab\0", "symbols"),
+        ("\0.debug_info\0", "symbols"),
+        ("/lib64/ld-linux-x86-64.so.2", "a system library"),
+        ("/lib/ld-musl-x86_64.so.1", "a system library"),
+        ("libc.so.6", "a system library"),
+        ("\0/srv/build/main.blood", "the machine that built it"),
+        ("built on robins-pc", "the machine that built it"),
+    ] {
+        let why = refused_text(case.0)
+        assert why.contains(case.1)
+    }
+}
+
+test "never shows a token" {
+    assert !refused_text("ghp_abcdefghijklmnopqrstuvwxyz0123456789").contains("ghp_")
+}
+
+test "a table length alone never excuses a capital token in a program" {
+    for length in [1853u64, 13571u64] {
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_byte(0)
+        bytes.push_str("ABCDEFGHIJ0123456789")
+        while bytes.len() <= length { bytes.push_byte('!') }
+        bytes.push_byte(0)
+        let refused = try {
+            check_bytes("program", bytes.view_of(), true)?
+            false
+        } catch { Refused { why } => why == "program has a token" }
+        assert refused
+    }
+}
+
+test "passes what only looks private" {
+    for text in ["172.32.0.1", "100.128.0.1", "10.0.0.1.5", "ghp_short", "ABCDEFGHIJ01234567890", "ABCDEFGHIJABCDEFGHIJ"] {
+        assert refused_text(text) == ""
+    }
+}
+
+test "each system takes only its own programs" {
+    assert refused_shape(System.LinuxX64, Shape {}) == ""
+    assert refused_shape(System.LinuxArm64, Shape { machine: 183 }) == ""
+    assert refused_shape(System.LinuxX64, Shape { machine: 183 }).contains("another machine")
+    assert refused_shape(System.LinuxArm64, Shape {}).contains("another machine")
+}
+
+test "stops a program that is not static" {
+    assert refused_shape(System.LinuxX64, Shape { segment: 3 }).contains("a loader")
+    assert refused_shape(System.LinuxX64, Shape { tag: 1 }).contains("NEEDED")
+    assert refused_shape(System.LinuxX64, Shape { kind: 2, tag: 1 }).contains("NEEDED")
+    assert refused_shape(System.LinuxX64, Shape { tag: 29 }).contains("a path to libraries")
+    assert refused_shape(System.LinuxX64, Shape { tag: 15 }).contains("a path to libraries")
+    assert refused_shape(System.LinuxX64, Shape { value: 0 }).contains("is a library")
+    assert refused_shape(System.LinuxX64, Shape { segment: 4 }).contains("broken program table")
+    assert refused_shape(System.LinuxX64, Shape { kind: 2, segment: 4 }) == ""
+    assert refused_shape(System.LinuxX64, Shape { kind: 1 }).contains("not a program")
+    assert refused_shape(System.LinuxX64, Shape { section: 2 }).contains("symbols")
+    assert refused_shape(System.LinuxX64, Shape { section: 1 }) == ""
+}
+
+test "a cut program is refused and does not trap" {
+    let whole = elf(Shape { section: 1 }, "")
+    for size in 0..whole.len() {
+        let cut = try {
+            check_elf(System.LinuxX64, "it", whole.view_of()[0..size])?
+            false
+        } catch {
+            Refused { .. } => true,
+        }
+        assert cut
+    }
+}
+
+test "stops an archive that holds something else" {
+    let program = elf(Shape {}, "x")
+
+    let more = entries(program)
+    more.push(Entry { path: "${FOLDER_NAME}/notes.txt" })
+    assert refused(more).contains("something else")
+
+    let twice = entries(program)
+    twice.push(Entry { path: "${FOLDER_NAME}/LICENSE" })
+    assert refused(twice).contains("twice")
+
+    for i in 0..5 {
+        let less: Vec<Entry> = []
+        let all = entries(program)
+        for at in 0..all.len() {
+            if at != i { less.push(all[at].clone()) }
+        }
+        assert refused(less).contains("misses")
+    }
+}
+
+test "stops a member with another kind, target, owner or mode" {
+    let program = elf(Shape {}, "x")
+
+    let target = entries(program)
+    target[3].link = "/bin/sh"
+    assert refused(target).contains("another kind or target")
+
+    let link = entries(program)
+    link[4].kind = '2'
+    link[4].link = "putemu"
+    link[4].content = []
+    assert refused(link).contains("another kind or target")
+
+    let copy = entries(program)
+    copy[3].kind = '0'
+    copy[3].link = ""
+    assert refused(copy).contains("another kind or target")
+
+    let owner = entries(program)
+    owner[2].owner = "robin"
+    assert refused(owner).contains("the user who packed it")
+
+    let mode = entries(program)
+    mode[4].mode = "0004755"
+    assert refused(mode).contains("other permissions")
+}
+
+test "stops an archive with another license" {
+    let program = elf(Shape {}, "x")
+    let license = entries(program)
+    license[2].content = std.bytes.of_str("Another\n")
+    assert refused(license).contains("another license")
+
+    let library = entries(program)
+    library[1].content = std.bytes.of_str("- none\n")
+    assert refused(library).contains("the license of a library")
+}
+
+test "stops a broken archive" {
+    let fine = tar_of(entries(elf(Shape {}, "x")))
+
+    let after = fine.clone()
+    after.push_str("hidden")
+    assert refused_tar(after).contains("no clean end")
+
+    let changed = fine.clone()
+    changed.set(0, 'q')
+    assert refused_tar(changed).contains("a wrong checksum")
+
+    let cut = fine.clone()
+    cut.truncate(fine.len() - 1024)
+    assert refused_tar(cut).contains("no clean end")
+}
+
+/// The parts of a made-up program for macOS that a test changes.
+struct Mach {
+    magic: u32 = 0xfeedfacf
+    cpu: u32 = 0x0100000c
+    subtype: u32 = 0
+    kind: u32 = 2
+    /// Added to the number of load commands and to their size.
+    more_commands: u32 = 0
+    more_size: u32 = 0
+    segment: str = "__TEXT"
+    segment_size: u64 = 1024
+    sections: u32 = 0
+    symbol: u8 = 0x01
+    symbols: u32 = 1
+    loader: str = "/usr/lib/dyld"
+    library: str = "/usr/lib/libSystem.B.dylib"
+    /// Where the name of the library starts in its command.
+    library_at: u32 = 24
+    platform: u32 = 1
+    oldest: u32 = 0x001a0000
+    start: u64 = 768
+    signature: u32 = 0xfade0cc0
+    signature_size: u32 = 16
+    /// The length that the signature itself names.
+    signature_length: u32 = 16
+    /// Each load command fills up to a multiple of this.
+    align: u64 = 8
+    /// One more load command with this text, or 0 for none.
+    extra: u32 = 0
+    extra_text: str = ""
+    /// The load command to leave out, or 0 for none.
+    without: u32 = 0
+}
+
+priv fn push_command(mut all: std.bytes.Bytes, m: Mach, command: u32, content: [u8]) -> u32 {
+    if m.without == command { return 0 }
+    let padded = (content.len() + m.align - 1) / m.align * m.align
+    all.push_u32_le(command)
+    all.push_u32_le((padded + 8).to_u32())
+    all.push_bytes(content)
+    for _ in content.len()..padded { all.push_byte(0) }
+    1
+}
+
+priv fn mach_segment(name: str, from: u64, size: u64, sections: u32) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    push_field(mut b, name, 16)
+    b.push_u64_le(0)
+    b.push_u64_le(size)
+    b.push_u64_le(from)
+    b.push_u64_le(size)
+    b.push_u32_le(5)
+    b.push_u32_le(5)
+    b.push_u32_le(sections)
+    b.push_u32_le(0)
+    b
+}
+
+/// A command with a text: its place, `gap` bytes of numbers, the text and a NUL.
+priv fn mach_named(at: u32, gap: u64, text: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(at)
+    for _ in 0..gap { b.push_byte(0) }
+    b.push_str(text)
+    b.push_byte(0)
+    b
+}
+
+priv fn mach_numbers(all: Vec<u32>) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    for value in all { b.push_u32_le(value) }
+    b
+}
+
+/// A small Mach-O file: 1024 bytes of header, commands and code, then a symbol, its name, a
+/// signature and text. Its last segment covers everything after the code.
+priv fn mach(m: Mach, text: str) -> Vec<u8> {
+    let c = std.bytes.Bytes.new()
+    let count: u32 = 0
+    count += push_command(mut c, m, 0x19, mach_segment(m.segment, 0, m.segment_size, m.sections))
+    count += push_command(mut c, m, 0x19, mach_segment("__LINKEDIT", 1024, 40 + text.len(), 0))
+    count += push_command(mut c, m, 0x02, mach_numbers([1024, m.symbols, 1040, 8]))
+    count += push_command(mut c, m, 0x0e, mach_named(12, 0, m.loader))
+    count += push_command(mut c, m, 0x32, mach_numbers([m.platform, m.oldest, 0x001a0000, 0]))
+    let start = std.bytes.Bytes.new()
+    start.push_u64_le(m.start)
+    start.push_u64_le(0)
+    count += push_command(mut c, m, 0x80000028, start)
+    count += push_command(mut c, m, 0x0c, mach_named(m.library_at, 12, m.library))
+    count += push_command(mut c, m, 0x1d, mach_numbers([1048, m.signature_size]))
+    if m.extra != 0 { count += push_command(mut c, m, m.extra, mach_named(m.extra_at(), m.extra_gap(), m.extra_text)) }
+
+    let b = std.bytes.Bytes.new()
+    for value in [m.magic, m.cpu, m.subtype, m.kind, count + m.more_commands] { b.push_u32_le(value) }
+    b.push_u32_le(c.len().to_u32() + m.more_size)
+    b.push_u32_le(0x00200085)
+    b.push_u32_le(0)
+    b.push_bytes(c)
+    while b.len() < 1024 { b.push_byte(0) }
+    b.push_u32_le(1)
+    b.push_byte(m.symbol)
+    b.push_byte(0)
+    b.push_u16_le(0)
+    b.push_u64_le(0)
+    b.push_str("\0_exit\0\0")
+    b.push_u32_be(m.signature)
+    b.push_u32_be(m.signature_length)
+    b.push_u64_le(0)
+    b.push_str(text)
+    b.into_vec()
+}
+
+/// A library has three numbers between the place of its name and the name.
+priv fn Mach.is_library(m: Mach) -> bool {
+    m.extra != 0x8000001c && m.extra != 0x27
+}
+
+priv fn Mach.extra_at(m: Mach) -> u32 {
+    if m.is_library() { 24 } else { 12 }
+}
+
+priv fn Mach.extra_gap(m: Mach) -> u64 {
+    if m.is_library() { 12 } else { 0 }
+}
+
+priv fn refused_mach(m: Mach, text: str = "x") -> str {
+    try {
+        check_program(System.MacosArm64, "it", mach(m, text))?
+        ""
+    } catch {
+        Refused { why } => why.clone(),
+    }
+}
+
+test "a fine archive for macOS passes" {
+    let fine = tar_of(entries(mach(Mach {}, FINE)))
+    assert refused_tar(fine, System.MacosArm64) == ""
+    assert refused_tar(fine).contains("not an ELF program")
+    let linux = tar_of(entries(elf(Shape {}, FINE)))
+    assert refused_tar(linux, System.MacosArm64).contains("not a 64-bit Mach-O program")
+}
+
+test "stops a program for macOS that shows something" {
+    for case in [
+        ("at /Users/robin/putemu/src/main.blood", "a home folder"),
+        ("/private/var/folders/x1/T/putilator-package.abc/", "a home folder"),
+        ("connect to 192.168.1.20:80", "a private host"),
+        ("http://robins-mac.local/", "a private host"),
+        ("ghp_abcdefghijklmnopqrstuvwxyz0123456789", "a token"),
+        ("\0__RNvCs1234_4core\0", "symbols"),
+        ("\0__ZN4core3fmt\0", "symbols"),
+        ("\0/srv/build/main.blood", "the machine that built it"),
+    ] {
+        let why = refused_tar(tar_of(entries(mach(Mach {}, case.0))), System.MacosArm64)
+        assert why.contains(case.1)
+    }
+    // The names of Linux libraries mean nothing on macOS.
+    assert refused_mach(Mach {}, "/lib64/ld-linux-x86-64.so.2 libc.so.6") == ""
+}
+
+test "stops a file that is no program for Apple silicon" {
+    // Both byte orders, 32 bits and a file for many machines.
+    for magic in [0xcffaedfeu32, 0xfeedfaceu32, 0xbebafecau32, 0xcafebabeu32, 0xbfbafecau32] {
+        assert refused_mach(Mach { magic: magic }).contains("not a 64-bit Mach-O program")
+    }
+    assert refused_mach(Mach { cpu: 0x01000007 }).contains("another machine")
+    assert refused_mach(Mach { subtype: 2 }).contains("another machine")
+    assert refused_mach(Mach { subtype: 0x80000002 }).contains("another machine")
+    for kind in [1u32, 6u32, 8u32] {
+        assert refused_mach(Mach { kind: kind }).contains("not a program")
+    }
+    assert refused_mach(Mach { platform: 2 }).contains("not for macOS")
+    assert refused_mach(Mach { oldest: 0x000e0400 }).contains("target macOS 26.0")
+    assert refused_mach(Mach { oldest: 0x000f0001 }).contains("target macOS 26.0")
+    assert refused_mach(Mach { oldest: 0x000e0401 }).contains("target macOS 26.0")
+    assert refused_mach(Mach { oldest: 0x001a0000 }) == ""
+    assert refused_mach(Mach { oldest: 0x001a0001 }).contains("target macOS 26.0")
+}
+
+test "stops a program for macOS with a missing part" {
+    for case in [
+        (0x19u32, "no start"),
+        (0x0eu32, "does not load macOS"),
+        (0x0cu32, "does not load macOS"),
+        (0x32u32, "does not name its macOS"),
+        (0x80000028u32, "no start"),
+        (0x1du32, "no signature"),
+    ] {
+        assert refused_mach(Mach { without: case.0 }).contains(case.1)
+    }
+    assert refused_mach(Mach { without: 0x02 }) == ""
+}
+
+test "stops a program that needs more than macOS" {
+    for library in [
+        "@rpath/libthing.dylib",
+        "@executable_path/libthing.dylib",
+        "/opt/homebrew/lib/libthing.dylib",
+        "/usr/local/lib/libthing.dylib",
+        "/usr/lib/../local/lib/libthing.dylib",
+        "libthing.dylib",
+        "",
+    ] {
+        for command in [0x0cu32, 0x20u32, 0x80000018u32, 0x8000001fu32, 0x80000023u32] {
+            assert refused_mach(Mach { extra: command, extra_text: library.clone() }).contains("macOS does not have")
+        }
+    }
+    let framework = "/System/Library/Frameworks/Security.framework/Versions/A/Security"
+    assert refused_mach(Mach { extra: 0x0c, extra_text: framework }) == ""
+    assert refused_mach(Mach { extra: 0x8000001c, extra_text: "/usr/lib" }).contains("a path to libraries")
+    assert refused_mach(Mach { extra: 0x27, extra_text: "DYLD_LIBRARY_PATH=/tmp" }).contains("a path to libraries")
+    assert refused_mach(Mach { loader: "/usr/local/lib/dyld" }).contains("another loader")
+}
+
+test "stops a program for macOS with names in it" {
+    // Imports and exports: undefined, a section and an absolute value.
+    for symbol in [0x01u8, 0x0fu8, 0x03u8] {
+        assert refused_mach(Mach { symbol: symbol }) == ""
+    }
+    // Local, private and debug entries: a file, an object and a function.
+    for symbol in [0x0eu8, 0x02u8, 0x1eu8, 0x1fu8, 0x64u8, 0x66u8, 0x24u8, 0x20u8] {
+        assert refused_mach(Mach { symbol: symbol }).contains("symbols")
+    }
+    assert refused_mach(Mach { segment: "__DWARF" }).contains("symbols")
+}
+
+test "stops broken load commands" {
+    assert refused_mach(Mach { more_commands: 1 }).contains("broken load commands")
+    assert refused_mach(Mach { more_commands: 0xfffffff0 }).contains("broken load commands")
+    assert refused_mach(Mach { more_size: 8 }).contains("broken load commands")
+    assert refused_mach(Mach { more_size: 0x7fffffff }).contains("broken load commands")
+    assert refused_mach(Mach { sections: 1 }).contains("a broken load command")
+    assert refused_mach(Mach { sections: 0xffffffff }).contains("a broken load command")
+    assert refused_mach(Mach { segment_size: 0xffffffffffffffff }).contains("a segment outside the file")
+    assert refused_mach(Mach { library_at: 8 }).contains("a broken load command")
+    assert refused_mach(Mach { library_at: 0xffffffff }).contains("a broken load command")
+    assert refused_mach(Mach { symbols: 0xffffffff }).contains("a broken symbol table")
+    assert refused_mach(Mach { start: 0 }).contains("no start")
+    assert refused_mach(Mach { start: 1024 }).contains("no start")
+    assert refused_mach(Mach { start: 0xffffffffffffffff }).contains("no start")
+    assert refused_mach(Mach { align: 1 }).contains("broken load commands")
+    assert refused_mach(Mach { signature: 0xfade0c02 }).contains("a broken signature")
+    assert refused_mach(Mach { signature_length: 17 }).contains("a broken signature")
+    assert refused_mach(Mach { signature_size: 4, signature_length: 4 }).contains("a broken signature")
+    assert refused_mach(Mach { signature_size: 8 }).contains("a broken signature")
+    assert refused_mach(Mach { signature_size: 0xffffffff }).contains("a broken signature")
+
+    // The size of the first command: nothing, too small, uneven and past the end.
+    for size in [0u8, 4u8, 8u8, 73u8, 255u8] {
+        let b = std.bytes.Bytes.new()
+        b.push_bytes(mach(Mach {}, "x"))
+        b.set(36, size)
+        let why = try {
+            check_macho("it", b.view_of())?
+            ""
+        } catch {
+            Refused { why } => why.clone(),
+        }
+        assert why.contains("broken load command")
+    }
+}
+
+test "a cut or changed program for macOS does not trap" {
+    let whole = mach(Mach {}, "")
+    for size in 0..whole.len() {
+        let cut = try {
+            check_macho("it", whole.view_of()[0..size])?
+            false
+        } catch {
+            Refused { .. } => true,
+        }
+        assert cut
+    }
+    // Any byte of the header and the commands may be wrong. The answer may be either one.
+    for at in 0..600 {
+        for value in [0u8, 0x7fu8, 0xffu8] {
+            let changed = whole.clone()
+            changed[at] = value
+            let _ = try {
+                check_macho("it", changed)?
+                true
+            } catch {
+                Refused { .. } => false,
+            }
+        }
+    }
+}
+
+test "a load command too short for its kind does not trap at the end of the file" {
+    for command in [0x02u32, 0x0cu32, 0x0eu32, 0x19u32, 0x1du32, 0x32u32, 0x80000028u32] {
+        for size in [0u32, 8u32] {
+            let file = mach_numbers([0xfeedfacf, 0x0100000c, 0, 2, 1, 8, 0, 0, command, size])
+            let why = try {
+                check_macho("it", file.view_of())?
+                ""
+            } catch {
+                Refused { why } => why.clone(),
+            }
+            assert why.contains("a broken load command")
+        }
+    }
+}

@@ -1,0 +1,145 @@
+namespace putilator
+
+priv const TRASH_DEFAULT_PAGE: u64 = 33
+/// Eleven made-up days, in seconds.
+priv const TRASH_KEPT: i64 = 950_400
+/// The last date with a year of four digits: 9999-12-30T22:00:00.
+priv const TRASH_LAST_DATE: i64 = 253_402_207_200
+
+/// The fields of a file that it still has in the trash.
+priv const TRASH_FIELDS: [str; 11] = [
+    "content_type",
+    "created_at",
+    "extension",
+    "file_type",
+    "first_accessed_at",
+    "folder_type",
+    "icon",
+    "id",
+    "name",
+    "parent_id",
+    "screenshot",
+]
+
+priv fn trash_answer(mut w: World, c: Call) -> Reply fails { FilesRefusal } {
+    match c.operation {
+        "trash.list" => trash_list(w, c),
+        "trash.list.continue" => {
+            let from = trash_cursor(c)?
+            ok(trash_page(w, c, from.0, files_page_size(c) ?? from.1))
+        }
+        "trash.restore" => trash_restore(mut w, c)?,
+        "trash.delete" => trash_delete(mut w, c)?,
+        "trash.empty" => {
+            w.files.trash.clear()
+            organize_done()
+        }
+        _ => unknown("putemu does not answer ${c.operation} yet"),
+    }
+}
+
+priv fn trash_entry_size(entry: Trashed) -> u64 {
+    let size: u64 = 0
+    for file in entry.files {
+        if file.kind != "FOLDER" { size += file_size(file) }
+    }
+    size
+}
+
+priv fn trash_list(w: World, c: Call) -> Reply {
+    let size: u64 = 0
+    for entry in w.files.trash { size += trash_entry_size(entry) }
+    let page = trash_page(w, c, 0, files_page_size(c) ?? TRASH_DEFAULT_PAGE)
+    ok("$page,\"total\":${w.files.trash.len()},\"trash_size\":$size")
+}
+
+/// Where the next page starts, and the size of the page before it.
+priv fn trash_cursor(c: Call) -> (u64, u64) fails { FilesRefusal } {
+    let parts = (c.form.get("cursor") ?? "").splitn(":", 3)
+    if parts.len() == 3 && parts[0] == "putemu-trash" {
+        if files_number(parts[1]) is .Some(start) {
+            if files_number(parts[2]) is .Some(size) { return (start, size) }
+        }
+    }
+    fail FilesRefusal { reply: not_understood(400, "BadRequest") }
+}
+
+/// The `cursor` and the `files` of one page, the newest first.
+priv fn trash_page(w: World, c: Call, start: u64, size: u64) -> str {
+    let count = w.files.trash.len()
+    let end = if size > std.u64.MAX - start { std.u64.MAX } else { start + size }
+    let cursor = if end < count { quote("putemu-trash:$end:$size") } else { "null" }
+    let files: Vec<str> = []
+    for i in start..std.num.min(end, count) {
+        if trash_json(w, c, w.files.trash[count - 1 - i]) is .Some(file) { files.push(file.clone()) }
+    }
+    "\"cursor\":$cursor,\"files\":[${std.text.join(files, ",")}]"
+}
+
+priv fn trash_json(w: World, c: Call, entry: Trashed) -> Option<str> {
+    if entry.files.is_empty() { return .None }
+    let all = files_fields(w, c, entry.files[0], "")
+    let fields: Map<str, str> = Map.new()
+    for name in TRASH_FIELDS { fields.insert(name.clone(), all.get(name) ?? "null") }
+    if entry.files[0].kind == "FOLDER" { fields.insert("screenshot", "[null]") }
+    let expires = if entry.deleted_at > TRASH_LAST_DATE - TRASH_KEPT { TRASH_LAST_DATE } else { entry.deleted_at + TRASH_KEPT }
+    fields.insert("size", "${trash_entry_size(entry)}")
+    fields.insert("deleted_at", quote(time_text(entry.deleted_at)))
+    fields.insert("expiration_date", quote(time_text(expires)))
+    .Some(files_object(fields))
+}
+
+priv fn trash_index(files: Files, id: u64) -> Option<u64> {
+    for i in 0..files.trash.len() {
+        if !files.trash[i].files.is_empty() && files.trash[i].files[0].id == id { return .Some(i) }
+    }
+    .None
+}
+
+/// The chosen entries, or an error when one of them is not in the trash.
+priv fn trash_selected(w: World, c: Call) -> Vec<u64> fails { FilesRefusal } {
+    if (c.form.get("cursor") ?? "").is_empty() {
+        let ids = files_ids(c, "file_ids")?
+        for id in ids {
+            if trash_index(w.files, id) is .None {
+                fail FilesRefusal { reply: api_error(404, "TRASH_FILE_NOT_FOUND", "File not found in trash") }
+            }
+        }
+        return ids
+    }
+    // A cursor stands for the whole trash, not only for the pages after it.
+    let _ = trash_cursor(c)?
+    let excluded = files_ids(c, "exclude_ids")?
+    let chosen: Vec<u64> = []
+    for entry in w.files.trash {
+        if !entry.files.is_empty() && !excluded.contains(entry.files[0].id) { chosen.push(entry.files[0].id) }
+    }
+    chosen
+}
+
+/// Puts files back where they were, or into the root when that is gone.
+priv fn trash_restore(mut w: World, c: Call) -> Reply fails { FilesRefusal } {
+    let restored: Vec<u64> = []
+    for id in trash_selected(w, c)? {
+        let .Some(at) = trash_index(w.files, id) else { continue }
+        let entry = w.files.trash.remove(at) catch { NotFound {} => continue }
+        w.files.items.append_move(std.mem.take(mut entry.files))
+        restored.push(id)
+    }
+    w.files.items.sort_by { a, b => a.id.cmp(b.id) }
+    // A parent can come back after its child, so nothing looks for it before all are there.
+    for id in restored {
+        let .Some(at) = file_index(w.files, id) else { continue }
+        if file_index(w.files, w.files.items[at].parent) is .None { w.files.items[at].parent = 0 }
+        files_free_name(mut w.files, id, exact_time(c.now, c.micros))
+    }
+    organize_done()
+}
+
+priv fn trash_delete(mut w: World, c: Call) -> Reply fails { FilesRefusal } {
+    for id in trash_selected(w, c)? {
+        let .Some(at) = trash_index(w.files, id) else { continue }
+        let _ = w.files.trash.try_remove(at)
+    }
+    organize_done()
+}

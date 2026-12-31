@@ -1,0 +1,312 @@
+namespace putilator
+
+/// 2030-01-01T12:00:00Z
+priv const SHARING_TEST_NOON: i64 = 1_893_499_200
+
+priv fn sharing_test_world() -> World {
+    World { files: sample_files(), sharing: sample_sharing() }
+}
+
+priv fn sharing_test_owner(operation: str, id: u64) -> Call {
+    Call {
+        operation: operation.clone(),
+        id,
+        base: "http://putemu",
+        scope: "account",
+        session: 1,
+        now: SHARING_TEST_NOON,
+    }
+}
+
+priv fn sharing_test_guest(operation: str, link: u64, id: u64) -> Call {
+    Call { scope: "guest", session: link, ..sharing_test_owner(operation, id) }
+}
+
+priv fn sharing_test_text(reply: Reply) -> str { reply.body.to_str() ?? "not UTF-8" }
+
+/// Makes a link and answers with its id.
+priv fn sharing_test_share(mut w: World, file: u64) -> u64 {
+    let reply = sharing_reply(mut w, sharing_test_owner("sharing.links.create", file))
+    assert reply.status == 200
+    w.sharing.links_made
+}
+
+/// Asks for a guest's list with one option, or with none when `key` is empty.
+priv fn sharing_test_list(mut w: World, link: u64, key: str, value: str) -> Reply {
+    let c = sharing_test_guest("sharing.public.files", link, 0)
+    if !key.is_empty() { c.query.insert(key.clone(), value.clone()) }
+    sharing_reply(mut w, c)
+}
+
+/// The names of the listed files, in their order.
+priv fn sharing_test_names(reply: Reply) -> str {
+    let list = std.json.Value.parse(sharing_test_text(reply)) ?? { return "not JSON" }
+    let .Some(files) = list.get_view("files") else { return "no files" }
+    let names: Vec<str> = []
+    for i in 0..files.len() {
+        if files.at_view(i) is .Some(file) {
+            if file.get_view("name") is .Some(name) { names.push(name.as_str() ?? "") }
+        }
+    }
+    std.text.join(names, "|")
+}
+
+test "a new world has one friend until the account clears them" {
+    let w = sharing_test_world()
+    let before = sharing_test_text(sharing_reply(mut w, sharing_test_owner("friends.list", 0)))
+    assert before.contains("\"total\":1")
+    assert before.contains("\"id\":2,\"name\":\"kim\"")
+    assert before.contains("http://putemu/avatars/kim.png")
+    clear_friends(mut w.sharing)
+    let after = sharing_test_text(sharing_reply(mut w, sharing_test_owner("friends.list", 0)))
+    assert after.contains("\"total\":0,\"friends\":[]")
+}
+
+test "nobody asks for a friendship and nothing is shared" {
+    let w = sharing_test_world()
+    let requests = sharing_test_text(sharing_reply(mut w, sharing_test_owner("friends.requests", 0)))
+    assert requests == "{\"status\":\"OK\",\"friends\":[]}"
+    let count = sharing_test_text(sharing_reply(mut w, sharing_test_owner("friends.requests.count", 0)))
+    assert count == "{\"status\":\"OK\",\"count\":0}"
+    let shared = sharing_test_text(sharing_reply(mut w, sharing_test_owner("sharing.files", 0)))
+    assert shared == "{\"status\":\"OK\",\"shared\":[]}"
+}
+
+test "shared-with answers only for owned folders below the root" {
+    let w = sharing_test_world()
+    let owned = sharing_reply(mut w, sharing_test_owner("sharing.shared-with-v2", 103))
+    assert owned.status == 200
+    assert sharing_test_text(owned).contains("\"share_type\":\"friends\",\"shares\":[]")
+    assert sharing_reply(mut w, sharing_test_owner("sharing.shared-with-v2", 0)).status == 501
+    assert sharing_reply(mut w, sharing_test_owner("sharing.shared-with-v2", 1001)).status == 501
+    let missing = sharing_reply(mut w, sharing_test_owner("sharing.shared-with-v2", 999_999))
+    assert missing.status == 404
+    assert sharing_test_text(missing).contains("\"error_type\":\"NotFound\"")
+
+    let .Some(shows) = file_index(w.files, 102) else { fail NotFound {} }
+    w.files.items[shows].shared_by = "kim"
+    assert sharing_reply(mut w, sharing_test_owner("sharing.shared-with-v2", 102)).status == 501
+    assert sharing_reply(mut w, sharing_test_owner("sharing.shared-with-v2", 103)).status == 501
+}
+
+test "a link describes its file and lasts two days" {
+    let w = sharing_test_world()
+    let made = sharing_test_text(sharing_reply(mut w, sharing_test_owner("sharing.links.create", 1001)))
+    assert made.contains("\"created_at\":\"2030-01-01T12:00:00\"")
+    assert made.contains("\"expiration_date\":\"2030-01-03T12:00:00\"")
+    assert made.contains("\"push_token\":\"putemu-link-push-1\"")
+    assert made.contains("\"token\":\"putemu-link-1\"")
+    assert made.contains("\"file_type\":\"VIDEO\",\"id\":1001,\"name\":\"Northbound (2019).mp4\"")
+    let listed = sharing_test_text(sharing_reply(mut w, sharing_test_owner("sharing.links", 0)))
+    assert listed.contains("\"token\":\"putemu-link-1\"")
+}
+
+test "the root and a missing file get no link" {
+    let w = sharing_test_world()
+    let root = sharing_reply(mut w, sharing_test_owner("sharing.links.create", 0))
+    assert root.status == 400
+    assert sharing_test_text(root).contains("PUBLIC_SHARE_FOLDER_ROOT_NOT_ALLOWED")
+    let missing = sharing_reply(mut w, sharing_test_owner("sharing.links.create", 999_999))
+    assert missing.status == 404
+    assert sharing_test_text(missing).contains("\"extra\":{\"file_id\":999999}")
+    assert w.sharing.links.is_empty()
+    assert w.sharing.links_made == 0
+}
+
+test "revoking a link keeps the other link to the same folder" {
+    let w = sharing_test_world()
+    let first = sharing_test_share(mut w, 101)
+    let second = sharing_test_share(mut w, 101)
+    assert first != second
+    assert sharing_reply(mut w, sharing_test_owner("sharing.links.revoke", second)).status == 200
+    assert guest_session(w, "putemu-link-2", SHARING_TEST_NOON) is .None
+    assert guest_session(w, "putemu-link-1", SHARING_TEST_NOON) == .Some(first)
+    assert sharing_test_list(mut w, first, "", "").status == 200
+    assert sharing_test_list(mut w, second, "", "").status == 404
+    assert sharing_reply(mut w, sharing_test_owner("sharing.links.revoke", second)).status == 404
+
+    let third = sharing_test_share(mut w, 101)
+    assert third == 3
+    assert guest_session(w, "putemu-link-2", SHARING_TEST_NOON) is .None
+}
+
+test "a link ends at its last second and stays in the owner's list" {
+    let w = sharing_test_world()
+    let link = sharing_test_share(mut w, 101)
+    let end = SHARING_TEST_NOON + 172_800
+    assert guest_session(w, "putemu-link-1", end - 1) == .Some(link)
+    assert guest_session(w, "putemu-link-1", end) is .None
+    let late = Call { now: end, ..sharing_test_owner("sharing.links", 0) }
+    assert sharing_test_text(sharing_reply(mut w, late)).contains("putemu-link-1")
+}
+
+test "each link has its own end" {
+    let w = sharing_test_world()
+    let _ = sharing_test_share(mut w, 101)
+    let later = Call { now: SHARING_TEST_NOON + 60, ..sharing_test_owner("sharing.links.create", 101) }
+    assert sharing_reply(mut w, later).status == 200
+    let first_end = SHARING_TEST_NOON + 172_800
+    assert guest_session(w, "putemu-link-1", first_end) is .None
+    assert guest_session(w, "putemu-link-2", first_end) == .Some(2)
+}
+
+test "only the whole token of this world opens a link" {
+    let w = sharing_test_world()
+    let _ = sharing_test_share(mut w, 101)
+    for token in ["", "putemu-link-", "putemu-link-11", "putemu-link-push-1", "putemu-token", "putemu-world-2-link-1"] {
+        assert guest_session(w, token, SHARING_TEST_NOON) is .None
+    }
+    let other = World { number: 2, token: "putemu-world-2-token", ..sharing_test_world() }
+    let _ = sharing_test_share(mut other, 101)
+    assert guest_session(other, "putemu-world-2-link-1", SHARING_TEST_NOON) == .Some(1)
+    assert guest_session(other, "putemu-link-1", SHARING_TEST_NOON) is .None
+}
+
+test "a link follows the name of its file and ends with it" {
+    let w = sharing_test_world()
+    let _ = sharing_test_share(mut w, 1001)
+    let .Some(place) = file_index(w.files, 1001) else { fail NotFound {} }
+    w.files.items[place].name = "New.mp4"
+    let renamed = sharing_test_text(sharing_reply(mut w, sharing_test_owner("sharing.links", 0)))
+    assert renamed.contains("\"name\":\"New.mp4\"")
+    w.files.items.retain { file => file.id != 1001 }
+    let gone = sharing_test_text(sharing_reply(mut w, sharing_test_owner("sharing.links", 0)))
+    assert gone.contains("\"public_shares\":[]")
+    assert guest_session(w, "putemu-link-1", SHARING_TEST_NOON) is .None
+}
+
+test "a login is no guest, also when its number is the id of a link" {
+    let w = sharing_test_world()
+    let link = sharing_test_share(mut w, 101)
+    for operation in ["sharing.public", "sharing.public.files", "sharing.public.url", "sharing.public.stream", "sharing.public.mp4"] {
+        let c = Call { session: link, ..sharing_test_owner(operation, 1001) }
+        assert sharing_reply(mut w, c).status == 401
+    }
+}
+
+test "a guest lists only what is below the link" {
+    let w = sharing_test_world()
+    let link = sharing_test_share(mut w, 102)
+    let top = sharing_test_list(mut w, link, "", "")
+    assert sharing_test_names(top) == "Low Tide"
+    let body = sharing_test_text(top)
+    assert json_raw(json_raw(body, "parent"), "id") == "102"
+    assert json_raw(json_raw(body, "parent"), "parent_id") == "null"
+    let below = sharing_test_list(mut w, link, "parent_id", "103")
+    assert sharing_test_names(below) == "Low Tide – Episode 1.mp4|Low Tide – Episode 2.mp4"
+    assert json_raw(json_raw(sharing_test_text(below), "parent"), "parent_id") == "102"
+    for outside in ["0", "101", "1001", "999999", "-2", "x", ""] {
+        assert sharing_test_list(mut w, link, "parent_id", outside).status == 404
+    }
+}
+
+test "breadcrumbs begin at the link" {
+    let w = sharing_test_world()
+    let link = sharing_test_share(mut w, 102)
+    let c = sharing_test_guest("sharing.public.files", link, 0)
+    c.query.insert("breadcrumbs", "1")
+    let top = sharing_test_text(sharing_reply(mut w, c))
+    assert json_raw(top, "breadcrumbs") == "[]"
+    c.query.insert("parent_id", "103")
+    let below = sharing_test_text(sharing_reply(mut w, c))
+    assert json_raw(below, "breadcrumbs") == "[[102,\"Shows\"]]"
+    assert !below.contains("Your Files")
+    assert !sharing_test_text(sharing_test_list(mut w, link, "", "")).contains("breadcrumbs")
+}
+
+test "a list can choose types and refuses invented ones" {
+    let w = sharing_test_world()
+    let link = sharing_test_share(mut w, 101)
+    assert sharing_test_names(sharing_test_list(mut w, link, "file_type", "TEXT")) == "Northbound (2019).en.srt"
+    let both = sharing_test_list(mut w, link, "file_type", "VIDEO,TEXT")
+    assert sharing_test_names(both) == "Northbound (2019).en.srt|Northbound (2019).mp4"
+    assert sharing_test_names(sharing_test_list(mut w, link, "file_type", "PDF")) == ""
+    let wrong = sharing_test_list(mut w, link, "file_type", "VIDEO,INVENTED")
+    assert wrong.status == 400
+    assert sharing_test_text(wrong).contains("file_type")
+}
+
+test "a guest's list sorts numbers in names, and folders last by watch time" {
+    let w = sharing_test_world()
+    let link = sharing_test_share(mut w, 101)
+    w.files.items.retain { file => file.parent != 101 }
+    w.files.items.push(File { id: 3001, parent: 101, name: "Part 10.mp4", kind: "VIDEO", start_from: 5 })
+    w.files.items.push(File { id: 3002, parent: 101, name: "part 9.mp4", kind: "VIDEO", start_from: 7 })
+    w.files.items.push(File { id: 3003, parent: 101, name: "A folder", kind: "FOLDER" })
+    assert sharing_test_names(sharing_test_list(mut w, link, "sort_by", "NAME_ASC")) == "A folder|part 9.mp4|Part 10.mp4"
+    assert sharing_test_names(sharing_test_list(mut w, link, "sort_by", "NAME_DESC")) == "Part 10.mp4|part 9.mp4|A folder"
+    assert sharing_test_names(sharing_test_list(mut w, link, "sort_by", "WATCH_ASC")) == "Part 10.mp4|part 9.mp4|A folder"
+    assert sharing_test_names(sharing_test_list(mut w, link, "sort_by", "WATCH_DESC")) == "part 9.mp4|Part 10.mp4|A folder"
+}
+
+test "a guest's list never has a token of the owner" {
+    let w = sharing_test_world()
+    let link = sharing_test_share(mut w, 1001)
+    let c = sharing_test_guest("sharing.public.files", link, 0)
+    for option in ["codecs_parent", "media_info_parent", "mp4_status_parent", "video_metadata_parent", "stream_url_parent"] {
+        c.query.insert(option.clone(), "1")
+    }
+    let reply = sharing_reply(mut w, c)
+    let body = sharing_test_text(reply)
+    assert sharing_test_names(reply) == ""
+    let parent = json_raw(body, "parent")
+    assert json_text(parent, "stream_url") == "http://putemu/v2/public_share/files/1001/stream?oauth_token=putemu-link-1"
+    assert json_raw(parent, "need_convert") == "false"
+    assert json_raw(parent, "mp4_size") == "null"
+    assert json_raw(parent, "parent_id") == "null"
+    assert !body.contains("putemu-token")
+    assert !body.contains("download-token")
+}
+
+test "a guest gets the bytes of files below the link and of no others" {
+    let w = sharing_test_world()
+    let folder = sharing_test_share(mut w, 101)
+    let file = sharing_test_share(mut w, 1001)
+    let url = sharing_reply(mut w, sharing_test_guest("sharing.public.url", folder, 1001))
+    assert url.status == 200
+    assert json_text(sharing_test_text(url), "url") == "http://putemu/v2/public_share/files/1001/stream?oauth_token=putemu-link-1"
+    assert sharing_reply(mut w, sharing_test_guest("sharing.public.url", folder, 101)).status == 400
+    assert sharing_reply(mut w, sharing_test_guest("sharing.public.url", folder, 1002)).status == 200
+    for operation in ["sharing.public.url", "sharing.public.stream", "sharing.public.mp4"] {
+        assert sharing_reply(mut w, sharing_test_guest(operation, folder, 1003)).status == 404
+        assert sharing_reply(mut w, sharing_test_guest(operation, file, 1002)).status == 404
+        assert sharing_reply(mut w, sharing_test_guest(operation, file, 101)).status == 404
+        assert sharing_reply(mut w, sharing_test_guest(operation, file, 0)).status == 404
+    }
+}
+
+test "a guest's stream has the bytes and leaves no trace on the file" {
+    let w = sharing_test_world()
+    let link = sharing_test_share(mut w, 101)
+    let stream = sharing_reply(mut w, sharing_test_guest("sharing.public.stream", link, 1001))
+    assert stream.status == 200
+    assert stream.content_type == "video/mp4"
+    let .Some(place) = file_index(w.files, 1001) else { fail NotFound {} }
+    assert stream.body.len() == file_size(w.files.items[place])
+    assert w.files.items[place].first_accessed_at == ""
+}
+
+test "a video without a copy has no MP4 for a guest" {
+    let w = sharing_test_world()
+    let link = sharing_test_share(mut w, 101)
+    let copy = sharing_reply(mut w, sharing_test_guest("sharing.public.mp4", link, 1001))
+    assert copy.status == 404
+    assert sharing_test_text(copy).contains("MP4_NOT_FOUND")
+}
+
+test "a guest cannot have a lost file" {
+    let w = sharing_test_world()
+    let link = sharing_test_share(mut w, 101)
+    w.lost_files.push(1001)
+    for operation in ["sharing.public.url", "sharing.public.stream", "sharing.public.mp4"] {
+        let lost = sharing_reply(mut w, sharing_test_guest(operation, link, 1001))
+        assert lost.status == 410
+        assert sharing_test_text(lost).contains("\"file_id\":1001")
+    }
+    assert sharing_reply(mut w, sharing_test_guest("sharing.public.url", link, 1002)).status == 200
+}
+
+test "an operation of another area is unknown here" {
+    let w = sharing_test_world()
+    assert sharing_reply(mut w, sharing_test_owner("files.list", 0)).status == 501
+}

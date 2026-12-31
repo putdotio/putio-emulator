@@ -1,2 +1,3 @@
 /target/
 .tear-failures/
+/app/assets.blood

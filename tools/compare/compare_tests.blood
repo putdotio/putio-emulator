@@ -1,0 +1,317 @@
+/// Every value here is made up.
+namespace compare
+
+const JSON_TYPE: str = r#""headers": {"content-type": "application/json"}"#
+const LIVE_ACCOUNT: str = r#""account": {"token": "made-up-a1", "download_token": "made-up-d1", "username": "made-up-ann", "root": 90, "names": [{"id": 11, "name": "Films"}, {"id": 12, "name": "Films/a.mp4"}]}"#
+const OUR_ACCOUNT: str = r#""account": {"token": "made-up-a2", "download_token": "made-up-d2", "username": "made-up-bob", "root": 0, "names": [{"id": 1001, "name": "Films"}, {"id": 1002, "name": "Films/a.mp4"}]}"#
+const LIST: str = r#"{"name": "files.list", "method": "GET", "path": "/v2/files/list", "evidence": "live", "query": {}, "form": {}}"#
+const KNOWN_LOG: str = r#"{"method": "GET", "path": "/v2/files/list", "unknown": false, "unknown_options": []}"#
+
+priv fn ask(label: str, path: str, status: u64, body: str) -> str {
+    let start = "{\"question\": \"$label\", \"method\": \"GET\", \"path\": \"$path\", \"form\": \"\", \"status\": $status, "
+    "${start}${JSON_TYPE}, \"body\": {\"json\": $body}}"
+}
+
+priv fn live_file(questions: str) -> str {
+    let start = "{\"format\": \"putemu-capture-1\", \"origin\": \"synthetic\", \"side\": \"live\", "
+    "${start}${LIVE_ACCOUNT}, \"questions\": [$questions]}"
+}
+
+priv fn our_file(questions: str, operations: str, log: str) -> str {
+    let start = "{\"format\": \"putemu-capture-1\", \"origin\": \"synthetic\", \"side\": \"putemu\", "
+    "${start}${OUR_ACCOUNT}, \"questions\": [$questions], \"operations\": [$operations], \"log\": [$log]}"
+}
+
+/// The known differences, without the options that only a full list of operations has.
+priv fn small_tables() -> Tables {
+    Tables { known: known_differences(), not_sent: [], not_compared: answers_not_compared() }
+}
+
+/// Compares one question with a reply on each side.
+priv fn compare_one(label: str, live: str, ours: str) -> Report fails { Refused } {
+    let left = load(live_file(ask(label, "/v2/files/list", 200, live)), Role.Live)?
+    let right = load(our_file(ask(label, "/v2/files/list", 200, ours), LIST, KNOWN_LOG), Role.Putemu)?
+    compare_captures(left, right, small_tables())
+}
+
+priv fn why_refused(text: str, role: Role) -> str {
+    try {
+        let _ = load(text, role)?
+        "not refused"
+    } catch { Refused { reason } => reason.clone() }
+}
+
+priv fn why_refused_both(text: str) -> str {
+    try {
+        let _ = load_both(text)?
+        "not refused"
+    } catch { Refused { reason } => reason.clone() }
+}
+
+/// All problems in one text, so a test sees every one of them.
+priv fn problems(operations: Vec<Operation>, asked: Vec<Asked>, excuses: Vec<Excuse>) -> str {
+    std.text.join(unproven(operations, asked, excuses), "; ")
+}
+
+priv fn asked(question: str, path: str, query: str, form: str) -> Asked {
+    Asked { question: question.clone(), method: "GET", path: path.clone(), query: query.clone(), form: form.clone(), answered: true }
+}
+
+priv fn operation(name: str, evidence: Evidence, move settings: Vec<Setting>) -> Operation {
+    Operation { name: name.clone(), method: "GET", path: "/v2/files/{id}", evidence, settings: move settings }
+}
+
+priv fn account_of(root: u64) -> Account {
+    let names: Map<u64, str> = Map.new()
+    names.insert(12, "Films/a.mp4")
+    Account { token: "made-up-a", download_token: "made-up-d", username: "made-up-ann", root, names: move names }
+}
+
+test "two accounts with the same files do not differ" {
+    let live = r#"{"files": [{"id": 12, "parent_id": 90, "at": "2020-01-02T03:04:05", "key": "abc", "again": {"cursor": "abc"}, "owner": "made-up-ann", "link": "https://api.put.io/v2/files/12/stream?oauth_token=made-up-d1"}], "breadcrumbs": [[90, "putemu-fixture"], [11, "Films"]]}"#
+    let ours = r#"{"files": [{"id": 1002, "parent_id": 0, "at": "2021-11-12T13:14:15", "key": "xyz", "again": {"cursor": "xyz"}, "owner": "made-up-bob", "link": "http://127.0.0.1:7888/v2/files/1002/stream?oauth_token=made-up-d2"}], "breadcrumbs": [[1001, "Films"]]}"#
+    let report = compare_one("list a folder", live, ours)?
+    assert report.is_clean
+    assert report.text.contains("1 questions, 0 known and 0 new differences, 0 unproven")
+    assert report.text.contains("This proves nothing about put.io itself")
+}
+
+test "a wrong token or a wrong use of a key differs" {
+    let live = r#"{"link": "https://api.put.io/v2/files/12/stream?oauth_token=made-up-d1", "a": {"key": "x"}, "b": {"key": "x"}}"#
+    let ours = r#"{"link": "http://127.0.0.1:7888/v2/files/1002/stream?oauth_token=made-up-a2", "a": {"key": "y"}, "b": {"key": "z"}}"#
+    let report = compare_one("list a folder", live, ours)?
+    assert !report.is_clean
+    assert report.text.contains("body link is an address with other values of its options")
+    assert report.text.contains("body b key has another value")
+    assert !report.text.contains("body a key")
+}
+
+test "a difference shows its place and no value of either side" {
+    let live = r#"{"files": [{"name": "secret-live", "size": 987654, "crc32": "1a2b", "on": true, "gone": null}], "more": [1, 2, 3], "user-81726354": 1}"#
+    let ours = r#"{"files": [{"name": "secret-ours", "size": "123456", "on": false, "extra": 5}], "more": [1, 2]}"#
+    let text = compare_one("list a folder", live, ours)?.text
+    assert text.contains("NEW    question 1 (list a folder): body files 0 name has another value\n")
+    assert text.contains("body files 0 size is a number live and text in putemu\n")
+    assert text.contains("body files 0 on has another value\n")
+    assert text.contains("body files 0 crc32 is missing in putemu\n")
+    assert text.contains("body files 0 gone is missing in putemu\n")
+    assert text.contains("body files 0 extra is only in putemu\n")
+    assert text.contains("body more has more items live than in putemu\n")
+    assert text.contains("body <hidden name> is missing in putemu\n")
+    for value in ["secret", "987654", "123456", "1a2b", "81726354"] { assert !text.contains(value) }
+}
+
+test "a label, a path and an option with a value of the account are hidden" {
+    assert safe_text("list a folder + every flag True") == "list a folder + every flag True"
+    assert safe_text("page of 81726354") == HIDDEN_TEXT
+    assert safe_text("files of made-up-ann") == HIDDEN_TEXT
+    assert safe_text("ann@example.com") == HIDDEN_TEXT
+    assert safe_text("see https://example.com") == HIDDEN_TEXT
+    assert safe_text("key AbCdEfGhIjKlMnOpQrStUv") == HIDDEN_TEXT
+    assert safe_name("video_metadata") == "video_metadata"
+    assert safe_name("Northbound.mp4") == HIDDEN_NAME
+    assert path_shape("/v2/files/81726354/stream?oauth_token=x") == "/*/files/*/stream"
+}
+
+test "a known difference covers only its own question and fields" {
+    let live = r#"{"status": "ERROR", "error_message": "live words", "error_type": "A"}"#
+    let ours = r#"{"status": "ERROR", "error_message": "our words", "error_type": "B"}"#
+    let known_one = compare_one("list only NOPE", live, ours)?.text
+    assert known_one.contains("known  question 1 (list only NOPE): body error_message has another value: $OWN_WORDS\n")
+    assert known_one.contains("NEW    question 1 (list only NOPE): body error_type has another value\n")
+    let other = compare_one("list a folder", live, ours)?.text
+    assert other.contains("NEW    question 1 (list a folder): body error_message has another value\n")
+    assert !other.contains("words")
+}
+
+test "questions in another order or number differ" {
+    let one = ask("one", "/v2/files/list", 200, "{\"a\": 1}")
+    let two = ask("two", "/v2/files/list", 200, "{\"a\": 1}")
+    let live = load(live_file("$one, $two"), Role.Live)?
+    let ours = load(our_file(two, LIST, KNOWN_LOG), Role.Putemu)?
+    let text = compare_captures(live, ours, small_tables()).text
+    assert text.contains("NEW    question 1 (one): question is not the same on both sides\n")
+    assert text.contains("NEW    all questions: number is not the same on both sides\n")
+}
+
+test "numbers of another form differ only when a client can see it" {
+    assert is_same(.Number("1.0"), .Number("1.00"))
+    assert !is_same(.Number("1"), .Number("1.0"))
+    assert !is_same(.Number("1"), .Text("1"))
+    assert is_same(.Null, .Null) && !is_same(.Null, .Bool(false))
+}
+
+test "text of a video list keeps its form and loses its values" {
+    let account = account_of(0)
+    let keys: Vec<str> = []
+    assert plain_text(account, "#EXT-X-BYTERANGE:12@34", mut keys) == "#EXT-X-BYTERANGE:<range>"
+    assert plain_text(account, "2020-01-02 03:04:05", mut keys) == "<time 0000-00-00 00:00:00>"
+    assert plain_text(account, "2020-01-02", mut keys) == "2020-01-02"
+    let line = "URI=\"https://a.put.io/hls/stream/k1/12?u=9&x=1\",N"
+    assert plain_text(account, line, mut keys) == "URI=\"<put.io>/hls/stream/<key 1>/<Films/a.mp4>?u=<key>&x=1\",N"
+    let frames = "#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=77,URI=\"https://a.put.io/hls/stream/k1/b\""
+    assert plain_text(account, frames, mut keys) == "#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=<number>,URI=\"<put.io>/hls/stream/<key 1>/b\""
+    assert std.text.join(lines_of("a\r\nb\n"), "|") == "a|b"
+}
+
+test "a search and the history keep only what the samples have" {
+    let live = r#"{"files": [{"id": 777, "name": "own file"}, {"id": 12, "name": "a.mp4"}], "total": 2}"#
+    let ours = r#"{"files": [{"id": 1002, "name": "a.mp4"}], "total": 1}"#
+    assert compare_one("search northbound", live, ours)?.is_clean
+    assert !compare_one("list a folder", live, ours)?.is_clean
+    let events = r#"{"events": [{"type": "upload", "x": 1}, {"type": "transfer_completed", "id": 5, "file_id": null}]}"#
+    let sample = r#"{"events": [{"type": "transfer_completed", "id": 1, "file_id": 1002}]}"#
+    assert compare_one("history", events, sample)?.is_clean
+    let without_id = r#"{"events": [{"type": "transfer_completed", "file_id": 1002}]}"#
+    assert compare_one("history", events, without_id)?.text.contains("body events 0 id is missing in putemu")
+}
+
+test "a list that is missing is not a list" {
+    assert compare_one("transfers", r#"{"transfers": [{"id": 1}]}"#, r#"{"transfers": []}"#)?.is_clean
+    assert !compare_one("transfers", r#"{"transfers": [{"id": 1}]}"#, "{\"status\": \"OK\"}")?.is_clean
+}
+
+test "only eight letters and digits are the code of a taken name" {
+    assert without_code(.Text("new a1B2c3D4.srt"), "new ", ".srt") == .Some("new <code>.srt")
+    assert without_code(.Text("new a1B2c3.srt"), "new ", ".srt") is .None
+    assert without_code(.Text("new a1B2c3-4.srt"), "new ", ".srt") is .None
+}
+
+test "every form of a flag needs a question" {
+    let flags: Vec<Setting> = [Setting { place: .Query, name: "total", kind: .Flag }]
+    let operations: Vec<Operation> = [operation("files.details", .Live, move flags)]
+    let all: Vec<Asked> = [asked("plain", "/v2/files/1", "", "")]
+    for value in FLAG_VALUES { all.push(asked("flag", "/v2/files/1", "total=$value", "")) }
+    assert unproven(operations, all, []).is_empty()
+    let _ = all.remove(0)?
+    assert problems(operations, all, []) == "no question covers files.details without total"
+    let _ = all.remove(0)?
+    assert unproven(operations, all, []).contains("no question covers files.details with total=1")
+}
+
+test "an option that no question sends needs a reason, and only then" {
+    let kinds: Vec<Setting> = [Setting { place: .Form, name: "kind", kind: .OneOf(["A", "B"]) }, Setting { place: .Form, name: "cursor", kind: .Other }]
+    let operations: Vec<Operation> = [operation("files.move", .Live, move kinds)]
+    let half: Vec<Asked> = [asked("a", "/v2/files/1", "", "kind=A")]
+    assert problems(operations, half, []) == "no question covers files.move kind=B; no question covers files.move cursor"
+    let excuses: Vec<Excuse> = [excuse("files.move", "kind=B", NEXT), excuse("files.move", "cursor", CURSOR)]
+    assert unproven(operations, half, excuses).is_empty()
+    let full: Vec<Asked> = [asked("a", "/v2/files/1", "", "kind=A"), asked("b", "/v2/files/1", "", "kind=B")]
+    assert problems(operations, full, excuses) == "a question covers files.move kind=B, so its reason must go"
+    // Without an answer the operation itself is the problem, and its reasons say nothing.
+    assert problems(operations, [], excuses) == "no question covers files.move"
+    let gone = unproven([operation("files.other", .Assumed, [])], [], excuses)
+    assert gone.len() == 2 && gone[0].contains("do not have files.move as live")
+}
+
+test "only live evidence is a claim" {
+    // At 5aa4128 putemu has no history.torrent. Later it is documented, which this must not call proven.
+    assert unproven([operation("history.torrent", .Documented, [])], [], []).is_empty()
+    assert unproven([operation("history.torrent", .Assumed, [])], [], []).is_empty()
+    assert problems([operation("history.torrent", .Live, [])], [], []) == "no question covers history.torrent"
+}
+
+test "a question proves something only when both sides answered it" {
+    let ours: Vec<Asked> = [asked("a", "/v2/files/1", "", ""), asked("a", "/v2/files/1", "", ""), asked("b", "/v2/files/1", "", "")]
+    let failed = asked("b", "/v2/files/1", "", "")
+    failed.answered = false
+    let both = answered_by_both(ours, [asked("a", "/v2/files/1", "", ""), move failed])
+    assert both[0].answered && !both[1].answered && !both[2].answered
+}
+
+test "an error or a reply that a known difference covers proves nothing" {
+    let error = ask("list a folder", "/v2/files/list", 404, "{\"status\": \"ERROR\"}")
+    let live = load(live_file(error), Role.Live)?
+    let ours = load(our_file(error, LIST, KNOWN_LOG), Role.Putemu)?
+    assert compare_captures(live, ours, small_tables()).text.contains("NEW    no question covers files.list\n")
+    let shared = compare_one("shared with you", r#"{"files": [1], "total": 1, "status": "OK"}"#, r#"{"files": [], "total": 0, "status": "OK"}"#)?
+    assert shared.text.contains("2 known and 0 new") && shared.text.contains("no question covers files.list")
+}
+
+test "a request that putemu does not know is reported without its values" {
+    let question = ask("list a folder", "/v2/files/list", 200, "{\"a\": 1}")
+    let log = r#"{"method": "GET", "path": "/v2/files/81726354", "unknown": true, "unknown_options": ["invisible", "81726354"]}"#
+    let live = load(live_file(question), Role.Live)?
+    let ours = load(our_file(question, LIST, log), Role.Putemu)?
+    let report = compare_captures(live, ours, small_tables())
+    assert !report.is_clean
+    assert report.text.contains("GET /*/files/* has a part that putemu does not know [invisible, <hidden name>]")
+    assert !report.text.contains("81726354")
+}
+
+test "refuses a file that can be real or is not complete" {
+    let question = ask("list a folder", "/v2/files/list", 200, "{\"a\": 1}")
+    let good = live_file(question)
+    assert why_refused(good, Role.Live) == "not refused"
+    assert why_refused(good.replace("made-up-a1", "REALTOKEN"), Role.Live).starts_with("token does not start with")
+    assert !why_refused(good.replace("made-up-a1", "REALTOKEN"), Role.Live).contains("REALTOKEN")
+    assert why_refused(good.replace("synthetic", "live"), Role.Live) == "the origin is not synthetic or sanitized"
+    assert why_refused(good, Role.Putemu) == "an object misses a name of the format"
+    assert why_refused(our_file(question, LIST, KNOWN_LOG), Role.Live) == "an object has a name that the format does not have"
+    assert why_refused(live_file(""), Role.Live) == "there are no questions"
+    assert why_refused(our_file(question, "", KNOWN_LOG), Role.Putemu) == "there are no operations"
+    assert why_refused(our_file(question, LIST, ""), Role.Putemu).starts_with("the log is empty")
+    assert why_refused(our_file(question, LIST.replace("\"live\"", "\"proven\""), KNOWN_LOG), Role.Putemu) == "an operation has evidence of an unknown kind"
+    assert why_refused(good.replace("{\"a\": 1}", "{\"a\": 1, \"a\": 2}"), Role.Live) == "an object has one name twice"
+    assert why_refused("$good x", Role.Live).starts_with("it is not JSON")
+}
+
+test "the program reads two files and says how it ended" {
+    let question = ask("list a folder", "/v2/files/list", 200, "{\"a\": 1}")
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.write_text("/live.json", live_file(question))?
+        std.sys.write_text("/putemu.json", our_file(question, LIST, KNOWN_LOG))?
+        assert run([]) == 2
+        assert run(["/live.json", "/missing.json"]) == 2
+        assert run(["/putemu.json", "/live.json"]) == 2
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+        // This list of operations is not complete, so the reasons have nothing to stand on.
+        assert run(["/live.json", "/putemu.json"]) == 1
+        let text = std.sys.Stdio.Capture.stdout_text()?
+        assert text.contains("0 new differences, 18 unproven")
+        assert text.contains("not compared  files.upload a .torrent file: $TORRENT\n")
+    }
+}
+
+test "replies of put.io are accepted only from standard input" {
+    let question = ask("list a folder", "/v2/files/list", 200, "{\"a\": 1}")
+    let real = live_file(question).replace("synthetic", "put.io")
+    let ours = our_file(question, LIST, KNOWN_LOG)
+    assert why_refused(real, Role.Live) == "replies of put.io must not be in a file"
+    assert why_refused_both("[$real, ${ours.replace("synthetic", "put.io")}]") == "only the live side can be put.io"
+    assert why_refused_both(real) == "standard input is not a list"
+    assert why_refused_both("[$real]") == "standard input has not exactly two sides"
+    assert why_refused_both("[$ours, $real]") == "an object has a name that the format does not have"
+    assert why_refused_both("[${real.replace("made-up-a1", "REALTOKEN")}, $ours]").starts_with("token does not start with")
+    let (left, right) = load_both("[$real, $ours]")?
+    let report = compare_captures(left, right, small_tables())
+    assert report.is_clean
+    assert report.text.contains("Live side put.io, putemu side synthetic. Only a clean run is evidence")
+    assert !report.text.contains("proves nothing")
+}
+
+test "a comparison with put.io shows no value of the account" {
+    let live = ask("list a folder", "/v2/files/list", 200, "{\"name\": \"secret-live\", \"user-81726354\": 987654}")
+    let mine = ask("list a folder", "/v2/files/list", 200, "{\"name\": \"made up\"}")
+    let real = live_file(live).replace("synthetic", "put.io")
+    let (left, right) = load_both("[$real, ${our_file(mine, LIST, KNOWN_LOG)}]")?
+    let report = compare_captures(left, right, small_tables())
+    assert !report.is_clean
+    assert report.text.contains("body name has another value\n")
+    for value in ["secret", "81726354", "987654"] { assert !report.text.contains(value) }
+}
+
+test "the program reads both sides from standard input" {
+    let question = ask("list a folder", "/v2/files/list", 200, "{\"a\": 1}")
+    let real = live_file(question).replace("synthetic", "put.io")
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("[$real, ${our_file(question, LIST, KNOWN_LOG)}]")
+        assert run(["-"]) == 1
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("Live side put.io")
+    }
+    provide { std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.feed_text("[]")
+        assert run(["-"]) == 2
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}

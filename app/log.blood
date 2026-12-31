@@ -1,0 +1,472 @@
+namespace putilator
+
+/// How many requests the log keeps.
+pub const LOG_ENTRIES: u64 = 10_000
+pub const LOG_RECORDS: u64 = 1000
+pub const LOG_RECORD_BYTES: u64 = 8_388_608
+priv const LOG_TEXT_BYTES: u64 = 200
+priv const LOG_OPTIONS: u64 = 20
+priv const LOG_HIDDEN: str = "unknown"
+
+/// What one request did. It has no token, header or body, and no option value except the
+/// number of a folder. The fields are in the order of the JSON, which is alphabetical.
+@derive(std.Json)
+pub struct LogEntry {
+    /// What a fault did so far, as JSON: `null`, `"lose_reply"` or `{"status":503}`.
+    /// `status` is the reply that the request had without a cut or a loss.
+    @std.Json(raw: true) pub fault: str = "null",
+    /// What the address names: a file, a folder or something else with an ID.
+    pub file: Option<u64> = .None,
+    pub method: str = "",
+    /// Counts from 1. A request has none before it ends.
+    pub number: u64 = 0,
+    pub operation: Option<str> = .None,
+    /// The template of a known operation, or the path itself.
+    pub path: str = "",
+    pub segment: Option<u64> = .None,
+    /// Nothing when no reply went out: the client left, or a fault ended the upload.
+    pub status: Option<u16> = .None,
+    /// `putemu` could not answer the request or ignored a part of it.
+    pub unknown: bool = false,
+    pub unknown_options: Vec<str> = [],
+}
+
+/// The requests of one world since its last reset.
+pub struct RequestLog {
+    /// Request `n` is at `(n - 1) % LOG_ENTRIES`, so a full log replaces its oldest one.
+    pub entries: Vec<LogEntry> = [],
+    pub count: u64 = 0,
+    /// Whole requests as JSON, without foreign tokens. Only a world that records has them.
+    pub records: Vec<str> = [],
+    pub record_bytes: u64 = 0,
+    pub records_dropped: u64 = 0,
+}
+
+/// The answer of `GET /_putemu/log`.
+@derive(std.Json)
+pub struct LogPage {
+    pub dropped: u64 = 0,
+    pub requests: Vec<LogEntry> = [],
+}
+
+/// A whole request before its tokens are hidden. Only `record_text` may turn it into text.
+pub struct SentRequest {
+    pub method: str = "",
+    pub path: str = "",
+    pub query: Map<str, str> = Map.new(),
+    /// The fields of a form. A JSON body fills them itself.
+    pub form: Map<str, str> = Map.new(),
+    /// The JSON body as sent, or `null` without one.
+    pub json: str = "null",
+    /// Why the body is not here.
+    pub body_missing: Option<str> = .None,
+    pub authorization: Option<str> = .None,
+}
+
+/// A request without a reply so far. `operation` is empty when `putemu` does not know it, and
+/// `path` is then the path itself instead of a template.
+pub fn log_begin(method: str, path: str, operation: str, file: Option<u64>, segment: Option<u64>) -> LogEntry {
+    let name: Option<str> = if operation.is_empty() { .None } else { .Some(operation.clone()) }
+    LogEntry { method: method.clone(), path: path.clone(), operation: move name, file, segment }
+}
+
+/// Notes the JSON of the fault that acted. The first one stays.
+pub fn LogEntry.mark(mut e: LogEntry, fault: str) {
+    if e.fault == "null" {
+        e.fault = fault.clone()
+    }
+}
+
+/// Puts an ended request into the log and returns it with its number, ready to print.
+/// `unknown` says that the reply names something `putemu` does not know.
+pub fn RequestLog.finish(mut log: RequestLog, begun: LogEntry, status: Option<u16>, unknown: bool) -> LogEntry {
+    let names: Vec<str> = []
+    let total: u64 = begun.unknown_options.len()
+    for i in 0..std.num.min<u64>(total, LOG_OPTIONS) {
+        names.push(log_shown(begun.unknown_options[i]))
+    }
+    if total > LOG_OPTIONS {
+        names.push("and ${total - LOG_OPTIONS} more")
+    }
+    log.count += 1
+    let entry: LogEntry = LogEntry {
+        fault: begun.fault.clone(),
+        file: begun.file,
+        method: log_shown(begun.method),
+        number: log.count,
+        operation: begun.operation.clone(),
+        path: log_shown(begun.path),
+        segment: begun.segment,
+        status,
+        unknown: unknown || total > 0,
+        unknown_options: move names,
+    }
+    let kept: LogEntry = entry.clone()
+    let slot: u64 = (log.count - 1) % LOG_ENTRIES
+    if slot < log.entries.len() {
+        log.entries[slot] = move kept
+    } else {
+        log.entries.push(move kept)
+    }
+    entry
+}
+
+/// Marks a request that is already in the log, because a fault can act on a reply under way.
+/// Numbers start again after a reset, so the caller first checks the generation of the world.
+pub fn RequestLog.mark(mut log: RequestLog, number: u64, fault: str) {
+    if number == 0 || number > log.count || log.count - number >= log.entries.len() {
+        return
+    }
+    let slot: u64 = (number - 1) % LOG_ENTRIES
+    if log.entries[slot].fault == "null" {
+        log.entries[slot].fault = fault.clone()
+    }
+}
+
+/// How many requests are gone from the log.
+pub fn RequestLog.dropped(log: RequestLog) -> u64 {
+    log.count - log.entries.len()
+}
+
+/// The answer of `GET /_putemu/log`, oldest request first.
+pub fn RequestLog.to_json(log: RequestLog) -> str {
+    let dropped: u64 = log.dropped()
+    let out: str = "{\"dropped\":${dropped},\"requests\":["
+    for i in 0..log.entries.len() {
+        if i > 0 {
+            out.push(",")
+        }
+        let slot: u64 = (dropped + i) % LOG_ENTRIES
+        out.push(std.json.encode(log.entries[slot]))
+    }
+    out.push("]}")
+    out
+}
+
+/// What a call sent. `sent_json` says whether the request had a JSON body, because `c.json` is
+/// `{}` without one. `missing` says why there is no body to show.
+pub fn sent_request(c: Call, sent_json: bool, missing: Option<str>) -> SentRequest {
+    let json: str = if sent_json { c.json.clone() } else { "null" }
+    SentRequest {
+        method: c.method.clone(),
+        path: c.path.clone(),
+        query: c.query.clone(),
+        form: c.form.clone(),
+        json: move json,
+        body_missing: missing.clone(),
+        authorization: c.headers.lookup("authorization"),
+    }
+}
+
+/// The JSON of a whole request. A token that `known` refuses could be a real one of put.io, so
+/// nobody gets to see it.
+pub fn record_text(r: SentRequest, known: str -> bool) -> str {
+    let missing: Option<str> = r.body_missing.clone()
+    let json: str = "null"
+    let form: str = "{}"
+    if missing.is_none() {
+        if r.json == "null" {
+            form = log_fields(r.form, r.path, known)
+        } else if log_parse(r.json) is .Some(body) {
+            if body is .Object { .. } {
+                json = log_value(body, known)
+                form = log_fields(log_json_fields(body, known), r.path, known)
+            } else {
+                missing = .Some("not a JSON object")
+            }
+        } else {
+            missing = .Some("putemu cannot read this JSON")
+        }
+    }
+    let authorization: Option<str> = .None
+    if r.authorization is .Some(header) {
+        authorization = .Some(log_authorization(header, known))
+    }
+    let out: str = "{\"authorization\":"
+    out.push(std.json.encode(authorization))
+    out.push(",\"body_missing\":")
+    out.push(std.json.encode(missing))
+    out.push(",\"form\":")
+    out.push(form)
+    out.push(",\"json\":")
+    out.push(json)
+    out.push(",\"method\":")
+    out.push(std.json.encode(r.method))
+    out.push(",\"path\":")
+    out.push(std.json.encode(r.path))
+    out.push(",\"query\":")
+    out.push(log_fields(r.query, r.path, known))
+    out.push("}")
+    out
+}
+
+/// Keeps the text of `record_text`, if this world records. The oldest ones make room.
+pub fn keep_record(mut w: World, record: str) {
+    if !w.record {
+        return
+    }
+    w.log.record_bytes += record.len()
+    w.log.records.push(record.clone())
+    let total: u64 = w.log.records.len()
+    let gone: u64 = 0
+    while total - gone > LOG_RECORDS || w.log.record_bytes > LOG_RECORD_BYTES {
+        w.log.record_bytes -= w.log.records[gone].len()
+        gone += 1
+    }
+    if gone > 0 {
+        w.log.records.drop_front(gone)
+        w.log.records_dropped += gone
+    }
+}
+
+/// The answer of `GET /_putemu/records`, or the error of a world that does not record.
+pub fn records_json(w: World) -> Result<str, str> {
+    if !w.record {
+        return .Err("this world does not record. Make one with `putemu world --record`")
+    }
+    .Ok("{\"dropped\":${w.log.records_dropped},\"requests\":[${std.text.join(w.log.records, ",")}]}")
+}
+
+/// The answer of `GET /_putemu/log`, for a command that prints it.
+priv fn log_page(reply: str) -> LogPage fails { std.json.Bad } {
+    std.json.decode<LogPage>(reply)?
+}
+
+/// One request as `putemu log` prints it.
+pub fn log_line(e: LogEntry) -> str {
+    let out: str = ""
+    if e.status is .Some(status) {
+        out.push("$status ")
+    } else {
+        out.push("--- ")
+    }
+    out.push(e.method)
+    let width: u64 = e.method.char_count()
+    while width < 4 {
+        out.push(" ")
+        width += 1
+    }
+    out.push(" ")
+    if e.operation is .Some(operation) {
+        out.push(operation)
+    } else {
+        out.push("${e.path}  <- putemu does not know this request")
+    }
+    if e.file is .Some(file) {
+        out.push(" $file")
+    }
+    if e.segment is .Some(segment) {
+        out.push(" segment $segment")
+    }
+    if !e.unknown_options.is_empty() {
+        out.push("  <- putemu ignored ${std.text.join(e.unknown_options, ", ")}")
+    } else if e.unknown && e.operation.is_some() {
+        out.push("  <- putemu does not know a part of this request")
+    }
+    if log_parse(e.fault) is .Some(fault) {
+        match fault {
+            .Str { value } => out.push("  <- fault $value"),
+            .Object { keys, values } => {
+                for i in 0..keys.len() {
+                    out.push("  <- fault ${keys.get(i)}=${std.json.encode(values.get(i))}")
+                }
+            },
+            _ => {},
+        }
+    }
+    out
+}
+
+/// One request as `putemu start` prints it: JSON with the address of its world, or a line that
+/// names the port of every world but the first.
+pub fn log_output(w: World, e: LogEntry, json: bool) -> str {
+    if json {
+        let text: str = std.json.encode(e)
+        let out: str = text[..text.len() - 1].clone()
+        out.push(",\"url\":\"http://127.0.0.1:${w.port}\"}")
+        return out
+    }
+    if w.number == 1 { log_line(e) } else { "[${w.port}] ${log_line(e)}" }
+}
+
+/// Text of a request that is safe to keep and to print. Control characters show as text.
+priv fn log_shown(text: str) -> str {
+    let out: str = ""
+    let at: u64 = 0
+    while at < text.len() {
+        let next = std.text.decode_char(text, at)
+        let letter: str = log_letter(next.c)
+        if out.len() + letter.len() > LOG_TEXT_BYTES {
+            out.push("…")
+            break
+        }
+        out.push(letter)
+        at += next.len
+    }
+    out
+}
+
+priv fn log_letter(letter: std.text.Char) -> str {
+    let c: u32 = letter
+    if c == 0 { return "\\0" }
+    if c == '\t' { return "\\t" }
+    if c == '\n' { return "\\n" }
+    if c == '\r' { return "\\r" }
+    if c == '\\' { return "\\\\" }
+    if log_is_invisible(letter) {
+        let hex: str = "\\u{"
+        hex.push_hex_u64(c.to_u64(), 1)
+        hex.push("}")
+        return hex
+    }
+    std.text.from_scalar(c)
+}
+
+/// Controls, formats, marks that change the letter before them, private letters and every space
+/// but the usual one.
+priv fn log_is_invisible(letter: std.text.Char) -> bool {
+    let c: u32 = letter
+    if c < 0x7f { return c < 0x20 }
+    if c <= 0xa0 || c == 0xad || std.text.is_term_hazard(c) { return true }
+    if std.text.mark_kind(letter) is .Some(kind) {
+        if kind == std.text.MarkKind.Nonspacing || kind == std.text.MarkKind.Enclosing {
+            return true
+        }
+    }
+    (c >= 0x600 && c <= 0x605)
+        || c == 0x6dd || c == 0x70f || c == 0x8e2 || c == 0x1680 || c == 0x180e
+        || (c >= 0x2000 && c <= 0x200f)
+        || c == 0x202f
+        || (c >= 0x205f && c <= 0x206f)
+        || c == 0x3000
+        || (c >= 0xe000 && c <= 0xf8ff)
+        || c == 0xfeff
+        || (c >= 0xfff0 && c <= 0xfffb)
+        || c >= 0xe0000
+}
+
+priv fn log_is_token(name: str) -> bool {
+    name == "oauth_token" || name == "access_token"
+}
+
+priv fn log_parse(text: str) -> Option<std.json.Value> {
+    try { .Some(std.json.decode<std.json.Value>(text)?) } catch { std.json.Bad { .. } => .None }
+}
+
+/// The options of an address or the fields of a form, as a JSON object with sorted names.
+priv fn log_fields(fields: Map<str, str>, path: str, known: str -> bool) -> str {
+    let names: Vec<str> = fields.keys()
+    names.sort()
+    let out: str = "{"
+    for i in 0..names.len() {
+        if i > 0 {
+            out.push(",")
+        }
+        let value: str = fields.lookup(names[i]) ?? ""
+        // The browser names the public link of a page with `id`.
+        let is_token: bool = log_is_token(names[i]) || (path == "/v2/public_share" && names[i] == "id")
+        let shown: str = if !is_token { log_text(value, known) } else if known(value) { value.clone() } else { LOG_HIDDEN.clone() }
+        out.push(std.json.encode(names[i]))
+        out.push(":")
+        out.push(std.json.encode(shown))
+    }
+    out.push("}")
+    out
+}
+
+/// The fields of a JSON object as text. The last one of a name counts.
+priv fn log_json_fields(body: std.json.Value, known: str -> bool) -> Map<str, str> {
+    let fields: Map<str, str> = Map.new()
+    if body is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let text: str = match values.get(i) {
+                .Str { value } => value.clone(),
+                _ => log_value(values.get(i), known),
+            }
+            fields.insert(keys.get(i).clone(), move text)
+        }
+    }
+    fields
+}
+
+/// Text can hold JSON. It stays exactly as sent when it cannot name a token.
+priv fn log_text(text: str, known: str -> bool) -> str {
+    let names_token: bool = text.contains("oauth_token") || text.contains("access_token")
+    if !names_token && !text.contains("\\u") {
+        return text.clone()
+    }
+    if log_parse(text) is .Some(sent) {
+        if sent is .List { .. } | .Object { .. } {
+            return log_value(sent, known)
+        }
+    }
+    if names_token { LOG_HIDDEN.clone() } else { text.clone() }
+}
+
+/// Compact JSON with sorted names and without foreign tokens. The last one of a name counts.
+priv fn log_value(v: std.json.Value, known: str -> bool) -> str {
+    match v {
+        .Str { value } => std.json.encode(log_text(value, known)),
+        .List { items } => {
+            let out: str = "["
+            for i in 0..items.len() {
+                if i > 0 {
+                    out.push(",")
+                }
+                out.push(log_value(items.get(i), known))
+            }
+            out.push("]")
+            out
+        },
+        .Object { keys, values } => {
+            let last: Map<str, u64> = Map.new()
+            for i in 0..keys.len() {
+                last.insert(keys.get(i).clone(), i)
+            }
+            let names: Vec<str> = last.keys()
+            names.sort()
+            let out: str = "{"
+            for i in 0..names.len() {
+                if i > 0 {
+                    out.push(",")
+                }
+                let at: u64 = last.lookup(names[i]) ?? 0
+                out.push(std.json.encode(names[i]))
+                out.push(":")
+                if log_is_token(names[i]) {
+                    out.push(log_token(values.get(at), known))
+                } else {
+                    out.push(log_value(values.get(at), known))
+                }
+            }
+            out.push("}")
+            out
+        },
+        .Null | .Bool { .. } | .Number { .. } => std.json.encode(v),
+    }
+}
+
+/// Only text can be a known token.
+priv fn log_token(v: std.json.Value, known: str -> bool) -> str {
+    if v is .Str { value } {
+        if known(value) {
+            return std.json.encode(value)
+        }
+    }
+    std.json.encode(LOG_HIDDEN)
+}
+
+/// The header stays when its token is known. Otherwise only a usual scheme stays.
+priv fn log_authorization(header: str, known: str -> bool) -> str {
+    let space: u64 = header.find(" ") ?? header.len()
+    let has_scheme: bool = space < header.len()
+    let token: str = if has_scheme { header[space + 1..].clone() } else { header.clone() }
+    if known(token) {
+        return header.clone()
+    }
+    let scheme: str = if has_scheme { header[..space].clone() } else { "" }
+    match std.text.ascii_lower_str(scheme) {
+        "bearer" | "token" | "basic" => "$scheme $LOG_HIDDEN",
+        _ => LOG_HIDDEN.clone(),
+    }
+}

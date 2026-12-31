@@ -1,0 +1,55 @@
+namespace putilator
+
+pub struct File {
+    pub id: u64 = 0,
+    pub parent: u64 = 0,
+    pub name: str = "",
+    pub kind: str = "FILE",
+    pub mime: str = "application/octet-stream",
+    pub created_at: str = "",
+    pub updated_at: str = "",
+    pub first_accessed_at: str = "",
+    pub sort_by: str = "",
+    pub shared_by: str = "",
+    pub language: str = "",
+    pub start_from: u64 = 0,
+    pub asset: str = "",
+    pub bytes: std.bytes.Bytes = std.bytes.Bytes.new(),
+    pub crc32: u32 = 0,
+    pub uploaded: bool = false,
+}
+
+pub struct World {
+    pub number: u64 = 1,
+    pub generation: u64 = 0,
+    pub port: u16 = 0,
+    pub token: str = "putemu-token",
+    pub download_token: str = "putemu-download-token",
+    pub expired_tokens: Vec<str> = [],
+    pub approve_codes: bool = false,
+    pub record: bool = false,
+    pub situation: str = "{}",
+    pub multi_audio: bool = false,
+    pub lost_files: Vec<u64> = [],
+    pub clock_ns: Option<i64> = .None,
+    pub auth: Auth = Auth {},
+    pub account: Account = Account {},
+    pub files: Files = Files {},
+    pub transfers: Transfers = Transfers {},
+    pub sharing: Sharing = Sharing {},
+    pub conversions: Conversions = Conversions {},
+    pub updates: Updates = Updates {},
+    pub uploads: Uploads = Uploads.new(0),
+    pub faults: Faults = Faults {},
+    pub log: RequestLog = RequestLog {},
+}
+
+priv fn world_name(number: u64) -> str {
+    if number == 1 { "putemu" } else { "putemu-world-$number" }
+}
+
+pub fn expire_links(mut w: World) {
+    let next = "${world_name(w.number)}-download-token-${w.expired_tokens.len() + 2}"
+    let old = std.mem.replace(mut w.download_token, move next)
+    w.expired_tokens.push(move old)
+}

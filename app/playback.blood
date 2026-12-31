@@ -1,0 +1,571 @@
+namespace putilator
+
+priv const PLAY_VOD_HEADER: str = "#EXT-X-ALLOW-CACHE:YES\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-VERSION:3\n#EXT-X-MEDIA-SEQUENCE:1\n"
+
+/// `counter.json` or `counter-video.json`: where the cuts of a stream are in its file.
+@derive(std.Json)
+priv struct PlayManifest {
+    video_bit_rate: u64 = 0,
+    audio_bit_rate: u64 = 0,
+    segments: Vec<PlaySegment> = [],
+    keyframes: Vec<PlayKeyframe> = [],
+    audio: Vec<PlayAudio> = [],
+}
+
+@derive(std.Json)
+priv struct PlaySegment {
+    seconds: f64,
+    offset: u64,
+    length: u64,
+}
+
+@derive(std.Json)
+priv struct PlayKeyframe {
+    segment: u64,
+    seconds: f64,
+    offset: u64,
+    length: u64,
+}
+
+@derive(std.Json)
+priv struct PlayAudio {
+    name: str,
+    language: str,
+    @std.Json(rename: "default") is_default: bool = false,
+    segments: Vec<PlaySegment>,
+}
+
+/// Answers the operations of playback and of MP4 conversions.
+/// A file comes whole: the server cuts it for `Range` and drops it for `HEAD`.
+pub fn playback_reply(mut w: World, c: Call) -> Reply {
+    play_answer(mut w, c) catch { e => media_refusal(e) }
+}
+
+/// A link that carries the download token of the world.
+pub fn signed_url(w: World, base: str, path: str) -> str {
+    "${base}${path}?oauth_token=${w.download_token}"
+}
+
+pub fn content_url(w: World, base: str, id: u64) -> str {
+    "${base}/stream/${id}?u=file-${id}&stream=1&oauth_token=${w.download_token}"
+}
+
+priv fn play_download_url(w: World, base: str, id: u64) -> str {
+    "${base}/download/${id}?u=file-${id}&oauth_token=${w.download_token}"
+}
+
+/// A file that a client may read in parts.
+pub fn media_content(content_type: str, move bytes: std.bytes.Bytes, name: str) -> Reply {
+    let r = Reply { content_type: content_type.clone(), body: move bytes }
+    r.headers.insert("cache-control", "no-cache")
+    if !name.is_empty() {
+        r.headers.insert("content-disposition", play_disposition("inline", name))
+    }
+    move r
+}
+
+priv fn play_disposition(kind: str, name: str) -> str {
+    let safe = name.replace("\"", "'")
+    "${kind}; filename=\"${safe}\""
+}
+
+priv fn play_text(content_type: str, text: str) -> Reply {
+    let r = Reply { content_type: content_type.clone() }
+    r.body.push_str(text)
+    move r
+}
+
+priv fn play_attachment(content_type: str, text: str, name: str) -> Reply {
+    let r = play_text(content_type, text)
+    r.headers.insert("content-disposition", play_disposition("attachment", name))
+    move r
+}
+
+priv fn play_playlist(text: str) -> Reply { play_text("application/vnd.apple.mpegurl", text) }
+
+priv fn play_redirect(move location: str) -> Reply {
+    let r = Reply { status: 302, content_type: "text/html; charset=utf-8" }
+    r.headers.insert("location", move location)
+    r.body.push_str("<!doctype html>\n<title>Redirecting...</title>\n")
+    move r
+}
+
+priv fn play_answer(mut w: World, c: Call) -> Reply fails { MediaRefusal } {
+    play_check_content(w, c)?
+    match c.operation {
+        "files.subtitles" => play_subtitles(w, c)?,
+        "files.subtitles.download" => play_subtitle_download(w, c)?,
+        "files.start-from" => {
+            let at = media_content_file(w, c.id)?
+            ok("\"start_from\":${w.files.items[at].start_from}")
+        }
+        "files.start-from.set" | "files.start-from.save" => {
+            let enabled = account_is_on(w.account, "use_start_from")
+            play_save_position(mut w, c, enabled)?
+        }
+        "files.start-from.clear" | "files.start-from.delete" => {
+            let at = media_content_file(w, c.id)?
+            w.files.items[at].start_from = 0
+            ok("")
+        }
+        "files.url" => {
+            let _ = media_content_file(w, c.id)?
+            ok("\"url\":${quote(play_download_url(w, c.base, c.id))}")
+        }
+        "files.download" => {
+            let _ = media_content_file(w, c.id)?
+            play_redirect(play_download_url(w, c.base, c.id))
+        }
+        "files.stream" => {
+            let _ = media_content_file(w, c.id)?
+            play_redirect(content_url(w, c.base, c.id))
+        }
+        "files.xspf" => play_xspf(w, c)?,
+        "files.hls" => {
+            let hidden = account_is_on(w.account, "hide_subtitles")
+            play_master(mut w, c, hidden)?
+        }
+        "media.hls.video" => play_video_playlist(w, c)?,
+        "media.hls.keyframes" => play_keyframe_playlist(w, c)?,
+        "media.hls.audio" => play_audio_playlist(w, c, 0)?,
+        "media.hls.audio-second" => play_audio_playlist(w, c, 1)?,
+        "media.hls.subtitles" => play_subtitle_playlist(w, c)?,
+        "media.hls.segment" => play_video_segment(w, c)?,
+        "media.hls.audio-segment" => play_audio_segment(w, c)?,
+        "media.hls.subtitle-segment" => play_subtitle_segment(w, c)?,
+        "media.content" | "media.download" => {
+            let at = media_content_file(w, c.id)?
+            play_mark_accessed(mut w, at, c.now)
+            media_content(w.files.items[at].mime, file_bytes(w.files.items[at]), w.files.items[at].name)
+        }
+        _ => conversion_answer(mut w, c)?,
+    }
+}
+
+/// A test can lose the content of a file. Its links fail then, and its details stay.
+priv fn play_check_content(w: World, c: Call) fails { MediaRefusal } {
+    let reads = match c.operation {
+        "files.download" | "files.xspf" | "files.stream" | "files.hls" | "files.mp4.stream" | "files.mp4.download" => true,
+        _ => c.operation.starts_with("media."),
+    }
+    if !reads { return }
+    let id: Option<u64> = if c.operation.starts_with("media.hls.") { play_key_id(c.key) } else { .Some(c.id) }
+    if id is .Some(lost) {
+        if w.lost_files.contains(lost) {
+            fail .AboutFile { status: 410, kind: "FILE_LOST", message: "The content of this file is lost", id: lost }
+        }
+    }
+}
+
+/// The file at the end of a key like `video-1001`.
+priv fn play_key_id(key: str) -> Option<u64> {
+    let parts: std.text.Pair = std.text.rsplit_once(key, "-") ?? std.text.Pair { before: "", after: "" }
+    media_number(parts.after)
+}
+
+priv fn play_mark_accessed(mut w: World, at: u64, now: i64) {
+    if w.files.items[at].first_accessed_at.is_empty() {
+        w.files.items[at].first_accessed_at = time_text(now)
+    }
+}
+
+/// Clients read `FEATURE_DISABLED` when a user turned resume off on another device.
+priv fn play_save_position(mut w: World, c: Call, enabled: bool) -> Reply fails { MediaRefusal } {
+    if !enabled {
+        fail .Plain { status: 400, kind: "FEATURE_DISABLED", message: "The account saves no positions" }
+    }
+    let at = media_content_file(w, c.id)?
+    let text = c.form.get("time") ?? ""
+    let .Some(seconds) = play_seconds(text) else { fail .BadValue { key: "time" } }
+    if seconds < 0.0 {
+        fail .Plain { status: 400, kind: "BadRequest", message: "time can't be negative" }
+    }
+    if w.files.items[at].kind == "VIDEO" {
+        w.files.items[at].start_from = seconds.to_u64()
+    }
+    ok("")
+}
+
+priv fn play_seconds(text: str) -> Option<f64> {
+    let seconds: f64 = std.num.parse_f64(text) ?? { return .None }
+    if std.f64.is_finite(seconds) { .Some(seconds) } else { .None }
+}
+
+// Subtitles
+
+/// The indexes of the subtitle files next to a file that start with its name, in the order of a list.
+priv fn play_tracks(w: World, at: u64) -> Vec<u64> {
+    let found: Vec<u64> = []
+    if w.files.items[at].id == 0 { return found }
+    let parent = w.files.items[at].parent
+    let stem = media_stem(w.files.items[at].name)
+    for i in 0..w.files.items.len() {
+        if w.files.items[i].id != 0 && w.files.items[i].parent == parent
+            && w.files.items[i].kind == "TEXT"
+            && w.files.items[i].name.ends_with(".srt")
+            && w.files.items[i].name.starts_with(stem) {
+            found.push(i)
+        }
+    }
+    play_sort_by_name(w, mut found)
+    found
+}
+
+priv fn play_sort_by_name(w: World, mut found: Vec<u64>) {
+    found.sort_by_key { i => w.files.items[i].id }
+    found.sort_by { a, b => play_name_order(w.files.items[a].name, w.files.items[b].name) }
+}
+
+/// Puts `Episode 9` before `Episode 10`.
+priv fn play_name_order(a: str, b: str) -> Ordering {
+    let x = files_lower(a)
+    let y = files_lower(b)
+    let i: u64 = 0
+    let j: u64 = 0
+    while i < x.len() && j < y.len() {
+        let i_end = play_run_end(x, i)
+        let j_end = play_run_end(y, j)
+        let p: str = x[i..i_end]
+        let q: str = y[j..j_end]
+        // A run of digits that is too long for a number counts as text.
+        let order = play_part_order(p, media_number(p), q, media_number(q))
+        if !(order is .Equal) { return order }
+        i = i_end
+        j = j_end
+    }
+    if i < x.len() { return Ordering.Greater }
+    if j < y.len() { return Ordering.Less }
+    std.text.cmp(x, y)
+}
+
+priv fn play_part_order(p: str, p_number: Option<u64>, q: str, q_number: Option<u64>) -> Ordering {
+    if p_number is .Some(m) {
+        if q_number is .Some(n) {
+            if m < n { return Ordering.Less }
+            if m > n { return Ordering.Greater }
+            return Ordering.Equal
+        }
+        return Ordering.Less
+    }
+    if q_number is .Some(_) { return Ordering.Greater }
+    std.text.cmp(p, q)
+}
+
+/// Where the digits, or the other signs, that begin at `from` end.
+priv fn play_run_end(text: str, from: u64) -> u64 {
+    let digits = std.text.is_ascii_digit(text.byte(from))
+    for i in from..text.len() {
+        if std.text.is_ascii_digit(text.byte(i)) != digits { return i }
+    }
+    text.len()
+}
+
+/// The first one that wants it, because a stream can have only one.
+priv fn play_default_track(w: World, tracks: Vec<u64>) -> Option<u64> {
+    for place in 0..tracks.len() {
+        let language: str = w.files.items[tracks[place]].language.clone()
+        if !language.is_empty() && json_raw(language, "default") == "true" { return .Some(place) }
+    }
+    .None
+}
+
+priv fn play_language(file: File, key: str, fallback: str) -> str {
+    if file.language.is_empty() { fallback.clone() } else { json_text(file.language, key) }
+}
+
+/// The text of a file, also when it is not UTF-8.
+priv fn play_file_text(file: File) -> str {
+    let bytes = file_bytes(file)
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+priv fn play_subtitles(w: World, c: Call) -> Reply fails { MediaRefusal } {
+    let at = media_any_file(w, c.id)?
+    let tracks = play_tracks(w, at)
+    let entries: Vec<str> = []
+    for i in tracks {
+        let id = w.files.items[i].id
+        let language = quote(play_language(w.files.items[i], "name", "Undetermined"))
+        let code = quote(play_language(w.files.items[i], "code", "und"))
+        let name = quote(w.files.items[i].name)
+        let url = quote(signed_url(w, c.base, "/v2/files/${c.id}/subtitles/download-${id}"))
+        entries.push("{\"format\":\"srt\",\"key\":\"subtitle-${id}\",\"language\":${language},\"language_code\":${code},\"name\":${name},\"source\":\"folder\",\"url\":${url}}")
+    }
+    let first: str = "null"
+    if tracks.len() > 0 {
+        let place = play_default_track(w, tracks) ?? 0
+        first = "\"subtitle-${w.files.items[tracks[place]].id}\""
+    }
+    ok("\"default\":${first},\"subtitles\":[${std.text.join(entries, ",")}]")
+}
+
+priv fn play_subtitle_download(w: World, c: Call) -> Reply fails { MediaRefusal } {
+    let at = media_any_file(w, c.id)?
+    for i in play_tracks(w, at) {
+        if c.key != "download-${w.files.items[i].id}" { continue }
+        let text = play_file_text(w.files.items[i])
+        if c.query.contains("format") {
+            return play_attachment("text/vtt; charset=utf-8", play_webvtt(text), "${media_stem(w.files.items[i].name)}.vtt")
+        }
+        return play_attachment("application/x-subrip; charset=utf-8", text, w.files.items[i].name)
+    }
+    fail .Plain { status: 404, kind: "SUBTITLE_NOT_FOUND", message: "Subtitle could not be found." }
+}
+
+priv fn play_webvtt(srt: str) -> str {
+    let text: str = "WEBVTT\n\n"
+    for line in srt.lines() {
+        if line.contains(" --> ") { text.push(line.replace(",", ".")) } else { text.push(line) }
+        text.push("\n")
+    }
+    text
+}
+
+/// When the last cue of a subtitle ends, in milliseconds.
+priv fn play_last_cue_end(srt: str) -> u64 {
+    let last: u64 = 0
+    for line in srt.lines() {
+        let cue: std.text.Pair = line.split_once(" --> ") ?? std.text.Pair { before: "", after: "" }
+        let end: std.text.Pair = cue.after.trim().split_once(",") ?? std.text.Pair { before: "", after: "" }
+        if play_clock(end.before) is .Some(seconds) {
+            if media_number(end.after) is .Some(millis) {
+                if millis <= 1_000_000_000 && seconds * 1000 + millis > last { last = seconds * 1000 + millis }
+            }
+        }
+    }
+    last
+}
+
+/// The seconds of `00:01:02`. A clock that no video has is none, so a sum never overflows.
+priv fn play_clock(text: str) -> Option<u64> {
+    let total: u64 = 0
+    for part in text.split(":") {
+        let .Some(number) = media_number(part) else { return .None }
+        if number > 1_000_000_000 || total > 1_000_000_000 { return .None }
+        total = total * 60 + number
+    }
+    .Some(total)
+}
+
+// XSPF
+
+priv fn play_escaped(text: str) -> str { text.replace("&", "&amp;").replace("<", "&lt;") }
+
+priv fn play_xspf(w: World, c: Call) -> Reply fails { MediaRefusal } {
+    let .Some(at) = file_index(w.files, c.id) else { fail .Missing }
+    let played: Vec<u64> = []
+    if w.files.items[at].kind == "FOLDER" {
+        for i in 0..w.files.items.len() {
+            if w.files.items[i].id != 0 && w.files.items[i].parent == c.id && w.files.items[i].kind == "VIDEO" { played.push(i) }
+        }
+        play_sort_by_name(w, mut played)
+    } else {
+        played.push(at)
+    }
+    if played.is_empty() { fail .Missing }
+    let text: str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<playlist version=\"1\" xmlns=\"http://xspf.org/ns/0/\"><trackList>"
+    for i in played {
+        let title = play_escaped(w.files.items[i].name)
+        let url = play_escaped(play_download_url(w, c.base, w.files.items[i].id))
+        text.push("<track><title>${title}</title><location>${url}</location></track>")
+    }
+    text.push("</trackList></playlist>\n")
+    play_attachment("application/xspf+xml", text, "${media_stem(w.files.items[at].name)}.xspf")
+}
+
+// HLS
+
+priv fn play_manifest(name: str) -> PlayManifest fails { MediaRefusal } {
+    let bytes = asset_bytes(name)
+    let text = std.text.from_utf8_lossy(bytes.view_of())
+    try { std.json.decode<PlayManifest>(text)? } catch {
+        _ => fail .Unknown { message: "putemu cannot read its own ${name}" }
+    }
+}
+
+/// With more than one audio track the video has a stream of its own.
+priv fn play_video_manifest(w: World) -> PlayManifest fails { MediaRefusal } {
+    play_manifest(if w.multi_audio { "counter-video.json" } else { "counter.json" })?
+}
+
+/// The stream is cut in advance, so there is none for other videos.
+priv fn play_can_stream(w: World, at: u64) fails { MediaRefusal } {
+    if w.files.items[at].asset == "counter.mp4" || conversion_completed(w, w.files.items[at].id) { return }
+    let bytes = file_bytes(w.files.items[at])
+    let clip = asset_bytes("counter.mp4")
+    if bytes.len() == clip.len() && std.slice.eq(bytes.view_of(), clip.view_of()) { return }
+    fail .Unknown { message: "putemu makes a stream only for its own sample video" }
+}
+
+/// The ID of the video in a key like `video-1001`.
+priv fn play_keyed_stream(w: World, key: str, prefix: str) -> u64 fails { MediaRefusal } {
+    if !key.starts_with(prefix) { fail .Missing }
+    let .Some(id) = media_number(key[prefix.len()..key.len()]) else { fail .Missing }
+    let .Some(at) = file_index(w.files, id) else { fail .Missing }
+    if w.files.items[at].kind != "VIDEO" { fail .Missing }
+    play_can_stream(w, at)?
+    id
+}
+
+priv fn play_keyed_audio(w: World, key: str) -> u64 fails { MediaRefusal } {
+    let id = play_keyed_stream(w, key, "audio-")?
+    if !w.multi_audio { fail .Missing }
+    id
+}
+
+/// The index of the subtitle file in a key like `subtitle-1002`.
+priv fn play_keyed_subtitle(w: World, key: str) -> u64 fails { MediaRefusal } {
+    let prefix: str = "subtitle-"
+    if !key.starts_with(prefix) { fail .Missing }
+    let .Some(id) = media_number(key[prefix.len()..key.len()]) else { fail .Missing }
+    let .Some(at) = file_index(w.files, id) else { fail .Missing }
+    if w.files.items[at].kind != "TEXT" { fail .Missing }
+    at
+}
+
+priv fn play_master(mut w: World, c: Call, hidden: bool) -> Reply fails { MediaRefusal } {
+    let at = media_content_file(w, c.id)?
+    if w.files.items[at].kind != "VIDEO" {
+        fail .Plain { status: 400, kind: "INVALID_MEDIA", message: "No media info available" }
+    }
+    play_can_stream(w, at)?
+    let clip = play_manifest("counter.json")?
+    let cuts = play_video_manifest(w)?
+    let tracks = play_tracks(w, at)
+    // A number below 0 asks for all of them.
+    let asked = c.query.get("max_subtitle_count") ?? (if hidden { "0" } else { "-1" })
+    tracks.truncate(media_number(asked) ?? std.u64.MAX)
+
+    let largest: u64 = 0
+    for frame in cuts.keyframes {
+        if frame.length > largest { largest = frame.length }
+    }
+    let audio_group = if w.multi_audio { ",AUDIO=\"aud0\"" } else { "" }
+    let subtitle_group = if tracks.is_empty() { "" } else { ",SUBTITLES=\"subs0\"" }
+    let video = signed_url(w, c.base, "/hls/playlist/video-${c.id}/index-v1-a1.m3u8")
+    let keyframes = signed_url(w, c.base, "/hls/playlist/video-${c.id}/iframes-v1-a1.m3u8")
+    let text: str = "#EXTM3U\n#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=${clip.video_bit_rate + clip.audio_bit_rate},RESOLUTION=640x360,FRAME-RATE=24.000,CODECS=\"avc1.64001f,mp4a.40.2\",CLOSED-CAPTIONS=NONE${audio_group}${subtitle_group}\n${video}\n\n"
+    text.push("#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=${largest * 8 / 2},RESOLUTION=640x360,CODECS=\"avc1.64001f\",URI=\"${keyframes}\"\n")
+    if w.multi_audio {
+        for i in 0..cuts.audio.len() {
+            let url = signed_url(w, c.base, "/hls/playlist/audio-${c.id}/index-a${i + 1}.m3u8")
+            let is_default = if cuts.audio[i].is_default { "YES" } else { "NO" }
+            text.push("\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud0\",LANGUAGE=\"${cuts.audio[i].language}\",NAME=\"${cuts.audio[i].name}\",AUTOSELECT=YES,DEFAULT=${is_default},URI=\"${url}\"\n")
+        }
+    }
+    let chosen = play_default_track(w, tracks) ?? std.u64.MAX
+    for place in 0..tracks.len() {
+        let i: u64 = tracks[place]
+        let code = play_language(w.files.items[i], "code", "Unknown")
+        let language = play_language(w.files.items[i], "name", "Unknown")
+        let stem = media_stem(w.files.items[i].name)
+        let url = signed_url(w, c.base, "/hls/playlist/subtitle-${w.files.items[i].id}/index.m3u8")
+        let is_default = if place == chosen { "YES" } else { "NO" }
+        text.push("\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs0\",LANGUAGE=\"${code}\",NAME=\"${language} - ${stem}\",AUTOSELECT=${is_default},DEFAULT=${is_default},URI=\"${url}\"\n")
+    }
+    play_mark_accessed(mut w, at, c.now)
+    play_playlist(text)
+}
+
+/// `urls` has the link of each segment.
+priv fn play_segment_playlist(segments: Vec<PlaySegment>, urls: Vec<str>) -> str {
+    let longest: f64 = 0.0
+    for segment in segments {
+        if segment.seconds > longest { longest = segment.seconds }
+    }
+    let text: str = "#EXTM3U\n#EXT-X-TARGETDURATION:${std.f64.round(longest).to_u64()}\n${PLAY_VOD_HEADER}"
+    for i in 0..segments.len() {
+        text.push("#EXTINF:${std.text.fmt_f64_fixed(segments[i].seconds, 3)},\n${urls[i]}\n")
+    }
+    text.push("#EXT-X-ENDLIST\n")
+    text
+}
+
+priv fn play_video_playlist(w: World, c: Call) -> Reply fails { MediaRefusal } {
+    let id = play_keyed_stream(w, c.key, "video-")?
+    let cuts = play_video_manifest(w)?
+    let urls: Vec<str> = []
+    for i in 0..cuts.segments.len() {
+        urls.push(signed_url(w, c.base, "/hls/stream-new/video-${id}/seg-${i + 1}-v1-a1.ts"))
+    }
+    play_playlist(play_segment_playlist(cuts.segments, urls))
+}
+
+priv fn play_keyframe_playlist(w: World, c: Call) -> Reply fails { MediaRefusal } {
+    let id = play_keyed_stream(w, c.key, "video-")?
+    let cuts = play_video_manifest(w)?
+    let text: str = "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXT-X-VERSION:4\n#EXT-X-MEDIA-SEQUENCE:1\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-I-FRAMES-ONLY\n"
+    for frame in cuts.keyframes {
+        let url = signed_url(w, c.base, "/hls/stream-new/video-${id}/seg-${frame.segment + 1}-v1-a1.ts")
+        text.push("#EXTINF:${std.text.fmt_f64_fixed(frame.seconds, 3)},\n#EXT-X-BYTERANGE:${frame.length}@${frame.offset}\n${url}\n")
+    }
+    text.push("#EXT-X-ENDLIST\n")
+    play_playlist(text)
+}
+
+priv fn play_audio_playlist(w: World, c: Call, track: u64) -> Reply fails { MediaRefusal } {
+    let id = play_keyed_audio(w, c.key)?
+    let cuts = play_manifest("counter-video.json")?
+    if track >= cuts.audio.len() { fail .Missing }
+    let urls: Vec<str> = []
+    for i in 0..cuts.audio[track].segments.len() {
+        urls.push(signed_url(w, c.base, "/hls/stream-audio/audio-${id}/seg-${i + 1}-a${track + 1}.ts"))
+    }
+    play_playlist(play_segment_playlist(cuts.audio[track].segments, urls))
+}
+
+priv fn play_subtitle_playlist(w: World, c: Call) -> Reply fails { MediaRefusal } {
+    let at = play_keyed_subtitle(w, c.key)?
+    let url = signed_url(w, c.base, "/hls/stream/subtitle-${w.files.items[at].id}/seg-1.vtt")
+    let seconds = play_last_cue_end(play_file_text(w.files.items[at])).to_f64() / 1000.0
+    play_playlist("#EXTM3U\n#EXT-X-TARGETDURATION:600\n${PLAY_VOD_HEADER}#EXTINF:${std.text.fmt_f64_fixed(seconds, 3)},\n${url}\n#EXT-X-ENDLIST\n")
+}
+
+/// The last part of the path, which names a segment.
+priv fn play_segment_name(c: Call) -> str {
+    let parts: std.text.Pair = std.text.rsplit_once(c.path, "/") ?? std.text.Pair { before: "", after: "" }
+    parts.after.clone()
+}
+
+/// The text between two others, or an empty one.
+priv fn play_between(text: str, before: str, after: str) -> str {
+    if text.len() < before.len() + after.len() || !text.starts_with(before) || !text.ends_with(after) { return "" }
+    text[before.len()..text.len() - after.len()]
+}
+
+priv fn play_part(asset: str, segments: Vec<PlaySegment>, number: u64) -> Reply fails { MediaRefusal } {
+    if number == 0 || number > segments.len() { fail .Missing }
+    let from = segments[number - 1].offset
+    let to = from + segments[number - 1].length
+    let all = asset_bytes(asset)
+    if to > all.len() { fail .Missing }
+    let part = std.bytes.Bytes.with_capacity(to - from)
+    part.push_bytes(all.view_range(from, to))
+    media_content("video/MP2T", move part, "")
+}
+
+priv fn play_video_segment(w: World, c: Call) -> Reply fails { MediaRefusal } {
+    let _ = play_keyed_stream(w, c.key, "video-")?
+    let .Some(number) = media_number(play_between(play_segment_name(c), "seg-", "-v1-a1.ts")) else { fail .Missing }
+    let cuts = play_video_manifest(w)?
+    play_part(if w.multi_audio { "counter-video.ts" } else { "counter.ts" }, cuts.segments, number)?
+}
+
+priv fn play_audio_segment(w: World, c: Call) -> Reply fails { MediaRefusal } {
+    let _ = play_keyed_audio(w, c.key)?
+    let name = play_between(play_segment_name(c), "seg-", ".ts")
+    let parts: std.text.Pair = std.text.rsplit_once(name, "-a") ?? std.text.Pair { before: "", after: "" }
+    let .Some(number) = media_number(parts.before) else { fail .Missing }
+    let .Some(track) = media_number(parts.after) else { fail .Missing }
+    let cuts = play_manifest("counter-video.json")?
+    if track == 0 || track > cuts.audio.len() { fail .Missing }
+    play_part("counter-a${track}.ts", cuts.audio[track - 1].segments, number)?
+}
+
+priv fn play_subtitle_segment(w: World, c: Call) -> Reply fails { MediaRefusal } {
+    let at = play_keyed_subtitle(w, c.key)?
+    if play_segment_name(c) != "seg-1.vtt" { fail .Missing }
+    let r = play_text("text/vtt; charset=utf-8", play_webvtt(play_file_text(w.files.items[at])))
+    r.headers.insert("cache-control", "no-cache")
+    move r
+}
