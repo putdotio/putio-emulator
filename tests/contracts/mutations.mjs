@@ -6,16 +6,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const defects = [
-  ['fault', 'fault.retry_after.is_some() && fault.kind != "status"', 'fault.retry_after.is_some() && fault.kind == "status"',
-    'faults::retry_after_needs_a_status_and_whole_seconds'],
-  ['fault', 'fault.value < 400 || fault.value > 599', 'fault.value < 200 || fault.value > 599',
-    'faults::a_wrong_fault_is_refused'],
-  ['fault', 'fault.file.is_some() && !fault_has_file(operation)', 'fault.file.is_some() && fault_has_file(operation)',
-    'faults::a_fault_names_only_what_a_request_can_name'],
-  ['http', 'else { inclusive + 1 }', 'else { inclusive }',
-    'faults::a_part_of_a_file_is_only_that_part'],
-  ['socket', '255u8 - q.output.byte(index)', 'q.output.byte(index)',
-    'faults::a_changed_byte_is_the_only_difference'],
   ['updates', '\\"websocket\\":false', '\\"websocket\\":true',
     'updates::says_that_there_is_no_web_socket'],
   ['request', '"it has more than 1048576 bytes"', '"unknown size"',

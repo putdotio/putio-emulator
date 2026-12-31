@@ -1,0 +1,783 @@
+namespace putilator_native
+
+const FAULTS_LIST_PATH: str = "/v2/files/list?oauth_token=putemu-token"
+const FAULTS_POSITION_PATH: str = "/v2/files/1001/start-from?oauth_token=putemu-token"
+const FAULTS_SET_POSITION_PATH: str = "/v2/files/1001/start-from/set?oauth_token=putemu-token"
+
+priv fn faults_new_code(mut world: World, view: AccountView) -> str needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = account_get(mut world, view, "/v2/oauth2/oob/code?app_id=1", .None)?
+    let code = account_optional_string_field(reply_text(reply), "code")? ?? ""
+    faults_check(!code.is_empty(), "the code is empty")?
+    code
+}
+
+priv fn faults_break_list(
+    mut world: World,
+    view: AccountView,
+    status: u64,
+    file: Option<u64>,
+    times: Option<u64>,
+) -> () needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let body = faults_fault_json("files.list", "{\"status\":$status}", times, file, .None, .None)
+    let _ = account_control_ok(mut world, view, "POST", "fault", .Some(body))?
+}
+
+priv fn faults_list_status(mut world: World, view: AccountView, folder: u64) -> u64 needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    faults_read(mut world, view, "/v2/files/list?parent_id=$folder")?.status
+}
+
+priv fn faults_case_error_acts(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net } {
+    try {
+        faults_set_fault(mut world, view, "files.list", "{\"status\":503}", .Some(2))?
+        let reply = account_get(mut world, view, FAULTS_LIST_PATH, .None)?
+        faults_check(reply.status == 503 && account_optional_string_field(reply_text(reply), "error_type")? == .Some("PUTEMU_FAULT"), "the fault reply is wrong")?
+        let other = account_get(mut world, view, FAULTS_POSITION_PATH, .None)?
+        faults_check(other.status == 200, "the fault touched another operation")?
+        let first = faults_status_of(mut world, view, FAULTS_LIST_PATH)?
+        let second = faults_status_of(mut world, view, FAULTS_LIST_PATH)?
+        faults_check(first == 503 && second == 200, "the two replies were $first and $second")?
+        let log = faults_cli_log(mut world, view)?
+        faults_check(log.len() > 0 && faults_optional_u64_value(log[0], "status")? == .Some(503), "the log status is wrong")?
+        faults_set_fault(mut world, view, "files.list", "{\"status\":500}", .None)?
+        faults_set_fault(mut world, view, "files.list", "{\"status\":502}", .None)?
+        let a = faults_status_of(mut world, view, FAULTS_LIST_PATH)?
+        let b = faults_status_of(mut world, view, FAULTS_LIST_PATH)?
+        faults_check(a == 502 && b == 502, "the replacement statuses were $a and $b")?
+        let cleared = account_control_raw(mut world, view, "POST", "fault/clear", .Some(""))?
+        faults_check(cleared.status == 200, "fault/clear answered ${cleared.status}")?
+        let after = faults_status_of(mut world, view, FAULTS_LIST_PATH)?
+        faults_check(after == 200, "the cleared list answered $after")?
+    }
+}
+
+priv fn faults_case_unreachable(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net } {
+    try {
+        let cli: Vec<str> = ["fault", "files.hls", "file_not_reachable", "--file", "1001", "--times", "1"]
+        faults_cli_works(mut world, view, cli)?
+        let reply = account_get(mut world, view, "/v2/files/1001/hls/media.m3u8?oauth_token=putemu-token", .None)?
+        let value = account_reply_value(reply)?
+        faults_check(reply.status == 503, "the unreachable file answered ${reply.status}")?
+        faults_check(account_optional_string_value(value, "status")? == .Some("ERROR"), "the error status is wrong")?
+        faults_check(faults_optional_u64_value(value, "status_code")? == .Some(503), "the error status_code is wrong")?
+        faults_check(account_optional_string_value(value, "error_type")? == .Some("FILE_NOT_REACHABLE"), "the error_type is wrong")?
+        let master = faults_master(mut world, view, 1001)?
+        faults_check(master.starts_with("#EXTM3U"), "the master playlist is missing")?
+        let invalid = account_control_raw(mut world, view, "POST", "fault", .Some("{\"operation\":\"files.list\",\"effect\":\"file_not_reachable\"}"))?
+        faults_check(invalid.status == 400, "the invalid fault answered ${invalid.status}")?
+    }
+}
+
+priv fn faults_case_retry_after(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net } {
+    try {
+        let body = faults_fault_json("files.list", "{\"status\":429}", .Some(1), .None, .None, .Some(60))
+        let _ = account_control_ok(mut world, view, "POST", "fault", .Some(body))?
+        let reply = account_get(mut world, view, FAULTS_LIST_PATH, .None)?
+        faults_check(reply.status == 429, "the retry fault answered ${reply.status}")?
+        faults_check(reply_header(reply, "retry-after") == "60", "Retry-After is wrong")?
+        faults_check(account_optional_string_field(reply_text(reply), "error_type")? == .Some("PUTEMU_FAULT"), "the fault error_type is wrong")?
+        let log = faults_cli_log(mut world, view)?
+        faults_check(faults_log_fault_is(log[0], "{\"status\":429}")?, "the log fault is wrong")?
+        let next = account_get(mut world, view, FAULTS_LIST_PATH, .None)?
+        faults_check(next.status == 200, "the next list answered ${next.status}")?
+        faults_check(!next.headers.contains("retry-after"), "the next reply kept Retry-After")?
+        let cli: Vec<str> = ["fault", "files.list", "status=503", "--retry-after-seconds", "0", "--times", "1"]
+        faults_cli_works(mut world, view, cli)?
+        let zero = account_get(mut world, view, FAULTS_LIST_PATH, .None)?
+        faults_check(reply_header(zero, "retry-after") == "0", "Retry-After 0 is missing")?
+        faults_set_fault(mut world, view, "files.list", "{\"status\":429}", .None)?
+        let none = account_get(mut world, view, FAULTS_LIST_PATH, .None)?
+        faults_check(!none.headers.contains("retry-after"), "a status fault without Retry-After sent it")?
+    }
+}
+
+priv fn faults_case_retry_after_invalid(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+    try {
+        let effects: Vec<str> = ["\"hold\"", "{\"status\":200}", "{\"status\":429}", "{\"status\":429}", "{\"status\":429}"]
+        let seconds: Vec<str> = ["0", "1", "-1", "1.5", "\"60\""]
+        for i in 0..effects.len() {
+            let body = "{\"operation\":\"files.list\",\"effect\":${effects[i]},\"retry_after_seconds\":${seconds[i]}}"
+            let reply = account_control_raw(mut world, view, "POST", "fault", .Some(body.clone()))?
+            faults_check(reply.status == 400, "the invalid retry after answered ${reply.status}")?
+        }
+    }
+}
+
+priv fn faults_case_commands(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net } {
+    try {
+        let effects: Vec<str> = ["status=503", "delay_ms=1"]
+        let statuses: Vec<u64> = [503, 200]
+        for i in 0..effects.len() {
+            let cli: Vec<str> = ["fault", "files.list", effects[i].clone(), "--times", "1"]
+            faults_cli_works(mut world, view, cli)?
+            let first = faults_status_of(mut world, view, FAULTS_LIST_PATH)?
+            let second = faults_status_of(mut world, view, FAULTS_LIST_PATH)?
+            faults_check(first == statuses[i] && second == 200, "${effects[i]} answered $first and $second")?
+        }
+        let invalid: Vec<str> = ["status=many", "status=200", "nothing"]
+        for effect in invalid {
+            let cli: Vec<str> = ["fault", "files.list", effect.clone()]
+            let output = faults_cli_run(mut world, view, cli)?
+            faults_check(output.code != 0, "${effect} succeeded")?
+        }
+        let lose: Vec<str> = ["fault", "files.list", "lose_reply"]
+        faults_cli_works(mut world, view, lose)?
+        let reset: Vec<str> = ["reset"]
+        faults_cli_works(mut world, view, reset)?
+        let status = faults_status_of(mut world, view, FAULTS_LIST_PATH)?
+        faults_check(status == 200, "the list after reset answered $status")?
+        let log = faults_cli_log(mut world, view)?
+        faults_check(log.len() == 1, "the log after reset has ${log.len()} entries")?
+    }
+}
+
+priv fn faults_case_wrong_fault(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+    try {
+        let bodies: Vec<str> = [
+            "{\"operation\":\"files.nope\",\"effect\":\"hold\"}",
+            "{\"operation\":\"files.list\",\"effect\":{\"status\":200}}",
+            "{\"operation\":\"files.list\",\"effect\":{\"bytes_per_second\":0}}",
+            "{\"operation\":\"files.list\",\"effect\":\"hold\",\"time\":1}",
+            "{\"operation\":\"files.list\"}",
+        ]
+        for body in bodies {
+            let reply = account_control_raw(mut world, view, "POST", "fault", .Some(body.clone()))?
+            faults_check(reply.status == 400, "the wrong fault answered ${reply.status}")?
+        }
+        let status = faults_status_of(mut world, view, FAULTS_LIST_PATH)?
+        faults_check(status == 200, "a wrong fault changed the list to $status")?
+    }
+}
+
+priv fn faults_case_delay(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+    try {
+        faults_set_fault(mut world, view, "files.list", "{\"delay_ms\":300}", .None)?
+        let began = std.sys.Clock.now()
+        let status = faults_status_of(mut world, view, FAULTS_LIST_PATH)?
+        let elapsed = std.sys.Clock.now() - began
+        faults_check(status == 200, "the delayed list answered $status")?
+        faults_check(elapsed >= 300_000_000, "the delay was only $elapsed ns")?
+    }
+}
+
+priv fn faults_case_slow_link(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Fs, std.sys.Clock, std.sys.Net } {
+    try {
+        let video = faults_video_bytes()?
+        let length = video.len()
+        let rate = length * 2
+        faults_set_fault(mut world, view, "media.content", "{\"bytes_per_second\":$rate}", .None)?
+        let began = std.sys.Clock.now()
+        let bytes = faults_whole_video(view, length)?
+        let elapsed = std.sys.Clock.now() - began
+        faults_check(elapsed >= 450_000_000, "the slow link took only $elapsed ns")?
+        faults_check(std.bytes.eq(bytes.view_of(), video.view_of()), "the slow link changed the video")?
+    }
+}
+
+priv fn faults_case_cut_reply(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Fs, std.sys.Clock, std.sys.Net } {
+    try {
+        let video = faults_video_bytes()?
+        let length = video.len()
+        let limits: Vec<u64> = [0, 1000, 300_000]
+        for limit in limits {
+            faults_set_fault(mut world, view, "media.content", "{\"cut_after\":$limit}", .None)?
+            let bytes = faults_video_until_end(view, length)?
+            let same = bytes.len() == limit && std.bytes.eq(bytes.view_of(), video.view_range(0, limit))
+            faults_check(same, "the cut at $limit gave ${bytes.len()} bytes")?
+        }
+    }
+}
+
+priv fn faults_case_stalled(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Fs, std.sys.Clock, std.sys.Net } {
+    try {
+        let video = faults_video_bytes()?
+        let length = video.len()
+        faults_set_fault(mut world, view, "media.content", "{\"stall_after\":1000}", .None)?
+        let stream = faults_open_video(view, length)?
+        defer faults_stream_close(mut stream)
+        let first = faults_stream_exact(mut stream, 1000)?
+        faults_check(std.bytes.eq(first.view_of(), video.view_range(0, 1000)), "the stalled prefix is wrong")?
+        faults_stream_silent(mut stream, 300_000_000)?
+    }
+}
+
+priv fn faults_case_changed_byte(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Fs, std.sys.Clock, std.sys.Net } {
+    try {
+        let video = faults_video_bytes()?
+        let length = video.len()
+        faults_set_fault(mut world, view, "media.content", "{\"change_byte\":70000}", .None)?
+        let bytes = faults_whole_video(view, length)?
+        faults_check(bytes.len() == length, "the changed video has ${bytes.len()} bytes")?
+        let changed: Vec<u64> = []
+        for i in 0..length {
+            if bytes.byte(i) != video.byte(i) { changed.push(i) }
+        }
+        faults_check(changed.len() == 1 && changed[0] == 70000, "the changed bytes are wrong")?
+    }
+}
+
+priv fn faults_case_lost_reply(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+    try {
+        faults_set_fault(mut world, view, "files.start-from.set", "\"lose_reply\"", .None)?
+        let body = "{\"time\":30}"
+        let request = "POST $FAULTS_SET_POSITION_PATH HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\n\r\n$body"
+        let stream = faults_stream_open_raw(view, request)?
+        defer faults_stream_close(mut stream)
+        let bytes = faults_stream_rest(mut stream, false)?
+        faults_check(bytes.len() == 0, "the lost reply had ${bytes.len()} bytes")?
+        let position = account_position(mut world, view)?
+        faults_check(position == 30, "the lost reply did not do its work: $position")?
+    }
+}
+
+priv fn faults_case_no_body_reply(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Fs, std.sys.Clock, std.sys.Net } {
+    try {
+        let video = faults_video_bytes()?
+        let length = video.len()
+        faults_set_fault(mut world, view, "media.content", "\"lose_reply\"", .Some(1))?
+        let lost = faults_head(view)?
+        faults_check(lost.is_empty(), "a lost HEAD reply was not empty")?
+        let next = faults_head(view)?
+        faults_check(next.starts_with("HTTP/1.1 200"), "the next HEAD answered $next")?
+        let effects: Vec<str> = [
+            "{\"cut_after\":0}",
+            "{\"stall_after\":0}",
+            "{\"bytes_per_second\":1}",
+            "{\"change_byte\":0}",
+        ]
+        for effect in effects {
+            faults_set_fault(mut world, view, "media.content", effect, .Some(1))?
+            let head = faults_head(view)?
+            faults_check(head.starts_with("HTTP/1.1 200"), "$effect changed HEAD to $head")?
+            let state = faults_fault_state(mut world, view, "media.content")?
+            faults_check(state.times == .Some(1) && state.acted == 0, "$effect acted on HEAD")?
+        }
+        faults_set_fault(mut world, view, "media.content", "{\"cut_after\":$length}", .Some(1))?
+        let _ = faults_whole_video(view, length)?
+        let state = faults_fault_state(mut world, view, "media.content")?
+        faults_check(state.acted == 0, "a cut at the full length acted")?
+        faults_set_fault(mut world, view, "media.content", "{\"cut_after\":9}", .None)?
+        let _ = faults_video_until_end(view, length)?
+        let last = faults_fault_state(mut world, view, "media.content")?
+        faults_check(last.acted == 1, "a cut before the end did not act")?
+    }
+}
+
+priv fn faults_case_situation(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Fs, std.sys.Clock, std.sys.Net } {
+    try {
+        let video = faults_video_bytes()?
+        let length = video.len()
+        let options = "{\"situation\":{\"faults\":[{\"operation\":\"media.content\",\"effect\":{\"cut_after\":9},\"times\":1},{\"operation\":\"media.content\",\"effect\":{\"status\":503},\"times\":1},{\"operation\":\"media.content\",\"effect\":\"lose_reply\",\"times\":1}]}}"
+        let used = account_world(mut world, view, options)?
+        let head1 = faults_head(used)?
+        faults_check(head1.starts_with("HTTP/1.1 200"), "the first HEAD answered $head1")?
+        let count = faults_fault_count(mut world, used)?
+        faults_check(count == 3, "the situation has $count faults")?
+        let cut = faults_video_until_end(used, length)?
+        faults_check(cut.len() == 9 && std.bytes.eq(cut.view_of(), video.view_range(0, 9)), "the situation cut is wrong")?
+        let head2 = faults_head(used)?
+        faults_check(head2.starts_with("HTTP/1.1 503"), "the second HEAD answered $head2")?
+        let head3 = faults_head(used)?
+        faults_check(head3.is_empty(), "the lost HEAD was not empty")?
+        let head4 = faults_head(used)?
+        faults_check(head4.starts_with("HTTP/1.1 200"), "the final HEAD answered $head4")?
+    }
+}
+
+priv fn faults_case_held_request(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+    try {
+        let names: Vec<str> = ["fault/release", "fault/clear"]
+        let bodies: Vec<str> = ["{\"operation\":\"files.start-from.set\"}", ""]
+        for i in 0..names.len() {
+            let no_headers: Vec<(str, str)> = []
+            let _ = account_send(mut world, view, "POST", FAULTS_SET_POSITION_PATH, no_headers, .Some("{\"time\":0}"))?
+            faults_set_fault(mut world, view, "files.start-from.set", "\"hold\"", .Some(1))?
+            let held = faults_begin_position(view, 30)?
+            defer faults_stream_close(mut held)
+            faults_wait_first_u64(mut world, view, "waiting", 1)?
+            let pos = account_position(mut world, view)?
+            faults_check(pos == 0, "the held write landed early")?
+            let reply = account_control_raw(mut world, view, "POST", names[i], .Some(bodies[i].clone()))?
+            faults_check(reply.status == 200, "${names[i]} answered ${reply.status}")?
+            if i == 0 {
+                faults_check(faults_optional_u64_value(account_reply_value(reply)?, "released")? == .Some(1), "release count is wrong")?
+            } else {
+                faults_check(account_bool(account_field(account_reply_value(reply)?, "done")?)?, "clear did not answer done")?
+            }
+            let held_reply = faults_stream_reply(mut held)?
+            faults_check(held_reply.status == 200, "the held write answered ${held_reply.status}")?
+            let after = account_position(mut world, view)?
+            faults_check(after == 30, "the held write did not land")?
+            let no_headers_after: Vec<(str, str)> = []
+            let _ = account_send(mut world, view, "POST", FAULTS_SET_POSITION_PATH, no_headers_after, .Some("{\"time\":30}"))?
+        }
+    }
+}
+
+priv fn faults_case_held_reply(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+    try {
+        faults_set_fault(mut world, view, "files.list", "\"hold_reply\"", .Some(1))?
+        let no_headers: Vec<(str, str)> = []
+        let empty_body: [u8] = []
+        let old = faults_stream_open(view, "GET", "/v2/files/list?parent_id=0&oauth_token=${view.token}", no_headers, empty_body)?
+        defer faults_stream_close(mut old)
+        faults_wait_first_u64(mut world, view, "waiting", 1)?
+        let deleted = account_post(mut world, view, "/v2/files/delete", .Some("{\"file_ids\":\"101\"}"), .Some(view.token.clone()))?
+        faults_check(deleted.status == 200, "deleting the file answered ${deleted.status}")?
+        let released = faults_release(mut world, view, "files.list")?
+        faults_check(released == 1, "release released $released replies")?
+        let old_reply = faults_stream_reply(mut old)?
+        let old_names = faults_files_names(old_reply)?
+        let expected_old: Vec<str> = ["Films", "Shows"]
+        faults_check(account_strings_equal(old_names, expected_old), "the old reply has the wrong names")?
+        let read = faults_read(mut world, view, "/v2/files/list?parent_id=0")?
+        let now_names = faults_files_names(read)?
+        let expected_now: Vec<str> = ["Shows"]
+        faults_check(account_strings_equal(now_names, expected_now), "the new list has the wrong names")?
+    }
+}
+
+priv fn faults_case_new_fault_held(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+    try {
+        let limited: Vec<Option<u64>> = [.Some(1), .None]
+        for times in limited {
+            account_reset(mut world, view)?
+            faults_set_fault(mut world, view, "files.start-from.set", "\"hold\"", times)?
+            let held = faults_begin_position(view, 30)?
+            defer faults_stream_close(mut held)
+            faults_wait_first_u64(mut world, view, "waiting", 1)?
+            faults_set_fault(mut world, view, "files.start-from.set", "{\"status\":503}", .None)?
+            let blocked = faults_set_position_query(mut world, view, 30)?
+            faults_check(blocked.status == 503, "the new fault answered ${blocked.status}")?
+            let pos = account_position(mut world, view)?
+            faults_check(pos == 0, "the new fault let the write land")?
+            let released = faults_release(mut world, view, "files.start-from.set")?
+            faults_check(released == 1, "release released $released requests")?
+            let held_reply = faults_stream_reply(mut held)?
+            faults_check(held_reply.status == 200, "the held write answered ${held_reply.status}")?
+            let after = account_position(mut world, view)?
+            faults_check(after == 30, "the held write did not land")?
+        }
+    }
+}
+
+priv fn faults_case_part_of_file(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Fs, std.sys.Clock, std.sys.Net } {
+    try {
+        let video = faults_video_bytes()?
+        let length = video.len()
+        let path = account_path(view, view.video)?
+        let headers: Vec<(str, str)> = [("range", "bytes=1000-1999")]
+        let reply = account_send(mut world, view, "GET", path, headers, .None)?
+        faults_check(reply.status == 206, "the range answered ${reply.status}")?
+        faults_check(reply_header(reply, "content-range") == "bytes 1000-1999/$length", "the content-range is wrong")?
+        faults_check(std.bytes.eq(reply.body.view_of(), video.view_range(1000, 2000)), "the range bytes are wrong")?
+    }
+}
+
+priv fn faults_case_log_names(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net } {
+    try {
+        let video = faults_video_bytes()?
+        let length = video.len()
+        let effects: Vec<str> = [
+            "\"lose_reply\"",
+            "{\"status\":503}",
+            "{\"delay_ms\":1}",
+            "{\"cut_after\":9}",
+            "{\"change_byte\":9}",
+            "{\"bytes_per_second\":100000000}",
+            "{\"cut_after\":$length}",
+        ]
+        for i in 0..effects.len() {
+            let effect = effects[i].clone()
+            account_reset(mut world, view)?
+            faults_set_fault(mut world, view, "media.content", effect, .Some(1))?
+            let path = account_path(view, view.video)?
+            let request = "GET $path HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+            for _ in 0..2 {
+                let stream = faults_stream_open_raw(view, request)?
+                let _ = faults_stream_rest(mut stream, true)?
+                faults_stream_close(mut stream)
+            }
+            let entries = faults_cli_log(mut world, view)?
+            let acts = i != effects.len() - 1
+            let same = if entries.len() != 2 {
+                false
+            } else if acts {
+                faults_log_fault_is(entries[0], effect)? && faults_log_fault_value(entries[1]).is_null()
+            } else {
+                faults_log_fault_value(entries[0]).is_null() && faults_log_fault_value(entries[1]).is_null()
+            }
+            faults_check(same, "the log names the fault wrongly for $effect")?
+        }
+    }
+}
+
+priv fn faults_case_cut_waits(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net } {
+    try {
+        let video = faults_video_bytes()?
+        let length = video.len()
+        faults_set_fault(mut world, view, "media.content", "\"hold_reply\"", .Some(1))?
+        let held = faults_open_head_stream(view)?
+        defer faults_stream_close(mut held)
+        faults_wait_first_u64(mut world, view, "waiting", 1)?
+        faults_set_fault(mut world, view, "media.content", "{\"cut_after\":${length - 1}}", .Some(1))?
+        let _ = faults_release(mut world, view, "media.content")?
+        let held_bytes = faults_stream_rest(mut held, false)?
+        let held_text = std.text.from_utf8_lossy(held_bytes.view_of())
+        faults_check(held_text.starts_with("HTTP/1.1 200"), "the held HEAD answered $held_text")?
+        let next = faults_head(view)?
+        faults_check(next.starts_with("HTTP/1.1 200"), "the next HEAD answered $next")?
+        let cut = faults_video_until_end(view, length)?
+        faults_check(cut.len() == length - 1, "the cut gave ${cut.len()} bytes")?
+        let log = faults_cli_log(mut world, view)?
+        faults_check(log.len() > 0, "the log is empty")?
+        faults_check(faults_log_fault_is(log[log.len() - 1], "{\"cut_after\":${length - 1}}")?, "the last log fault is wrong")?
+    }
+}
+
+priv fn faults_case_unknown_field(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net } {
+    try {
+        faults_set_fault(mut world, view, "files.delete", "{\"status\":500}", .None)?
+        let reply = account_post(mut world, view, "/v2/files/delete", .Some("{\"file_ids\":\"1001\",\"invented\":\"1\"}"), .Some(view.token.clone()))?
+        faults_check(reply.status == 500, "the delete answered ${reply.status}")?
+        let log = faults_cli_log(mut world, view)?
+        let unknown = faults_log_unknown_options(log[0])?
+        faults_check(unknown.len() == 1 && unknown[0] == "invented", "the unknown option is wrong")?
+    }
+}
+
+priv fn faults_case_one_segment(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net } {
+    try {
+        let cli: Vec<str> = ["fault", "media.hls.segment", "status=404", "--file", "1001", "--segment", "3", "--times", "1"]
+        faults_cli_works(mut world, view, cli)?
+        let urls = faults_segments(mut world, view, 1001)?
+        faults_check(urls.len() >= 3, "the video has ${urls.len()} segments")?
+        let whole: Vec<u64> = []
+        for _ in 0..urls.len() { whole.push(200) }
+        let first = faults_play_statuses(mut world, view, urls)?
+        let expected = whole.clone()
+        expected[2] = 404
+        faults_check(account_u64s_equal(first, expected), "the first play statuses are wrong")?
+        let second = faults_play_statuses(mut world, view, urls)?
+        faults_check(account_u64s_equal(second, whole), "the second play statuses are wrong")?
+        let log = faults_cli_log(mut world, view)?
+        let named: Vec<std.json.Value> = []
+        for entry in move log {
+            if !faults_log_fault_value(entry).is_null() { named.push(move entry) }
+        }
+        faults_check(named.len() == 1, "the log names ${named.len()} segment faults")?
+        faults_check(faults_optional_u64_value(named[0], "file")? == .Some(1001), "the fault file is wrong")?
+        faults_check(faults_optional_u64_value(named[0], "segment")? == .Some(3), "the fault segment is wrong")?
+    }
+}
+
+priv fn faults_case_video_audio_segment(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Net } {
+    try {
+        let video = faults_segments(mut world, view, 1001)?
+        let audio = faults_audio_segments(mut world, view, 1001, 1)?
+        faults_check(audio.len() > 0 && audio[0].contains("/hls/stream-audio/"), "the audio segment is wrong")?
+        let cli: Vec<str> = ["fault", "media.hls.segment", "status=404", "--file", "1001", "--segment", "1", "--times", "1"]
+        faults_cli_works(mut world, view, cli)?
+        let audio_status = faults_status_of(mut world, view, account_path(view, audio[0])?)?
+        faults_check(audio_status == 200, "the audio segment answered $audio_status")?
+        let first = faults_status_of(mut world, view, account_path(view, video[0])?)?
+        faults_check(first == 404, "the video segment answered $first")?
+        let second = faults_status_of(mut world, view, account_path(view, video[0])?)?
+        faults_check(second == 200, "the next video segment answered $second")?
+    }
+}
+
+priv fn faults_case_names_more(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+    try {
+        faults_break_list(mut world, view, 500, .None, .None)?
+        faults_break_list(mut world, view, 501, .Some(101), .Some(1))?
+        faults_break_list(mut world, view, 502, .Some(102), .None)?
+        faults_break_list(mut world, view, 503, .Some(102), .None)?
+        let a = faults_list_status(mut world, view, 0)?
+        let b = faults_list_status(mut world, view, 101)?
+        let c = faults_list_status(mut world, view, 101)?
+        let d = faults_list_status(mut world, view, 102)?
+        faults_check(a == 500 && b == 501 && c == 500 && d == 503, "the named faults answered $a $b $c $d")?
+        let roots: Vec<str> = ["", "?parent_id=0", "?parent_id=", "?parent_id=films"]
+        for root in roots {
+            faults_break_list(mut world, view, 504, .Some(0), .Some(1))?
+            let reply = faults_read(mut world, view, "/v2/files/list${root}")?
+            faults_check(reply.status == 504, "the root $root answered ${reply.status}")?
+        }
+        faults_break_list(mut world, view, 504, .None, .Some(1))?
+        let x = faults_list_status(mut world, view, 102)?
+        let y = faults_list_status(mut world, view, 102)?
+        faults_check(x == 504 && y == 200, "the replacing fault answered $x and $y")?
+    }
+}
+
+priv fn faults_case_names_only(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+    try {
+        let operations: Vec<str> = [
+            "account.info", "transfers.details", "files.hls",
+            "media.hls.segment", "media.hls.segment", "media.hls.audio-segment", "media.hls.subtitle-segment",
+        ]
+        let more: Vec<str> = [
+            "\"file\":1001", "\"file\":1", "\"segment\":1",
+            "\"segment\":0", "\"segment\":999", "\"segment\":999", "\"segment\":2",
+        ]
+        let reasons: Vec<str> = [
+            "does not name one file", "does not name one file", "has no segments",
+            "from 1 to", "from 1 to", "from 1 to", "from 1 to 1",
+        ]
+        for i in 0..operations.len() {
+            let body = "{\"operation\":\"${operations[i]}\",\"effect\":\"hold\",${more[i]}}"
+            let reply = account_control_raw(mut world, view, "POST", "fault", .Some(body.clone()))?
+            let text = reply_text(reply)
+            faults_check(reply.status == 400, "${operations[i]} answered ${reply.status}")?
+            let error = account_optional_string_field(text, "error")? ?? ""
+            faults_check(error.contains(reasons[i]), "${operations[i]} says $error")?
+        }
+        let valid: Vec<str> = [
+            "media.content", "files.details", "media.hls.subtitles", "media.hls.audio", "media.hls.audio-segment",
+        ]
+        for operation in valid {
+            let body = faults_fault_json(operation, "\"hold\"", .None, .Some(1001), .None, .None)
+            let _ = account_control_ok(mut world, view, "POST", "fault", .Some(body))?
+        }
+    }
+}
+
+priv fn faults_case_reset_video(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Fs, std.sys.Clock, std.sys.Net } {
+    try {
+        let video = faults_video_bytes()?
+        let length = video.len()
+        let used = account_world(mut world, view, "{}")?
+        faults_set_fault(mut world, used, "media.content", "{\"bytes_per_second\":50000}", .None)?
+        faults_set_fault(mut world, used, "files.next", "{\"status\":503}", .None)?
+        let clock = account_control_raw(mut world, used, "POST", "clock", .Some("{\"now\":\"2030-02-03T04:05:06Z\"}"))?
+        faults_check(clock.status == 200, "the clock answered ${clock.status}")?
+        let no_headers: Vec<(str, str)> = []
+        let _ = account_send(mut world, used, "PUT", "/v2/config/theme?oauth_token=${used.token}", no_headers, .Some("{\"value\":\"dark\"}"))?
+        let _ = account_post(mut world, used, "/v2/files/1001/start-from/set", .Some("{\"time\":30}"), .Some(used.token.clone()))?
+        let code_reply = account_get(mut world, used, "/v2/oauth2/oob/code?app_id=1", .None)?
+        let code = account_optional_string_field(reply_text(code_reply), "code")? ?? ""
+        faults_check(!code.is_empty(), "the code is empty")?
+        let stream = faults_open_video(used, length)?
+        defer faults_stream_close(mut stream)
+        let begun = faults_stream_exact(mut stream, 1000)?
+        let before = faults_view(mut world, used)?
+        faults_check(before.contains("2030-02-03T04:05:06"), "the view does not show the clock")?
+        account_reset(mut world, used)?
+        let rest = faults_stream_rest(mut stream, true)?
+        let total = begun.len() + rest.len()
+        faults_check(total < length / 2, "the reset video sent $total bytes")?
+        let fresh = account_world(mut world, used, "{}")?
+        let used_view = faults_view(mut world, used)?
+        let fresh_view = faults_view(mut world, fresh)?
+        faults_check(used_view == fresh_view, "the reset view differs from a fresh world")?
+        let video_status = faults_status_of(mut world, used, account_path(used, used.video)?)?
+        faults_check(video_status == 200, "the video after reset answered $video_status")?
+        let after = faults_view(mut world, used)?
+        faults_check(!after.contains("2030-02-03"), "the reset kept the clock")?
+        let code_status = faults_status_of(mut world, used, "/v2/oauth2/oob/code/$code")?
+        faults_check(code_status == 404, "the old code answered $code_status")?
+    }
+}
+
+priv fn faults_case_delayed_reset(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+    try {
+        faults_set_fault(mut world, view, "files.start-from.set", "{\"delay_ms\":60000}", .None)?
+        let delayed = faults_begin_position(view, 30)?
+        defer faults_stream_close(mut delayed)
+        faults_wait_first_u64(mut world, view, "acted", 1)?
+        account_reset(mut world, view)?
+        let reply = faults_stream_reply(mut delayed)?
+        account_expect_refused(reply, 503, "PUTEMU_RESET")?
+        let pos = account_position(mut world, view)?
+        faults_check(pos == 0, "the delayed request changed the position to $pos")?
+    }
+}
+
+priv fn faults_case_control_before_reset(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+    try {
+        let untouched = faults_view(mut world, view)?
+        let names: Vec<str> = ["fault", "clock"]
+        let bodies: Vec<str> = [
+            "{\"operation\":\"files.list\",\"effect\":{\"status\":503}}",
+            "{\"now\":\"2030-02-03T04:05:06Z\"}",
+        ]
+        for i in 0..names.len() {
+            account_reset(mut world, view)?
+            let sent = bodies[i].clone()
+            let late = faults_begin_control(view, names[i], sent.len(), "POST")?
+            defer faults_stream_close(mut late)
+            account_reset(mut world, view)?
+            faults_stream_write(mut late, sent)?
+            let status = faults_stream_status(mut late)?
+            faults_check(status == 400, "${names[i]} answered $status")?
+            let current = faults_view(mut world, view)?
+            faults_check(current == untouched, "${names[i]} changed the world")?
+        }
+        let known = faults_new_code(mut world, view)?
+        account_reset(mut world, view)?
+        let second_names: Vec<str> = ["fault/clear", "fault/release", "approve", "links/expire", "reset"]
+        let second_bodies: Vec<str> = [
+            "{}",
+            "{\"operation\":\"files.list\"}",
+            "{\"code\":\"$known\"}",
+            "{}",
+            "{}",
+        ]
+        for i in 0..second_names.len() {
+            let name = second_names[i].clone()
+            let sent = second_bodies[i].clone()
+            let late = faults_begin_control(view, name, sent.len(), "POST")?
+            defer faults_stream_close(mut late)
+            account_reset(mut world, view)?
+            let fresh_code = faults_new_code(mut world, view)?
+            faults_check(fresh_code == known, "$name changed the code")?
+            faults_set_fault(mut world, view, "files.list", "\"hold\"", .None)?
+            let no_headers: Vec<(str, str)> = []
+            let empty_body: [u8] = []
+            let held = faults_stream_open(view, "GET", "/v2/files/list?oauth_token=${view.token}", no_headers, empty_body)?
+            defer faults_stream_close(mut held)
+            faults_wait_first_u64(mut world, view, "waiting", 1)?
+            faults_stream_write(mut late, sent)?
+            let status = faults_stream_status(mut late)?
+            faults_check(status == 400, "$name answered $status")?
+            faults_wait_first_u64(mut world, view, "waiting", 1)?
+            let token_reply = account_get(mut world, view, "/v2/oauth2/oob/code/$known", .None)?
+            let token_text = reply_text(token_reply)
+            faults_check(account_optional_string_field(token_text, "oauth_token")?.is_none(), "$name signed the code in")?
+            let _ = account_control_raw(mut world, view, "POST", "fault/clear", .Some(""))?
+            let held_reply = faults_stream_reply(mut held)?
+            faults_check(held_reply.status == 200, "$name left the held request at ${held_reply.status}")?
+        }
+    }
+}
+
+priv fn faults_case_question_before_reset(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+    try {
+        let methods: Vec<str> = ["GET", "GET", "GET", "POST"]
+        let names: Vec<str> = ["log", "records", "fault", "world"]
+        for i in 0..methods.len() {
+            let late = faults_begin_control(view, names[i], 2, methods[i])?
+            defer faults_stream_close(mut late)
+            account_reset(mut world, view)?
+            faults_stream_write(mut late, "{}")?
+            let status = faults_stream_status(mut late)?
+            faults_check(status == 400, "${methods[i]} ${names[i]} answered $status")?
+        }
+    }
+}
+
+test "faults::an_error_acts_on_its_operation_as_often_as_asked" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-faults", [], { mut world, view => faults_case_error_acts(mut world, view) }) }
+}
+
+test "faults::an_unreachable_file_has_its_own_hls_error" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-faults", [], { mut world, view => faults_case_unreachable(mut world, view) }) }
+}
+
+test "faults::status_faults_can_send_retry_after" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-faults", [], { mut world, view => faults_case_retry_after(mut world, view) }) }
+}
+
+test "faults::retry_after_needs_a_status_and_whole_seconds" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-faults", [], { mut world, view => faults_case_retry_after_invalid(mut world, view) }) }
+}
+
+test "faults::the_commands_break_and_reset" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-faults", [], { mut world, view => faults_case_commands(mut world, view) }) }
+}
+
+test "faults::a_wrong_fault_is_refused" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-faults", [], { mut world, view => faults_case_wrong_fault(mut world, view) }) }
+}
+
+test "faults::a_delay_comes_before_the_reply" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-faults", [], { mut world, view => faults_case_delay(mut world, view) }) }
+}
+
+test "faults::a_slow_link_takes_its_time_and_loses_nothing" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-faults", [], { mut world, view => faults_case_slow_link(mut world, view) }) }
+}
+
+test "faults::a_cut_reply_ends_early" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-faults", [], { mut world, view => faults_case_cut_reply(mut world, view) }) }
+}
+
+test "faults::a_stalled_reply_stays_open_and_silent" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-faults", [], { mut world, view => faults_case_stalled(mut world, view) }) }
+}
+
+test "faults::a_changed_byte_is_the_only_difference" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-faults", [], { mut world, view => faults_case_changed_byte(mut world, view) }) }
+}
+
+test "faults::a_lost_reply_still_does_its_work" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-faults", [], { mut world, view => faults_case_lost_reply(mut world, view) }) }
+}
+
+test "faults::a_reply_without_a_body_gets_lost_but_not_cut" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-faults", [], { mut world, view => faults_case_no_body_reply(mut world, view) }) }
+}
+
+test "faults::faults_of_a_situation_act_in_their_order" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-faults", [], { mut world, view => faults_case_situation(mut world, view) }) }
+}
+
+test "faults::a_held_request_waits_for_its_release" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-faults", [], { mut world, view => faults_case_held_request(mut world, view) }) }
+}
+
+test "faults::a_held_reply_arrives_with_old_content" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-faults", [], { mut world, view => faults_case_held_reply(mut world, view) }) }
+}
+
+test "faults::a_new_fault_leaves_a_held_request_alone" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-faults", [], { mut world, view => faults_case_new_fault_held(mut world, view) }) }
+}
+
+test "faults::a_part_of_a_file_is_only_that_part" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-faults", [], { mut world, view => faults_case_part_of_file(mut world, view) }) }
+}
+
+test "faults::the_log_names_the_fault_that_acted" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-faults", [], { mut world, view => faults_case_log_names(mut world, view) }) }
+}
+
+test "faults::a_cut_waits_for_a_request_that_reaches_it" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-faults", [], { mut world, view => faults_case_cut_waits(mut world, view) }) }
+}
+
+test "faults::a_fault_does_not_hide_an_unknown_field" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-faults", [], { mut world, view => faults_case_unknown_field(mut world, view) }) }
+}
+
+test "faults::one_segment_fails_and_its_neighbors_play" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-faults", [], { mut world, view => faults_case_one_segment(mut world, view) }) }
+}
+
+test "faults::a_video_segment_fault_does_not_touch_the_audio_track" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-faults", ["--situation", "multi-audio"], { mut world, view => faults_case_video_audio_segment(mut world, view) }) }
+}
+
+test "faults::the_fault_that_names_more_comes_first" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-faults", [], { mut world, view => faults_case_names_more(mut world, view) }) }
+}
+
+test "faults::a_fault_names_only_what_a_request_can_name" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-faults", [], { mut world, view => faults_case_names_only(mut world, view) }) }
+}
+
+test "reset::a_reset_in_the_middle_of_a_video_gives_a_new_world" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-faults", [], { mut world, view => faults_case_reset_video(mut world, view) }) }
+}
+
+test "reset::a_delayed_request_gets_an_error_and_changes_nothing" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-faults", [], { mut world, view => faults_case_delayed_reset(mut world, view) }) }
+}
+
+test "reset::a_control_that_began_before_the_reset_changes_nothing" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-faults", [], { mut world, view => faults_case_control_before_reset(mut world, view) }) }
+}
+
+test "reset::a_question_from_before_the_reset_hears_nothing_new" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-faults", ["--record"], { mut world, view => faults_case_question_before_reset(mut world, view) }) }
+}

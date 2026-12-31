@@ -12,6 +12,10 @@ after a lost final reply. Transfer tests check completion against the file tree
 and History. A loopback listener checks that the emulator never calls a callback
 address during the test.
 
+Fault tests check error replies, delays, cut streams and changed bytes. Hold
+tests settle waiting requests by release, clear, reset or disconnect. Control
+tests check the secret, the private state files and what logs and records hide.
+
 ## Run
 
 Use Blood 0.0.28 offline. Set exactly one absolute reference binary path:
@@ -58,6 +62,13 @@ checks. Nothing is searched on `PATH`, built or downloaded.
 
 ## Known blockers and gaps
 
+- When reset and release arrive together, the scheduler decides their order.
+  The tests force each order separately.
+- Unknown paths are logged as sent. The record checks cover redaction of
+  `oauth_token`, `access_token`, `Authorization` and the public share ID.
+  Other names and path segments can appear in records.
+- Black-box checks cannot establish constant-time secret comparison. A
+  loopback listener alone cannot rule out outgoing connections elsewhere.
 - The emulator does not model limits on repeated wrong passwords or codes.
 - Account tokens have no expiry in the emulator. The tests cover revocation
   and reset.
