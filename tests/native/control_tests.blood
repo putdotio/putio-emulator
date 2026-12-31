@@ -22,7 +22,7 @@ priv fn control_denied_headers(view: AccountView, why: u64) -> Vec<(str, str)> {
         3 => headers.push(("authorization", "Bearer ${view.secret}0")),
         4 => headers.push(("authorization", "Bearer ${view.token}")),
         5 => headers.push(("authorization", view.secret.clone())),
-        6 => headers.push(("authorization", account_basic("putemu", view.secret))),
+        6 => headers.push(("authorization", account_basic("putilator", view.secret))),
         7 => {
             headers.push(("authorization", "Bearer ${view.secret}"))
             headers.push(("origin", "http://localhost:5173"))
@@ -73,13 +73,13 @@ priv fn control_denied_flow(mut world: World, view: AccountView) -> Result<(), F
         for i in 0..methods.len() {
             for why in 0..9 {
                 let headers = control_denied_headers(second, why)
-                let reply = account_send(mut world, second, methods[i], "/_putemu/${names[i]}", headers, .Some(bodies[i].clone()))?
+                let reply = account_send(mut world, second, methods[i], "/_putilator/${names[i]}", headers, .Some(bodies[i].clone()))?
                 faults_check(reply.status == 403, "${methods[i]} ${names[i]} with why $why answered ${reply.status}")?
                 let text = reply_text(reply)
                 faults_check(same_json(text, "{\"error\":\"not allowed\"}"), "${methods[i]} ${names[i]} with why $why said $text")?
                 faults_check(!reply.headers.contains("access-control-allow-origin"), "${methods[i]} ${names[i]} with why $why allowed an origin")?
             }
-            let query = "/_putemu/${names[i]}?secret=${second.secret}&oauth_token=${second.secret}"
+            let query = "/_putilator/${names[i]}?secret=${second.secret}&oauth_token=${second.secret}"
             let no_headers: Vec<(str, str)> = []
             let reply = account_send(mut world, second, methods[i], query, no_headers, .Some(bodies[i].clone()))?
             faults_check(reply.status == 403, "${methods[i]} ${names[i]} by query answered ${reply.status}")?
@@ -117,9 +117,9 @@ priv fn control_foreign_flow(mut world: World, view: AccountView) -> Result<(), 
             }
             let empty: [u8] = []
             for i in 0..3 {
-                let stream = faults_stream_open(view, methods[i], "/_putemu/${names[i]}", headers, empty)?
+                let stream = faults_stream_open(view, methods[i], "/_putilator/${names[i]}", headers, empty)?
                 let reply = faults_stream_reply(mut stream)?
-                account_expect_refused(reply, 403, "PUTEMU_FOREIGN_REQUEST")?
+                account_expect_refused(reply, 403, "PUTILATOR_FOREIGN_REQUEST")?
                 faults_check(!reply.headers.contains("access-control-allow-origin"), "a foreign request allowed an origin")?
             }
         }
@@ -128,7 +128,7 @@ priv fn control_foreign_flow(mut world: World, view: AccountView) -> Result<(), 
             ("access-control-request-method", "POST"),
         ]
         let empty: [u8] = []
-        let preflight_stream = faults_stream_open(view, "OPTIONS", "/_putemu/reset", preflight_headers, empty)?
+        let preflight_stream = faults_stream_open(view, "OPTIONS", "/_putilator/reset", preflight_headers, empty)?
         let preflight = faults_stream_reply(mut preflight_stream)?
         faults_check(preflight.status == 403, "the preflight answered ${preflight.status}")?
         faults_check(!preflight.headers.contains("access-control-allow-origin"), "the preflight allowed an origin")?
@@ -164,7 +164,7 @@ priv fn control_mistake_flow(mut world: World, view: AccountView) -> Result<(), 
         ]
         for i in 0..methods.len() {
             let headers = account_bearer(view.secret)
-            let reply = account_send(mut world, view, methods[i], "/_putemu/${names[i]}", headers, .Some(bodies[i].clone()))?
+            let reply = account_send(mut world, view, methods[i], "/_putilator/${names[i]}", headers, .Some(bodies[i].clone()))?
             let text = reply_text(reply)
             faults_check(reply.status == 400, "${methods[i]} ${names[i]} answered ${reply.status}: $text")?
             faults_check(account_optional_string_field(text, "error")?.is_some(), "${methods[i]} ${names[i]} has no error string")?
@@ -384,7 +384,7 @@ priv fn control_reset_records_flow(mut world: World, view: AccountView) -> Resul
         let after_log = faults_log_entries(mut world, view)?
         faults_check(after_records.len() == 0 && after_log.len() == 0, "a reset kept records or log")?
         let silent = account_world(mut world, view, "{}")?
-        let reply = account_get(mut world, silent, "/_putemu/records", .Some(silent.secret.clone()))?
+        let reply = account_get(mut world, silent, "/_putilator/records", .Some(silent.secret.clone()))?
         faults_check(reply.status == 400, "a silent world records with status ${reply.status}")?
     }
 }

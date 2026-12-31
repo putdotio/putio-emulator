@@ -26,7 +26,7 @@ pub struct LogEntry {
     pub segment: Option<u64> = .None,
     /// Nothing when no reply went out: the client left, or a fault ended the upload.
     pub status: Option<u16> = .None,
-    /// `putemu` could not answer the request or ignored a part of it.
+    /// `putilator` could not answer the request or ignored a part of it.
     pub unknown: bool = false,
     pub unknown_options: Vec<str> = [],
 }
@@ -42,7 +42,7 @@ pub struct RequestLog {
     pub records_dropped: u64 = 0,
 }
 
-/// The answer of `GET /_putemu/log`.
+/// The answer of `GET /_putilator/log`.
 @derive(std.Json)
 pub struct LogPage {
     pub dropped: u64 = 0,
@@ -63,7 +63,7 @@ pub struct SentRequest {
     pub authorization: Option<str> = .None,
 }
 
-/// A request without a reply so far. `operation` is empty when `putemu` does not know it, and
+/// A request without a reply so far. `operation` is empty when `putilator` does not know it, and
 /// `path` is then the path itself instead of a template.
 pub fn log_begin(method: str, path: str, operation: str, file: Option<u64>, segment: Option<u64>) -> LogEntry {
     let name: Option<str> = if operation.is_empty() { .None } else { .Some(operation.clone()) }
@@ -78,7 +78,7 @@ pub fn LogEntry.mark(mut e: LogEntry, fault: str) {
 }
 
 /// Puts an ended request into the log and returns it with its number, ready to print.
-/// `unknown` says that the reply names something `putemu` does not know.
+/// `unknown` says that the reply names something `putilator` does not know.
 pub fn RequestLog.finish(mut log: RequestLog, begun: LogEntry, status: Option<u16>, unknown: bool) -> LogEntry {
     let names: Vec<str> = []
     let total: u64 = begun.unknown_options.len()
@@ -128,7 +128,7 @@ pub fn RequestLog.dropped(log: RequestLog) -> u64 {
     log.count - log.entries.len()
 }
 
-/// The answer of `GET /_putemu/log`, oldest request first.
+/// The answer of `GET /_putilator/log`, oldest request first.
 pub fn RequestLog.to_json(log: RequestLog) -> str {
     let dropped: u64 = log.dropped()
     let out: str = "{\"dropped\":${dropped},\"requests\":["
@@ -175,7 +175,7 @@ pub fn record_text(r: SentRequest, known: str -> bool) -> str {
                 missing = .Some("not a JSON object")
             }
         } else {
-            missing = .Some("putemu cannot read this JSON")
+            missing = .Some("putilator cannot read this JSON")
         }
     }
     let authorization: Option<str> = .None
@@ -219,20 +219,20 @@ pub fn keep_record(mut w: World, record: str) {
     }
 }
 
-/// The answer of `GET /_putemu/records`, or the error of a world that does not record.
+/// The answer of `GET /_putilator/records`, or the error of a world that does not record.
 pub fn records_json(w: World) -> Result<str, str> {
     if !w.record {
-        return .Err("this world does not record. Make one with `putemu world --record`")
+        return .Err("this world does not record. Make one with `putilator world --record`")
     }
     .Ok("{\"dropped\":${w.log.records_dropped},\"requests\":[${std.text.join(w.log.records, ",")}]}")
 }
 
-/// The answer of `GET /_putemu/log`, for a command that prints it.
+/// The answer of `GET /_putilator/log`, for a command that prints it.
 priv fn log_page(reply: str) -> LogPage fails { std.json.Bad } {
     std.json.decode<LogPage>(reply)?
 }
 
-/// One request as `putemu log` prints it.
+/// One request as `putilator log` prints it.
 pub fn log_line(e: LogEntry) -> str {
     let out: str = ""
     if e.status is .Some(status) {
@@ -250,7 +250,7 @@ pub fn log_line(e: LogEntry) -> str {
     if e.operation is .Some(operation) {
         out.push(operation)
     } else {
-        out.push("${e.path}  <- putemu does not know this request")
+        out.push("${e.path}  <- putilator does not know this request")
     }
     if e.file is .Some(file) {
         out.push(" $file")
@@ -259,9 +259,9 @@ pub fn log_line(e: LogEntry) -> str {
         out.push(" segment $segment")
     }
     if !e.unknown_options.is_empty() {
-        out.push("  <- putemu ignored ${std.text.join(e.unknown_options, ", ")}")
+        out.push("  <- putilator ignored ${std.text.join(e.unknown_options, ", ")}")
     } else if e.unknown && e.operation.is_some() {
-        out.push("  <- putemu does not know a part of this request")
+        out.push("  <- putilator does not know a part of this request")
     }
     if log_parse(e.fault) is .Some(fault) {
         match fault {
@@ -277,7 +277,7 @@ pub fn log_line(e: LogEntry) -> str {
     out
 }
 
-/// One request as `putemu start` prints it: JSON with the address of its world, or a line that
+/// One request as `putilator start` prints it: JSON with the address of its world, or a line that
 /// names the port of every world but the first.
 pub fn log_output(w: World, e: LogEntry, json: bool) -> str {
     if json {

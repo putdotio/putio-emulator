@@ -878,9 +878,9 @@ priv fn fixture_start_request(mut server: FixtureServer, mut conn: FixtureConn) 
     let world = conn.world
     conn.generation = server.worlds[world].generation
     let defect = server.defect.clone()
-    if conn.pathname.starts_with("/_putemu/") {
+    if conn.pathname.starts_with("/_putilator/") {
         conn.control = true
-        conn.control_name = conn.pathname["/_putemu/".len()..].clone()
+        conn.control_name = conn.pathname["/_putilator/".len()..].clone()
         return
     }
     if fixture_token(conn) != server.worlds[world].token && !fixture_has(defect, "any-token-works") {
@@ -1066,7 +1066,7 @@ priv fn fixture_step(mut server: FixtureServer, mut conn: FixtureConn) -> (bool,
         if !fixture_has(server.defect, "reset-ignores-requests") {
             conn.append_has_ended = true
             conn.append_active = false
-            fixture_queue_text(mut conn, 503, [], "{\"error_type\":\"PUTEMU_RESET\"}")
+            fixture_queue_text(mut conn, 503, [], "{\"error_type\":\"PUTILATOR_RESET\"}")
             conn.closing = true
             changed = true
         }
@@ -1177,7 +1177,7 @@ priv fn fixture_run() -> u8
         let given = args[0].clone()
         if given.starts_with("--") { "none" } else { given }
     } else { "none" }
-    if std.sys.Env.var("PUTEMU_WIRE_LEAK") is .Some(_) {
+    if std.sys.Env.var("PUTILATOR_WIRE_LEAK") is .Some(_) {
         std.sys.Stdio.eprintln("Error: the environment of the caller is here")
         return 1
     }
@@ -1194,7 +1194,7 @@ priv fn fixture_run() -> u8
     let server = FixtureServer {
         defect,
         secret,
-        cache_dir: "${cache_root}/putemu",
+        cache_dir: "${cache_root}/putilator",
         cached: Vec.new(),
         worlds: Vec.new(),
         listeners: Vec.new_linear<std.os.Fd>(),

@@ -1,7 +1,7 @@
 namespace putilator
 
 /// What a client sends first. The account shows it as `push_token`.
-priv const UPDATES_TOKEN: str = "putemu-push-token"
+priv const UPDATES_TOKEN: str = "putilator-push-token"
 
 /// A client that lost its connection comes back much sooner.
 priv const UPDATES_FORGET_MS: u64 = 30_000
@@ -70,7 +70,7 @@ pub fn updates_reply(mut w: World, c: Call) -> Reply {
         "updates.info" => json_reply(200, "{\"cookie_needed\":false,\"entropy\":1,\"origins\":[\"*:*\"],\"websocket\":false}"),
         "updates.open" => updates_open(mut w, c),
         "updates.send" => updates_send(mut w, c),
-        _ => unknown("putemu does not know ${c.method} ${c.path} yet"),
+        _ => unknown("putilator does not know ${c.method} ${c.path} yet"),
     }
 }
 
@@ -192,7 +192,7 @@ priv fn updates_send(mut w: World, c: Call) -> Reply {
         std.json.Bad { .. } => return api_error(400, "BadRequest", "The body is not a list of messages")
     }
     if messages.len() != 1 || w.updates.sessions[i].is_signed_in {
-        return unknown("putemu does not know this message yet")
+        return unknown("putilator does not know this message yet")
     }
     if messages[0] == UPDATES_TOKEN {
         // A change right after this reply must be news, so the client knows the world from here on.

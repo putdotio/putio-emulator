@@ -9,7 +9,7 @@ on validation errors, not on timing, and is not part of `tools/verify.sh`.
 
 ```sh
 tools/bench/bench.sh /path/to/putilator
-tools/bench/bench.sh /path/to/putemu
+CONTROLS=/_putemu tools/bench/bench.sh /path/to/putemu # The frozen 0.12.0
 ```
 
 Each workload runs a fixed 10 samples. The script creates one private temporary
@@ -27,9 +27,9 @@ a created world must have a different origin.
 | --- | --- |
 | `launch_cold` | Fresh private state directories: spawn to complete first JSON line, then `GET /v2/files/list` returns 200. |
 | `launch_warm` | Same launch in one private directory reused after a clean start/stop. |
-| `world_create` | `POST /_putemu/world`; child origin differs, child media shares child origin, child `GET /v2/files/list` returns 200. |
-| `world_reset` | Set config `theme` to `dark`, verify it persisted with `GET /v2/config`, then `POST /_putemu/reset`; verify `done` and that `theme` is gone afterward. |
-| `world_close` | `POST /_putemu/close` on the child; after the last cycle the port must refuse connections (bounded check). |
+| `world_create` | `POST /_putilator/world`; child origin differs, child media shares child origin, child `GET /v2/files/list` returns 200. |
+| `world_reset` | Set config `theme` to `dark`, verify it persisted with `GET /v2/config`, then `POST /_putilator/reset`; verify `done` and that `theme` is gone afterward. |
+| `world_close` | `POST /_putilator/close` on the child; after the last cycle the port must refuse connections (bounded check). |
 | `full_download` | `GET` the start line's media URL with no `Range`; expect 200, 525,952 bytes, and bytes equal to `assets/counter.mp4`. |
 | `range_1b` | Same media URL, `Range: bytes=262144-262144`; expect 206, 1 byte, matching `Content-Range`, and the exact asset slice. |
 | `range_4k` | Same media URL, `Range: bytes=0-4095`; expect 206, 4,096 bytes, matching `Content-Range`, and the exact slice. |

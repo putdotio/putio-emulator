@@ -396,7 +396,7 @@ pub fn faults_begin_late(
 
 pub fn faults_begin_control(view: AccountView, name: str, length: u64, method: str) -> FaultsStream
     needs { std.sys.Net, std.sys.Clock } fails { Failed } {
-    let request = "${method} /_putemu/$name HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${view.secret}\r\nContent-Type: application/json\r\nContent-Length: $length\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n"
+    let request = "${method} /_putilator/$name HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${view.secret}\r\nContent-Type: application/json\r\nContent-Length: $length\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n"
     let stream = faults_stream_open_raw(view, request)?
     let continue_bytes = faults_stream_exact(mut stream, FAULTS_CONTINUE.len())?
     if !std.bytes.eq(continue_bytes.view_of(), std.bytes.of_str(FAULTS_CONTINUE).view_of()) {
@@ -884,8 +884,8 @@ pub fn faults_view(mut world: World, view: AccountView) -> str
     needs { std.sys.Net, std.sys.Clock } fails { Failed } {
     let parts: Vec<str> = []
     let paths: Vec<str> = [
-        "/_putemu/log",
-        "/_putemu/fault",
+        "/_putilator/log",
+        "/_putilator/fault",
         "/v2/account/info?download_token=1",
         "/v2/config",
         "/v2/trash/list",

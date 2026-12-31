@@ -2,15 +2,10 @@ namespace putilator
 
 pub fn main() -> u8 {
     provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Signals.Live, std.sys.Poll.Live, std.tasks.PoolTasks, std.os.Libc } {
-        let name = "putilator"
-        if std.os.argv0_bytes() is .Some(raw) {
-            let path = std.bytes.to_str(raw.view_of()) ?? ""
-            if path == "putemu" || path.ends_with("/putemu") { name = "putemu" }
-        }
         // macOS ends a program that writes to a socket without a reader. `cli` reports it instead.
         let quiet = std.sys.ignore_sigpipe_scoped() ?? { return 1 }
         defer std.sys.SigpipeGuard.restore(move quiet)
-        cli(std.os.args(), name)
+        cli(std.os.args())
     }
 }
 
@@ -168,8 +163,8 @@ priv fn world_control(mut s: Server, mut listeners: Vec<std.os.Fd>, i: u64, q: R
     if c.headers.contains("origin") || (c.headers.get("authorization") ?? "") != "Bearer ${s.secret}" {
         return json_reply(403, "{\"error\":\"not allowed\"}")
     }
-    if q.generation != s.worlds[i].generation { return control_error("putemu started this world again first") }
-    let name = c.path["/_putemu/".len()..c.path.len()].clone()
+    if q.generation != s.worlds[i].generation { return control_error("putilator started this world again first") }
+    let name = c.path["/_putilator/".len()..c.path.len()].clone()
     let text = std.bytes.to_str(q.body.view_of()) ?? { return control_error("invalid UTF-8") }
     if c.method == "POST" && name == "world" {
         let started = try { open_world(mut s, mut listeners, 0, text)? } catch {
@@ -178,7 +173,7 @@ priv fn world_control(mut s: Server, mut listeners: Vec<std.os.Fd>, i: u64, q: R
         return json_reply(200, started)
     }
     if c.method == "POST" && name == "close" {
-        if s.worlds[i].number == 1 { return control_error("the first emulator ends only with putemu itself") }
+        if s.worlds[i].number == 1 { return control_error("the first emulator ends only with putilator itself") }
         try { remove_running(s.worlds[i].port, s.secret)? } catch {
             CliError { message } => return control_error(message),
         }
@@ -361,7 +356,7 @@ priv fn serve(port: u16, json: bool, options: str) -> u8
             let value = std.json.Value.parse(started) ?? { fail CliError { message: "invalid startup response" } }
             let text = if json { "$started\n" } else { cli_world_text(value) }
             if !json && !s.worlds[0].approve_codes {
-                text.push("Sign in a device with: putemu approve CODE --port ${s.worlds[0].port}\n")
+                text.push("Sign in a device with: putilator approve CODE --port ${s.worlds[0].port}\n")
             }
             if cli_write(text)? {
                 let output = Output {

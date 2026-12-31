@@ -8,7 +8,7 @@ test "an upload reset queues the complete error before closing" {
     assert parts.len() == 2
     assert parts[0].starts_with("HTTP/1.1 503 ")
     assert parts[0].contains("Content-Length: ${parts[1].len()}")
-    assert parts[1].contains("PUTEMU_RESET")
+    assert parts[1].contains("PUTILATOR_RESET")
     assert q.phase is .End
     assert !q.uploading && !q.logged
 
@@ -145,7 +145,7 @@ test "a delayed control cannot reset a newer generation" {
         let server = Server { secret: "synthetic", json: true }
         server.worlds.push(World { generation: 2 })
         let q = Request { world: 1, generation: 1, phase: .Control }
-        q.call.path = "/_putemu/reset"
+        q.call.path = "/_putilator/reset"
         q.call.method = "POST"
         let listeners = Vec.new_linear<std.os.Fd>()
         let forbidden = world_control(mut server, mut listeners, 0, q)

@@ -1,10 +1,10 @@
 /// Black-box checks for the command line, worlds, records and visitors.
 ///
-/// The checks start the binary named by $PUTILATOR or $PUTEMU in private temporary
+/// The checks start the binary named by $PUTILATOR in private temporary
 /// homes, speak HTTP over loopback sockets, and keep every read, wait and cleanup bounded.
 namespace putilator_native
 
-pub const CLI_TOKEN: str = "oauth_token=putemu-token"
+pub const CLI_TOKEN: str = "oauth_token=putilator-token"
 pub const CLI_FORM: str = "application/x-www-form-urlencoded"
 pub const CLI_VIDEO: u64 = 1001
 
@@ -97,11 +97,7 @@ pub fn cli_binary() -> Result<CliBinary, Failed> needs { std.sys.Env } {
         Failed { message } => return .Err(Failed { message: message.clone() }),
     }
     let name = cli_basename(path)
-    let version = if std.sys.Env.var("PUTEMU") is .Some(_) {
-        "0.12.0"
-    } else {
-        std.sys.Env.var("PUTILATOR_VERSION") ?? "0.0.0"
-    }
+    let version = std.sys.Env.var("PUTILATOR_VERSION") ?? "0.0.0"
     .Ok(CliBinary { path, name, version })
 }
 
@@ -1010,7 +1006,7 @@ pub fn cli_get_auth(world: CliWorld, path: str) -> Result<Reply, Failed> needs {
 pub fn cli_control_send(world: CliWorld, method: str, name: str, body: Option<str>) -> Result<Reply, Failed>
     needs { std.sys.Net, std.sys.Clock } {
     let headers = cli_bearer(world.secret)
-    let path = "/_putemu/$name"
+    let path = "/_putilator/$name"
     match body {
         .Some(text) => cli_http_text(world, method, path, headers, text),
         .None => cli_http_request(world, method, path, headers, []),
@@ -1123,7 +1119,7 @@ pub fn cli_records_raws(world: CliWorld) -> Result<Vec<str>, Failed> needs { std
 }
 
 pub fn cli_state_file(world: CliWorld) -> str {
-    std.path.join(world.folder, "cache/putemu/${world.port}.json")
+    std.path.join(world.folder, "cache/putilator/${world.port}.json")
 }
 
 pub fn cli_counter_bytes() -> Result<Vec<u8>, Failed> needs { std.sys.Fs } {
@@ -1191,7 +1187,7 @@ pub fn cli_query_options(count: u64) -> str {
 // Shared test support.
 
 fn cli_temp() -> std.r#test.TempDir needs { std.sys.Env, std.sys.Fs } fails { Failed } {
-    try { std.r#test.TempDir.with_prefix("putemu-contract-")? } catch {
+    try { std.r#test.TempDir.with_prefix("putilator-contract-")? } catch {
         std.sys.IoError { kind, .. } => fail Failed { message: "cannot make a temporary directory: $kind" },
     }
 }
@@ -1368,7 +1364,7 @@ fn cli_check_survivor(world: CliWorld) needs { std.sys.Fs, std.sys.Net, std.sys.
 pub fn cli_test_prints_its_version() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
     try {
         let binary = cli_binary()?
-        cli_check(binary.name == "putemu" || binary.name == "putilator", "unexpected binary name ${binary.name}")?
+        cli_check(binary.name == "putilator", "unexpected binary name ${binary.name}")?
         let folder = cli_temp()?
         defer std.r#test.TempDir.close_quiet(move folder)
         let output = cli_run_command(binary.path, folder.path(), std.path.join(folder.path(), "cache"), ["--version"])?
@@ -1477,7 +1473,7 @@ pub fn cli_test_reports_what_it_does_not_know() -> Result<(), Failed> needs { st
         let error = cli_ask(emu.world, "/v2/zips/list?${CLI_TOKEN}")?
         cli_check(error.status == 501, "an unknown request returned ${error.status}")?
         let body = reply_text(error)
-        cli_check(cli_json_field_str(body, "error_type")? == "PUTEMU_UNKNOWN_REQUEST", "the error type is wrong")?
+        cli_check(cli_json_field_str(body, "error_type")? == "PUTILATOR_UNKNOWN_REQUEST", "the error type is wrong")?
         cli_check(cli_json_field_str(body, "error_message")?.contains("GET /v2/zips/list"), "the error does not name the request")?
         cli_check((cli_ask(emu.world, "/v2/files/list?${CLI_TOKEN}")?).status == 200, "listing files failed")?
         cli_check((cli_ask(emu.world, "/v2/files/list?${CLI_TOKEN}&invisible=1")?).status == 200, "listing files with an unknown option failed")?
@@ -1487,7 +1483,7 @@ pub fn cli_test_reports_what_it_does_not_know() -> Result<(), Failed> needs { st
         cli_check(same_json(cli_json_field_raw(unknown[1], "unknown_options")?, "[\"invisible\"]"), "the unknown option is wrong")?
         let all = cli_log_lines(binary.path, emu.world, false)?
         cli_check(all.len() == 3, "the whole log has ${all.len()} entries")?
-        cli_check(!cli_lines_contain(all, "putemu-token"), "the log contains a token")?
+        cli_check(!cli_lines_contain(all, "putilator-token"), "the log contains a token")?
         .Ok(())
     } catch {
         Failed { message } => .Err(Failed { message }),
@@ -1502,15 +1498,15 @@ pub fn cli_test_controls_need_the_secret_and_refuse_web_pages() -> Result<(), Fa
         let extra: Vec<str> = []
         let emu = cli_start_emu(binary.path, folder.path(), extra)?
         defer cli_stop_emu_quiet(move emu)
-        cli_check((cli_ask(emu.world, "/_putemu/log")?).status == 403, "a control without a secret was accepted")?
+        cli_check((cli_ask(emu.world, "/_putilator/log")?).status == 403, "a control without a secret was accepted")?
         let secret: Vec<(str, str)> = [("authorization", "Bearer ${emu.world.secret}")]
-        let ok = cli_http_request(emu.world, "GET", "/_putemu/log", secret, [])?
+        let ok = cli_http_request(emu.world, "GET", "/_putilator/log", secret, [])?
         cli_check(ok.status == 200, "a control with the secret returned ${ok.status}")?
         let page: Vec<(str, str)> = [
             ("authorization", "Bearer ${emu.world.secret}"),
             ("origin", "https://example.com"),
         ]
-        let refused = cli_http_request(emu.world, "GET", "/_putemu/log", page, [])?
+        let refused = cli_http_request(emu.world, "GET", "/_putilator/log", page, [])?
         cli_check(refused.status == 403, "a control from a web page returned ${refused.status}")?
         .Ok(())
     } catch {
@@ -1592,7 +1588,7 @@ pub fn cli_test_reports_a_body_that_it_does_not_read() -> Result<(), Failed> nee
         let plain_headers: Vec<(str, str)> = [("content-type", "text/plain")]
         let plain = cli_http_text(emu.world, "PUT", path, plain_headers, "dark")?
         cli_check(plain.status == 501, "a text body returned ${plain.status}")?
-        cli_check(cli_json_field_str(reply_text(plain), "error_type")? == "PUTEMU_UNKNOWN_REQUEST", "the text body error type is wrong")?
+        cli_check(cli_json_field_str(reply_text(plain), "error_type")? == "PUTILATOR_UNKNOWN_REQUEST", "the text body error type is wrong")?
         let json_headers: Vec<(str, str)> = [("content-type", "application/json")]
         let list = cli_http_text(emu.world, "PUT", path, json_headers, "[]")?
         cli_check(list.status == 400, "a JSON array body returned ${list.status}")?
@@ -1634,7 +1630,7 @@ pub fn cli_test_a_start_that_nobody_reads_leaves_nothing_behind() -> Result<(), 
         let result = cli_run_unread(binary.path, folder.path(), cache, ["--port", "0", "start"])?
         cli_check(result.code == 0, "an unread start returned ${result.code}")?
         cli_check(result.stderr == "", "an unread start wrote stderr: ${result.stderr}")?
-        let left = cli_fs_list(std.path.join(cache, "putemu"))?
+        let left = cli_fs_list(std.path.join(cache, "putilator"))?
         cli_check(left.len() == 0, "an unread start left ${left.len()} files")?
         .Ok(())
     } catch {
@@ -2014,7 +2010,7 @@ pub fn cli_test_a_close_that_began_before_a_reset_closes_nothing() -> Result<(),
         defer cli_stop_emu_quiet(move emu)
         let first = emu.world
         let world = cli_world_new(first, "{}")?
-        let late = cli_connection_open(world, "POST /_putemu/close HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${world.secret}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n")?
+        let late = cli_connection_open(world, "POST /_putilator/close HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${world.secret}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n")?
         defer cli_connection_close(move late)
         let cont = cli_connection_take(mut late, 25)?
         cli_check(cli_text(cont.view_of())? == "HTTP/1.1 100 Continue\r\n\r\n", "the close got no 100 Continue")?
@@ -2117,7 +2113,7 @@ pub fn cli_test_a_world_records_only_when_a_test_asks() -> Result<(), Failed> ne
         let expected_second = "{\"authorization\":null,\"body_missing\":null,\"form\":{\"value\":\"{\\\"on\\\":true}\"},\"json\":{\"value\":{\"on\":true}},\"method\":\"PUT\",\"path\":\"/v2/nothing\",\"query\":{}}"
         cli_check(same_json(records[0], expected_first), "the first record is ${records[0]}")?
         cli_check(same_json(records[1], expected_second), "the second record is ${records[1]}")?
-        cli_check((cli_ask(world, "/_putemu/records")?).status == 403, "records were readable without the secret")?
+        cli_check((cli_ask(world, "/_putilator/records")?).status == 403, "records were readable without the secret")?
         let log = cli_log_lines(binary.path, world, false)?
         cli_check(!cli_lines_contain(log, world.token) && !cli_lines_contain(log, "a b"), "the log contains recorded data")?
         cli_reset_ok(world)?
@@ -2152,9 +2148,9 @@ pub fn cli_test_a_token_from_elsewhere_stays_secret() -> Result<(), Failed> need
             let headers: Vec<(str, str)> = [("authorization", authorization.clone())]
             let _ = cli_ask_with_headers(world, "/v2/files/list?oauth_token=${secret}", headers)?
         }
-        let _ = cli_http_text(world, "POST", "/v2/files/list", [], "{\"access_token\":[\"${secret}\"],\"oauth_token\":\"${secret}\",\"text\":\"{\\\"oauth_token\\\":\\\"${secret}\\\"}\",\"value\":[{\"access_token\":\"putemu-token\",\"oauth_token\":\"${secret}\"}]}")?
+        let _ = cli_http_text(world, "POST", "/v2/files/list", [], "{\"access_token\":[\"${secret}\"],\"oauth_token\":\"${secret}\",\"text\":\"{\\\"oauth_token\\\":\\\"${secret}\\\"}\",\"value\":[{\"access_token\":\"putilator-token\",\"oauth_token\":\"${secret}\"}]}")?
         let form_headers: Vec<(str, str)> = [("content-type", CLI_FORM)]
-        let _ = cli_http_text(world, "POST", "/v2/files/list", form_headers, "oauth_token=${secret}&access_token=putemu-token")?
+        let _ = cli_http_text(world, "POST", "/v2/files/list", form_headers, "oauth_token=${secret}&access_token=putilator-token")?
         let _ = cli_ask(world, "/v2/public_share?id=${secret}")?
         let records = cli_records_raws(world)?
         cli_check(!cli_lines_contain(records, secret), "a record contains the foreign token")?
@@ -2172,7 +2168,7 @@ pub fn cli_test_a_token_from_elsewhere_stays_secret() -> Result<(), Failed> need
         cli_check(cli_json_field_str(first_query, "oauth_token")? == "unknown", "the first query token is not unknown")?
         let last_query = cli_json_field_raw(records[8], "query")?
         cli_check(cli_json_field_str(last_query, "id")? == "unknown", "the public share id is not unknown")?
-        let known = "{\"access_token\":\"putemu-token\",\"oauth_token\":\"unknown\"}"
+        let known = "{\"access_token\":\"putilator-token\",\"oauth_token\":\"unknown\"}"
         cli_check(same_json(cli_json_field_raw(records[7], "form")?, known), "the form record is wrong")?
         let json_raw = cli_json_field_raw(records[6], "json")?
         cli_check(same_json(cli_json_field_raw(json_raw, "value")?, "[${known}]"), "the JSON record value is wrong")?
@@ -2205,7 +2201,7 @@ pub fn cli_test_a_record_shows_which_link_a_client_used() -> Result<(), Failed> 
         let records = cli_records_raws(world)?
         cli_check(records.len() >= 3, "only ${records.len()} requests were recorded")?
         let first_query = cli_json_field_raw(records[0], "query")?
-        cli_check(cli_json_field_str(first_query, "oauth_token")? == "putemu-download-token", "the expired link token was not recorded")?
+        cli_check(cli_json_field_str(first_query, "oauth_token")? == "putilator-download-token", "the expired link token was not recorded")?
         let third_query = cli_json_field_raw(records[2], "query")?
         cli_check(cli_json_field_str(third_query, "oauth_token")? == fresh_token, "the fresh link token was not recorded")?
         .Ok(())
@@ -2331,19 +2327,19 @@ pub fn cli_test_another_website_changes_nothing_and_leaves_no_trace() -> Result<
         let host: Vec<(str, str)> = [("host", "example.com")]
         let site: Vec<(str, str)> = [("origin", "https://example.com")]
         let refused_1 = cli_http_text(world, "POST", set, form_site, "time=5")?
-        cli_check(refused_1.status == 403 && cli_json_field_str(reply_text(refused_1), "error_type")? == "PUTEMU_FOREIGN_REQUEST", "a foreign form write was not refused")?
+        cli_check(refused_1.status == 403 && cli_json_field_str(reply_text(refused_1), "error_type")? == "PUTILATOR_FOREIGN_REQUEST", "a foreign form write was not refused")?
         let refused_2 = cli_http_text(world, "POST", set, form_null, "time=5")?
-        cli_check(refused_2.status == 403 && cli_json_field_str(reply_text(refused_2), "error_type")? == "PUTEMU_FOREIGN_REQUEST", "a null origin write was not refused")?
+        cli_check(refused_2.status == 403 && cli_json_field_str(reply_text(refused_2), "error_type")? == "PUTILATOR_FOREIGN_REQUEST", "a null origin write was not refused")?
         let refused_3 = cli_http_request(world, "GET", clear, cross, [])?
-        cli_check(refused_3.status == 403 && cli_json_field_str(reply_text(refused_3), "error_type")? == "PUTEMU_FOREIGN_REQUEST", "a cross-site delete was not refused")?
+        cli_check(refused_3.status == 403 && cli_json_field_str(reply_text(refused_3), "error_type")? == "PUTILATOR_FOREIGN_REQUEST", "a cross-site delete was not refused")?
         let refused_4 = cli_http_request(world, "GET", clear, referer, [])?
-        cli_check(refused_4.status == 403 && cli_json_field_str(reply_text(refused_4), "error_type")? == "PUTEMU_FOREIGN_REQUEST", "a referer delete was not refused")?
+        cli_check(refused_4.status == 403 && cli_json_field_str(reply_text(refused_4), "error_type")? == "PUTILATOR_FOREIGN_REQUEST", "a referer delete was not refused")?
         let refused_5 = cli_http_request(world, "GET", clear, host, [])?
-        cli_check(refused_5.status == 403 && cli_json_field_str(reply_text(refused_5), "error_type")? == "PUTEMU_FOREIGN_REQUEST", "a foreign host delete was not refused")?
+        cli_check(refused_5.status == 403 && cli_json_field_str(reply_text(refused_5), "error_type")? == "PUTILATOR_FOREIGN_REQUEST", "a foreign host delete was not refused")?
         let refused_6 = cli_http_request(world, "OPTIONS", set, site, [])?
-        cli_check(refused_6.status == 403 && cli_json_field_str(reply_text(refused_6), "error_type")? == "PUTEMU_FOREIGN_REQUEST", "a foreign preflight was not refused")?
+        cli_check(refused_6.status == 403 && cli_json_field_str(reply_text(refused_6), "error_type")? == "PUTILATOR_FOREIGN_REQUEST", "a foreign preflight was not refused")?
         let refused_7 = cli_http_request(world, "GET", "/v2/nothing", site, [])?
-        cli_check(refused_7.status == 403 && cli_json_field_str(reply_text(refused_7), "error_type")? == "PUTEMU_FOREIGN_REQUEST", "a foreign unknown request was not refused")?
+        cli_check(refused_7.status == 403 && cli_json_field_str(reply_text(refused_7), "error_type")? == "PUTILATOR_FOREIGN_REQUEST", "a foreign unknown request was not refused")?
         cli_assert_position(world, 31)?
         cli_check(cli_log_lines(binary.path, world, false)?.len() == 3, "foreign requests left a log entry")?
         .Ok(())

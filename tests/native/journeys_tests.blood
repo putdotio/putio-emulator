@@ -57,7 +57,7 @@ test "native contract: a held write loses to reset and does not touch the next w
                 assert report.reset_status == 200
                 assert report.held_status == 503
                 assert report.held_status_text == "ERROR"
-                assert report.held_error_type == "PUTEMU_RESET"
+                assert report.held_error_type == "PUTILATOR_RESET"
                 assert report.held_status_code == 503
                 assert report.faults_after_reset == 0
                 assert report.released_after_reset == 0

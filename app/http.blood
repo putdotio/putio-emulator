@@ -19,7 +19,7 @@ priv fn read_head(mut c: Call, raw: [u8], h: http.RequestHead) -> Option<Reply> 
         c.headers.insert(move name, line[colon+1..line.len()].trim().clone())
     }
     if h.authority.len != 0 || !local_request(c.headers) {
-        return .Some(api_error(403, "PUTEMU_FOREIGN_REQUEST", "putemu answers only programs and web pages of this machine"))
+        return .Some(api_error(403, "PUTILATOR_FOREIGN_REQUEST", "putilator answers only programs and web pages of this machine"))
     }
     let host = c.headers.get("host") ?? ""
     c.base = "http://$host"

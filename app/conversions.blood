@@ -202,7 +202,7 @@ pub fn conversion_answer(mut w: World, c: Call) -> Reply fails { MediaRefusal } 
         "mp4.queue" => conv_queue(w, conversion_time(c)),
         "files.put-mp4-to-my-folders" => conv_save_copy(mut w, c)?,
         "files.mp4.stream" | "files.mp4.download" => conv_stream(w, c)?,
-        _ => fail .Unknown { message: "putemu cannot answer ${c.operation}" },
+        _ => fail .Unknown { message: "putilator cannot answer ${c.operation}" },
     }
 }
 

@@ -251,7 +251,7 @@ test "a config that is too large replaces nothing" {
     let sent = "{\"value\":${quote(value)}}"
     let r = account_test_json(mut w, "config.set", "big", sent)
     assert r.status == 413
-    assert account_test_error(r) == "PUTEMU_TOO_LARGE"
+    assert account_test_error(r) == "PUTILATOR_TOO_LARGE"
     assert !w.account.config.contains("big")
 
     for i in 1..ACCOUNT_CONFIG_KEYS { w.account.config.insert("key-$i", "1") }
@@ -285,9 +285,9 @@ test "account info gives tokens only when asked with 1" {
     assert json_raw(loose, "download_token") == ""
     let full = account_test_info(mut w, ["download_token", "features", "intercom", "profitwell", "push_token", "pas"])
     assert json_text(full, "download_token") == w.download_token
-    assert json_text(full, "push_token") == "putemu-push-token"
+    assert json_text(full, "push_token") == "putilator-push-token"
     assert json_raw(full, "paddle_user_id") == "null"
-    assert json_raw(full, "pas") == r#"{"user_hash":"putemu-user-hash"}"#
+    assert json_raw(full, "pas") == r#"{"user_hash":"putilator-user-hash"}"#
 }
 
 test "a full disk has nothing left" {

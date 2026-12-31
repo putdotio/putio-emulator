@@ -804,7 +804,7 @@ pub fn files_scenario_form_subtitle_languages(mut world: World) -> Result<(), Fa
     needs { std.sys.Net, std.sys.Clock } {
     try {
         let headers: Vec<(str, str)> = [
-            ("authorization", "Bearer putemu-token"),
+            ("authorization", "Bearer putilator-token"),
             ("content-type", "application/x-www-form-urlencoded"),
         ]
         let sent = fw_send(world, "POST", "/v2/account/settings", headers, "subtitle_languages=eng,tur")?
@@ -971,7 +971,7 @@ pub fn own_files_scenario_shared_with_owned_folders_only(mut world: World) -> Re
             fw_check(reply.status == 501, "folder $id returned ${reply.status}")?
             let text = reply_text(reply)
             let root = std.json.Cursor.new(text)
-            fw_check(fw_get_str(root, "error_type")? == "PUTEMU_UNKNOWN_REQUEST", "folder $id: $text")?
+            fw_check(fw_get_str(root, "error_type")? == "PUTILATOR_UNKNOWN_REQUEST", "folder $id: $text")?
         }
         .Ok(())
     } catch {
@@ -1110,7 +1110,7 @@ pub fn links_scenario_stays_until_revoked(mut world: World) -> Result<(), Failed
         let created_root = std.json.Cursor.new(created_text)
         let share = fw_field(created_root, "public_share")?
         let video = fw_link_from_cursor(share)?
-        let expected = "{\"created_at\":\"2030-01-01T12:00:00\",\"expiration_date\":\"2030-01-03T12:00:00\",\"id\":1,\"owner\":{\"name\":\"robin\"},\"push_token\":\"putemu-link-push-1\",\"token\":\"putemu-link-1\",\"user_file\":{\"file_type\":\"VIDEO\",\"id\":1001,\"name\":\"Northbound (2019).mp4\"}}"
+        let expected = "{\"created_at\":\"2030-01-01T12:00:00\",\"expiration_date\":\"2030-01-03T12:00:00\",\"id\":1,\"owner\":{\"name\":\"robin\"},\"push_token\":\"putilator-link-push-1\",\"token\":\"putilator-link-1\",\"user_file\":{\"file_type\":\"VIDEO\",\"id\":1001,\"name\":\"Northbound (2019).mp4\"}}"
         fw_check(same_json(video.raw, expected), "the first link is wrong: ${video.raw}")?
         let folder = fw_share(world, FILES_FILMS)?
         fw_check(folder.file_type == "FOLDER", "the folder link has type ${folder.file_type}")?
@@ -1203,7 +1203,7 @@ pub fn links_scenario_fault_breaks_one_file(mut world: World) -> Result<(), Fail
         fw_check(films.status == 200, "the folder link returned ${films.status}")?
         let video = fw_share_reply(world, FILES_VIDEO)?
         fw_check(video.status == 503, "the broken file link returned ${video.status}")?
-        let refusal = fw_send(world, "POST", "/_putemu/fault", fw_bearer(world.secret), "{\"operation\":\"sharing.links.revoke\",\"file\":${FILES_VIDEO},\"effect\":{\"status\":503}}")?
+        let refusal = fw_send(world, "POST", "/_putilator/fault", fw_bearer(world.secret), "{\"operation\":\"sharing.links.revoke\",\"file\":${FILES_VIDEO},\"effect\":{\"status\":503}}")?
         fw_check(refusal.status == 400, "a revoke fault was accepted: ${refusal.status}")?
         .Ok(())
     } catch {
@@ -1223,7 +1223,7 @@ pub fn links_scenario_guest_sees_only_folder(mut world: World) -> Result<(), Fai
         let page_root = std.json.Cursor.new(page_text)
         let page_share = fw_field(page_root, "public_share")?
         fw_check(same_json(fw_raw_c(page_share)?, link.raw), "the page link differs from the created link")?
-        for secret in ["putemu-token", "putemu-download-token"] {
+        for secret in ["putilator-token", "putilator-download-token"] {
             fw_check(!page_text.contains(secret), "the guest page has $secret")?
         }
         let top = fw_get(world, "/v2/public_share/files/list?oauth_token=$token")?
@@ -1307,7 +1307,7 @@ pub fn links_scenario_guest_plays_file(mut world: World) -> Result<(), Failed>
         let stream = fw_get_str(parent, "stream_url")?
         fw_check(stream.starts_with(world.url), "the stream URL is on another host: $stream")?
         fw_check(!text.contains("download-token"), "the guest video list has download-token")?
-        fw_check(!text.contains("putemu-token"), "the guest video list has putemu-token")?
+        fw_check(!text.contains("putilator-token"), "the guest video list has putilator-token")?
         let url_reply = fw_get(world, "/v2/public_share/files/${FILES_VIDEO}/url?oauth_token=$token")?
         fw_ok(url_reply, 200, "GET the guest video URL")?
         let url_text = reply_text(url_reply)

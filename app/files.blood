@@ -330,7 +330,7 @@ pub fn files_usage(files: Files) -> u64 {
     used
 }
 
-/// Whether it is the video that `putemu` can stream.
+/// Whether it is the video that `putilator` can stream.
 pub fn files_is_clip(f: File) -> bool {
     if !f.asset.is_empty() { return f.asset == FILES_VIDEO }
     if f.bytes.len() != FILES_VIDEO_SIZE { return false }
@@ -391,7 +391,7 @@ priv enum FilesSource {
     Search { text: str }
 }
 
-/// One view of the files. A cursor is the text of it, so `putemu` keeps no list.
+/// One view of the files. A cursor is the text of it, so `putilator` keeps no list.
 priv struct FilesListing {
     start: u64 = 0
     size: u64 = 777
@@ -407,12 +407,12 @@ priv fn files_cursor(listing: FilesListing, start: u64) -> str {
         .Shared => "shared:",
         .Search(text) => "search:$text",
     }
-    "putemu:$start:${listing.size}:${listing.sort_by}:${listing.types}:${listing.content_type}:$source"
+    "putilator:$start:${listing.size}:${listing.sort_by}:${listing.types}:${listing.content_type}:$source"
 }
 
 /// The text of a search comes last, because it can have a colon.
 priv fn files_of_cursor(cursor: str) -> Option<FilesListing> {
-    if !cursor.starts_with("putemu:") { return .None }
+    if !cursor.starts_with("putilator:") { return .None }
     let parts = cursor.splitn(":", 8)
     if parts.len() != 8 { return .None }
     let .Some(start) = files_number(parts[1]) else { return .None }
@@ -615,7 +615,7 @@ priv fn files_listed_folder(c: Call) -> i64 {
 priv fn files_list(w: World, c: Call) -> Reply fails { FilesRefusal } {
     let folder = files_listed_folder(c)
     if folder == FILES_SHARED_WITH_YOU { return files_list_shared(w, c)? }
-    if folder < 0 { fail FilesRefusal { reply: unknown("putemu has no folder $folder") } }
+    if folder < 0 { fail FilesRefusal { reply: unknown("putilator has no folder $folder") } }
     let .Some(at) = file_index(w.files, folder.to_u64()) else { fail FilesRefusal { reply: not_found() } }
     let listing = FilesListing {
         size: files_page_size(c) ?? FILES_DEFAULT_PAGE,
@@ -828,7 +828,7 @@ priv fn clip_duration(clip: str) -> str {
     if seconds.contains(".") { seconds } else { "$seconds.0" }
 }
 
-/// `putemu` knows only its own clip. It says nothing about other videos.
+/// `putilator` knows only its own clip. It says nothing about other videos.
 priv fn files_video_metadata(f: File) -> str {
     if !files_is_clip(f) { return "null" }
     let seconds = clip_duration(files_clip())

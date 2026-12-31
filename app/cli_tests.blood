@@ -8,7 +8,7 @@ priv layer CliTestNet = {
 
 /// The command line that `line` stands for, with one space between words.
 priv fn cli_test_args(line: str) -> CliArgs fails { cli.Usage } {
-    cli_parse(line.split(" "), "putemu")?
+    cli_parse(line.split(" "))?
 }
 
 priv fn cli_test_refusal(line: str) -> str {
@@ -32,7 +32,7 @@ priv fn cli_test_fault(line: str) -> str fails { cli.Usage } {
 
 priv fn cli_test_find(port: u16) -> str needs { std.sys.Env, std.sys.Fs } {
     try {
-        let running = find_running(port, "putemu")?
+        let running = find_running(port)?
         "${running.address} ${running.secret}"
     } catch {
         CliError { message } => message.clone(),
@@ -43,7 +43,7 @@ priv fn cli_test_reply(text: str) -> str {
     let bytes = std.bytes.Bytes.new()
     bytes.push_str(text)
     try {
-        std.json.encode(cli_control_reply(bytes, "putemu")?)
+        std.json.encode(cli_control_reply(bytes)?)
     } catch {
         CliError { message } => "failed: $message",
     }
@@ -64,7 +64,7 @@ priv fn cli_test_situation(name: str) -> str needs { std.sys.Fs } {
 }
 
 priv fn cli_test_line(text: str) -> str {
-    cli_request_line(std.json.Value.parse(text) ?? std.json.Value.Null, "putemu")
+    cli_request_line(std.json.Value.parse(text) ?? std.json.Value.Null)
 }
 
 test "every command takes --port and --json on both sides" {
@@ -92,7 +92,7 @@ test "a wrong command line ends with 2" {
 }
 
 test "the version and the help are output" {
-    assert cli_test_refusal("--version") == "0 putemu ${VERSION}\n"
+    assert cli_test_refusal("--version") == "0 putilator ${VERSION}\n"
     assert cli_test_refusal("--help").starts_with("0 ")
     assert cli_test_refusal("help fault") == cli_test_refusal("fault --help")
 }
@@ -131,15 +131,15 @@ test "a situation is a known name or the content of a file" {
     }
 }
 
-test "the file of an emulator stays where putemu keeps it" {
+test "the file of an emulator stays where putilator keeps it" {
     provide { std.sys.Env.Test } {
         assert (try running_path(7888)).is_err()
         std.sys.Env.Test.set("USERPROFILE", "/profile")
-        assert running_path(7888)? == "/profile/.cache/putemu/7888.json"
+        assert running_path(7888)? == "/profile/.cache/putilator/7888.json"
         std.sys.Env.Test.set("HOME", "/home/robin")
-        assert running_path(7888)? == "/home/robin/.cache/putemu/7888.json"
+        assert running_path(7888)? == "/home/robin/.cache/putilator/7888.json"
         std.sys.Env.Test.set("XDG_CACHE_HOME", "/cache")
-        assert running_path(7888)? == "/cache/putemu/7888.json"
+        assert running_path(7888)? == "/cache/putilator/7888.json"
     }
 }
 
@@ -150,7 +150,7 @@ test "finds an emulator until it is removed" {
         let path = save_running(7888, "old")?
         let _ = save_running(7888, CLI_TEST_SECRET)?
         assert std.sys.Fs.read_text(path)? == "{\"address\":\"127.0.0.1:7888\",\"secret\":\"${CLI_TEST_SECRET}\"}"
-        assert std.sys.Fs.list("/cache/putemu")?.len() == 1
+        assert std.sys.Fs.list("/cache/putilator")?.len() == 1
         assert cli_test_find(7888) == "127.0.0.1:7888 0123456789abcdef"
         assert cli_test_find(7889).contains("not running on port 7889")
 
@@ -197,10 +197,10 @@ test "only the owner can open the file, and a link is replaced" {
     provide { std.sys.Host } {
         let folder = std.r#test.TempDir.with_prefix("putilator-cli")?
         defer std.r#test.TempDir.close_quiet(move folder)
-        let path = folder.join("putemu/7888.json")?
+        let path = folder.join("putilator/7888.json")?
         cli_write_private(path, "first")?
         assert (std.sys.Fs.lstat(path)?.mode & 0o777) == 0o600
-        assert (std.sys.Fs.lstat(folder.join("putemu")?)?.mode & 0o777) == 0o700
+        assert (std.sys.Fs.lstat(folder.join("putilator")?)?.mode & 0o777) == 0o700
 
         let other = folder.join("other")?
         std.sys.write_text(other, "keep")?
@@ -220,15 +220,15 @@ test "only the owner can open the file, and a link is replaced" {
 
 test "a control carries the secret and its length" {
     assert cli_control_request(7888, "abc", "POST", "approve", "{\"code\":\"é\"}")
-        == "POST /_putemu/approve HTTP/1.1\r\nHost: 127.0.0.1:7888\r\nAuthorization: Bearer abc\r\nContent-Length: 13\r\nConnection: close\r\n\r\n{\"code\":\"é\"}"
+        == "POST /_putilator/approve HTTP/1.1\r\nHost: 127.0.0.1:7888\r\nAuthorization: Bearer abc\r\nContent-Length: 13\r\nConnection: close\r\n\r\n{\"code\":\"é\"}"
 }
 
 test "a control fails with the reason of the emulator" {
     assert cli_test_reply("HTTP/1.1 200 OK\r\n\r\n{\"done\":true}") == r#"{"done":true}"#
     assert cli_test_reply("HTTP/1.1 400 Bad Request\r\n\r\n{\"error\":\"not here\"}") == "failed: not here"
-    assert cli_test_reply("HTTP/1.1 403 Forbidden\r\n\r\n{}") == "failed: putemu refused the command: HTTP/1.1 403 Forbidden"
-    assert cli_test_reply("HTTP/1.1 200 OK\r\n\r\n{\"done\":") == "failed: putemu sent a reply that is not JSON"
-    assert cli_test_reply("") == "failed: putemu sent an empty reply"
+    assert cli_test_reply("HTTP/1.1 403 Forbidden\r\n\r\n{}") == "failed: putilator refused the command: HTTP/1.1 403 Forbidden"
+    assert cli_test_reply("HTTP/1.1 200 OK\r\n\r\n{\"done\":") == "failed: putilator sent a reply that is not JSON"
+    assert cli_test_reply("") == "failed: putilator sent an empty reply"
 }
 
 test "reads a reply to its end" {
@@ -257,21 +257,21 @@ test "gives up on an emulator that stays silent" {
 test "says when nothing runs on the port" {
     provide { CliTestNet, std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Random.Fixed, std.sys.Signals.Test, std.tasks.Tasks.Deterministic, std.os.Libc } {
         std.sys.Env.Test.set("XDG_CACHE_HOME", "/cache")
-        assert cli(["--port", "1", "approve", "ABCDEF"], "putilator") == 1
+        assert cli(["--port", "1", "approve", "ABCDEF"]) == 1
         assert std.sys.Stdio.Capture.stderr_text()?.contains("putilator is not running on port 1.")
 
         // The file of an emulator that crashed is still there.
         std.sys.Stdio.Capture.clear_stderr()
         let _ = save_running(1, CLI_TEST_SECRET)?
-        assert cli(["--port", "1", "reset"], "putemu") == 1
-        assert std.sys.Stdio.Capture.stderr_text()?.contains("putemu is not running on port 1.")
+        assert cli(["--port", "1", "reset"]) == 1
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("putilator is not running on port 1.")
         assert std.sys.Stdio.Capture.stdout_text()? == ""
     }
 }
 
 test "no command shows the help as a complaint" {
     provide { CliTestNet, std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Random.Fixed, std.sys.Signals.Test, std.tasks.Tasks.Deterministic, std.os.Libc } {
-        assert cli([], "putemu") == 2
+        assert cli([]) == 2
         assert std.sys.Stdio.Capture.stdout_text()? == ""
         assert std.sys.Stdio.Capture.stderr_text()?.contains("expire-links")
     }
@@ -290,11 +290,11 @@ test "shows a request with what went wrong" {
     assert cli_test_line(r#"{"status":200,"method":"GET","operation":"files.list","path":"/v2/files/list","file":0,"unknown":false,"fault":null}"#)
         == "200 GET  files.list 0"
     assert cli_test_line(r#"{"status":501,"method":"GET","operation":null,"path":"/v2/zips/list","unknown":true,"unknown_options":[],"fault":null}"#)
-        == "501 GET  /v2/zips/list  <- putemu does not know this request"
+        == "501 GET  /v2/zips/list  <- putilator does not know this request"
     assert cli_test_line(r#"{"status":200,"method":"GET","operation":"files.list","unknown":true,"unknown_options":["a","b"]}"#)
-        == "200 GET  files.list  <- putemu ignored a, b"
+        == "200 GET  files.list  <- putilator ignored a, b"
     assert cli_test_line(r#"{"status":501,"method":"PUT","operation":"config.set","unknown":true,"unknown_options":[]}"#)
-        == "501 PUT  config.set  <- putemu does not know a part of this request"
+        == "501 PUT  config.set  <- putilator does not know a part of this request"
     assert cli_test_line(r#"{"status":null,"method":"GET","operation":"media.hls.segment","file":1001,"segment":3,"unknown":false,"fault":{"cut_after":10}}"#)
         == "--- GET  media.hls.segment 1001 segment 3  <- fault cut_after=10"
     assert cli_test_line(r#"{"status":200,"method":"POST","operation":"files.move","unknown":false,"fault":"hold"}"#)
@@ -303,8 +303,8 @@ test "shows a request with what went wrong" {
 
 test "the log can show only what is unknown" {
     let reply = std.json.Value.parse(r#"{"dropped":0,"requests":[{"status":200,"method":"GET","operation":"files.list","unknown":false},{"status":501,"method":"GET","path":"/x","unknown":true}]}"#)?
-    assert cli_log_text(reply, true, false, "putemu") == "501 GET  /x  <- putemu does not know this request\n"
-    assert cli_log_text(reply, false, true, "putemu").lines().len() == 2
+    assert cli_log_text(reply, true, false) == "501 GET  /x  <- putilator does not know this request\n"
+    assert cli_log_text(reply, false, true).lines().len() == 2
 }
 
 test "lists operations as text and as one object per line" {

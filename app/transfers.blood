@@ -8,7 +8,7 @@ priv const TRANSFER_FAILS_AT_PERCENT: i64 = 50
 priv const TRANSFER_MADE_UP_URL_LIMIT: u64 = 77
 /// Every download from this host fails.
 priv const TRANSFER_FAILING_HOST: str = "fail.example"
-priv const TRANSFER_CURSOR: str = "putemu-transfers:"
+priv const TRANSFER_CURSOR: str = "putilator-transfers:"
 /// Every download is this video. The size is here so that a reply does not read the asset.
 priv const TRANSFER_VIDEO: str = "counter.mp4"
 
@@ -26,7 +26,7 @@ pub struct Transfer {
     pub source: str = "",
     pub name: str = "",
     pub parent: u64 = 0,
-    /// Only for the reply. `putemu` never calls it.
+    /// Only for the reply. `putilator` never calls it.
     pub callback_url: Option<str> = .None,
     pub created_at: i64 = 0,
     /// The time of the last retry, or of the start.
@@ -67,7 +67,7 @@ pub fn transfers_reply(mut w: World, c: Call) -> Reply {
         "history.torrent" => history_torrent(w, c),
         "history.clear" => history_clear(mut w),
         "history.delete" => history_delete(mut w, c),
-        _ => unknown("putemu does not know ${c.operation} yet"),
+        _ => unknown("putilator does not know ${c.operation} yet"),
     }
 }
 
@@ -189,7 +189,7 @@ priv fn transfers_failure(t: Transfer) -> str {
         let reason = given.trim()
         if !reason.is_empty() { return reason.clone() }
     }
-    "putemu fails every download from ${TRANSFER_FAILING_HOST}"
+    "putilator fails every download from ${TRANSFER_FAILING_HOST}"
 }
 
 /// A download is always the sample video, so its name says that it is a video.
@@ -383,7 +383,7 @@ priv fn transfers_add_multi(mut w: World, c: Call) -> Reply {
     for i in 0..list.len() {
         if list.at_view(i) is .Some(wanted) {
             if transfers_unknown_field(wanted) is .Some(name) {
-                return unknown("putemu does not know $name of a new transfer yet")
+                return unknown("putilator does not know $name of a new transfer yet")
             }
         }
     }

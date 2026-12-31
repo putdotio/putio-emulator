@@ -268,7 +268,7 @@ test "the bytes of a torrent count once until its last owner is gone" {
     assert u.probe(u.address(created.id))?.state is .Made(.Transfer(9))
 }
 
-test "an upload needs a name that putemu knows" {
+test "an upload needs a name that putilator knows" {
     let u = Uploads.with_limit(UPLOAD_TEST_LIFE, 10)
     assert (try u.create("", 101, 1)) is .Err(.NoName)
     assert (try u.create("a/b", 101, 1)) is .Err(.UnknownName)

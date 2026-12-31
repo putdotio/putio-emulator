@@ -200,7 +200,7 @@ test "property::a_label_that_is_too_rare_fails" {
 }
 
 fn tear_test_saved_failure_runs_first() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
-    let folder = try { std.r#test.TempDir.with_prefix("putemu-property-")? } catch {
+    let folder = try { std.r#test.TempDir.with_prefix("putilator-property-")? } catch {
         std.sys.IoError { kind, .. } => return .Err(Failed { message: "cannot make a temporary directory: $kind" }),
     }
     defer std.r#test.TempDir.close_quiet(move folder)

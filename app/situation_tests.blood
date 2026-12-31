@@ -93,7 +93,7 @@ test "a situation refuses what it does not know" {
         SituationCase { raw: r#"{"files": [], "lost_files": [1001]}"#, reason: "file 1001 is not a video" },
         SituationCase {
             raw: r#"{"faults": [{"operation": "x", "effect": "hold"}]}"#,
-            reason: "putemu operations",
+            reason: "putilator operations",
         },
     ]
     for wrong in cases {

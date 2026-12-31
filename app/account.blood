@@ -8,7 +8,7 @@ priv const ACCOUNT_USER_ID: u64 = 1
 priv const ACCOUNT_DAY: i64 = 86_400
 
 /// Signs a client in for live updates.
-priv const ACCOUNT_PUSH_TOKEN: str = "putemu-push-token"
+priv const ACCOUNT_PUSH_TOKEN: str = "putilator-push-token"
 
 /// The name, the kind and the first value (as JSON) of each setting that a client can change.
 priv const ACCOUNT_SETTINGS: [(str, str, str); 29] = [
@@ -116,7 +116,7 @@ pub fn account_reply(mut w: World, c: Call) -> Reply {
             ok("")
         },
         "media.avatar" => Reply { content_type: "image/png", body: asset_bytes("icon.png") },
-        _ => unknown("putemu does not answer ${c.operation} yet"),
+        _ => unknown("putilator does not answer ${c.operation} yet"),
     }
 }
 
@@ -194,7 +194,7 @@ priv fn account_save_settings(mut w: World, c: Call) -> Reply {
     if !dropped.is_empty() {
         dropped.sort()
         let names = std.text.join(dropped, ", ")
-        return unknown("putemu does not change [$names] yet")
+        return unknown("putilator does not change [$names] yet")
     }
     // Two-factor changes only with a code. A client can also send the value back as it is.
     let two_factor = w.account.two_factor
@@ -205,7 +205,7 @@ priv fn account_save_settings(mut w: World, c: Call) -> Reply {
         two_factor = json_raw(wanted, "enable").trim() == "true"
     } else if c.form.get_cloned("two_factor_enabled") is .Some(text) {
         if account_text_is_on(text) != two_factor {
-            return unknown("putemu changes two-factor only with a code, as JSON")
+            return unknown("putilator changes two-factor only with a code, as JSON")
         }
     }
     let changes: Vec<(str, str)> = []
@@ -320,7 +320,7 @@ priv fn account_clear(mut w: World, c: Call) -> Reply {
 // Config
 
 priv fn account_save_config(mut w: World, c: Call) -> Reply {
-    if !account_sent_json(c) { return unknown("putemu reads a config only as JSON") }
+    if !account_sent_json(c) { return unknown("putilator reads a config only as JSON") }
     let raw = json_raw(c.json, "config").trim()
     if !raw.starts_with("{") { return invalid_value("config") }
     let sent = json_pairs(raw)
@@ -344,7 +344,7 @@ priv fn account_replace_config(mut a: Account, move config: Map<str, str>) -> Re
     for value in config.values_view() {
         if value.len() > ACCOUNT_CONFIG_VALUE { is_large = true }
     }
-    if is_large { return api_error(413, "PUTEMU_TOO_LARGE", "putemu keeps no config of this size") }
+    if is_large { return api_error(413, "PUTILATOR_TOO_LARGE", "putilator keeps no config of this size") }
     a.config = move config
     ok("")
 }
@@ -401,10 +401,10 @@ priv fn account_info(w: World, c: Call) -> Reply {
         info.push(",\"download_token\":${quote(w.download_token)}")
     }
     if account_strict_flag(c, "features") { info.push(",\"features\":{}") }
-    if account_strict_flag(c, "intercom") { info.push(",\"user_hash\":\"putemu-user-hash\"") }
+    if account_strict_flag(c, "intercom") { info.push(",\"user_hash\":\"putilator-user-hash\"") }
     if account_strict_flag(c, "profitwell") { info.push(",\"paddle_user_id\":null") }
     if account_strict_flag(c, "push_token") { info.push(",\"push_token\":${quote(ACCOUNT_PUSH_TOKEN)}") }
-    if account_strict_flag(c, "pas") { info.push(",\"pas\":{\"user_hash\":\"putemu-user-hash\"}") }
+    if account_strict_flag(c, "pas") { info.push(",\"pas\":{\"user_hash\":\"putilator-user-hash\"}") }
     info.push("}")
     ok("\"info\":$info")
 }

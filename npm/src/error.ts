@@ -1,4 +1,4 @@
-/** `putemu` refused a call, gave a strange answer or is gone. */
-export class PutemuError extends Error {
-  override name = "PutemuError";
+/** `putilator` refused a call, gave a strange answer or is gone. */
+export class PutilatorError extends Error {
+  override name = "PutilatorError";
 }

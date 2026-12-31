@@ -13,7 +13,6 @@ const MAIN = 'emulator'
 const BUNDLED = 'BUNDLED-LICENSES.txt'
 const SHARED = ['homepage', 'bugs', 'license', 'author', 'repository', 'publishConfig']
 const PROGRAM = 'putilator'
-const ALIAS = 'putemu'
 const LICENSE = 'LICENSE'
 const SYSTEMS = [
   { name: 'macos-arm64', npm: 'darwin-arm64' },
@@ -110,25 +109,15 @@ export function checkPackages(version, folder, native = `${process.platform}-${p
     const files = [system.npm, MAIN].map(name => join(packages, `${name}.tgz`))
     const install = ['install', '--silent', '--no-audit', '--no-fund', '--ignore-scripts']
     output('npm', [...install, ...files], empty, env)
-    for (const name of [PROGRAM, ALIAS]) {
-      const shown = output('npx', ['--no-install', name, '--version'], empty, env).trim()
-      if (shown !== `${name} ${version}`) throw new Error(`the installed ${name} is ${shown}`)
-    }
-    writeFileSync(join(empty, 'use.js'), `import { startPutemu, startPutilator } from '${NAME}';
-      import { createRequire } from 'node:module';
-      const require = createRequire(import.meta.url);
-      const pkg = '${NAME}-${system.npm}';
-      if (require.resolve(pkg + '/putemu') !== require.resolve(pkg + '/putilator')) {
-        throw new Error('the old and new names must resolve to one executable');
-      }
-      for (const start of [startPutilator, startPutemu]) {
-        const emulator = await start();
-        const world = await emulator.openWorld();
-        await fetch(world.url + '/v2/files/list?oauth_token=' + world.token);
-        console.log((await world.log())[0].status);
-        await emulator.stop();
-      }`)
-    if (output(process.execPath, ['use.js'], empty).trim() !== '200\n200') {
+    const shown = output('npx', ['--no-install', PROGRAM, '--version'], empty, env).trim()
+    if (shown !== `${PROGRAM} ${version}`) throw new Error(`the installed ${PROGRAM} is ${shown}`)
+    writeFileSync(join(empty, 'use.js'), `import { startPutilator } from '${NAME}';
+      const emulator = await startPutilator();
+      const world = await emulator.openWorld();
+      await fetch(world.url + '/v2/files/list?oauth_token=' + world.token);
+      console.log((await world.log())[0].status);
+      await emulator.stop();`)
+    if (output(process.execPath, ['use.js'], empty).trim() !== '200') {
       throw new Error('the installed package does not answer')
     }
   } finally {
@@ -142,13 +131,11 @@ function writeSystem(root, shared, version, system, packages, folder) {
   const name = `${NAME}-${system.npm}`
   const destination = join(packages, system.npm)
   unpack(root, system, version, folder, destination)
-  // npm omits symlinks. Preserve the old require.resolve path through package exports.
   chmodSync(join(destination, PROGRAM), 0o755)
   writeFileSync(join(destination, 'README.md'), `# ${name}\n\nInstall [${NAME}](https://www.npmjs.com/package/${NAME}). It picks the program for your system.\n`)
   writePackage(destination, {
     name,
     version,
-    exports: { './putemu': './putilator', './*': './*' },
     description: `The program of ${NAME} for ${system.npm}`,
     ...Object.fromEntries(SHARED.map(key => [key, shared[key]])),
     os: [os],
@@ -161,9 +148,7 @@ function writeMain(root, shared, version, folder) {
   const source = join(root, 'npm')
   const build = join(source, 'dist')
   const { devDependencies: _, scripts: __, ...content } = shared
-  for (const name of [PROGRAM, ALIAS]) {
-    if (!content.bin?.[name]) throw new Error(`npm/package.json misses the command ${name}`)
-  }
+  if (!content.bin?.[PROGRAM]) throw new Error(`npm/package.json misses the command ${PROGRAM}`)
   if (!existsSync(build)) throw new Error('build npm/ first')
   mkdirSync(join(folder, 'dist'), { recursive: true })
   for (const name of readdirSync(build)) {
