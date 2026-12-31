@@ -1,7 +1,7 @@
 namespace putilator
 
 pub fn main() -> u8 {
-    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Signals.Live } {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Signals.Live, std.sys.Poll.Live } {
         let name = "putilator"
         if std.os.argv0_bytes() is .Some(raw) {
             let path = std.bytes.to_str(raw.view_of()) ?? ""
@@ -22,7 +22,7 @@ priv struct Server {
 }
 
 @derive(Copy)
-priv enum OutputMode { Unknown, Socket, Stream }
+priv enum OutputMode { Unknown, Socket, Stream, Terminal }
 
 @derive(Copy)
 priv enum OutputStep {
@@ -62,10 +62,10 @@ priv fn send_socket(lines: std.bytes.Bytes) -> OutputStep needs { std.sys.Net } 
     step
 }
 
-/// One write to a pipe, file or terminal. The chunk is at most POSIX PIPE_BUF's minimum so a
+/// One write to a pipe or file. The chunk is at most POSIX PIPE_BUF's minimum so a
 /// non-blocking pipe either takes all of it or reports WouldBlock.
-priv fn write_stream(lines: std.bytes.Bytes) -> OutputStep needs { std.sys.Stdio } {
-    let count = std.num.min(lines.len(), 512u64)
+priv fn write_stream(lines: std.bytes.Bytes, limit: u64) -> OutputStep needs { std.sys.Stdio } {
+    let count = std.num.min(lines.len(), limit)
     let step: OutputStep = try {
         std.sys.Stdio.write_out_no_sigpipe(lines.view_range(0, count))?
         .Wrote { count }
@@ -80,12 +80,14 @@ priv fn write_stream(lines: std.bytes.Bytes) -> OutputStep needs { std.sys.Stdio
 priv fn stdout_step(lines: std.bytes.Bytes, mut mode: OutputMode) -> OutputStep
     needs { std.sys.Net, std.sys.Stdio } {
     if mode is .Socket { return send_socket(lines) }
-    if mode is .Stream { return write_stream(lines) }
+    // A writable terminal may only have room for one byte.
+    if mode is .Terminal { return write_stream(lines, 1) }
+    if mode is .Stream { return write_stream(lines, 512) }
     let step = send_socket(lines)
     match step {
         .NotSocket => {
             mode = .Stream
-            write_stream(lines)
+            write_stream(lines, 512)
         },
         .Wrote { count } => {
             mode = .Socket
@@ -101,10 +103,13 @@ priv fn stdout_step(lines: std.bytes.Bytes, mut mode: OutputMode) -> OutputStep
 }
 
 /// A full output pipe must not block an API reply. Leave the rest for the next turn.
-priv fn print_ready(mut lines: std.bytes.Bytes, mut mode: OutputMode) -> bool
-    needs { std.sys.Net, std.sys.Stdio } {
-    for _ in 0..16 {
+priv fn print_ready(mut lines: std.bytes.Bytes, mut mode: OutputMode, mut poller: std.sys.Poller) -> bool
+    needs { std.sys.Net, std.sys.Stdio, std.sys.Poll } {
+    let events: Vec<std.sys.PollEvent> = []
+    let budget = if mode is .Terminal { 512u64 } else { 16u64 }
+    for _ in 0..budget {
         if lines.len() == 0 { break }
+        if mode is .Terminal && (std.sys.Poll.wait(mut poller, mut events, .Some(0)) ?? 0) == 0 { break }
         let step = stdout_step(lines, mut mode)
         if step is .Wrote { count } {
             if count == 0 { break }
@@ -252,7 +257,15 @@ priv fn service_clients(mut s: Server, mut listeners: Vec<std.os.Fd>, mut socket
 }
 
 priv fn serve(port: u16, json: bool, options: str) -> u8
-    needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Random, std.sys.Signals } {
+    needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Random, std.sys.Signals, std.sys.Poll } {
+        let poller = std.sys.Poll.open() ?? { return 1 }
+        defer std.sys.Poll.close(mut poller) ?? ()
+        // A terminal may share its file status flags with the parent shell.
+        let mode = OutputMode.Unknown
+        if std.sys.Stdio.is_tty(1) {
+            std.sys.Poll.register(mut poller, 1, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Writable)) ?? { return 1 }
+            mode = .Terminal
+        }
         let signals = std.sys.Signals.open([.Int, .Term]) ?? { return 1 }
         defer std.sys.Signals.close(move signals) ?? ()
         let bytes = std.sys.Random.bytes(32) ?? { return 1 }
@@ -267,10 +280,9 @@ priv fn serve(port: u16, json: bool, options: str) -> u8
                 text.push("Sign in a device with: putemu approve CODE --port ${s.worlds[0].port}\n")
             }
             if cli_write(text)? {
-                if !std.sys.Stdio.is_tty(1) && !set_stdout_nonblocking() {
+                if !(mode is .Terminal) && !set_stdout_nonblocking() {
                     fail CliError { message: "cannot make the output non-blocking" }
                 }
-                let mode = OutputMode.Unknown
                 let end: Option<u64> = .None
                 let reader = true
                 loop {
@@ -282,7 +294,7 @@ priv fn serve(port: u16, json: bool, options: str) -> u8
                         if std.sys.Clock.now() >= deadline || (s.requests.is_empty() && (!reader || s.lines.len() == 0)) { break }
                     } else { accept_clients(mut s, listeners, mut sockets) }
                     let progress = service_clients(mut s, mut listeners, mut sockets)
-                    if reader { reader = print_ready(mut s.lines, mut mode) }
+                    if reader { reader = print_ready(mut s.lines, mut mode, mut poller) }
                     // Yield on idle or blocked sockets, not between every pair of packets.
                     if !progress { std.sys.Clock.sleep(std.time.millis(1)) }
                 }
