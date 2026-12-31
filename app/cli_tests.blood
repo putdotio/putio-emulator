@@ -255,7 +255,7 @@ test "gives up on an emulator that stays silent" {
 }
 
 test "says when nothing runs on the port" {
-    provide { CliTestNet, std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Random.Fixed, std.sys.Signals.Test, std.tasks.Tasks.Deterministic, std.os.Libc } {
+    provide { CliTestNet, std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Random.Fixed, std.sys.Signals.Test, std.sys.Poll.Test, std.tasks.Tasks.Deterministic, std.os.Libc } {
         std.sys.Env.Test.set("XDG_CACHE_HOME", "/cache")
         assert cli(["--port", "1", "approve", "ABCDEF"], "putilator") == 1
         assert std.sys.Stdio.Capture.stderr_text()?.contains("putilator is not running on port 1.")
@@ -270,7 +270,7 @@ test "says when nothing runs on the port" {
 }
 
 test "no command shows the help as a complaint" {
-    provide { CliTestNet, std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Random.Fixed, std.sys.Signals.Test, std.tasks.Tasks.Deterministic, std.os.Libc } {
+    provide { CliTestNet, std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Random.Fixed, std.sys.Signals.Test, std.sys.Poll.Test, std.tasks.Tasks.Deterministic, std.os.Libc } {
         assert cli([], "putemu") == 2
         assert std.sys.Stdio.Capture.stdout_text()? == ""
         assert std.sys.Stdio.Capture.stderr_text()?.contains("expire-links")

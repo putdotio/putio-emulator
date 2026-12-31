@@ -188,15 +188,21 @@ priv fn world_control(mut s: Server, mut listeners: Vec<std.os.Fd>, i: u64, q: R
     control(mut s.worlds[i], c.method, name, text, c.now)
 }
 
-priv fn accept_clients(mut s: Server, listeners: Vec<std.os.Fd>, mut sockets: Vec<std.os.Fd>) needs { std.sys.Net } {
+/// Returns `false` when a client may have to wait, for example because too many files are open.
+priv fn accept_clients(mut s: Server, listeners: Vec<std.os.Fd>, mut sockets: Vec<std.os.Fd>) -> bool needs { std.sys.Net } {
+    let is_open = true
     let fds = listeners.view_linear()
     for i in 0..fds.len {
         for _ in 0..16 {
-            let fd = std.sys.Net.accept_nonblocking(fds[i]) ?? { break }
+            let fd = try { std.sys.Net.accept_nonblocking(fds[i])? } catch {
+                std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. } => break,
+                std.sys.IoError { .. } => { is_open = false; break },
+            }
             sockets.push_linear(move fd)
             s.requests.push(Request { world: s.worlds[i].number, generation: s.worlds[i].generation })
         }
     }
+    is_open
 }
 
 priv fn find_world(s: Server, number: u64) -> Option<u64> {
@@ -368,6 +374,7 @@ priv fn serve(port: u16, json: bool, options: str) -> u8
                     let end: Option<u64> = .None
                     let reader = true
                     loop {
+                        let is_open = false
                         let stop = std.sys.Signals.try_recv(signals) ?? { break }
                         if end is .None && (stop is .Some(_) || !reader) {
                             end = .Some(std.sys.Clock.now() + 1000000000)
@@ -375,12 +382,13 @@ priv fn serve(port: u16, json: bool, options: str) -> u8
                         if end is .Some(deadline) {
                             let written = s.lines.len() == 0 && !output.busy.load(.Acquire)
                             if std.sys.Clock.now() >= deadline || (s.requests.is_empty() && (!reader || written)) { break }
-                        } else { accept_clients(mut s, listeners, mut sockets) }
+                        } else { is_open = accept_clients(mut s, listeners, mut sockets) }
                         let progress = service_clients(mut s, mut listeners, mut sockets)
                         if reader { reader = print_ready(mut s.lines, output) }
                         if progress { continue }
-                        // Yield on idle or blocked sockets, not between every pair of packets.
-                        if can_wait && end is .None && reader {
+                        // Yield on idle or blocked sockets, not between every pair of packets. A client that
+                        // cannot get in would wake the server at once, so that case sleeps.
+                        if can_wait && is_open && reader {
                             let is_written = s.lines.len() == 0 && !output.busy.load(.Acquire)
                             can_wait = wait_for_work(mut poller, mut s, listeners, sockets, mut watched, is_written)
                         } else { std.sys.Clock.sleep(std.time.millis(1)) }
