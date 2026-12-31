@@ -1,7 +1,7 @@
 namespace putilator
 
-/// `robin:putemu-password`
-priv const AUTH_TEST_GOOD: str = "Basic cm9iaW46cHV0ZW11LXBhc3N3b3Jk"
+/// `robin:putilator-password`
+priv const AUTH_TEST_GOOD: str = "Basic cm9iaW46cHV0aWxhdG9yLXBhc3N3b3Jk"
 /// `robin@example.com:new:password`
 priv const AUTH_TEST_CHANGED: str = "Basic cm9iaW5AZXhhbXBsZS5jb206bmV3OnBhc3N3b3Jk"
 /// 2030-03-04T05:06:07
@@ -57,7 +57,7 @@ priv fn auth_test_check(mut w: World, code: str, now: i64) -> Reply {
 }
 
 priv fn auth_test_link(mut w: World, code: str) -> Reply {
-    let c = auth_test_call(w, "auth.code.link", "putemu-token")
+    let c = auth_test_call(w, "auth.code.link", "putilator-token")
     c.form.insert("code", code.clone())
     auth_reply(mut w, c)
 }
@@ -71,7 +71,7 @@ priv fn auth_test_reset(mut w: World, key: str, password: str) -> Reply {
 
 /// Sends a request with an id from the first login of the world.
 priv fn auth_test_with_id(mut w: World, operation: str, id: u64) -> Reply {
-    let c = auth_test_call(w, operation, "putemu-token")
+    let c = auth_test_call(w, operation, "putilator-token")
     c.id = id
     auth_reply(mut w, c)
 }
@@ -83,11 +83,11 @@ priv fn auth_test_scope(w: World, token: str) -> str {
 
 test "auth_session knows logins and the download token only" {
     let w = World {}
-    assert auth_session(w, "putemu-token").0 == "account"
-    assert auth_session(w, "putemu-token").1 == 1
-    assert auth_session(w, "putemu-download-token").0 == "download"
-    assert auth_session(w, "putemu-download-token").1 == 0
-    for stranger in ["", "putemu", "putemu-token-2", "putemu-world-2-token", "PUTEMU-TOKEN"] {
+    assert auth_session(w, "putilator-token").0 == "account"
+    assert auth_session(w, "putilator-token").1 == 1
+    assert auth_session(w, "putilator-download-token").0 == "download"
+    assert auth_session(w, "putilator-download-token").1 == 0
+    for stranger in ["", "putilator", "putilator-token-2", "putilator-world-2-token", "PUTILATOR-TOKEN"] {
         assert auth_test_scope(w, stranger) == ""
     }
 }
@@ -95,9 +95,9 @@ test "auth_session knows logins and the download token only" {
 test "auth_session refuses a download token that expired" {
     let w = World {}
     expire_links(mut w)
-    assert auth_test_scope(w, "putemu-download-token") == ""
+    assert auth_test_scope(w, "putilator-download-token") == ""
     assert auth_test_scope(w, w.download_token) == "download"
-    assert auth_test_scope(w, "putemu-token") == "account"
+    assert auth_test_scope(w, "putilator-token") == "account"
 }
 
 test "device codes do not repeat" {
@@ -121,9 +121,9 @@ test "a device code gives one token after approval" {
     assert approve(mut w, code, 0)
     assert approve(mut w, code, 0)
     assert w.auth.logins.len() == 2
-    assert auth_test_text(auth_test_check(mut w, code, 0)).contains("\"oauth_token\":\"putemu-token-2\"")
-    assert auth_session(w, "putemu-token-2").0 == "account"
-    assert auth_session(w, "putemu-token-2").1 == 2
+    assert auth_test_text(auth_test_check(mut w, code, 0)).contains("\"oauth_token\":\"putilator-token-2\"")
+    assert auth_session(w, "putilator-token-2").0 == "account"
+    assert auth_session(w, "putilator-token-2").1 == 2
 
     assert auth_test_check(mut w, code, 0).status == 404
     assert !approve(mut w, code, 0)
@@ -167,7 +167,7 @@ test "a world can approve every device code" {
     let w = World { approve_codes: true }
     let _ = auth_test_new_code(mut w, "1", 0)
     let code = w.auth.codes[0].code.clone()
-    assert auth_test_text(auth_test_check(mut w, code, 0)).contains("putemu-token-2")
+    assert auth_test_text(auth_test_check(mut w, code, 0)).contains("putilator-token-2")
 }
 
 test "the link page takes small letters and names the app" {
@@ -186,17 +186,17 @@ test "login takes one user and one password" {
     let w = World {}
     let reply = auth_test_login(mut w, AUTH_TEST_GOOD)
     assert reply.status == 200
-    assert auth_test_text(reply).contains("\"access_token\":\"putemu-token-2\"")
+    assert auth_test_text(reply).contains("\"access_token\":\"putilator-token-2\"")
     assert w.auth.logins[1].app_id == 7 && w.auth.logins[1].client_name == "Web"
-    assert auth_test_scope(w, "putemu-token-2") == "account"
+    assert auth_test_scope(w, "putilator-token-2") == "account"
     // In order: no header, no text, no colon, wrong password, wrong user, wrong scheme.
     for wrong in [
         "",
         "Basic !",
         "Basic cm9iaW4=",
         "Basic cm9iaW46bm9wZQ==",
-        "Basic a2ltOnB1dGVtdS1wYXNzd29yZA==",
-        "Bearer cm9iaW46cHV0ZW11LXBhc3N3b3Jk",
+        "Basic a2ltOnB1dGlsYXRvci1wYXNzd29yZA==",
+        "Bearer cm9iaW46cHV0aWxhdG9yLXBhc3N3b3Jk",
     ] {
         assert auth_test_login(mut w, wrong).status == 401
     }
@@ -207,7 +207,7 @@ test "two-factor gives a new token for a code" {
     let w = World {}
     w.account.two_factor = true
     let _ = auth_test_login(mut w, AUTH_TEST_GOOD)
-    let half = "putemu-token-2"
+    let half = "putilator-token-2"
     assert auth_test_scope(w, half) == "two_factor"
     assert auth_test_text(auth_test_send(mut w, "auth.token.validate", half)).contains("\"token_scope\":\"two_factor\"")
 
@@ -216,15 +216,15 @@ test "two-factor gives a new token for a code" {
     assert auth_test_scope(w, half) == "two_factor"
 
     let done = auth_test_verify(mut w, half, "123456")
-    assert auth_test_text(done).contains("\"token\":\"putemu-token-3\"")
-    assert auth_test_scope(w, "putemu-token-3") == "account"
+    assert auth_test_text(done).contains("\"token\":\"putilator-token-3\"")
+    assert auth_test_scope(w, "putilator-token-3") == "account"
     assert w.auth.logins[2].app_id == 7 && w.auth.logins[2].client_name == "Web"
     assert auth_test_scope(w, half) == ""
 }
 
 test "only a half login can verify a code" {
     let w = World {}
-    for token in ["", "nope", "putemu-token", "putemu-download-token"] {
+    for token in ["", "nope", "putilator-token", "putilator-download-token"] {
         let reply = auth_test_verify(mut w, token, "123456")
         assert reply.status == 401
         assert auth_test_text(reply).contains("invalid_scope")
@@ -236,37 +236,37 @@ test "a recovery code signs in once" {
     let w = World {}
     w.account.two_factor = true
     let _ = auth_test_login(mut w, AUTH_TEST_GOOD)
-    assert auth_test_verify(mut w, "putemu-token-2", "code-0002").status == 200
-    let listed = auth_test_text(auth_test_send(mut w, "auth.two-factor.recovery-codes", "putemu-token"))
+    assert auth_test_verify(mut w, "putilator-token-2", "code-0002").status == 200
+    let listed = auth_test_text(auth_test_send(mut w, "auth.two-factor.recovery-codes", "putilator-token"))
     assert listed.contains("{\"code\":\"code-0001\",\"used_at\":null}")
     assert listed.contains("{\"code\":\"code-0002\",\"used_at\":\"2030-03-04T05:06:07\"}")
 
     let _ = auth_test_login(mut w, AUTH_TEST_GOOD)
     for wrong in ["code-0002", "code-0005", "aaaa-bbbb"] {
-        let reply = auth_test_verify(mut w, "putemu-token-4", wrong)
+        let reply = auth_test_verify(mut w, "putilator-token-4", wrong)
         assert reply.status == 400
         assert auth_test_text(reply).contains("code_not_found")
     }
-    assert auth_test_scope(w, "putemu-token-4") == "two_factor"
+    assert auth_test_scope(w, "putilator-token-4") == "two_factor"
 }
 
 test "new recovery codes replace the old ones" {
     let w = World {}
     w.account.two_factor = true
-    let fresh = auth_test_text(auth_test_send(mut w, "auth.two-factor.recovery-codes.refresh", "putemu-token"))
+    let fresh = auth_test_text(auth_test_send(mut w, "auth.two-factor.recovery-codes.refresh", "putilator-token"))
     assert fresh.contains("code-0005") && fresh.contains("code-0008") && !fresh.contains("code-0004")
     assert fresh.contains("\"created_at\":\"2030-03-04T05:06:07\"")
     let _ = auth_test_login(mut w, AUTH_TEST_GOOD)
-    assert auth_test_verify(mut w, "putemu-token-2", "code-0001").status == 400
-    let made = auth_test_text(auth_test_send(mut w, "auth.two-factor.generate", "putemu-token"))
-    assert made.contains("code-0009") && made.contains("\"secret\":\"PUTEMU\"")
+    assert auth_test_verify(mut w, "putilator-token-2", "code-0001").status == 400
+    let made = auth_test_text(auth_test_send(mut w, "auth.two-factor.generate", "putilator-token"))
+    assert made.contains("code-0009") && made.contains("\"secret\":\"PUTILATE\"")
 }
 
 test "validate says nothing about tokens that are not logins" {
     let w = World {}
-    let own = auth_test_text(auth_test_send(mut w, "auth.token.validate", "putemu-token"))
+    let own = auth_test_text(auth_test_send(mut w, "auth.token.validate", "putilator-token"))
     assert own == "{\"result\":true,\"token_id\":1,\"token_scope\":\"default\",\"user_id\":1}"
-    for token in ["", "nope", "putemu-download-token"] {
+    for token in ["", "nope", "putilator-download-token"] {
         let text = auth_test_text(auth_test_send(mut w, "auth.token.validate", token))
         assert text == "{\"result\":false,\"token_id\":null,\"token_scope\":null,\"user_id\":null}"
     }
@@ -276,14 +276,14 @@ test "a password reset needs its key and a password" {
     let w = World {}
     assert auth_test_send(mut w, "auth.password.forgot", "").status == 200
     assert auth_test_text(auth_test_reset(mut w, "nope", "new:password")).contains("INVALID_PASSWORD_RESET_KEY")
-    assert auth_test_reset(mut w, "putemu-reset-key", "").status == 400
+    assert auth_test_reset(mut w, "putilator-reset-key", "").status == 400
     assert auth_test_login(mut w, AUTH_TEST_GOOD).status == 200
 
-    let done = auth_test_reset(mut w, "putemu-reset-key", "new:password")
-    assert auth_test_text(done).contains("\"access_token\":\"putemu-token-3\"")
+    let done = auth_test_reset(mut w, "putilator-reset-key", "new:password")
+    assert auth_test_text(done).contains("\"access_token\":\"putilator-token-3\"")
     assert auth_test_login(mut w, AUTH_TEST_GOOD).status == 401
     assert auth_test_login(mut w, AUTH_TEST_CHANGED).status == 200
-    assert auth_test_scope(w, "putemu-token") == "account"
+    assert auth_test_scope(w, "putilator-token") == "account"
 }
 
 test "revoking a session ends only that one" {
@@ -293,12 +293,12 @@ test "revoking a session ends only that one" {
     assert auth_test_with_id(mut w, "auth.sessions.revoke", 2).status == 200
     assert auth_test_with_id(mut w, "auth.sessions.revoke", 0).status == 200
     assert auth_test_with_id(mut w, "auth.sessions.revoke", 99).status == 200
-    assert auth_test_scope(w, "putemu-token") == "account"
-    assert auth_test_scope(w, "putemu-token-2") == ""
-    assert auth_test_scope(w, "putemu-token-3") == "account"
+    assert auth_test_scope(w, "putilator-token") == "account"
+    assert auth_test_scope(w, "putilator-token-2") == ""
+    assert auth_test_scope(w, "putilator-token-3") == "account"
     // The id and the token of an ended login never come back.
     let _ = auth_test_login(mut w, AUTH_TEST_GOOD)
-    assert auth_session(w, "putemu-token-4").1 == 4
+    assert auth_session(w, "putilator-token-4").1 == 4
 }
 
 test "revoking an app ends all its logins" {
@@ -308,8 +308,8 @@ test "revoking an app ends all its logins" {
     let apps = auth_test_text(auth_test_with_id(mut w, "auth.apps", 0))
     assert apps.split("\"id\":7,").len() == 2
     assert auth_test_with_id(mut w, "auth.apps.revoke", 7).status == 200
-    assert auth_test_scope(w, "putemu-token-2") == "" && auth_test_scope(w, "putemu-token-3") == ""
-    assert auth_test_scope(w, "putemu-token") == "account"
+    assert auth_test_scope(w, "putilator-token-2") == "" && auth_test_scope(w, "putilator-token-3") == ""
+    assert auth_test_scope(w, "putilator-token") == "account"
     assert !auth_test_text(auth_test_with_id(mut w, "auth.apps.short-path", 0)).contains("\"id\":7,")
 }
 
@@ -317,20 +317,20 @@ test "revoke-all keeps the login that asks" {
     let w = World {}
     w.account.two_factor = true
     let _ = auth_test_login(mut w, AUTH_TEST_GOOD)
-    let _ = auth_test_reset(mut w, "putemu-reset-key", "new:password")
-    let _ = auth_test_send(mut w, "auth.sessions.revoke-all", "putemu-token-3")
-    assert auth_test_scope(w, "putemu-token-3") == "account"
-    assert auth_test_scope(w, "putemu-token") == ""
-    assert auth_test_scope(w, "putemu-token-2") == ""
+    let _ = auth_test_reset(mut w, "putilator-reset-key", "new:password")
+    let _ = auth_test_send(mut w, "auth.sessions.revoke-all", "putilator-token-3")
+    assert auth_test_scope(w, "putilator-token-3") == "account"
+    assert auth_test_scope(w, "putilator-token") == ""
+    assert auth_test_scope(w, "putilator-token-2") == ""
 }
 
 test "logout ends its own login" {
     let w = World {}
     let _ = auth_test_login(mut w, AUTH_TEST_GOOD)
-    let _ = auth_test_send(mut w, "auth.logout", "putemu-token")
-    assert auth_test_scope(w, "putemu-token") == ""
-    assert auth_test_scope(w, "putemu-token-2") == "account"
-    assert auth_test_scope(w, "putemu-download-token") == "download"
+    let _ = auth_test_send(mut w, "auth.logout", "putilator-token")
+    assert auth_test_scope(w, "putilator-token") == ""
+    assert auth_test_scope(w, "putilator-token-2") == "account"
+    assert auth_test_scope(w, "putilator-download-token") == "download"
 }
 
 test "sessions list active logins and their last use" {
@@ -356,7 +356,7 @@ test "apps have an icon and a popular one" {
     let w = World {}
     let icon = auth_test_with_id(mut w, "auth.apps.icon", 1)
     assert icon.status == 200 && icon.content_type == "image/png" && !icon.body.is_empty()
-    assert auth_test_text(auth_test_with_id(mut w, "auth.apps.popular", 0)).contains("\"maker\":\"putemu\"")
+    assert auth_test_text(auth_test_with_id(mut w, "auth.apps.popular", 0)).contains("\"maker\":\"putilator\"")
 }
 
 test "auth refuses an operation that it does not know" {

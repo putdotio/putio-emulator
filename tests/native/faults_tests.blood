@@ -1,8 +1,8 @@
 namespace putilator_native
 
-const FAULTS_LIST_PATH: str = "/v2/files/list?oauth_token=putemu-token"
-const FAULTS_POSITION_PATH: str = "/v2/files/1001/start-from?oauth_token=putemu-token"
-const FAULTS_SET_POSITION_PATH: str = "/v2/files/1001/start-from/set?oauth_token=putemu-token"
+const FAULTS_LIST_PATH: str = "/v2/files/list?oauth_token=putilator-token"
+const FAULTS_POSITION_PATH: str = "/v2/files/1001/start-from?oauth_token=putilator-token"
+const FAULTS_SET_POSITION_PATH: str = "/v2/files/1001/start-from/set?oauth_token=putilator-token"
 
 priv fn faults_new_code(mut world: World, view: AccountView) -> str needs { std.sys.Net, std.sys.Clock } fails { Failed } {
     let reply = account_get(mut world, view, "/v2/oauth2/oob/code?app_id=1", .None)?
@@ -30,7 +30,7 @@ priv fn faults_case_error_acts(mut world: World, view: AccountView) -> Result<()
     try {
         faults_set_fault(mut world, view, "files.list", "{\"status\":503}", .Some(2))?
         let reply = account_get(mut world, view, FAULTS_LIST_PATH, .None)?
-        faults_check(reply.status == 503 && account_optional_string_field(reply_text(reply), "error_type")? == .Some("PUTEMU_FAULT"), "the fault reply is wrong")?
+        faults_check(reply.status == 503 && account_optional_string_field(reply_text(reply), "error_type")? == .Some("PUTILATOR_FAULT"), "the fault reply is wrong")?
         let other = account_get(mut world, view, FAULTS_POSITION_PATH, .None)?
         faults_check(other.status == 200, "the fault touched another operation")?
         let first = faults_status_of(mut world, view, FAULTS_LIST_PATH)?
@@ -54,7 +54,7 @@ priv fn faults_case_unreachable(mut world: World, view: AccountView) -> Result<(
     try {
         let cli: Vec<str> = ["fault", "files.hls", "file_not_reachable", "--file", "1001", "--times", "1"]
         faults_cli_works(mut world, view, cli)?
-        let reply = account_get(mut world, view, "/v2/files/1001/hls/media.m3u8?oauth_token=putemu-token", .None)?
+        let reply = account_get(mut world, view, "/v2/files/1001/hls/media.m3u8?oauth_token=putilator-token", .None)?
         let value = account_reply_value(reply)?
         faults_check(reply.status == 503, "the unreachable file answered ${reply.status}")?
         faults_check(account_optional_string_value(value, "status")? == .Some("ERROR"), "the error status is wrong")?
@@ -74,7 +74,7 @@ priv fn faults_case_retry_after(mut world: World, view: AccountView) -> Result<(
         let reply = account_get(mut world, view, FAULTS_LIST_PATH, .None)?
         faults_check(reply.status == 429, "the retry fault answered ${reply.status}")?
         faults_check(reply_header(reply, "retry-after") == "60", "Retry-After is wrong")?
-        faults_check(account_optional_string_field(reply_text(reply), "error_type")? == .Some("PUTEMU_FAULT"), "the fault error_type is wrong")?
+        faults_check(account_optional_string_field(reply_text(reply), "error_type")? == .Some("PUTILATOR_FAULT"), "the fault error_type is wrong")?
         let log = faults_cli_log(mut world, view)?
         faults_check(faults_log_fault_is(log[0], "{\"status\":429}")?, "the log fault is wrong")?
         let next = account_get(mut world, view, FAULTS_LIST_PATH, .None)?
@@ -588,7 +588,7 @@ priv fn faults_case_delayed_reset(mut world: World, view: AccountView) -> Result
         faults_wait_first_u64(mut world, view, "acted", 1)?
         account_reset(mut world, view)?
         let reply = faults_stream_reply(mut delayed)?
-        account_expect_refused(reply, 503, "PUTEMU_RESET")?
+        account_expect_refused(reply, 503, "PUTILATOR_RESET")?
         let pos = account_position(mut world, view)?
         faults_check(pos == 0, "the delayed request changed the position to $pos")?
     }

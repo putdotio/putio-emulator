@@ -122,7 +122,7 @@ priv fn upload_start(mut w: World, mut state: UploadRequest, c: Call) fails { Up
             state.kind = .Rest
         }
         "uploads.create" | "uploads.offset" => { state.kind = .Small }
-        _ => fail UploadRefusal { reply: unknown("putemu does not know ${c.operation} of an upload yet") },
+        _ => fail UploadRefusal { reply: unknown("putilator does not know ${c.operation} of an upload yet") },
     }
 }
 
@@ -198,7 +198,7 @@ priv fn upload_create(mut w: World, c: Call) -> Reply fails { UploadRefusal } {
     }
     unknown_names.sort()
     if !unknown_names.is_empty() {
-        fail UploadRefusal { reply: unknown("putemu does not know ${unknown_names[0]} of an upload yet") }
+        fail UploadRefusal { reply: unknown("putilator does not know ${unknown_names[0]} of an upload yet") }
     }
     let parent = upload_parent(w, fields)?
     upload_set_limit(mut w)
@@ -306,19 +306,19 @@ priv fn upload_refusal(error: Uploads.Error) -> UploadRefusal {
         .Reset => reset_error(),
         .WrongOffset => api_error(409, "Conflict", "The upload does not go on at this offset"),
         .Superseded => api_error(409, "Conflict", "The client goes on with this upload in another request"),
-        .TooLong => api_error(413, "PUTEMU_TOO_LARGE", "The upload is longer than its client said"),
+        .TooLong => api_error(413, "PUTILATOR_TOO_LARGE", "The upload is longer than its client said"),
         .NoRoom => {
             let limit = UPLOAD_BYTES_LIMIT / 1_048_576
-            api_error(413, "PUTEMU_TOO_LARGE", "putemu keeps at most ${limit} MB of uploads until a reset")
+            api_error(413, "PUTILATOR_TOO_LARGE", "putilator keeps at most ${limit} MB of uploads until a reset")
         }
         .NoName => invalid_value("filename"),
-        .UnknownName => unknown("putemu does not know what put.io does with this name"),
+        .UnknownName => unknown("putilator does not know what put.io does with this name"),
     }
     UploadRefusal { reply }
 }
 
 priv fn upload_unknown_type() -> UploadRefusal {
-    UploadRefusal { reply: unknown("putemu does not know this type of upload") }
+    UploadRefusal { reply: unknown("putilator does not know this type of upload") }
 }
 
 priv fn upload_broken() -> UploadRefusal {
@@ -326,7 +326,7 @@ priv fn upload_broken() -> UploadRefusal {
 }
 
 priv fn upload_too_much() -> UploadRefusal {
-    UploadRefusal { reply: api_error(413, "PUTEMU_TOO_LARGE", "The form of the upload is too large") }
+    UploadRefusal { reply: api_error(413, "PUTILATOR_TOO_LARGE", "The form of the upload is too large") }
 }
 
 // Forms
@@ -425,7 +425,7 @@ priv fn upload_form_content(mut w: World, mut state: UploadRequest, bytes: [u8])
 priv fn upload_form_field(mut state: UploadRequest) fails { UploadRefusal } {
     let text = std.text.from_utf8_lossy(state.text)
     if state.fields.contains(state.name) {
-        fail UploadRefusal { reply: unknown("putemu reads each field of an upload only once") }
+        fail UploadRefusal { reply: unknown("putilator reads each field of an upload only once") }
     }
     state.fields.insert(state.name.clone(), move text)
     if state.fields.len() > UPLOAD_FIELD_LIMIT { fail upload_too_much() }

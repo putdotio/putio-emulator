@@ -9,7 +9,7 @@ priv fn organize_answer(mut w: World, c: Call) -> Reply fails { FilesRefusal } {
         "files.set-sort-by" => organize_set_sort_by(mut w, c)?,
         "files.remove-sort-by-settings" => organize_remove_sort_by(mut w),
         "files.watch-status" => organize_watch_status(mut w, c)?,
-        _ => unknown("putemu does not answer ${c.operation} yet"),
+        _ => unknown("putilator does not answer ${c.operation} yet"),
     }
 }
 

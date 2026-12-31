@@ -59,7 +59,7 @@ priv fn sharing_answer(mut w: World, c: Call) -> Reply fails { SharingRefusal } 
         "sharing.public.url" => sharing_guest_url(w, c)?,
         "sharing.public.stream" => sharing_guest_stream(mut w, c)?,
         "sharing.public.mp4" => sharing_guest_mp4(mut w, c)?,
-        _ => unknown("putemu does not know ${c.operation} yet"),
+        _ => unknown("putilator does not know ${c.operation} yet"),
     }
 }
 
@@ -74,7 +74,7 @@ priv fn sharing_friends(w: World, c: Call) -> Reply {
 }
 
 priv fn sharing_shared_with(w: World, c: Call) -> Reply fails { SharingRefusal } {
-    let message = "putemu only knows shared-with-v2 for owned folders below the root"
+    let message = "putilator only knows shared-with-v2 for owned folders below the root"
     if c.id == 0 { return unknown(message) }
     let .Some(place) = file_index(w.files, c.id) else {
         fail SharingRefusal { reply: not_found() }

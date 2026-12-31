@@ -137,39 +137,26 @@ priv fn wire_read_started(
     }
 }
 
-priv fn wire_choose_binary(first: Option<str>, second: Option<str>) -> str needs { std.sys.Fs } fails { Failed } {
-    let count: u64 = 0
-    if first is .Some(_) { count += 1 }
-    if second is .Some(_) { count += 1 }
-    if count != 1 {
-        fail Failed { message: "set either PUTILATOR or PUTEMU to the absolute path of the program" }
-    }
-    let name = if first is .Some(_) { "PUTILATOR" } else { "PUTEMU" }
-    let path = match first {
-        .Some(value) => value.clone(),
-        .None => match second {
-            .Some(value) => value.clone(),
-            .None => fail Failed { message: "set either PUTILATOR or PUTEMU to the absolute path of the program" },
-        },
-    }
+priv fn wire_choose_binary(named: Option<str>) -> str needs { std.sys.Fs } fails { Failed } {
+    let path = named ?? { fail Failed { message: "set PUTILATOR to the absolute path of the program" } }
     if !std.path.OsPath.is_absolute(std.path.OsPath.from_str(path)) {
-        fail Failed { message: "${name} is not an absolute path: ${path}" }
+        fail Failed { message: "PUTILATOR is not an absolute path: ${path}" }
     }
     let stat = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))? } catch {
-        std.sys.IoError { kind, .. } => fail Failed { message: "${name} is not a file: ${path}: $kind" },
+        std.sys.IoError { kind, .. } => fail Failed { message: "PUTILATOR is not a file: ${path}: $kind" },
     }
     if !(stat.kind is .File) {
-        fail Failed { message: "${name} is not a file: ${path}" }
+        fail Failed { message: "PUTILATOR is not a file: ${path}" }
     }
     if (stat.mode & 0o111) == 0 {
-        fail Failed { message: "${name} is not executable: ${path}: EACCES" }
+        fail Failed { message: "PUTILATOR is not executable: ${path}: EACCES" }
     }
-    path
+    path.clone()
 }
 
-/// The one program named by PUTILATOR or PUTEMU, with the checks of the wire runner.
+/// The one program named by PUTILATOR, with the checks of the wire runner.
 priv fn wire_binary_from_env() -> str needs { std.sys.Env, std.sys.Fs } fails { Failed } {
-    wire_choose_binary(std.sys.Env.var("PUTILATOR"), std.sys.Env.var("PUTEMU"))?
+    wire_choose_binary(std.sys.Env.var("PUTILATOR"))?
 }
 
 /// The prebuilt fixture program named by `PUTILATOR_WIRE_FIXTURE`.
@@ -305,7 +292,7 @@ priv fn wire_kill(move world: World) needs { std.sys.Process } {
 
 /// The ports that the program wrote into its cache under `folder`.
 priv fn wire_cached_ports(folder: str) -> Vec<u16> needs { std.sys.Fs } fails { Failed } {
-    let dir = "${folder}/putemu"
+    let dir = "${folder}/putilator"
     let entries = try { std.sys.Fs.list(dir)? } catch {
         std.sys.IoError { kind, .. } => fail Failed { message: "cannot list $dir: $kind" },
     }
@@ -351,12 +338,12 @@ priv fn wire_self_binary_choice() -> Result<(), Failed> needs { std.sys.Env, std
             return .Err(Failed { message })
         },
     }
-    let empty: Result<str, Failed> = try { .Ok(wire_choose_binary(.None, .None)?) } catch {
+    let empty: Result<str, Failed> = try { .Ok(wire_choose_binary(.None)?) } catch {
         Failed { message } => .Err(Failed { message }),
     }
     match empty {
         .Err(Failed { message }) => {
-            if !message.contains("set either") {
+            if !message.contains("set PUTILATOR") {
                 std.r#test.TempDir.close_quiet(move folder)
                 return .Err(Failed { message: "the empty choice said $message" })
             }
@@ -366,22 +353,7 @@ priv fn wire_self_binary_choice() -> Result<(), Failed> needs { std.sys.Env, std
             return .Err(Failed { message: "the empty choice passed" })
         },
     }
-    let both: Result<str, Failed> = try { .Ok(wire_choose_binary(.Some(file.clone()), .Some(file.clone()))?) } catch {
-        Failed { message } => .Err(Failed { message }),
-    }
-    match both {
-        .Err(Failed { message }) => {
-            if !message.contains("set either") {
-                std.r#test.TempDir.close_quiet(move folder)
-                return .Err(Failed { message: "both names said $message" })
-            }
-        },
-        .Ok(_) => {
-            std.r#test.TempDir.close_quiet(move folder)
-            return .Err(Failed { message: "both names passed" })
-        },
-    }
-    let relative: Result<str, Failed> = try { .Ok(wire_choose_binary(.None, .Some("putemu"))?) } catch {
+    let relative: Result<str, Failed> = try { .Ok(wire_choose_binary(.Some("putilator"))?) } catch {
         Failed { message } => .Err(Failed { message }),
     }
     match relative {
@@ -396,7 +368,7 @@ priv fn wire_self_binary_choice() -> Result<(), Failed> needs { std.sys.Env, std
             return .Err(Failed { message: "a relative path passed" })
         },
     }
-    let directory: Result<str, Failed> = try { .Ok(wire_choose_binary(.Some(path), .None)?) } catch {
+    let directory: Result<str, Failed> = try { .Ok(wire_choose_binary(.Some(path))?) } catch {
         Failed { message } => .Err(Failed { message }),
     }
     match directory {
@@ -411,7 +383,7 @@ priv fn wire_self_binary_choice() -> Result<(), Failed> needs { std.sys.Env, std
             return .Err(Failed { message: "a folder passed" })
         },
     }
-    let denied: Result<str, Failed> = try { .Ok(wire_choose_binary(.None, .Some(file))?) } catch {
+    let denied: Result<str, Failed> = try { .Ok(wire_choose_binary(.Some(file))?) } catch {
         Failed { message } => .Err(Failed { message }),
     }
     match denied {
@@ -447,26 +419,11 @@ priv fn wire_self_binary_choice() -> Result<(), Failed> needs { std.sys.Env, std
         std.r#test.TempDir.close_quiet(move folder)
         return .Err(Failed { message: "cannot make an executable test file" })
     }
-    let by_putemu: Result<str, Failed> = try { .Ok(wire_choose_binary(.None, .Some(executable.clone()))?) } catch {
-        Failed { message } => .Err(Failed { message }),
-    }
-    match by_putemu {
-        .Ok(found) => {
-            if found != executable {
-                std.r#test.TempDir.close_quiet(move folder)
-                return .Err(Failed { message: "PUTEMU chose $found" })
-            }
-        },
-        .Err(Failed { message }) => {
-            std.r#test.TempDir.close_quiet(move folder)
-            return .Err(Failed { message })
-        },
-    }
-    let by_putilator: Result<str, Failed> = try { .Ok(wire_choose_binary(.Some(executable.clone()), .None)?) } catch {
+    let chosen: Result<str, Failed> = try { .Ok(wire_choose_binary(.Some(executable.clone()))?) } catch {
         Failed { message } => .Err(Failed { message }),
     }
     std.r#test.TempDir.close_quiet(move folder)
-    match by_putilator {
+    match chosen {
         .Ok(found) => {
             if found == executable {
                 .Ok(())

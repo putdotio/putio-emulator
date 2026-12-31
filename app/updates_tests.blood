@@ -5,7 +5,7 @@ priv fn updates_test_call(operation: str, session: str, action: str, text: str) 
         operation: operation.clone(),
         method: "POST",
         path: "/socket/sockjs/000/$session/$action",
-        base: "http://putemu.test",
+        base: "http://putilator.test",
         now: 1_767_607_200,
     }
     c.form.insert("text", text.clone())
@@ -76,25 +76,25 @@ test "updates refuse a wrong token and forget the session" {
     let w = World {}
     let connection = updates_test_started(mut w, "one")
     assert updates_test_send(mut w, "one", "[\"nope\"]") == 204
-    assert updates_test_send(mut w, "one", "[\"putemu-push-token\"]") == 404
+    assert updates_test_send(mut w, "one", "[\"putilator-push-token\"]") == 404
     let last = updates_drain(mut w, mut connection, 0, 0)
     assert last.text == "c[4001,\"Unauthorized\"]\n" && last.close
     let after = updates_drain(mut w, mut connection, 0, 60_000)
     assert after.text == "" && after.close
-    assert updates_test_send(mut w, "one", "[\"putemu-push-token\"]") == 404
+    assert updates_test_send(mut w, "one", "[\"putilator-push-token\"]") == 404
 }
 
 test "updates refuse other messages without ending the session" {
     let w = World {}
-    assert updates_test_send(mut w, "one", "[\"putemu-push-token\"]") == 404
+    assert updates_test_send(mut w, "one", "[\"putilator-push-token\"]") == 404
     let connection = updates_test_started(mut w, "one")
     assert updates_test_send(mut w, "one", "") == 400
     assert updates_test_send(mut w, "one", "{\"a\":1}") == 400
     assert updates_test_send(mut w, "one", "[1]") == 400
     assert updates_test_send(mut w, "one", "[]") == 501
-    assert updates_test_send(mut w, "one", "[\"putemu-push-token\",\"more\"]") == 501
-    assert updates_test_send(mut w, "one", "[\"putemu-push-token\"]") == 204
-    assert updates_test_send(mut w, "one", "[\"putemu-push-token\"]") == 501
+    assert updates_test_send(mut w, "one", "[\"putilator-push-token\",\"more\"]") == 501
+    assert updates_test_send(mut w, "one", "[\"putilator-push-token\"]") == 204
+    assert updates_test_send(mut w, "one", "[\"putilator-push-token\"]") == 501
     assert !updates_drain(mut w, mut connection, 0, 0).close
 }
 
@@ -115,7 +115,7 @@ test "only the last connection of a session hears updates" {
 test "a client that comes back hears what it missed" {
     let w = World { files: sample_files() }
     let old = updates_test_started(mut w, "one")
-    assert updates_test_send(mut w, "one", "[\"putemu-push-token\"]") == 204
+    assert updates_test_send(mut w, "one", "[\"putilator-push-token\"]") == 204
     assert updates_drain(mut w, mut old, 0, 0).text == ""
     updates_disconnect(mut w, old, 1_000)
     let .Some(i) = file_index(w.files, 1001) else {
@@ -137,7 +137,7 @@ test "updates forget a client that stays away" {
     updates_disconnect(mut w, old, 1_000)
     updates_tick(mut w, 31_000)
     let _ = updates_test_open(mut w, "two")
-    assert updates_test_send(mut w, "one", "[\"putemu-push-token\"]") == 404
+    assert updates_test_send(mut w, "one", "[\"putilator-push-token\"]") == 404
     let late = updates_drain(mut w, mut old, 0, 31_000)
     assert late.text == "" && late.close
 }

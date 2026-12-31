@@ -16,7 +16,7 @@ priv fn files_test_get(mut w: World, operation: str, id: u64, query: Vec<(str, s
         operation: operation.clone(),
         method: "GET",
         id,
-        base: "http://putemu",
+        base: "http://putilator",
         scope: "account",
         now: FILES_TEST_NOON,
         query: files_test_map(query),
@@ -27,7 +27,7 @@ priv fn files_test_post(mut w: World, operation: str, form: Vec<(str, str)>) -> 
     files_reply(mut w, Call {
         operation: operation.clone(),
         method: "POST",
-        base: "http://putemu",
+        base: "http://putilator",
         scope: "account",
         now: FILES_TEST_NOON,
         form: files_test_map(form),
@@ -140,7 +140,7 @@ test "only explicit pages have cursors" {
 
 test "a broken cursor is an error and selects nothing" {
     let w = files_test_world()
-    for cursor in ["", "putemu", "putemu:0:1:NAME_ASC:::folder", "putemu:x:1:NAME_ASC:::folder:0", "putemu:0:1:NAME_ASC:::cellar:0", "other:0:1:NAME_ASC:::folder:0"] {
+    for cursor in ["", "putilator", "putilator:0:1:NAME_ASC:::folder", "putilator:x:1:NAME_ASC:::folder:0", "putilator:0:1:NAME_ASC:::cellar:0", "other:0:1:NAME_ASC:::folder:0"] {
         assert files_test_post(mut w, "files.list.continue", [("cursor", cursor.clone())]).status == 400
         assert listing_ids(w, cursor) is .None
     }
@@ -171,7 +171,7 @@ test "a search with a colon goes on" {
     let rest = files_test_post(mut w, "files.search.continue", [("cursor", files_test_cursor(first)), ("per_page", "9")])
     assert files_test_names(first) == "Low Tide"
     assert files_test_names(rest).starts_with("Tide: one.txt|Tide: two.txt|")
-    let .Some(ids) = listing_ids(w, "putemu:0:1:BEST:::search:a:b") else { fail NotFound {} }
+    let .Some(ids) = listing_ids(w, "putilator:0:1:BEST:::search:a:b") else { fail NotFound {} }
     assert ids.is_empty()
 }
 
@@ -180,7 +180,7 @@ test "details have only the parts that a client asks for" {
     let plain = files_test_text(files_test_get(mut w, "files.details", 1001, []))
     assert !plain.contains("stream_url") && !plain.contains("media_info") && !plain.contains("need_convert")
     let full = files_test_text(files_test_get(mut w, "files.details", 1001, [("stream_url", "1"), ("media_info", "1"), ("mp4_status", "1")]))
-    assert full.contains("http://putemu/stream/1001?u=file-1001&stream=1&oauth_token=putemu-download-token")
+    assert full.contains("http://putilator/stream/1001?u=file-1001&stream=1&oauth_token=putilator-download-token")
     assert full.contains("\"playback_issues\":[]") && full.contains("\"need_convert\":false")
     // A list has no such option for its files.
     let list = files_test_text(files_test_get(mut w, "files.list", 0, [("parent_id", "101"), ("media_info", "1")]))

@@ -11,7 +11,7 @@ priv fn transfer_test_world() -> World {
 }
 
 priv fn transfer_test_call(operation: str, now: i64) -> Call {
-    Call { operation: operation.clone(), base: "http://putemu", now }
+    Call { operation: operation.clone(), base: "http://putilator", now }
 }
 
 /// Sends one field of a form.
@@ -148,7 +148,7 @@ test "the source of a torrent event has the download token of now" {
     let w = transfer_test_world()
     transfer_test_torrent(mut w, TRANSFER_TEST_START)
     settle_transfers(mut w, TRANSFER_TEST_START + 14)
-    let link = "http://putemu/v2/events/1/torrent?oauth_token="
+    let link = "http://putilator/v2/events/1/torrent?oauth_token="
     assert transfer_test_history(mut w, "", "").contains("$link${url_encode(w.download_token)}\"")
     let old = w.download_token.clone()
     expire_links(mut w)
@@ -188,7 +188,7 @@ test "a failed transfer makes no event and can start again" {
     assert transfer_test_field(w, bad, t + 7, "status") == "ERROR"
     assert transfer_test_field(w, bad, t + 7, "name") == "sample.mkv"
     assert transfer_test_field(w, bad, t + 7, "error_message") == "Source offline"
-    assert transfer_test_field(w, plain, t + 7, "error_message") == "putemu fails every download from fail.example"
+    assert transfer_test_field(w, plain, t + 7, "error_message") == "putilator fails every download from fail.example"
     assert w.transfers.history.events.is_empty()
     assert transfer_test_send(mut w, "transfers.retry", t + 20, "id", "$good").status == 403
     assert transfer_test_send(mut w, "transfers.retry", t + 20, "id", "1").status == 404
@@ -238,9 +238,9 @@ test "lists the newest first in pages" {
     let c = transfer_test_call("transfers.list", t)
     c.query.insert("per_page", "2")
     let first = transfer_test_body(transfers_reply(mut w, c))
-    assert first.contains("\"total\":3") && first.contains("\"cursor\":\"putemu-transfers:2:2\"")
+    assert first.contains("\"total\":3") && first.contains("\"cursor\":\"putilator-transfers:2:2\"")
     assert first.contains("\"id\":3003,") && first.contains("\"id\":3002,") && !first.contains("\"id\":3001,")
-    let next = transfer_test_send(mut w, "transfers.list.continue", t, "cursor", "putemu-transfers:2:2")
+    let next = transfer_test_send(mut w, "transfers.list.continue", t, "cursor", "putilator-transfers:2:2")
     assert transfer_test_body(next).contains("\"id\":3001,")
     assert transfer_test_body(next).contains("\"cursor\":null")
 }
@@ -248,10 +248,10 @@ test "lists the newest first in pages" {
 test "a cursor that no reply gave stops nothing" {
     let w = transfer_test_world()
     transfer_test_add(mut w, TRANSFER_TEST_LINK, 0)
-    for cursor in ["", "nope", "putemu-transfers:", "putemu-transfers:1", "putemu-transfers:1:2:3", "putemu-transfers:-1:2"] {
+    for cursor in ["", "nope", "putilator-transfers:", "putilator-transfers:1", "putilator-transfers:1:2:3", "putilator-transfers:-1:2"] {
         assert transfer_test_send(mut w, "transfers.list.continue", 0, "cursor", cursor).status == 400
     }
-    let far = "putemu-transfers:18446744073709551615:18446744073709551615"
+    let far = "putilator-transfers:18446744073709551615:18446744073709551615"
     let r = transfer_test_send(mut w, "transfers.list.continue", 0, "cursor", far)
     assert r.status == 200 && transfer_test_body(r).contains("\"transfers\":[]")
 }

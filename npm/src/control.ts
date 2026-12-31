@@ -1,6 +1,6 @@
 import { Effect, Schema } from "effect";
 
-import { PutemuError } from "./error.ts";
+import { PutilatorError } from "./error.ts";
 import type { Effect as FaultEffectInput } from "./situation.ts";
 
 const Started = Schema.Struct({
@@ -85,7 +85,7 @@ type Reply<A> = Schema.Codec<A, unknown>;
 const read = <A>(schema: Reply<A>, text: string) =>
   Schema.decodeUnknownEffect(Schema.fromJsonString(schema))(text).pipe(
     Effect.mapError(
-      (cause) => new PutemuError(`putemu gave a strange answer: ${text.slice(0, 200)}`, { cause }),
+      (cause) => new PutilatorError(`putilator gave a strange answer: ${text.slice(0, 200)}`, { cause }),
     ),
   );
 
@@ -99,7 +99,7 @@ export const call = Effect.fnUntraced(function* <A>(
 ) {
   const [isDone, text] = yield* Effect.tryPromise({
     try: async (signal) => {
-      const response = await fetch(`${url}/_putemu/${name}`, {
+      const response = await fetch(`${url}/_putilator/${name}`, {
         headers: { authorization: `Bearer ${secret}` },
         method: body ? "POST" : "GET",
         signal,
@@ -108,13 +108,13 @@ export const call = Effect.fnUntraced(function* <A>(
 
       return [response.ok, await response.text()] as const;
     },
-    catch: (cause) => new PutemuError(`putemu does not answer at ${url}`, { cause }),
+    catch: (cause) => new PutilatorError(`putilator does not answer at ${url}`, { cause }),
   });
 
   if (!isDone) {
     const { error } = yield* read(Refused, text);
 
-    return yield* Effect.fail(new PutemuError(`putemu refused ${name}: ${error}`));
+    return yield* Effect.fail(new PutilatorError(`putilator refused ${name}: ${error}`));
   }
 
   return yield* read(schema, text);

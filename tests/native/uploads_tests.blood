@@ -87,9 +87,9 @@ priv fn uploads_t_ask(site: UplSite, path: str, token: str) -> str needs { std.s
 /// Everything that a client or a test can see, without what differs by design.
 priv fn uploads_t_view(site: UplSite) -> str needs { std.sys.Net, std.sys.Clock } fails { Failed } {
     let out = ""
-    out.push(uploads_t_ask(site, "/_putemu/log", site.secret)?)
+    out.push(uploads_t_ask(site, "/_putilator/log", site.secret)?)
     out.push("\u{1f}")
-    out.push(uploads_t_ask(site, "/_putemu/fault", site.secret)?)
+    out.push(uploads_t_ask(site, "/_putilator/fault", site.secret)?)
     out.push("\u{1f}")
     for path in [
         "/v2/account/info?download_token=1",
@@ -345,7 +345,7 @@ priv fn uploads_case_held_leaves(site: UplSite)
 priv fn uploads_t_is_full(site: UplSite, content: [u8])
     needs { std.sys.Net, std.sys.Clock } fails { Failed } {
     let reply = upl_upload(site, "More.bin", content)?
-    uploads_t_check_error_form(reply, 413, "PUTEMU_TOO_LARGE")?
+    uploads_t_check_error_form(reply, 413, "PUTILATOR_TOO_LARGE")?
     let names = upl_names(site, UPL_FILMS)?
     upl_check(!upl_has_name(names, "More.bin"), "More.bin was made")?
 }
@@ -403,7 +403,7 @@ priv fn uploads_case_reset_upload(site: UplSite)
     }
     upl_raw_try_write(mut raw, body.view_range(UPL_MB, body.len()))
     let reply = upl_raw_rest_text(move raw)?
-    upl_check(reply == "" || reply.contains("PUTEMU_RESET"), "the reset upload replied: $reply")?
+    upl_check(reply == "" || reply.contains("PUTILATOR_RESET"), "the reset upload replied: $reply")?
     let after = uploads_t_view(site)?
     upl_check(after == fresh, "reset changed the world view")?
 }
@@ -438,7 +438,7 @@ priv fn uploads_case_fault_stops(site: UplSite)
         ("content-type", "application/json"),
     ]
     let body_bytes = std.bytes.of_str(wrong)
-    let reply = upl_request(site, "POST", "/_putemu/fault", headers, body_bytes.view_of())?
+    let reply = upl_request(site, "POST", "/_putilator/fault", headers, body_bytes.view_of())?
     upl_check(reply.status == 400, "the wrong fault returned ${reply.status}")?
 }
 
@@ -447,7 +447,7 @@ priv fn uploads_case_form_limit(site: UplSite)
     let body = std.bytes.Bytes.new()
     body.resize(70 * UPL_MB, 0)
     let reply = upl_send_form(site, body, site.token)?
-    uploads_t_check_error_form(reply, 413, "PUTEMU_TOO_LARGE")?
+    uploads_t_check_error_form(reply, 413, "PUTILATOR_TOO_LARGE")?
 }
 
 priv fn uploads_case_refused_hears(site: UplSite)

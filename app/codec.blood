@@ -100,7 +100,7 @@ priv fn read_fields(mut c: Call, body: [u8], record: bool = false) -> Option<Rep
     } else if mime == "text/plain" && c.operation == "updates.send" {
         c.form.insert("text", move text)
     } else {
-        return .Some(unknown("putemu does not read a body of type '$mime' yet"))
+        return .Some(unknown("putilator does not read a body of type '$mime' yet"))
     }
     .None
 }

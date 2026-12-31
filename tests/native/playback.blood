@@ -738,13 +738,13 @@ pub fn playback_every_link_to_a_video_gives_the_video() -> Result<(), Failed>
     let outcome: Result<(), Failed> = try {
         let world = case.world
         let video = play_asset("counter.mp4")?
-        let download = play_read(world, play_signed(world, "download", "putemu-token"))?
+        let download = play_read(world, play_signed(world, "download", "putilator-token"))?
         play_expect(download.status == 302, "download returned ${download.status}")?
         play_expect(play_length(world, download.location)? == video.len(), "download link length differs")?
         let url_reply = play_query(world, "${PLAY_VIDEO_PATH}/url")?
         let url = json_str_field(reply_text(url_reply), "url")?
         play_expect(play_length(world, url)? == video.len(), "url link length differs")?
-        let playlist = play_read(world, play_signed(world, "xspf", "putemu-token"))?
+        let playlist = play_read(world, play_signed(world, "xspf", "putilator-token"))?
         play_expect(playlist.status == 200, "xspf returned ${playlist.status}")?
         let locations = play_locations(playlist.text)?
         play_expect(locations.len() == 1, "xspf has ${locations.len()} locations")?
@@ -762,13 +762,13 @@ pub fn playback_the_playlist_of_a_folder_has_its_own_videos() -> Result<(), Fail
     let outcome: Result<(), Failed> = try {
         let world = case.world
         let video = play_asset("counter.mp4")?
-        let path = "/v2/files/103/xspf?oauth_token=putemu-token"
+        let path = "/v2/files/103/xspf?oauth_token=putilator-token"
         let videos = play_locations(play_read(world, "${world.url}${path}")?.text)?
         play_expect(videos.len() == 2, "folder playlist has ${videos.len()} videos")?
         for item in videos {
             play_expect(play_length(world, item)? == video.len(), "folder playlist video length differs")?
         }
-        let missing = play_get(world, "/v2/files/102/xspf?oauth_token=putemu-token", .None)?
+        let missing = play_get(world, "/v2/files/102/xspf?oauth_token=putilator-token", .None)?
         play_expect(missing.status == 404, "folder 102 playlist returned ${missing.status}")?
         .Ok(())
     } catch {
@@ -1024,7 +1024,7 @@ priv fn play_subtitle_counts(world: World) -> Vec<u64>
     let found: Vec<u64> = []
     let options = ["", "&subtitle_key=all", "&max_subtitle_count=-1", "&max_subtitle_count=0"]
     for option in options {
-        let url = "${play_signed(world, "hls/media.m3u8", "putemu-token")}${option}"
+        let url = "${play_signed(world, "hls/media.m3u8", "putilator-token")}${option}"
         let text = play_read(world, url)?.text
         found.push(text.split("TYPE=SUBTITLES").len() - 1)
     }

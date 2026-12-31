@@ -263,7 +263,7 @@ pub fn updates_client_signed_in(world: TearAccount, session: str) -> Result<Upda
         updates_client_leave(mut client)
         return .Err(Failed { message: "the updates stream opened with '$opened'" })
     }
-    let status = match updates_client_send_one(world, mut client, "putemu-push-token") {
+    let status = match updates_client_send_one(world, mut client, "putilator-push-token") {
         .Ok(value) => value,
         .Err(err) => {
             updates_client_leave(mut client)

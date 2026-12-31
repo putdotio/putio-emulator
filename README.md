@@ -17,10 +17,10 @@ test a put.io client without an account or a network connection.
 ## Use it
 
 [Build Putilator locally](CONTRIBUTING.md#run-locally) and run `putilator start`.
-To putilate a test, point the client at the address it prints. Existing scripts
-can keep using `putemu`, the same controls and the same environment variables.
+To putilate a test, point the client at the address it prints.
 
-For the last published version:
+The last published version is 0.12.0. It has the old name `putemu` everywhere:
+in the command, in `/_putemu/`, in `putemu-token` and in the error codes.
 
 ```bash
 brew install putdotio/tap/putemu
@@ -33,28 +33,28 @@ For an older Apple silicon Mac, use the
 
 It prints a link to a video that plays in your browser. Point your client at
 `http://127.0.0.1:7888`. You can sign in with a device
-code, use the token `putemu-token`, or type these made-up values:
+code, use the token `putilator-token`, or type these made-up values:
 
 | Field | Value |
 | --- | --- |
 | Username or mail | `robin` or `robin@example.com` |
-| Password | `putemu-password` |
+| Password | `putilator-password` |
 | Two-factor code, when it is on | `123456` |
-| Key of the password reset link | `putemu-reset-key`. `putemu` sends no mail |
+| Key of the password reset link | `putilator-reset-key`. `putilator` sends no mail |
 
 | Command | What it does |
 | --- | --- |
-| `putemu start` | Starts put.io and shows each request |
-| `putemu world` | Makes another put.io in the running `putemu`, with its own port, token and data |
-| `putemu fault OPERATION EFFECT` | Breaks the replies of one operation. `--file` and `--segment` choose one file, folder or HLS segment |
-| `putemu expire-links` | Refuses every link to a file so far. A client must get new ones |
-| `putemu reset` | Starts this put.io again with the same address and token. Devices sign in again |
-| `putemu close --port PORT` | Ends a put.io that `putemu world` made, and frees its port |
-| `putemu approve CODE` | Signs in the device that shows this code |
-| `putemu log --unknown` | Shows requests and options that `putemu` does not know |
-| `putemu operations` | Lists what it can answer and how each answer was checked |
+| `putilator start` | Starts put.io and shows each request |
+| `putilator world` | Makes another put.io in the running `putilator`, with its own port, token and data |
+| `putilator fault OPERATION EFFECT` | Breaks the replies of one operation. `--file` and `--segment` choose one file, folder or HLS segment |
+| `putilator expire-links` | Refuses every link to a file so far. A client must get new ones |
+| `putilator reset` | Starts this put.io again with the same address and token. Devices sign in again |
+| `putilator close --port PORT` | Ends a put.io that `putilator world` made, and frees its port |
+| `putilator approve CODE` | Signs in the device that shows this code |
+| `putilator log --unknown` | Shows requests and options that `putilator` does not know |
+| `putilator operations` | Lists what it can answer and how each answer was checked |
 
-`putemu start --situation NAME` chooses a starting state. A reset restores it:
+`putilator start --situation NAME` chooses a starting state. A reset restores it:
 
 | Situation | What to expect |
 | --- | --- |
@@ -87,34 +87,34 @@ Situations follow the put.io clients. Nobody compared their answers with put.io.
 
 ## Use it in tests
 
-`putemu start --json` and `putemu world --json` print the address, the token and
+`putilator start --json` and `putilator world --json` print the address, the token and
 a secret. A test sends the secret as `Authorization: Bearer SECRET`:
 
 | Request | JSON body | What it does |
 | --- | --- | --- |
-| `POST /_putemu/world` | `{"situation": "one-503"}` or `{}` | Makes another put.io. A situation is a name or the JSON of your file |
-| `POST /_putemu/approve` | `{"code": "ABCDEF"}` | Signs in the device that shows this code |
-| `POST /_putemu/fault` | `{"operation": "files.list", "effect": {"status": 503}, "times": 1}` | Breaks replies. `putemu fault --help` lists the effects |
-| `GET /_putemu/fault` | | Lists the faults, how many requests each one changed (`acted`) and how many wait |
-| `POST /_putemu/fault/release` | `{"operation": "files.list"}` | Lets the requests go on that `"effect": "hold"` stopped, and the replies that `hold_reply` stopped after their work |
-| `POST /_putemu/fault/clear` | | Removes every fault |
-| `POST /_putemu/links/expire` | | Refuses every link to a file so far |
-| `POST /_putemu/clock` | `{"now": "2026-01-05T12:00:00Z"}` | Stops the clock at this time |
-| `POST /_putemu/reset` | | Starts this put.io again |
-| `POST /_putemu/close` | | Ends this put.io and frees its port. The first one ends only with `putemu` |
-| `GET /_putemu/log` | | Shows the requests |
-| `GET /_putemu/records` | | Shows whole requests with their fields. The world needs `{"record": true}` |
+| `POST /_putilator/world` | `{"situation": "one-503"}` or `{}` | Makes another put.io. A situation is a name or the JSON of your file |
+| `POST /_putilator/approve` | `{"code": "ABCDEF"}` | Signs in the device that shows this code |
+| `POST /_putilator/fault` | `{"operation": "files.list", "effect": {"status": 503}, "times": 1}` | Breaks replies. `putilator fault --help` lists the effects |
+| `GET /_putilator/fault` | | Lists the faults, how many requests each one changed (`acted`) and how many wait |
+| `POST /_putilator/fault/release` | `{"operation": "files.list"}` | Lets the requests go on that `"effect": "hold"` stopped, and the replies that `hold_reply` stopped after their work |
+| `POST /_putilator/fault/clear` | | Removes every fault |
+| `POST /_putilator/links/expire` | | Refuses every link to a file so far |
+| `POST /_putilator/clock` | `{"now": "2026-01-05T12:00:00Z"}` | Stops the clock at this time |
+| `POST /_putilator/reset` | | Starts this put.io again |
+| `POST /_putilator/close` | | Ends this put.io and frees its port. The first one ends only with `putilator` |
+| `GET /_putilator/log` | | Shows the requests |
+| `GET /_putilator/records` | | Shows whole requests with their fields. The world needs `{"record": true}` |
 
 - A situation can give one operation several faults. They act in their order: the
   next one waits until the one before has used its `times`.
 - To test a player when one file is unavailable, run
-  `putemu fault files.hls file_not_reachable --file 1001`.
+  `putilator fault files.hls file_not_reachable --file 1001`.
   The HLS request returns 503 with `FILE_NOT_REACHABLE`. Use `status=503`
   for a generic outage.
 - A `status` fault (400–599) can send `Retry-After`. Set `retry_after_seconds` to a
   whole number of seconds, including zero. For example,
   `{"operation": "files.list", "effect": {"status": 429}, "retry_after_seconds": 60, "times": 1}`
-  is `putemu fault files.list status=429 --retry-after-seconds 60 --times 1`.
+  is `putilator fault files.list status=429 --retry-after-seconds 60 --times 1`.
 - A fault can name a `file` and a `segment`, and leaves the others alone. This breaks
   one segment of a stream once:
   `{"operation": "media.hls.segment", "file": 1001, "segment": 3, "effect": {"status": 404}, "times": 1}`.
@@ -123,7 +123,7 @@ a secret. A test sends the secret as `Authorization: Bearer SECRET`:
   and `acted` only when it acts. A cut that the reply never reaches waits for the next
   request.
 - `fault` in the log names what a fault did to a request. `status` is then the reply
-  that `putemu` had ready, also when it got lost.
+  that `putilator` had ready, also when it got lost.
 - After `expire-links`, old links to videos, streams, segments, subtitles and uploaded
   torrents answer 401. The account stays signed in and gets its new token from
   `/v2/account/info?download_token=1`. A reply that already began goes on.
@@ -141,7 +141,7 @@ a secret. A test sends the secret as `Authorization: Bearer SECRET`:
   if `history_enabled` is on when it finishes. Turning history off clears past events.
   Turning it back on records only future completions. These rules are assumptions.
 - For an uploaded `.torrent`, `GET /v2/events/{id}/torrent` returns the original
-  bytes with an account or download token. `putemu` assumes the event's `source`
+  bytes with an account or download token. `putilator` assumes the event's `source`
   URL includes the current download token. Read History again for a fresh link.
   Clearing finished transfers keeps the torrent. Removing the event frees its bytes.
 - Public links expire after 48 hours on the emulator clock. They stay listed
@@ -161,7 +161,7 @@ a secret. A test sends the secret as `Authorization: Bearer SECRET`:
 - A record hides a token from elsewhere in `oauth_token`, `access_token` and the
   `Authorization` header. All other fields show as sent, also passwords.
 - A control that began before a reset does not change the new put.io and gets an
-  error. `POST /_putemu/world` still makes its own.
+  error. `POST /_putilator/world` still makes its own.
 
 ## Links
 

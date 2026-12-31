@@ -673,7 +673,7 @@ priv fn wire_body_reset(target: WireTarget, deadline_ns: u64) -> () needs { std.
         Failed { message } => .Err(Failed { message }),
     }
     match error_type {
-        .Ok(found) => wire_check(found == "PUTEMU_RESET", "a request that ran during the reset")?,
+        .Ok(found) => wire_check(found == "PUTILATOR_RESET", "a request that ran during the reset")?,
         .Err(Failed { .. }) => fail Failed { message: "a request that ran during the reset" },
     }
     let after = wire_list_files(target, deadline_ns)?
@@ -1079,8 +1079,8 @@ priv fn wire_fixture_start_stop(defect: str, expected: str) -> Result<(), Failed
 priv fn wire_fixture_isolated() -> Result<(), Failed>
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
     // Without the marker nothing could leak, and this would prove nothing.
-    if std.sys.Env.var("PUTEMU_WIRE_LEAK") is .None {
-        return .Err(Failed { message: "set PUTEMU_WIRE_LEAK, which no started program may see" })
+    if std.sys.Env.var("PUTILATOR_WIRE_LEAK") is .None {
+        return .Err(Failed { message: "set PUTILATOR_WIRE_LEAK, which no started program may see" })
     }
     let launcher = match wire_fixture_launcher_for("none", WIRE_FIXTURE_SHORT_NS) {
         .Ok(found) => found,

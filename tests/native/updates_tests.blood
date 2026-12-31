@@ -235,12 +235,12 @@ fn updates_test_refuses() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs,
         updates_expect(opened == "o", "wrong client opened with '$opened'")?
         let first = updates_send_at(world, mut clients, wrong, "nope")?
         updates_expect(first == 204u64, "nope returned $first")?
-        let second = updates_send_at(world, mut clients, wrong, "putemu-push-token")?
+        let second = updates_send_at(world, mut clients, wrong, "putilator-push-token")?
         updates_expect(second == 404u64, "wrong token returned $second")?
         let refused = updates_line_at(mut clients, wrong)?
         updates_expect(refused == "c[4001,\"Unauthorized\"]", "refusal was '$refused'")?
         updates_ends_at(mut clients, wrong)?
-        let late = updates_send_at(world, mut clients, wrong, "putemu-push-token")?
+        let late = updates_send_at(world, mut clients, wrong, "putilator-push-token")?
         updates_expect(late == 404u64, "late token returned $late")?
         let client = updates_signed_in_added(world, mut clients, "two")?
         let custom = updates_send_at(world, mut clients, client, "{\"type\":\"custom\"}")?
@@ -262,7 +262,7 @@ fn updates_test_reset_faults() -> Result<(), Failed> needs { std.sys.Env, std.sy
         let client = updates_signed_in_added(world, mut clients, "one")?
         tear_reset(world)?
         updates_ends_at(mut clients, client)?
-        let after_reset = updates_send_at(world, mut clients, client, "putemu-push-token")?
+        let after_reset = updates_send_at(world, mut clients, client, "putilator-push-token")?
         updates_expect(after_reset == 404u64, "token after reset returned $after_reset")?
 
         tear_set_fault(world, "updates.open", "{\"cut_after\":2051}", .Some(1u64))?

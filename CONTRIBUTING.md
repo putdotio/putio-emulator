@@ -20,7 +20,6 @@ git diff --exit-code -- app/package.lock
 (cd tools/embed && blood run embed.main --release --offline --frozen)
 mkdir -p target
 (cd app && blood build putilator.main --release --frozen --offline -o ../target/putilator)
-ln -sf putilator target/putemu
 target/putilator start
 ```
 
@@ -30,7 +29,7 @@ For a quick check without Node, build locally as above and run the
 [native contracts](tests/native/README.md) against the resulting binary:
 
 ```sh
-export PUTILATOR="$PWD/target/putilator" PUTILATOR_WIRE_FIXTURE="$PWD/target/wire-fixture" PUTEMU_WIRE_LEAK=1
+export PUTILATOR="$PWD/target/putilator" PUTILATOR_WIRE_FIXTURE="$PWD/target/wire-fixture" PUTILATOR_WIRE_LEAK=1
 (cd tests/wire_fixture && blood build wire_fixture.main --release --offline --frozen -o "$PUTILATOR_WIRE_FIXTURE")
 (cd tests/native && blood test --release --offline --frozen)
 ```
@@ -51,7 +50,8 @@ For a focused check against the local build:
 ```
 
 `PUTILATOR` expects version `0.0.0` unless you set `PUTILATOR_VERSION`.
-`PUTEMU` always selects the frozen `0.12.0` baseline.
+To compare with the frozen 0.12.0, which has the old names, run
+`tests/native/frozen.sh /absolute/path/to/putemu`.
 
 To check that the tests catch specific regressions, run this after the gate:
 

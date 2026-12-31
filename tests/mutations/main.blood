@@ -29,7 +29,7 @@ priv fn contracts() -> Vec<Defect> {
             before: "let file = uploaded_file(handoff.name, parent, c.now, move bytes, c.micros)",
             after: "if bytes.len() > 5242882 { bytes.set(5242882, 255u8 - bytes.byte(5242882)) }\n    let file = uploaded_file(handoff.name, parent, c.now, move bytes, c.micros)",
             name: interrupted, diagnostic: "the first wrong byte of the download: 5242882" },
-        Defect { area: "api", before: "api_error(503, \"PUTEMU_RESET\"", after: "api_error(500, \"PUTEMU_RESET\"",
+        Defect { area: "api", before: "api_error(503, \"PUTILATOR_RESET\"", after: "api_error(500, \"PUTILATOR_RESET\"",
             name: "native contract: a held write loses to reset and does not touch the next world" },
         Defect { area: "fault", before: "fault.retry_after.is_some() && fault.kind != \"status\"",
             after: "fault.retry_after.is_some() && fault.kind == \"status\"",

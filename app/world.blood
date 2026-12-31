@@ -23,8 +23,8 @@ pub struct World {
     pub number: u64 = 1,
     pub generation: u64 = 0,
     pub port: u16 = 0,
-    pub token: str = "putemu-token",
-    pub download_token: str = "putemu-download-token",
+    pub token: str = "putilator-token",
+    pub download_token: str = "putilator-download-token",
     pub expired_tokens: Vec<str> = [],
     pub approve_codes: bool = false,
     pub record: bool = false,
@@ -45,7 +45,7 @@ pub struct World {
 }
 
 priv fn world_name(number: u64) -> str {
-    if number == 1 { "putemu" } else { "putemu-world-$number" }
+    if number == 1 { "putilator" } else { "putilator-world-$number" }
 }
 
 pub fn expire_links(mut w: World) {

@@ -1,6 +1,6 @@
 /// A small native Blood harness for the emulator's HTTP contract.
 ///
-/// It starts one emulator binary from $PUTILATOR or $PUTEMU on a loopback port,
+/// It starts one emulator binary from $PUTILATOR on a loopback port,
 /// talks HTTP/1.1 over real sockets, and bounds every read, wait and cleanup.
 namespace putilator_native
 
@@ -54,22 +54,10 @@ priv struct Started {
     port: u16
 }
 
-/// The one reference binary that the caller named, as an absolute path.
+/// The binary that the caller named, as an absolute path.
 pub fn binary_from_env() -> str needs { std.sys.Env } fails { Failed } {
-    let first = std.sys.Env.var("PUTILATOR")
-    let second = std.sys.Env.var("PUTEMU")
-    let count: u64 = 0
-    if first is .Some(_) { count += 1 }
-    if second is .Some(_) { count += 1 }
-    if count != 1 {
-        fail Failed { message: "set exactly one of PUTILATOR or PUTEMU to the absolute path of the binary to test" }
-    }
-    let chosen = match first {
-        .Some(path) => path,
-        .None => match second {
-            .Some(path) => path,
-            .None => fail Failed { message: "set exactly one of PUTILATOR or PUTEMU to the absolute path of the binary to test" },
-        },
+    let chosen = std.sys.Env.var("PUTILATOR") ?? {
+        fail Failed { message: "set PUTILATOR to the absolute path of the binary to test" }
     }
     if !std.path.OsPath.is_absolute(std.path.OsPath.from_str(chosen)) {
         fail Failed { message: "the binary path must be absolute" }
@@ -540,7 +528,7 @@ pub fn control(world: World, method: str, name: str, body: str) -> Reply needs {
         ("content-type", "application/json"),
     ]
     let bytes = std.bytes.of_str(body)
-    let reply = request(world, method, "/_putemu/$name", headers, bytes.view_of())?
+    let reply = request(world, method, "/_putilator/$name", headers, bytes.view_of())?
     if reply.status != 200 {
         fail Failed { message: "$method $name: status ${reply.status}: ${reply_text(reply)}" }
     }

@@ -242,8 +242,8 @@ priv fn transfers_case_failure_reason(site: UplSite)
     upl_check(transfers_t_message(site, chosen)?.is_none(), "the chosen failure has a reason too early")?
     upl_at(site, "10:00:07")?
     upl_check(transfers_t_message(site, chosen)? == .Some("Source offline"), "the chosen reason is wrong")?
-    upl_check(transfers_t_message(site, plain)? == .Some("putemu fails every download from fail.example"), "the plain reason is wrong")?
-    upl_check(transfers_t_message(site, blank)? == .Some("putemu fails every download from fail.example"), "the blank reason is wrong")?
+    upl_check(transfers_t_message(site, plain)? == .Some("putilator fails every download from fail.example"), "the plain reason is wrong")?
+    upl_check(transfers_t_message(site, blank)? == .Some("putilator fails every download from fail.example"), "the blank reason is wrong")?
     let chosen_transfer = transfers_t_transfer(site, chosen)?
     upl_check(upl_vstr(chosen_transfer, "name")? == "sample.mkv", "the chosen transfer name is wrong")?
     upl_at(site, "10:00:14")?

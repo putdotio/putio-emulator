@@ -16,13 +16,11 @@ import {
   readStarted,
 } from "./control.ts";
 import type { Started } from "./control.ts";
-import { PutemuError } from "./error.ts";
+import { PutilatorError } from "./error.ts";
 import { findProgram } from "./program.ts";
 import type { Fault, Effect as FaultEffect, Situation, SituationName } from "./situation.ts";
 
-export { PutemuError, PutemuError as PutilatorError };
-export { startPutemu as startPutilator };
-export type Putilator = Putemu;
+export { PutilatorError };
 
 export type { Fault, FaultEffect, Situation, SituationName };
 
@@ -31,9 +29,9 @@ export type { OwnFile } from "./situation.ts";
 /** The made-up account of every world. */
 export const account = {
   mail: "robin@example.com",
-  password: "putemu-password",
+  password: "putilator-password",
   recoveryCode: "code-0001",
-  resetKey: "putemu-reset-key",
+  resetKey: "putilator-reset-key",
   twoFactorCode: "123456",
   username: "robin",
 } as const;
@@ -48,9 +46,9 @@ type Options = {
 export type WorldOptions = Options & { situation?: Situation | SituationName };
 
 export type StartOptions = Options & {
-  /** Without it, `putemu` takes a free one. */
+  /** Without it, `putilator` takes a free one. */
   port?: number;
-  /** The path of another `putemu`, such as one from Homebrew. */
+  /** The path of another `putilator`, such as one from Homebrew. */
   program?: string;
   /** A name or the path of a JSON file. */
   situation?: SituationName | (string & {});
@@ -86,7 +84,7 @@ export type LoggedRequest = {
   readonly segment: number | null;
   /** Nothing when no reply went out. A reply that a fault cut or lost has one. */
   readonly status: number | null;
-  /** `putemu` could not answer it or ignored a part of it. */
+  /** `putilator` could not answer it or ignored a part of it. */
   readonly unknown: boolean;
   readonly unknown_options: ReadonlyArray<string>;
 };
@@ -125,7 +123,7 @@ export type World = {
   clearFaults(): Promise<void>;
   /** Refuses every link to a file so far, also `video`. The account gets a new download token. */
   expireLinks(): Promise<void>;
-  /** The requests so far. Fails when `putemu` no longer has all of them. */
+  /** The requests so far. Fails when `putilator` no longer has all of them. */
   log(): Promise<ReadonlyArray<LoggedRequest>>;
   /** Like `log`, with fields. The world needs `record`. */
   records(): Promise<ReadonlyArray<RecordedRequest>>;
@@ -139,21 +137,21 @@ export type OpenedWorld = World &
     close(): Promise<void>;
   };
 
-export type Putemu = World &
+export type Putilator = World &
   AsyncDisposable & {
-    /** Makes another world in the same `putemu`. */
+    /** Makes another world in the same `putilator`. */
     openWorld(options?: WorldOptions): Promise<OpenedWorld>;
-    /** Ends `putemu` with all of its worlds. */
+    /** Ends `putilator` with all of its worlds. */
     stop(): Promise<void>;
   };
 
 const whole = <A>({ dropped, requests }: { dropped: number; requests: ReadonlyArray<A> }) =>
   dropped > 0
-    ? Effect.fail(new PutemuError(`putemu dropped ${dropped} requests. Reset it more often`))
+    ? Effect.fail(new PutilatorError(`putilator dropped ${dropped} requests. Reset it more often`))
     : Effect.succeed(requests);
 
 /** An error shows the line of the test that made the call. */
-const run = async <A>(effect: Effect.Effect<A, PutemuError>): Promise<A> => {
+const run = async <A>(effect: Effect.Effect<A, PutilatorError>): Promise<A> => {
   const exit = await Effect.runPromiseExit(effect);
 
   if (Exit.isSuccess(exit)) {
@@ -224,23 +222,23 @@ const opened = (started: Started, hasEnded: () => boolean): OpenedWorld => {
   };
 };
 
-/** The first line of `putemu` says how to use it. */
+/** The first line of `putilator` says how to use it. */
 const firstLine = (child: ChildProcess, program: string) =>
-  Effect.callback<string, PutemuError>((resume) => {
+  Effect.callback<string, PutilatorError>((resume) => {
     const fail = (message: string, cause?: unknown) =>
-      resume(Effect.fail(new PutemuError(message, { cause })));
+      resume(Effect.fail(new PutilatorError(message, { cause })));
 
     child.once("error", (cause) => fail(`cannot start ${program}`, cause));
-    child.once("exit", (code) => fail(`putemu ended at its start with exit code ${code}`));
+    child.once("exit", (code) => fail(`putilator ended at its start with exit code ${code}`));
 
     if (child.stdout) {
-      // It goes on to read, because `putemu` waits when nobody takes its output.
+      // It goes on to read, because `putilator` waits when nobody takes its output.
       createInterface({ input: child.stdout }).once("line", (line) => resume(Effect.succeed(line)));
     }
   });
 
-/** Starts `putemu` and waits until it answers. It also ends when this process exits. */
-export const startPutemu = async (options: StartOptions = {}): Promise<Putemu> => {
+/** Starts `putilator` and waits until it answers. It also ends when this process exits. */
+export const startPutilator = async (options: StartOptions = {}): Promise<Putilator> => {
   const program = options.program ?? findProgram();
 
   const args = [
