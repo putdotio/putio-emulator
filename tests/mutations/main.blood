@@ -52,6 +52,10 @@ priv fn contracts() -> Vec<Defect> {
         Defect { area: "request", before: "\"it has more than 1048576 bytes\"", after: "\"unknown size\"",
             name: "records::a_record_says_why_its_body_is_missing",
             diagnostic: "body 0 missing reason is unknown size" },
+        Defect { area: "account", before: "\\\"username\\\":$${quote(a.username)}",
+            after: "\\\"user\\\":$${quote(a.username)}", name: "account::names_its_user" },
+        Defect { area: "main", before: "if is_idle { .None } else { .Some(1_000_000) }", after: "if is_idle { .Some(1_000_000) } else { .Some(1_000_000) }",
+            name: "cli::an_idle_emulator_sleeps", diagnostic: "times in half a second" },
     ]
 }
 

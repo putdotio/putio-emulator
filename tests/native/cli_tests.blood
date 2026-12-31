@@ -127,3 +127,7 @@ test "visitors::a_config_has_an_end" {
 test "visitors::a_request_cannot_write_to_the_terminal" {
     provide { ContractHost } { check_scenario(cli_test_a_request_cannot_write_to_the_terminal()) }
 }
+
+test "cli::an_idle_emulator_sleeps" {
+    provide { ContractHost } { check_scenario(cli_test_an_idle_emulator_sleeps()) }
+}
