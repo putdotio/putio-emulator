@@ -65,6 +65,16 @@ function scan(name, file) {
 export function packPackages(root, version, folder) {
   const packages = join(folder, 'npm')
   if (existsSync(packages)) throw new Error(`${packages} exists already`)
+  try {
+    return writePackages(root, version, folder, packages)
+  } catch (error) {
+    // A part of the packages would only stop the next try.
+    rmSync(packages, { recursive: true, force: true })
+    throw error
+  }
+}
+
+function writePackages(root, version, folder, packages) {
   const shared = readJson(join(root, 'npm/package.json'))
   for (const system of SYSTEMS) {
     writeSystem(root, shared, version, system, packages, folder)

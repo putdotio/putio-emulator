@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import {
-  copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync,
+  copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
@@ -151,7 +151,20 @@ test('release::npm::the command packs and checks the packages from the checkout 
   const files = ['darwin-arm64', 'linux-arm64', 'linux-x64', 'emulator']
     .map(name => join(folder, 'npm', `${name}.tgz`))
   const native = `${process.platform}-${process.arch}`
-  assert.equal(printed, `${files.join('\n')}\nThe packages of ${native} work\n`)
+  const system = SYSTEMS.find(system => system.npm === native).name
+  assert.equal(printed, `${files.join('\n')}\nThe packages of ${system} work\n`)
+})
+
+test('packs again after an archive was missing', t => {
+  const { root, folder } = release(t)
+  for (const { name } of SYSTEMS) {
+    const archive = join(folder, `putemu-${VERSION}-${name}.tar.gz`)
+    renameSync(archive, `${archive}.away`)
+    assert.throws(() => packPackages(root, VERSION, folder), new RegExp(`${name}.*`))
+    assert.ok(!existsSync(join(folder, 'npm')), name)
+    renameSync(`${archive}.away`, archive)
+  }
+  assert.equal(packPackages(root, VERSION, folder).length, 4)
 })
 
 test('stops a package that misses a command or shows something private', t => {
