@@ -1,0 +1,337 @@
+/// Reads the two sides. The format is in README.md. Whatever it does not know, it refuses.
+namespace compare
+
+/// A token or user name without this start can be a real one, so the file is refused.
+const MADE_UP: str = "made-up-"
+const FORMAT: str = "putemu-capture-1"
+const PREFLIGHT: str = "browser preflight"
+
+@derive(Copy, Eq)
+pub enum Role { Live, Putemu }
+
+/// Where the replies come from, as the file says it.
+@derive(Copy, Eq)
+pub enum Origin { Synthetic, Sanitized, PutIo }
+
+@derive(Copy, Eq)
+pub enum Evidence { Live, Documented, Assumed }
+
+@derive(Copy, Eq)
+pub enum Place { Query, Form }
+
+pub enum Kind {
+    Flag
+    OneOf(Vec<str>)
+    Other
+}
+
+/// An option of an operation.
+pub struct Setting { pub place: Place, pub name: str, pub kind: Kind }
+
+pub struct Operation {
+    pub name: str
+    pub method: str
+    pub path: str
+    pub evidence: Evidence
+    pub settings: Vec<Setting>
+}
+
+/// A request that `putemu` did not know in full.
+pub struct Unknown { pub method: str, pub path: str, pub options: Vec<str> }
+
+pub struct Account {
+    pub token: str
+    pub download_token: str
+    pub username: str
+    /// The folder that stands for the root folder. 0 is the root folder itself.
+    pub root: u64
+    pub names: Map<u64, str>
+}
+
+pub enum Body {
+    Json(Node)
+    Text(str)
+    Bytes { length: u64, crc32: u64, first_byte: Option<u64> }
+}
+
+pub struct Header { pub name: str, pub value: str }
+
+pub struct Reply { pub status: u64, pub headers: Vec<Header>, pub body: Body }
+
+pub struct Question { pub label: str, pub method: str, pub path: str, pub form: str, pub reply: Reply }
+
+pub struct Capture {
+    pub origin: Origin
+    pub account: Account
+    pub questions: Vec<Question>
+    /// Only `putemu` has the rest.
+    pub operations: Vec<Operation>
+    pub unknown: Vec<Unknown>
+    pub logged: u64
+}
+
+pub fn Reply.header(reply: Reply, name: str) -> Option<str> {
+    for one in reply.headers {
+        if one.name == name { return .Some(one.value.clone()) }
+    }
+    .None
+}
+
+priv fn load(text: str, role: Role) -> Capture fails { Refused } {
+    let file = parse_node(text)?
+    load_side(file, role, false)?
+}
+
+/// A list of the live side and the one of `putemu`. Only here can the live side be put.io itself: a
+/// pipe leaves no file with real replies.
+priv fn load_both(text: str) -> (Capture, Capture) fails { Refused } {
+    let both = parse_node(text)?
+    let .List(sides) = both else { fail refused("standard input is not a list") }
+    if sides.len() != 2 { fail refused("standard input has not exactly two sides") }
+    let live = load_side(sides[0], Role.Live, true)?
+    let ours = load_side(sides[1], Role.Putemu, true)?
+    (move live, move ours)
+}
+
+priv fn load_side(file: Node, role: Role, is_piped: bool) -> Capture fails { Refused } {
+    let is_live = role == Role.Live
+    if is_live {
+        expect_names(file, ["format", "origin", "side", "account", "questions"])?
+    } else {
+        expect_names(file, ["format", "origin", "side", "account", "questions", "operations", "log"])?
+    }
+    if text_field(file, "format")? != FORMAT { fail refused("the format is not $FORMAT") }
+    let side = text_field(file, "side")?
+    let wanted = if is_live { "live" } else { "putemu" }
+    if side != wanted { fail refused("the side is not $wanted") }
+    let origin = match text_field(file, "origin")? {
+        "synthetic" => Origin.Synthetic
+        "sanitized" => Origin.Sanitized
+        "put.io" => {
+            if !is_live { fail refused("only the live side can be put.io") }
+            if !is_piped { fail refused("replies of put.io must not be in a file") }
+            Origin.PutIo
+        }
+        _ => fail refused("the origin is not synthetic or sanitized")
+    }
+    let account = load_account(file.field("account"))?
+    let questions: Vec<Question> = []
+    for one in list_field(file, "questions")? {
+        let question = load_question(one)?
+        questions.push(move question)
+    }
+    if questions.is_empty() { fail refused("there are no questions") }
+    let operations: Vec<Operation> = []
+    let unknown: Vec<Unknown> = []
+    let logged: u64 = 0
+    if !is_live {
+        for one in list_field(file, "operations")? {
+            let operation = load_operation(one)?
+            for other in operations {
+                if other.name == operation.name { fail refused("an operation is there twice") }
+            }
+            operations.push(move operation)
+        }
+        if operations.is_empty() { fail refused("there are no operations") }
+        let log = list_field(file, "log")?
+        if log.is_empty() { fail refused("the log is empty, so nothing shows what putemu did not know") }
+        logged = log.len()
+        for one in log {
+            // Anything but a clear false counts as unknown.
+            let is_known = match one.field("unknown") { .Bool(on) => !on, _ => false }
+            if !is_known {
+                let entry = load_unknown(one)?
+                unknown.push(move entry)
+            }
+        }
+    }
+    Capture { origin, account: move account, questions: move questions, operations: move operations, unknown: move unknown, logged }
+}
+
+priv fn expect_names(node: Node, names: [str]) fails { Refused } {
+    let members = members_of(node, "a part that must be an object is not one")?
+    for one in members {
+        if !has(names, one.name) { fail refused("an object has a name that the format does not have") }
+    }
+    if members.len() != names.len() { fail refused("an object misses a name of the format") }
+}
+
+priv fn members_of(node: Node, problem: str) -> Vec<Member> fails { Refused } {
+    match node {
+        .Object(members) => members.clone()
+        _ => fail refused(problem)
+    }
+}
+
+priv fn text_field(node: Node, name: str) -> str fails { Refused } {
+    match node.field(name) {
+        .Text(text) => text.clone()
+        _ => fail refused("$name is not text")
+    }
+}
+
+priv fn whole_field(node: Node, name: str) -> u64 fails { Refused } {
+    match node.field(name).whole() {
+        .Some(value) => value
+        .None => fail refused("$name is not a whole number")
+    }
+}
+
+priv fn list_field(node: Node, name: str) -> Vec<Node> fails { Refused } {
+    match node.field(name) {
+        .List(items) => items.clone()
+        _ => fail refused("$name is not a list")
+    }
+}
+
+priv fn text_list(node: Node, name: str) -> Vec<str> fails { Refused } {
+    let found: Vec<str> = []
+    for one in list_field(node, name)? {
+        match one {
+            .Text(text) => found.push(text.clone())
+            _ => fail refused("$name has an item that is not text")
+        }
+    }
+    found
+}
+
+priv fn made_up_field(node: Node, name: str) -> str fails { Refused } {
+    let text = text_field(node, name)?
+    if !text.starts_with(MADE_UP) || text.len() == MADE_UP.len() {
+        fail refused("$name does not start with $MADE_UP, so it can be a real one")
+    }
+    text
+}
+
+priv fn load_account(node: Node) -> Account fails { Refused } {
+    expect_names(node, ["token", "download_token", "username", "root", "names"])?
+    let names: Map<u64, str> = Map.new()
+    for one in list_field(node, "names")? {
+        expect_names(one, ["id", "name"])?
+        let id = whole_field(one, "id")?
+        let name = text_field(one, "name")?
+        if names.contains(id) { fail refused("a file has two names") }
+        names.insert(id, move name)
+    }
+    let token = made_up_field(node, "token")?
+    let download_token = made_up_field(node, "download_token")?
+    if token == download_token { fail refused("the two tokens are the same") }
+    let username = made_up_field(node, "username")?
+    let root = whole_field(node, "root")?
+    Account { token: move token, download_token: move download_token, username: move username, root, names: move names }
+}
+
+priv fn load_question(node: Node) -> Question fails { Refused } {
+    expect_names(node, ["question", "method", "path", "form", "status", "headers", "body"])?
+    let status = whole_field(node, "status")?
+    if status < 100 || status > 599 { fail refused("a status is not one of HTTP") }
+    let members = members_of(node.field("headers"), "headers is not an object")?
+    let headers: Vec<Header> = []
+    for one in members {
+        if one.name != one.name.ascii_lower_str() { fail refused("the name of a header is not in small letters") }
+        match one.value {
+            .Text(value) => headers.push(Header { name: one.name.clone(), value: value.clone() })
+            _ => fail refused("a header is not text")
+        }
+    }
+    let body = load_body(node.field("body"))?
+    let reply = Reply { status, headers: move headers, body: move body }
+    expect_body(reply)?
+    let label = text_field(node, "question")?
+    let method = text_field(node, "method")?
+    let path = text_field(node, "path")?
+    let form = text_field(node, "form")?
+    Question { label: move label, method: move method, path: move path, form: move form, reply: move reply }
+}
+
+/// `{"json": ...}`, `{"text": "..."}` or `{"bytes": {"length": 1, "crc32": 1, "first_byte": 1}}`.
+priv fn load_body(node: Node) -> Body fails { Refused } {
+    let members = members_of(node, "a body is not an object")?
+    if members.len() != 1 { fail refused("a body has not exactly one form") }
+    match members[0].name {
+        "json" => .Json(members[0].value.clone())
+        "text" => {
+            let text = text_field(node, "text")?
+            .Text(move text)
+        }
+        "bytes" => {
+            let bytes = node.field("bytes")
+            expect_names(bytes, ["length", "crc32", "first_byte"])?
+            let length = whole_field(bytes, "length")?
+            let crc32 = whole_field(bytes, "crc32")?
+            let first_byte = bytes.field("first_byte").whole()
+            if first_byte.is_some() != (length > 0) { fail refused("first_byte and length do not fit") }
+            .Bytes { length, crc32, first_byte }
+        }
+        _ => fail refused("a body has a form that the format does not have")
+    }
+}
+
+/// The type says how a body is compared, so the file must have the body in that form.
+priv fn expect_body(reply: Reply) fails { Refused } {
+    let media = reply.header("content-type") ?? ""
+    let is_json = media.starts_with("application/json")
+    match reply.body {
+        .Json(_) => {
+            if !is_json { fail refused("a JSON body has another content-type") }
+        }
+        .Text(_) => {}
+        .Bytes { length, .. } => {
+            if length > 0 && (is_json || is_lines(media) || is_vlc(media)) {
+                fail refused("a body that is compared as text is there only as bytes")
+            }
+        }
+    }
+}
+
+priv fn is_lines(media: str) -> bool { media.contains("mpegurl") || media.starts_with("text/vtt") }
+
+priv fn is_vlc(media: str) -> bool { media.starts_with("application/xspf") }
+
+/// One line of `putemu --json operations`.
+priv fn load_operation(node: Node) -> Operation fails { Refused } {
+    let evidence = match text_field(node, "evidence")? {
+        "live" => Evidence.Live
+        "documented" => Evidence.Documented
+        "assumed" => Evidence.Assumed
+        _ => fail refused("an operation has evidence of an unknown kind")
+    }
+    let settings: Vec<Setting> = []
+    load_settings(node.field("query"), Place.Query, mut settings)?
+    load_settings(node.field("form"), Place.Form, mut settings)?
+    let name = text_field(node, "name")?
+    let method = text_field(node, "method")?
+    let path = text_field(node, "path")?
+    Operation { name: move name, method: move method, path: move path, evidence, settings: move settings }
+}
+
+priv fn load_settings(node: Node, place: Place, mut settings: Vec<Setting>) fails { Refused } {
+    let members = members_of(node, "the options of an operation are not an object")?
+    for one in members {
+        let kind = load_kind(one.value)?
+        settings.push(Setting { place, name: one.name.clone(), kind: move kind })
+    }
+}
+
+priv fn load_kind(node: Node) -> Kind fails { Refused } {
+    match node {
+        .Text(text) => match text {
+            "flag" | "strict_flag" => .Flag
+            "number" | "integer" | "seconds" | "text" | "file" => .Other
+            _ => fail refused("an option is of an unknown kind")
+        }
+        _ => {
+            expect_names(node, ["one_of"])?
+            let values = text_list(node, "one_of")?
+            .OneOf(move values)
+        }
+    }
+}
+
+/// One line of `putemu --json log`.
+priv fn load_unknown(node: Node) -> Unknown fails { Refused } {
+    let method = text_field(node, "method")?
+    let path = text_field(node, "path")?
+    let options = text_list(node, "unknown_options")?
+    Unknown { method: move method, path: move path, options: move options }
+}

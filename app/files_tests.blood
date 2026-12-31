@@ -1,0 +1,400 @@
+namespace putilator
+
+/// 2030-01-01T12:00:00Z
+priv const FILES_TEST_NOON: i64 = 1_893_499_200
+
+priv fn files_test_world() -> World { World { files: sample_files() } }
+
+priv fn files_test_map(pairs: Vec<(str, str)>) -> Map<str, str> {
+    let map: Map<str, str> = Map.new()
+    for pair in pairs { map.insert(pair.0.clone(), pair.1.clone()) }
+    map
+}
+
+priv fn files_test_get(mut w: World, operation: str, id: u64, query: Vec<(str, str)>) -> Reply {
+    files_reply(mut w, Call {
+        operation: operation.clone(),
+        method: "GET",
+        id,
+        base: "http://putemu",
+        scope: "account",
+        now: FILES_TEST_NOON,
+        query: files_test_map(query),
+    })
+}
+
+priv fn files_test_post(mut w: World, operation: str, form: Vec<(str, str)>) -> Reply {
+    files_reply(mut w, Call {
+        operation: operation.clone(),
+        method: "POST",
+        base: "http://putemu",
+        scope: "account",
+        now: FILES_TEST_NOON,
+        form: files_test_map(form),
+    })
+}
+
+priv fn files_test_text(reply: Reply) -> str { reply.body.to_str() ?? "not UTF-8" }
+
+/// The names in a reply, with `|` between them.
+priv fn files_test_names(reply: Reply) -> str {
+    let body = std.json.Value.parse(files_test_text(reply)) ?? { return "not JSON" }
+    let .Some(files) = body.get_view("files") else { return "no files" }
+    let names: Vec<str> = []
+    for i in 0..files.len() {
+        if files.at_view(i) is .Some(file) {
+            if file.get_view("name") is .Some(name) { names.push(name.as_str() ?? "") }
+        }
+    }
+    std.text.join(names, "|")
+}
+
+priv fn files_test_folder(mut w: World, id: u64) -> str {
+    files_test_names(files_test_get(mut w, "files.list", 0, [("parent_id", "$id")]))
+}
+
+priv fn files_test_cursor(reply: Reply) -> str {
+    let body = std.json.Value.parse(files_test_text(reply)) ?? { return "not JSON" }
+    if body.get_view("cursor") is .Some(cursor) { cursor.as_str() ?? "" } else { "" }
+}
+
+priv fn files_test_bytes(text: str) -> std.bytes.Bytes {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(text)
+    bytes
+}
+
+/// The name of a file, or nothing when it is gone.
+priv fn files_test_name(w: World, id: u64) -> str {
+    if file_index(w.files, id) is .Some(at) { w.files.items[at].name.clone() } else { "" }
+}
+
+test "the sizes of the shared assets are right" {
+    assert asset_bytes("counter.mp4").len() == FILES_VIDEO_SIZE
+    assert asset_bytes("counter.srt").len() == FILES_SUBTITLE_SIZE
+    assert std.hash.crc32(asset_bytes("counter.mp4")) == VIDEO_CRC
+    assert std.hash.crc32(asset_bytes("counter.srt")) == SUBTITLE_CRC
+}
+
+test "the sample keeps its IDs and names" {
+    let w = files_test_world()
+    assert files_test_folder(mut w, 0) == "Films|Shows"
+    assert files_test_folder(mut w, 101) == "Northbound (2019).en.srt|Northbound (2019).mp4"
+    assert files_test_folder(mut w, 103) == "Low Tide – Episode 1.mp4|Low Tide – Episode 2.mp4"
+    let root = files_test_text(files_test_get(mut w, "files.details", 0, []))
+    assert root.contains("\"parent_id\":null")
+    assert w.files.next_id == 2001
+}
+
+test "a list refuses what it does not know" {
+    let w = files_test_world()
+    assert files_test_get(mut w, "files.list", 0, [("parent_id", "999")]).status == 404
+    assert files_test_get(mut w, "files.list", 0, [("parent_id", "99999999999999999999")]).status == 404
+    assert files_test_get(mut w, "files.list", 0, [("parent_id", "-5")]).status == 501
+    assert files_test_get(mut w, "files.list", 0, [("file_type", "VIDEO,INVENTED")]).status == 400
+    assert files_test_get(mut w, "files.details", 999, []).status == 404
+    assert files_test_post(mut w, "files.invented", []).status == 501
+}
+
+test "final sigma ignores accents and requires a preceding cased letter" {
+    assert files_lower("Σ ΣΑ ΟΣ ΟΣΑ") == "σ σα ος οσα"
+    assert files_lower("Ο\u{301}Σ\u{301}") == "ο\u{301}ς\u{301}"
+    assert files_lower("ΟΣ\u{301}Α") == "οσ\u{301}α"
+    assert files_lower("İΣ.Σ") == "i\u{307}σ.ς"
+}
+
+test "names sort by their numbers" {
+    let w = files_test_world()
+    for name in ["Part 10.txt", "part 9.txt", "Part 09b.txt", "Alpha.txt"] {
+        let _ = add_file(mut w.files, uploaded_file(name, 103, FILES_TEST_NOON, files_test_bytes("x")))
+    }
+    let up = files_test_get(mut w, "files.list", 0, [("parent_id", "103"), ("content_type", "text/plain")])
+    assert files_test_names(up) == "Alpha.txt|part 9.txt|Part 09b.txt|Part 10.txt"
+    let down = files_test_get(mut w, "files.list", 0, [("parent_id", "103"), ("content_type", "text/plain"), ("sort_by", "NAME_DESC")])
+    assert files_test_names(down) == "Part 10.txt|Part 09b.txt|part 9.txt|Alpha.txt"
+}
+
+test "folders come last when the position sorts" {
+    let w = files_test_world()
+    let _ = files_add_folder(mut w.files, 103, "A folder", "NAME_ASC", FILES_TEST_NOON)
+    let .Some(first) = file_index(w.files, 1003) else { fail NotFound {} }
+    w.files.items[first].start_from = 9
+    let up = files_test_get(mut w, "files.list", 0, [("parent_id", "103"), ("sort_by", "WATCH_ASC")])
+    assert files_test_names(up) == "Low Tide – Episode 2.mp4|Low Tide – Episode 1.mp4|A folder"
+    let down = files_test_get(mut w, "files.list", 0, [("parent_id", "103"), ("sort_by", "WATCH_DESC")])
+    assert files_test_names(down) == "Low Tide – Episode 1.mp4|Low Tide – Episode 2.mp4|A folder"
+}
+
+test "only explicit pages have cursors" {
+    let w = files_test_world()
+    assert files_test_cursor(files_test_get(mut w, "files.list", 0, [])) == ""
+    let first = files_test_get(mut w, "files.list", 0, [("per_page", "1")])
+    assert files_test_names(first) == "Films"
+    assert files_test_text(first).contains("\"total\":2")
+    let rest = files_test_post(mut w, "files.list.continue", [("cursor", files_test_cursor(first))])
+    assert files_test_names(rest) == "Shows"
+    assert files_test_cursor(rest) == ""
+    let none = files_test_get(mut w, "files.list", 0, [("per_page", "1"), ("no_cursor", "1")])
+    assert files_test_cursor(none) == ""
+}
+
+test "a broken cursor is an error and selects nothing" {
+    let w = files_test_world()
+    for cursor in ["", "putemu", "putemu:0:1:NAME_ASC:::folder", "putemu:x:1:NAME_ASC:::folder:0", "putemu:0:1:NAME_ASC:::cellar:0", "other:0:1:NAME_ASC:::folder:0"] {
+        assert files_test_post(mut w, "files.list.continue", [("cursor", cursor.clone())]).status == 400
+        assert listing_ids(w, cursor) is .None
+    }
+    let wrong = files_test_post(mut w, "files.delete", [("cursor", "broken")])
+    assert wrong.status == 400
+    assert files_test_folder(mut w, 0) == "Films|Shows"
+}
+
+test "a search finds the start of each word" {
+    let w = files_test_world()
+    let found = files_test_get(mut w, "files.search", 0, [("query", "TIDE epi")])
+    assert files_test_names(found) == "Low Tide – Episode 1.mp4|Low Tide – Episode 2.mp4"
+    assert files_test_text(found).contains("\"sender_name\":\"robin\"")
+    // The extension is no part of the name, and a word has to match from its start.
+    for text in ["mp4", "ide", "tide missing"] {
+        assert files_test_names(files_test_get(mut w, "files.search", 0, [("query", text.clone())])) == ""
+    }
+    let long = std.text.repeat("a", 223)
+    assert files_test_get(mut w, "files.search", 0, [("query", long)]).status == 400
+}
+
+test "a search with a colon goes on" {
+    let w = files_test_world()
+    for name in ["Tide: one.txt", "Tide: two.txt"] {
+        let _ = add_file(mut w.files, uploaded_file(name, 0, FILES_TEST_NOON, files_test_bytes("x")))
+    }
+    let first = files_test_get(mut w, "files.search", 0, [("query", "tide"), ("per_page", "1")])
+    let rest = files_test_post(mut w, "files.search.continue", [("cursor", files_test_cursor(first)), ("per_page", "9")])
+    assert files_test_names(first) == "Low Tide"
+    assert files_test_names(rest).starts_with("Tide: one.txt|Tide: two.txt|")
+    let .Some(ids) = listing_ids(w, "putemu:0:1:BEST:::search:a:b") else { fail NotFound {} }
+    assert ids.is_empty()
+}
+
+test "details have only the parts that a client asks for" {
+    let w = files_test_world()
+    let plain = files_test_text(files_test_get(mut w, "files.details", 1001, []))
+    assert !plain.contains("stream_url") && !plain.contains("media_info") && !plain.contains("need_convert")
+    let full = files_test_text(files_test_get(mut w, "files.details", 1001, [("stream_url", "1"), ("media_info", "1"), ("mp4_status", "1")]))
+    assert full.contains("http://putemu/stream/1001?u=file-1001&stream=1&oauth_token=putemu-download-token")
+    assert full.contains("\"playback_issues\":[]") && full.contains("\"need_convert\":false")
+    // A list has no such option for its files.
+    let list = files_test_text(files_test_get(mut w, "files.list", 0, [("parent_id", "101"), ("media_info", "1")]))
+    assert !list.contains("media_info")
+}
+
+test "the next file has the wanted type" {
+    let w = files_test_world()
+    let next = files_test_get(mut w, "files.next", 1003, [("file_type", "VIDEO")])
+    assert files_test_text(next).contains("\"id\":1004")
+    assert files_test_get(mut w, "files.next", 1004, [("file_type", "VIDEO")]).status == 404
+    assert files_test_get(mut w, "files.next", 1003, [("file_type", "TEXT")]).status == 404
+    assert files_test_get(mut w, "files.next", 1003, []).status == 400
+    assert files_test_get(mut w, "files.next", 0, [("file_type", "FOLDER")]).status == 404
+}
+
+test "images have their own types" {
+    let w = files_test_world()
+    assert files_test_get(mut w, "media.screenshot", 0, []).content_type == "image/jpeg"
+    assert files_test_get(mut w, "media.thumbnail", 0, []).body.len() == asset_bytes("counter.jpg").len()
+    assert files_test_get(mut w, "media.icon", 0, []).content_type == "image/png"
+}
+
+test "a new folder needs a free and valid name" {
+    let w = files_test_world()
+    let made = files_test_post(mut w, "files.create-folder", [("name", "Zulu"), ("parent_id", "101")])
+    assert files_test_text(made).contains("\"id\":2001") && files_test_text(made).contains("\"parent_id\":101")
+    for row in [("films", "NAME_ALREADY_EXIST"), (" ", "EMPTY_NAME"), ("a/b", "SLASH_IN_NAME")] {
+        let refused = files_test_post(mut w, "files.create-folder", [("name", row.0.clone())])
+        assert refused.status == 400
+        assert files_test_text(refused).contains(row.1)
+    }
+    assert files_test_post(mut w, "files.create-folder", []).status == 400
+    let inside = files_test_post(mut w, "files.create-folder", [("name", "New"), ("parent_id", "1001")])
+    assert files_test_text(inside).contains("NotFolder")
+    assert files_test_folder(mut w, 0) == "Films|Shows"
+}
+
+test "a rename leaves other files alone" {
+    let w = files_test_world()
+    assert files_test_post(mut w, "files.rename", [("file_id", "101"), ("name", "FILMS")]).status == 200
+    assert files_test_name(w, 101) == "FILMS"
+    assert files_test_post(mut w, "files.rename", [("file_id", "101"), ("name", "shows")]).status == 400
+    let root = files_test_post(mut w, "files.rename", [("file_id", "0"), ("name", "Mine")])
+    assert root.status == 404 && files_test_text(root).contains("\"extra\":{}")
+    assert files_test_name(w, 101) == "FILMS" && files_test_name(w, 0) == "Your Files"
+}
+
+test "a folder never moves into itself" {
+    let w = files_test_world()
+    for target in ["102", "103"] {
+        let moved = files_test_post(mut w, "files.move", [("file_ids", "102"), ("parent_id", target.clone())])
+        assert moved.status == 200
+        assert files_test_text(moved).contains("\"error_type\":\"BadRequest\",\"id\":102")
+        assert files_test_folder(mut w, 0) == "Films|Shows"
+    }
+    let missing = files_test_post(mut w, "files.move", [("file_ids", "999"), ("parent_id", "102")])
+    assert files_test_text(missing).contains("\"id\":999,\"name\":null,\"status_code\":404")
+}
+
+test "a cursor selects all files except some" {
+    let w = files_test_world()
+    let _ = files_add_folder(mut w.files, 101, "Zulu", "NAME_ASC", FILES_TEST_NOON)
+    let page = files_test_get(mut w, "files.list", 0, [("parent_id", "101"), ("per_page", "1")])
+    let form: Vec<(str, str)> = [("cursor", files_test_cursor(page)), ("exclude_ids", "1001"), ("parent_id", "102")]
+    assert files_test_text(files_test_post(mut w, "files.move", form)).contains("\"errors\":[]")
+    assert files_test_folder(mut w, 101) == "Northbound (2019).mp4"
+    assert files_test_folder(mut w, 102) == "Low Tide|Northbound (2019).en.srt|Zulu"
+}
+
+test "a wrong ID stops the whole request" {
+    let w = files_test_world()
+    assert files_test_post(mut w, "files.delete", [("file_ids", "101,first")]).status == 400
+    assert files_test_folder(mut w, 0) == "Films|Shows"
+    assert files_test_post(mut w, "files.delete", [("file_ids", "0,999, 101,,101")]).status == 200
+    assert files_test_folder(mut w, 0) == "Shows"
+    assert w.files.trash.len() == 1
+}
+
+test "a file goes to the trash and comes back" {
+    let w = files_test_world()
+    let films: Vec<(str, str)> = [("file_ids", "101")]
+    assert files_test_post(mut w, "files.delete", films).status == 200
+    let trash = files_test_get(mut w, "trash.list", 0, [])
+    assert files_test_names(trash) == "Films"
+    assert files_test_text(trash).contains("\"screenshot\":[null]") && files_test_text(trash).contains("\"total\":1")
+    assert files_test_text(trash).contains("\"trash_size\":${FILES_VIDEO_SIZE + FILES_SUBTITLE_SIZE}")
+    assert files_test_post(mut w, "trash.restore", films).status == 200
+    assert files_test_folder(mut w, 0) == "Films|Shows"
+    assert files_test_folder(mut w, 101) == "Northbound (2019).en.srt|Northbound (2019).mp4"
+    let again = files_test_post(mut w, "trash.restore", films)
+    assert again.status == 404 && files_test_text(again).contains("TRASH_FILE_NOT_FOUND")
+}
+
+test "a delete can skip the trash" {
+    let w = files_test_world()
+    let skip = Call { operation: "files.delete", query: files_test_map([("skip_trash", "true")]), form: files_test_map([("file_ids", "101")]) }
+    assert files_reply(mut w, skip).status == 200
+    w.account.changed.insert("trash_enabled", "false")
+    assert files_test_post(mut w, "files.delete", [("file_ids", "102")]).status == 200
+    assert w.files.trash.is_empty() && files_test_folder(mut w, 0) == ""
+}
+
+test "the trash keeps what a client excludes" {
+    let w = files_test_world()
+    for id in ["101", "102"] {
+        assert files_test_post(mut w, "files.delete", [("file_ids", id.clone())]).status == 200
+    }
+    let first = files_test_get(mut w, "trash.list", 0, [("per_page", "1")])
+    assert files_test_names(first) == "Shows"
+    let cursor = files_test_cursor(first)
+    assert files_test_names(files_test_post(mut w, "trash.list.continue", [("cursor", cursor.clone())])) == "Films"
+    assert files_test_post(mut w, "trash.delete", [("cursor", "broken")]).status == 400
+    assert w.files.trash.len() == 2
+    assert files_test_post(mut w, "trash.delete", [("cursor", cursor), ("exclude_ids", "102")]).status == 200
+    assert files_test_names(files_test_get(mut w, "trash.list", 0, [])) == "Shows"
+    assert files_test_post(mut w, "trash.empty", []).status == 200
+    assert w.files.trash.is_empty()
+}
+
+test "a folder comes back into a parent that comes back later" {
+    let w = files_test_world()
+    for id in ["103", "102"] {
+        assert files_test_post(mut w, "files.delete", [("file_ids", id.clone())]).status == 200
+    }
+    assert files_test_post(mut w, "trash.restore", [("file_ids", "103,102")]).status == 200
+    assert files_test_folder(mut w, 102) == "Low Tide"
+}
+
+test "a folder without its parent comes back into the root" {
+    let w = files_test_world()
+    for id in ["103", "102"] {
+        assert files_test_post(mut w, "files.delete", [("file_ids", id.clone())]).status == 200
+    }
+    assert files_test_post(mut w, "trash.restore", [("file_ids", "103")]).status == 200
+    assert files_test_folder(mut w, 0) == "Films|Low Tide"
+}
+
+test "a restored folder never shares its name" {
+    let w = files_test_world()
+    assert files_test_post(mut w, "files.delete", [("file_ids", "101")]).status == 200
+    assert files_test_post(mut w, "files.create-folder", [("name", "films")]).status == 200
+    assert files_test_post(mut w, "trash.restore", [("file_ids", "101")]).status == 200
+    let first = files_test_name(w, 101)
+    assert first.starts_with("Films ") && first.len() == 14
+    assert files_test_name(w, 2001) == "films"
+}
+
+test "an upload with a taken name keeps its extension" {
+    let w = files_test_world()
+    let id = add_file(mut w.files, uploaded_file("Northbound (2019).mp4", 101, FILES_TEST_NOON, files_test_bytes("video")))
+    let name = files_test_name(w, id)
+    assert name.starts_with("Northbound (2019) ") && name.ends_with(".mp4") && name != "Northbound (2019).mp4"
+}
+
+test "only uploads take memory, also in the trash" {
+    let w = files_test_world()
+    assert files_usage(w.files) == 0
+    let id = add_file(mut w.files, uploaded_file("a.txt", 0, FILES_TEST_NOON, files_test_bytes("12345")))
+    assert files_usage(w.files) == 5
+    assert files_test_post(mut w, "files.delete", [("file_ids", "$id")]).status == 200
+    assert files_usage(w.files) == 5
+    assert files_test_post(mut w, "trash.empty", []).status == 200
+    assert files_usage(w.files) == 0
+}
+
+test "deep folders have a size" {
+    let files = sample_files()
+    let folder: u64 = 0
+    for _ in 0..300 { folder = files_add_folder(mut files, folder, "Deep", "", 0) }
+    let before = files_tree_size(files, files.items[0])
+    let _ = add_file(mut files, uploaded_file("a.txt", folder, 0, files_test_bytes("12345")))
+    assert files_tree_size(files, files.items[0]) == before + 5
+}
+
+test "a folder refuses an unknown sort order" {
+    let w = files_test_world()
+    assert files_test_post(mut w, "files.set-sort-by", [("file_id", "101"), ("sort_by", "NAME_DESC")]).status == 200
+    assert files_test_folder(mut w, 101) == "Northbound (2019).mp4|Northbound (2019).en.srt"
+    assert files_test_post(mut w, "files.set-sort-by", [("file_id", "101"), ("sort_by", "AGE")]).status == 400
+    assert files_test_post(mut w, "files.set-sort-by", [("file_id", "1001"), ("sort_by", "NAME_ASC")]).status == 400
+    assert files_test_post(mut w, "files.remove-sort-by-settings", []).status == 200
+    assert files_test_folder(mut w, 101) == "Northbound (2019).en.srt|Northbound (2019).mp4"
+}
+
+test "a watched file keeps its position" {
+    let w = files_test_world()
+    let .Some(first) = file_index(w.files, 1003) else { fail NotFound {} }
+    let .Some(second) = file_index(w.files, 1004) else { fail NotFound {} }
+    w.files.items[first].start_from = 40
+    let ids = "1003,1004,103,999"
+    // A form turns it on with any text.
+    assert files_test_post(mut w, "files.watch-status", [("file_ids", ids.clone()), ("watched", "false")]).status == 200
+    assert w.files.items[first].start_from == 40 && w.files.items[second].start_from == 1
+    let off = Call { operation: "files.watch-status", json: "{\"watched\":false}", form: files_test_map([("file_ids", ids.clone()), ("watched", "false")]) }
+    assert files_reply(mut w, off).status == 200
+    assert w.files.items[first].start_from == 0 && w.files.items[second].start_from == 0
+    assert files_test_post(mut w, "files.watch-status", [("file_ids", ids.clone())]).status == 400
+    w.account.changed.insert("use_start_from", "false")
+    let refused = files_test_post(mut w, "files.watch-status", [("file_ids", ids), ("watched", "1")])
+    assert refused.status == 400 && files_test_text(refused).contains("FEATURE_DISABLED")
+}
+
+test "a shared file is in the shared list" {
+    let w = files_test_world()
+    let shared: Vec<(str, str)> = [("parent_id", "-2")]
+    assert files_test_names(files_test_get(mut w, "files.list", 0, shared)) == ""
+    let .Some(at) = file_index(w.files, 1004) else { fail NotFound {} }
+    w.files.items[at].shared_by = "kim"
+    for row in [("files.list", "-2"), ("files.list.shared-with-you", "0")] {
+        let list = files_test_get(mut w, row.0, 0, [("parent_id", row.1.clone())])
+        assert files_test_names(list) == "Low Tide – Episode 2.mp4"
+        let text = files_test_text(list)
+        assert text.contains("\"is_shared\":true") && text.contains("\"total\":1")
+        assert text.contains("\"folder_type\":\"SHARED_ROOT\"") && text.contains("\"id\":-2")
+    }
+}

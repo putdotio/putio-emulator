@@ -1,0 +1,224 @@
+namespace putilator
+
+pub fn main() -> u8 {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, std.sys.Net.Live, std.sys.Signals.Live, std.sys.Poll.Live } {
+        let name = "putilator"
+        if std.os.argv0_bytes() is .Some(raw) {
+            let path = std.bytes.to_str(raw.view_of()) ?? ""
+            if path == "putemu" || path.ends_with("/putemu") { name = "putemu" }
+        }
+        cli(std.os.args(), name)
+    }
+}
+
+priv struct Server {
+    secret: str,
+    json: bool,
+    ops: Vec<Operation> = operations(),
+    worlds: Vec<World> = [],
+    count: u64 = 0,
+    requests: Vec<Request> = [],
+    lines: std.bytes.Bytes = std.bytes.Bytes.new(),
+}
+
+/// A full output pipe must not block an API reply. Limit each write to POSIX PIPE_BUF's minimum.
+priv fn print_ready(mut lines: std.bytes.Bytes, mut poller: std.sys.Poller, watched: bool) -> bool needs { std.sys.Poll, std.sys.Stdio } {
+    let events: Vec<std.sys.PollEvent> = []
+    for _ in 0..16 {
+        if lines.len() == 0 { break }
+        if watched && (std.sys.Poll.wait(mut poller, mut events, .Some(0)) ?? 0) == 0 { break }
+        let count = std.num.min(lines.len(), 512u64)
+        std.sys.Stdio.write_out_no_sigpipe(lines.view_range(0, count)) ?? { return false }
+        lines.consume(count)
+    }
+    true
+}
+
+priv fn open_world(mut s: Server, mut listeners: Vec<std.os.Fd>, port: u16, options: str) -> str
+    needs { std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Random } fails { CliError } {
+    let .Some(life) = random_life() else { fail CliError { message: "cannot get random bytes" } }
+    let w = World { number: s.count + 1 }
+    let error = setup_world(mut w, options, life)
+    if !error.is_empty() { fail CliError { message: move error } }
+    let fd = try { std.sys.Net.listen(std.sys.SocketAddr.localhost(port), std.sys.ListenOptions {})? } catch {
+        std.sys.IoError { kind, .. } => fail CliError { message: "cannot start on port $port: $kind" },
+    }
+    try {
+        std.sys.Net.set_nonblocking(fd, true)?
+        w.port = std.sys.Net.local_port(fd)?
+        let _ = save_running(w.port, s.secret)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Net.close_quiet(move fd)
+            fail CliError { message: "cannot start on port $port: $kind" }
+        },
+        CliError { message } => {
+            std.sys.Net.close_quiet(move fd)
+            fail CliError { message: move message }
+        },
+    }
+    let started = started_json(w, s.secret)
+    listeners.push_linear(move fd)
+    s.worlds.push(move w)
+    s.count += 1
+    started
+}
+
+priv fn world_control(mut s: Server, mut listeners: Vec<std.os.Fd>, i: u64, q: Request) -> Reply
+    needs { std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Random } {
+    let c = q.call.clone()
+    if c.headers.contains("origin") || (c.headers.get("authorization") ?? "") != "Bearer ${s.secret}" {
+        return json_reply(403, "{\"error\":\"not allowed\"}")
+    }
+    if q.generation != s.worlds[i].generation { return control_error("putemu started this world again first") }
+    let name = c.path["/_putemu/".len()..c.path.len()].clone()
+    let text = std.bytes.to_str(q.body.view_of()) ?? { return control_error("invalid UTF-8") }
+    if c.method == "POST" && name == "world" {
+        let started = try { open_world(mut s, mut listeners, 0, text)? } catch {
+            CliError { message } => return control_error(message),
+        }
+        return json_reply(200, started)
+    }
+    if c.method == "POST" && name == "close" {
+        if s.worlds[i].number == 1 { return control_error("the first emulator ends only with putemu itself") }
+        try { remove_running(s.worlds[i].port, s.secret)? } catch {
+            CliError { message } => return control_error(message),
+        }
+        s.worlds[i].port = 0
+        return json_reply(200, "{\"done\":true}")
+    }
+    control(mut s.worlds[i], c.method, name, text, c.now)
+}
+
+priv fn accept_clients(mut s: Server, listeners: Vec<std.os.Fd>, mut sockets: Vec<std.os.Fd>) needs { std.sys.Net } {
+    let fds = listeners.view_linear()
+    for i in 0..fds.len {
+        for _ in 0..16 {
+            let fd = std.sys.Net.accept_nonblocking(fds[i]) ?? { break }
+            sockets.push_linear(move fd)
+            s.requests.push(Request { world: s.worlds[i].number, generation: s.worlds[i].generation })
+        }
+    }
+}
+
+priv fn find_world(s: Server, number: u64) -> Option<u64> {
+    for i in 0..s.worlds.len() {
+        if s.worlds[i].number == number && s.worlds[i].port != 0 { return .Some(i) }
+    }
+    .None
+}
+
+priv fn service_clients(mut s: Server, mut listeners: Vec<std.os.Fd>, mut sockets: Vec<std.os.Fd>) -> bool
+    needs { std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } {
+    let ms = std.sys.Clock.now() / 1000000
+    let wall = std.time.wall_ns()
+    let active = std.mem.replace(mut sockets, Vec.new_linear<std.os.Fd>())
+    let pending = std.mem.replace(mut s.requests, [])
+    let progress = false
+    let index: u64 = 0
+    for fd in move active {
+        let q = std.mem.replace(mut pending[index], Request { world: 0, generation: 0 })
+        let queued = q.output.len() - q.offset
+        let received = q.received
+        index += 1
+        let keep = false
+        if find_world(s, q.world) is .Some(i) {
+            keep = socket_step(fd, mut s.worlds[i], mut q, s.ops, ms, wall, s.json)
+            if q.phase is .Control {
+                let reply = world_control(mut s, mut listeners, i, q)
+                begin_write(mut q, move reply)
+                if s.worlds[i].port == 0 {
+                    // The world is gone before the next turn can supply the body.
+                    q.output.push_bytes(q.reply.body.view_of())
+                    q.world = 0
+                }
+            }
+            if !keep { release_request(mut s.worlds[i], mut q, ms, s.json) }
+        } else if q.world == 0 {
+            keep = flush_output(fd, mut q) && q.output.len() > 0
+        } else if q.logged && !(q.phase is .Write) {
+            let reply = reset_error()
+            cors(q.call, mut reply)
+            begin_write(mut q, move reply)
+            q.output.push_bytes(q.reply.body.view_of())
+            q.world = 0
+            keep = true
+        }
+        if !q.line.is_empty() {
+            s.lines.push_str("${q.line}\n")
+            q.line = ""
+        }
+        if !keep || q.output.len() - q.offset != queued || q.received != received { progress = true }
+        if keep {
+            sockets.push_linear(move fd)
+            s.requests.push(move q)
+        } else { std.sys.Net.close_quiet(move fd) }
+    }
+    if s.worlds.len() > 1 {
+        let bound = std.mem.replace(mut listeners, Vec.new_linear<std.os.Fd>())
+        let i: u64 = 0
+        for fd in move bound {
+            if s.worlds[i].port == 0 {
+                std.sys.Net.close_quiet(move fd)
+                let _ = try s.worlds.remove(i)
+            } else { listeners.push_linear(move fd); i += 1 }
+        }
+    }
+    progress
+}
+
+priv fn serve(port: u16, json: bool, options: str) -> u8
+    needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Random, std.sys.Signals, std.sys.Poll } {
+        let poller = std.sys.Poll.open() ?? { return 1 }
+        defer std.sys.Poll.close(mut poller) ?? ()
+        // Linux refuses epoll on regular output files.
+        let watched = try {
+            std.sys.Poll.register(mut poller, 1, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Writable))?
+            true
+        } catch {
+            std.sys.IoError { kind: std.sys.IoKind.NotPermitted, .. } => false,
+            std.sys.IoError { .. } => return 1,
+        }
+        let signals = std.sys.Signals.open([.Int, .Term]) ?? { return 1 }
+        defer std.sys.Signals.close(move signals) ?? ()
+        let bytes = std.sys.Random.bytes(32) ?? { return 1 }
+        let s = Server { secret: std.enc.hex_str(bytes), json }
+        let listeners = Vec.new_linear<std.os.Fd>()
+        let sockets = Vec.new_linear<std.os.Fd>()
+        let result: u8 = try {
+            let started = open_world(mut s, mut listeners, port, options)?
+            let value = std.json.Value.parse(started) ?? { fail CliError { message: "invalid startup response" } }
+            let text = if json { "$started\n" } else { cli_world_text(value) }
+            if !json && !s.worlds[0].approve_codes {
+                text.push("Sign in a device with: putemu approve CODE --port ${s.worlds[0].port}\n")
+            }
+            if cli_write(text)? {
+                let end: Option<u64> = .None
+                let reader = true
+                loop {
+                    let stop = std.sys.Signals.try_recv(signals) ?? { break }
+                    if end is .None && (stop is .Some(_) || !reader) {
+                        end = .Some(std.sys.Clock.now() + 1000000000)
+                    }
+                    if end is .Some(deadline) {
+                        if std.sys.Clock.now() >= deadline || (s.requests.is_empty() && (!reader || s.lines.len() == 0)) { break }
+                    } else { accept_clients(mut s, listeners, mut sockets) }
+                    let progress = service_clients(mut s, mut listeners, mut sockets)
+                    if reader { reader = print_ready(mut s.lines, mut poller, watched) }
+                    // Yield on idle or blocked sockets, not between every pair of packets.
+                    if !progress { std.sys.Clock.sleep(std.time.millis(1)) }
+                }
+            }
+            0
+        } catch {
+            CliError { message } => { std.sys.Stdio.eprintln(message); 1 },
+        }
+        for w in s.worlds {
+            try { remove_running(w.port, s.secret)? } catch {
+                CliError { message } => { std.sys.Stdio.eprintln(message); result = 1 },
+            }
+        }
+        for listener in move listeners { std.sys.Net.close_quiet(move listener) }
+        for fd in move sockets { std.sys.Net.close_quiet(move fd) }
+        result
+}

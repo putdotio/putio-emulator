@@ -1,0 +1,232 @@
+namespace putilator
+
+priv struct SituationCase {
+    raw: str
+    reason: str
+}
+
+priv fn situation_test_world() -> World {
+    World { files: sample_files() }
+}
+
+/// What is wrong with a situation, or an empty text.
+priv fn situation_test_error(raw: str) -> str {
+    let w = situation_test_world()
+    apply_situation(mut w, raw)
+}
+
+priv fn situation_test_file(w: World, id: u64) -> File fails { NotFound } {
+    for file in w.files.items {
+        if file.id == id { return file.clone() }
+    }
+    fail NotFound {}
+}
+
+/// The date that a file gets, or the error.
+priv fn situation_test_date(time: str) -> str {
+    let w = situation_test_world()
+    let raw = "{\"files\":[{\"id\":1,\"name\":\"a.mp4\",\"created_at\":${quote(time)}}]}"
+    let error = apply_situation(mut w, raw)
+    if !error.is_empty() { return error }
+    for file in w.files.items {
+        if file.id == 1 { return file.created_at.clone() }
+    }
+    "no file"
+}
+
+test "a world without a situation keeps the sample" {
+    let raws: Vec<str> = ["null", "{}", " {} ", r#"{"files": null}"#]
+    for raw in raws {
+        let w = situation_test_world()
+        let count = w.files.items.len()
+        assert apply_situation(mut w, raw) == ""
+        assert w.files.items.len() == count
+        assert w.account.status == "active"
+        assert w.account.days_until_files_are_deleted.is_none()
+        assert w.lost_files.is_empty() && !w.multi_audio
+        assert w.faults.active.is_empty()
+    }
+}
+
+test "a name stands for a known situation" {
+    let expired = situation_test_world()
+    assert apply_situation(mut expired, r#""expired-account""#) == ""
+    assert expired.account.status == "inactive"
+    assert expired.account.days_until_files_are_deleted == .Some(23)
+
+    let lost = situation_test_world()
+    assert apply_situation(mut lost, r#""lost-file""#) == ""
+    assert lost.lost_files.len() == 1 && lost.lost_files[0] == 1001
+
+    let audio = situation_test_world()
+    assert apply_situation(mut audio, r#""multi-audio""#) == ""
+    assert audio.multi_audio
+
+    let faulty = situation_test_world()
+    assert apply_situation(mut faulty, r#""one-503""#) == ""
+    assert faulty.faults.active.len() == 1
+    assert faulty.faults.active[0].operation == "files.hls"
+    assert faulty.faults.active[0].value == 503
+    assert faulty.faults.active[0].times == .Some(1)
+}
+
+test "a situation refuses what it does not know" {
+    let cases: Vec<SituationCase> = [
+        SituationCase { raw: r#""nothing""#, reason: "expired-account, lost-file, multi-audio, one-503" },
+        SituationCase { raw: r#""Cargo.toml""#, reason: "is not a file or a situation" },
+        SituationCase { raw: "", reason: "the JSON of the situation is wrong" },
+        SituationCase { raw: "7", reason: "the JSON of the situation is wrong" },
+        SituationCase { raw: "{} {}", reason: "something after the situation" },
+        SituationCase { raw: r#"{"acount": {}}"#, reason: "unknown field `acount`" },
+        SituationCase { raw: r#"{"multi_audio": true, "multi_audio": false}"#, reason: "duplicate field" },
+        SituationCase { raw: r#"{"multi_audio": 1}"#, reason: "multi_audio is true or false" },
+        SituationCase { raw: r#"{"account": {"stattus": "active"}}"#, reason: "unknown field `stattus`" },
+        SituationCase { raw: r#"{"account": {"status": "gone"}}"#, reason: "unknown variant `gone`" },
+        SituationCase {
+            raw: r#"{"account": {"days_until_files_are_deleted": 65536}}"#,
+            reason: "is at most 65535",
+        },
+        SituationCase { raw: r#"{"lost_files": [7]}"#, reason: "file 7 is not a video" },
+        SituationCase { raw: r#"{"lost_files": [101]}"#, reason: "file 101 is not a video" },
+        SituationCase { raw: r#"{"lost_files": [1002]}"#, reason: "file 1002 is not a video" },
+        SituationCase { raw: r#"{"lost_files": [1001, 9, 8]}"#, reason: "file 8 is not a video" },
+        SituationCase { raw: r#"{"files": [], "lost_files": [1001]}"#, reason: "file 1001 is not a video" },
+        SituationCase {
+            raw: r#"{"faults": [{"operation": "x", "effect": "hold"}]}"#,
+            reason: "putemu operations",
+        },
+    ]
+    for wrong in cases {
+        let error = situation_test_error(wrong.raw)
+        assert !error.is_empty()
+        assert error.contains(wrong.reason)
+    }
+}
+
+test "own files refuse what does not fit them" {
+    let cases: Vec<SituationCase> = [
+        SituationCase { raw: r#"{"name": "a"}"#, reason: "missing field `id`" },
+        SituationCase { raw: r#"{"id": 1}"#, reason: "missing field `name`" },
+        SituationCase { raw: r#"{"id": 1, "name": null}"#, reason: "name is a text" },
+        SituationCase { raw: r#"{"id": -1, "name": "a"}"#, reason: "id is a whole number" },
+        SituationCase { raw: r#"{"id": 1, "name": "a", "size": 5}"#, reason: "unknown field `size`" },
+        SituationCase { raw: r#"{"id": 0, "name": "a"}"#, reason: "two files have the ID 0" },
+        SituationCase {
+            raw: r#"{"id": 1, "name": "a", "files": [{"id": 1, "name": "b"}]}"#,
+            reason: "two files have the ID 1",
+        },
+        SituationCase { raw: r#"{"id": 18446744073709551615, "name": "a"}"#, reason: "is larger than" },
+        SituationCase { raw: r#"{"id": 4503599627370497, "name": "a"}"#, reason: "is larger than" },
+        SituationCase {
+            raw: r#"{"id": 1, "name": "a", "files": [], "start_from": 1}"#,
+            reason: "a cannot have start_from",
+        },
+        SituationCase {
+            raw: r#"{"id": 1, "name": "a.mp4", "sort_by": "NAME_ASC"}"#,
+            reason: "a.mp4 cannot have sort_by",
+        },
+        SituationCase { raw: r#"{"id": 1, "name": "a.mp4", "text": "b"}"#, reason: "a.mp4 cannot have text" },
+        SituationCase {
+            raw: r#"{"id": 1, "name": "a.mp4", "language": {"code": "en", "name": "English"}}"#,
+            reason: "a.mp4 cannot have language",
+        },
+        SituationCase {
+            raw: r#"{"id": 1, "name": "a.srt", "language": {"code": "en"}}"#,
+            reason: "missing field `name`",
+        },
+        SituationCase {
+            raw: r#"{"id": 1, "name": "a", "files": [], "sort_by": "AGE"}"#,
+            reason: "a cannot sort by AGE",
+        },
+        SituationCase { raw: r#"{"id": 1, "name": "a", "shared_by": ""}"#, reason: "a has an empty shared_by" },
+        SituationCase {
+            raw: r#"{"id": 1, "name": "a.mp4", "created_at": "today"}"#,
+            reason: "a.mp4 has a wrong date: today",
+        },
+    ]
+    for wrong in cases {
+        let error = situation_test_error("{\"files\":[${wrong.raw}]}")
+        assert !error.is_empty()
+        assert error.contains(wrong.reason)
+    }
+}
+
+test "own files replace the sample" {
+    let w = situation_test_world()
+    // The folder names its files before its own ID.
+    let raw = r#"{"lost_files": [9000, 9000], "files": [
+        {"id": 9000, "name": "Tide.mp4", "shared_by": "kim", "updated_at": "2026-01-03T12:00:00"},
+        {"files": [
+            {"id": 11, "name": "Dunes.mp4", "start_from": 30, "created_at": "2026-01-02T12:00:00"},
+            {"id": 12, "name": "Dunes.tr.srt", "text": "Kum\n",
+             "language": {"code": "tr", "name": "Turkish", "default": true}},
+            {"id": 13, "name": "Dunes.en.srt"}
+        ], "id": 10, "name": "Films.mp4", "sort_by": "DATE_DESC"}
+    ]}"#
+    assert apply_situation(mut w, raw) == ""
+    let want: Vec<u64> = [0, 10, 11, 12, 13, 9000]
+    assert w.files.items.len() == want.len()
+    for i in 0..want.len() { assert w.files.items[i].id == want[i] }
+    assert w.files.next_id == 9001
+    assert w.lost_files.len() == 1 && w.lost_files[0] == 9000
+
+    let folder = situation_test_file(w, 10)?
+    assert folder.kind == "FOLDER" && folder.mime == "application/x-directory"
+    assert folder.parent == 0 && folder.sort_by == "DATE_DESC" && folder.asset == ""
+    assert folder.created_at == "2026-01-05T12:00:00"
+
+    let video = situation_test_file(w, 11)?
+    assert video.kind == "VIDEO" && video.parent == 10 && video.start_from == 30
+    assert video.asset == "counter.mp4" && !video.uploaded
+    assert video.crc32 == std.hash.crc32(asset_bytes("counter.mp4"))
+    assert video.updated_at == "2026-01-02T12:00:00"
+
+    let own = situation_test_file(w, 12)?
+    assert own.uploaded && own.asset == ""
+    assert file_bytes(own).to_str()? == "Kum\n"
+    assert json_text(own.language, "code") == "tr" && json_text(own.language, "name") == "Turkish"
+    assert json_raw(own.language, "default") == "true"
+
+    let sample = situation_test_file(w, 13)?
+    assert sample.asset == "counter.srt" && !sample.uploaded && sample.language == ""
+    assert sample.crc32 == std.hash.crc32(asset_bytes("counter.srt"))
+
+    let shared = situation_test_file(w, 9000)?
+    assert shared.shared_by == "kim"
+    assert shared.created_at == "2026-01-05T12:00:00" && shared.updated_at == "2026-01-03T12:00:00"
+}
+
+test "a world can have no files" {
+    let w = situation_test_world()
+    let next = w.files.next_id
+    assert apply_situation(mut w, r#"{"files": []}"#) == ""
+    assert w.files.items.len() == 1 && w.files.items[0].id == 0
+    assert w.files.next_id == next
+}
+
+test "a date can be short but not wrong" {
+    let good: Vec<(str, str)> = [
+        ("2026-01-02", "2026-01-02T00:00:00"),
+        ("20260102T0304", "2026-01-02T03:04:00"),
+        ("2026-01-02 03", "2026-01-02T03:00:00"),
+        ("2026-01-02T03:04:05.678", "2026-01-02T03:04:05"),
+        ("2026-01-02T03:04:60", "2026-01-02T03:04:59"),
+        ("2026-01-02T03:04:05+03:00", "2026-01-02T03:04:05"),
+        ("2024-02-29T00:00:00", "2024-02-29T00:00:00"),
+    ]
+    for pair in good { assert situation_test_date(pair.0) == pair.1 }
+    let wrong: Vec<str> = [
+        "",
+        "2026-02-29",
+        "2026-13-01",
+        "2026-01-02T",
+        "2026-01-02T24:00:00",
+        "2026-01-02T03:60:00",
+        "2026-01-02T03:04:05Z",
+        "2026-01-02T03:04:05.",
+        "2026-01-02T03:0405",
+        "2026-01-02T03:04:05 later",
+        "2026-01-0é",
+    ]
+    for time in wrong { assert situation_test_date(time).contains("a.mp4 has a wrong date") }
+}

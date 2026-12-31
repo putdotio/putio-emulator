@@ -1,19 +1,20 @@
 # @putdotio/emulator
 
-An offline put.io API emulator for building and testing clients.
+Putilator runs the put.io API offline for client tests. Existing callers can
+keep using `startPutemu`, `PutemuError` and the `putemu` command.
 
 ```sh
 npm install --save-dev @putdotio/emulator
 ```
 
-It runs on Linux and on Macs with Apple silicon, with Node.js 22 or newer.
+It requires Node.js 22 or newer on Linux or an Apple silicon Mac with macOS 26 or newer.
 
 ## Use it in tests
 
 ```ts
-import { startPutemu } from "@putdotio/emulator";
+import { startPutilator } from "@putdotio/emulator";
 
-const putemu = await startPutemu();
+const putemu = await startPutilator();
 const world = await putemu.openWorld({ situation: "expired-account" });
 
 // Point your client at `world.url` and sign in with `world.token`.
@@ -33,8 +34,8 @@ await putemu.stop();
 ## Use it in a terminal
 
 ```sh
-npx putemu start
-npx putemu --help
+npx putilator start
+npx putilator --help
 ```
 
 The [repository](https://github.com/putdotio/putio-emulator#readme) lists the commands,

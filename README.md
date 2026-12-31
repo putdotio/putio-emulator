@@ -3,7 +3,7 @@
     <img src="https://static.put.io/images/putio-boncuk.png" width="72">
   </p>
 
-  <h1>putio-emulator</h1>
+  <h1>Putilator</h1>
 
   <p>An offline put.io API emulator for building and testing clients</p>
 </div>
@@ -11,17 +11,25 @@
 > [!NOTE]
 > In development. You can sign in, manage and upload files, add transfers and play a video.
 
-`putemu` is one program that behaves like the put.io API, so you can build and
+Putilator is one program that behaves like the put.io API, so you can build and
 test a put.io client without an account or a network connection.
 
 ## Use it
+
+[Build Putilator locally](CONTRIBUTING.md#run-locally) and run `putilator start`.
+To putilate a test, point the client at the address it prints. Existing scripts
+can keep using `putemu`, the same controls and the same environment variables.
+
+For the last published version:
 
 ```bash
 brew install putdotio/tap/putemu
 putemu start
 ```
 
-It runs on Linux and on Macs with Apple silicon.
+Putilator targets Linux and Apple silicon Macs running macOS 26 or newer.
+For an older Apple silicon Mac, use the
+[putemu 0.12.0 archive](https://github.com/putdotio/homebrew-tap/releases/tag/putemu-v0.12.0).
 
 It prints a link to a video that plays in your browser. Point your client at
 `http://127.0.0.1:7888`. You can sign in with a device
@@ -55,7 +63,7 @@ code, use the token `putemu-token`, or type these made-up values:
 | `multi-audio` | Switch between HLS test tones labeled English (330 Hz) and Turkish (660 Hz) |
 | `one-503` | The first request for an HLS stream fails |
 
-You can also write your own [JSON file](crates/putemu/situations) and use its path.
+You can also write your own [JSON file](situations) and use its path.
 Set `"multi_audio": true` to include both audio tracks in HLS streams.
 `files` in it replaces the sample files. One with `files` of its own is a folder:
 

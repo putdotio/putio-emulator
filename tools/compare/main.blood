@@ -1,0 +1,65 @@
+/// `compare LIVE.json PUTEMU.json` compares two local files. `compare -` reads both sides from standard
+/// input, so replies of put.io never need a file. It has no network access.
+namespace compare
+
+const USAGE: str = "Usage: compare LIVE.json PUTEMU.json\n       compare -\n\n  Both files are synthetic or sanitized. With -, standard input has a list of both sides.\n  README.md has the format"
+const MAX_FILE: u64 = 33_554_432
+const MAX_INPUT: u64 = 67_108_864
+
+/// 0: no new difference and nothing unproven. 1: something is. 2: the sides were not compared.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } { run(std.os.args()) }
+
+priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    let is_piped = args.len() == 1 && args[0] == "-"
+    if args.len() != 2 && !is_piped {
+        std.sys.Stdio.eprintln(USAGE)
+        return 2
+    }
+    try {
+        let (live, ours) = if is_piped { read_input()? } else { read_files(args)? }
+        let report = compare_captures(live, ours, Tables.current())
+        std.sys.Stdio.write_out(report.text)?
+        if report.is_clean { 0 } else { 1 }
+    } catch {
+        Refused { reason } => {
+            std.sys.Stdio.eprintln("compare: $reason")
+            2
+        }
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("compare: cannot write the report")
+            2
+        }
+    }
+}
+
+priv fn read_files(args: Vec<str>) -> (Capture, Capture) needs { std.sys.Fs } fails { Refused } {
+    let live = read_capture(args[0], Role.Live)?
+    let ours = read_capture(args[1], Role.Putemu)?
+    (move live, move ours)
+}
+
+priv fn read_input() -> (Capture, Capture) needs { std.sys.Stdio } fails { Refused } {
+    let text = try {
+        let bytes = std.sys.Stdio.read_all_bytes(MAX_INPUT)?
+        bytes.to_str()?
+    } catch {
+        std.sys.IoError { .. } => fail refused("cannot read standard input")
+        std.Malformed { .. } => fail refused("standard input is not UTF-8")
+    }
+    load_both(text)?
+}
+
+priv fn read_capture(path: str, role: Role) -> Capture needs { std.sys.Fs } fails { Refused } {
+    let side = if role == Role.Live { "live" } else { "putemu" }
+    try {
+        let found = std.sys.Fs.stat(path)?
+        if !(found.kind is .File) { fail refused("it is not a plain file") }
+        if found.len > MAX_FILE { fail refused("it is too large") }
+        let text = std.sys.Fs.read_text(path)?
+        load(text, role)?
+    } catch {
+        Refused { reason } => fail refused("the $side file was refused: $reason")
+        std.sys.IoError { .. } => fail refused("cannot read the $side file")
+        std.Malformed { .. } => fail refused("the $side file is not UTF-8")
+    }
+}

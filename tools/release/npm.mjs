@@ -1,0 +1,157 @@
+// Packs the archives of a release for npm. The packages keep their old name.
+import {
+  chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
+  realpathSync, renameSync, rmSync, writeFileSync,
+} from 'node:fs'
+import { extname, join } from 'node:path'
+
+import { openArchive } from './archive.mjs'
+import { bytes } from './scan.mjs'
+import { ALIAS, LICENSE, PROGRAM, SYSTEMS, output } from './system.mjs'
+
+const NAME = '@putdotio/emulator'
+const MAIN = 'emulator'
+const BUNDLED = 'BUNDLED-LICENSES.txt'
+const SHARED = ['homepage', 'bugs', 'license', 'author', 'repository', 'publishConfig']
+
+const readJson = file => JSON.parse(readFileSync(file, 'utf8'))
+const writePackage = (folder, content) =>
+  writeFileSync(join(folder, 'package.json'), `${JSON.stringify(content, null, 2)}\n`)
+
+/**
+ * Writes one package for each system and one that picks between them. The build
+ * of `npm/` has to be there. The last package needs the others.
+ */
+export function packPackages(root, version, folder) {
+  const packages = join(folder, 'npm')
+  if (existsSync(packages)) throw new Error(`${packages} exists already`)
+  const shared = readJson(join(root, 'npm/package.json'))
+  for (const system of SYSTEMS) {
+    writeSystem(shared, version, openArchive(root, system, version, folder), system, packages)
+  }
+  writeMain(root, shared, version, join(packages, MAIN))
+  const env = { npm_config_cache: join(packages, 'cache'), npm_config_offline: 'true' }
+  const files = [...SYSTEMS.map(system => system.npm), MAIN].map(name => {
+    const from = join(packages, name)
+    for (const entry of readdirSync(from, { withFileTypes: true })) {
+      const file = join(from, entry.name)
+      if (entry.isFile() && entry.name !== PROGRAM) bytes(file, readFileSync(file))
+    }
+    const args = ['pack', '--silent', '--ignore-scripts', '--pack-destination', '..']
+    const made = output('npm', args, from, env).trim()
+    const file = join(packages, `${name}.tgz`)
+    renameSync(join(packages, made), file)
+    return file
+  })
+  rmSync(join(packages, 'cache'), { recursive: true, force: true })
+  return files
+}
+
+/** Installs the packages of this system in an empty folder and uses them there. */
+export function checkPackages(version, folder, native = `${process.platform}-${process.arch}`) {
+  const packages = realpathSync(join(folder, 'npm'))
+  const system = SYSTEMS.find(system => system.npm === native)
+  if (!system) throw new Error('no package for this system')
+  const empty = mkdtempSync(join(packages, 'installed-'))
+  try {
+    writeFileSync(join(empty, 'package.json'), '{ "type": "module" }')
+    // Nothing here asks the registry: the packages are not there yet.
+    const env = { npm_config_cache: join(empty, 'cache'), npm_config_offline: 'true' }
+    const files = [system.npm, MAIN].map(name => join(packages, `${name}.tgz`))
+    const install = ['install', '--silent', '--no-audit', '--no-fund', '--ignore-scripts']
+    output('npm', [...install, ...files], empty, env)
+    for (const name of [PROGRAM, ALIAS]) {
+      const shown = output('npx', ['--no-install', name, '--version'], empty, env).trim()
+      if (shown !== `${name} ${version}`) throw new Error(`the installed ${name} is ${shown}`)
+    }
+    writeFileSync(join(empty, 'use.js'), `import { startPutemu, startPutilator } from '${NAME}';
+      import { createRequire } from 'node:module';
+      const require = createRequire(import.meta.url);
+      const pkg = '${NAME}-${system.npm}';
+      if (require.resolve(pkg + '/putemu') !== require.resolve(pkg + '/putilator')) {
+        throw new Error('the old and new names must resolve to one executable');
+      }
+      for (const start of [startPutilator, startPutemu]) {
+        const emulator = await start();
+        const world = await emulator.openWorld();
+        await fetch(world.url + '/v2/files/list?oauth_token=' + world.token);
+        console.log((await world.log())[0].status);
+        await emulator.stop();
+      }`)
+    if (output(process.execPath, ['use.js'], empty).trim() !== '200\n200') {
+      throw new Error('the installed package does not answer')
+    }
+  } finally {
+    rmSync(empty, { recursive: true, force: true })
+  }
+  return system
+}
+
+function writeSystem(shared, version, files, system, packages) {
+  const [os, cpu] = system.npm.split('-')
+  const name = `${NAME}-${system.npm}`
+  const folder = join(packages, system.npm)
+  mkdirSync(folder, { recursive: true })
+  // npm omits symlinks. Preserve the old require.resolve path through package exports.
+  for (const [file, content] of Object.entries(files)) writeFileSync(join(folder, file), content)
+  chmodSync(join(folder, PROGRAM), 0o755)
+  writeFileSync(join(folder, 'README.md'), `# ${name}\n\nInstall [${NAME}](https://www.npmjs.com/package/${NAME}). It picks the program for your system.\n`)
+  writePackage(folder, {
+    name,
+    version,
+    exports: { './putemu': './putilator', './*': './*' },
+    description: `The program of ${NAME} for ${system.npm}`,
+    ...Object.fromEntries(SHARED.map(key => [key, shared[key]])),
+    os: [os],
+    cpu: [cpu],
+    preferUnplugged: true,
+  })
+}
+
+function writeMain(root, shared, version, folder) {
+  const source = join(root, 'npm')
+  const build = join(source, 'dist')
+  const { devDependencies: _, scripts: __, ...content } = shared
+  for (const name of [PROGRAM, ALIAS]) {
+    if (!content.bin?.[name]) throw new Error(`npm/package.json misses the command ${name}`)
+  }
+  if (!existsSync(build)) throw new Error('build npm/ first')
+  mkdirSync(join(folder, 'dist'), { recursive: true })
+  for (const name of readdirSync(build)) {
+    if (['', '.json'].includes(extname(name))) continue
+    bytes(join(build, name), readFileSync(join(build, name)))
+    copyFileSync(join(build, name), join(folder, 'dist', name))
+  }
+  copyFileSync(join(source, 'README.md'), join(folder, 'README.md'))
+  copyFileSync(join(root, LICENSE), join(folder, LICENSE))
+  writeFileSync(join(folder, BUNDLED), bundled(source))
+  writePackage(folder, {
+    ...content,
+    version,
+    optionalDependencies: Object.fromEntries(
+      SYSTEMS.map(system => [`${NAME}-${system.npm}`, version]),
+    ),
+    files: [...content.files, BUNDLED],
+  })
+}
+
+/** The license of every library inside the built files. */
+function bundled(source) {
+  const { inputs } = readJson(join(source, 'dist/meta.json'))
+  if (!inputs) throw new Error('the build has no inputs')
+  const names = [...new Set(Object.keys(inputs).map(library).filter(Boolean))].sort()
+  const texts = names.map(name => {
+    try {
+      const text = readFileSync(join(source, 'node_modules', name, LICENSE), 'utf8').trim()
+      return `\n${'='.repeat(79)}\n\n- ${name}\n\n${text}\n`
+    } catch (cause) {
+      throw new Error(`${name} has no license file`, { cause })
+    }
+  })
+  return `The built files contain these libraries.\n${texts.join('')}`
+}
+
+/** The name in a path such as `node_modules/@scope/name/dist/x.js`. */
+export function library(path) {
+  return path.match(/^.*node_modules\/(@[^/]*\/[^/]*|[^/]*)/)?.[1]
+}

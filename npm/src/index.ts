@@ -20,7 +20,9 @@ import { PutemuError } from "./error.ts";
 import { findProgram } from "./program.ts";
 import type { Fault, Effect as FaultEffect, Situation, SituationName } from "./situation.ts";
 
-export { PutemuError };
+export { PutemuError, PutemuError as PutilatorError };
+export { startPutemu as startPutilator };
+export type Putilator = Putemu;
 
 export type { Fault, FaultEffect, Situation, SituationName };
 

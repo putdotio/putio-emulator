@@ -1,0 +1,322 @@
+namespace putilator
+
+priv const PLAY_T0: i64 = 1_767_600_000
+
+priv fn pt_file(id: u64, parent: u64, name: str, kind: str, mime: str, asset: str) -> File {
+    File { id, parent, name: name.clone(), kind: kind.clone(), mime: mime.clone(), asset: asset.clone() }
+}
+
+/// A root, a folder with two videos and two subtitles, and videos that need a copy.
+priv fn pt_world() -> World {
+    let items: Vec<File> = [
+        pt_file(0, 0, "Your Files", "FOLDER", "application/x-directory", ""),
+        pt_file(101, 0, "Films", "FOLDER", "application/x-directory", ""),
+        pt_file(102, 0, "Empty", "FOLDER", "application/x-directory", ""),
+        pt_file(1001, 101, "North 10.mp4", "VIDEO", "video/mp4", "counter.mp4"),
+        pt_file(1002, 101, "North 10.en.srt", "TEXT", "application/x-subrip", "counter.srt"),
+        pt_file(1003, 101, "North 9.mp4", "VIDEO", "video/mp4", "counter.mp4"),
+        pt_file(1004, 101, "North 10.tr.srt", "TEXT", "application/x-subrip", "counter.srt"),
+        pt_file(2001, 0, "Tide.mkv", "VIDEO", "video/x-matroska", "counter.mp4"),
+        pt_file(2002, 0, "fail.mkv", "VIDEO", "video/x-matroska", "counter.mp4"),
+        pt_file(2003, 0, "Fail-start.mkv", "VIDEO", "video/x-matroska", "counter.mp4"),
+    ]
+    items[6].language = "{\"code\":\"tr\",\"name\":\"Turkish\",\"default\":true}"
+    World { files: Files { items: move items, trash: [], next_id: 5000 } }
+}
+
+priv fn pt_call(operation: str, id: u64, now: i64) -> Call {
+    Call { operation: operation.clone(), base: "http://127.0.0.1:1", id, now }
+}
+
+priv fn pt_ask(mut w: World, operation: str, id: u64) -> Reply {
+    playback_reply(mut w, pt_call(operation, id, PLAY_T0))
+}
+
+priv fn pt_stream(mut w: World, operation: str, key: str, segment: str) -> Reply {
+    let c = pt_call(operation, 0, PLAY_T0)
+    c.key = key.clone()
+    c.path = "/hls/any/${key}/${segment}"
+    playback_reply(mut w, c)
+}
+
+priv fn pt_text(r: Reply) -> str { r.body.to_str() ?? "" }
+
+priv fn pt_refuses(r: Reply, status: u16, kind: str) -> bool {
+    r.status == status && pt_text(r).contains("\"error_type\":\"${kind}\"")
+}
+
+priv fn pt_position(mut w: World, time: str, enabled: bool) -> Reply {
+    let c = pt_call("files.start-from.save", 1001, PLAY_T0)
+    c.form.insert("time", time.clone())
+    play_save_position(mut w, c, enabled) catch { e => media_refusal(e) }
+}
+
+priv fn pt_master(mut w: World, limit: str, hidden: bool) -> str {
+    let c = pt_call("files.hls", 1001, PLAY_T0)
+    if !limit.is_empty() { c.query.insert("max_subtitle_count", limit.clone()) }
+    pt_text(play_master(mut w, c, hidden) catch { e => media_refusal(e) })
+}
+
+priv fn pt_count(text: str, part: str) -> u64 { text.split(part).len() - 1 }
+
+test "links carry the current download token" {
+    let w = pt_world()
+    assert content_url(w, "http://a", 7) == "http://a/stream/7?u=file-7&stream=1&oauth_token=putemu-download-token"
+    let moved = pt_ask(mut w, "files.download", 1001)
+    assert moved.status == 302
+    assert (moved.headers.get("location") ?? "") == "http://127.0.0.1:1/download/1001?u=file-1001&oauth_token=putemu-download-token"
+    expire_links(mut w)
+    let streamed = pt_ask(mut w, "files.stream", 1001)
+    assert !(streamed.headers.get("location") ?? "").ends_with("=putemu-download-token")
+}
+
+test "a folder and a missing file have no content" {
+    let w = pt_world()
+    for operation in ["files.url", "files.stream", "files.download", "files.start-from", "files.hls", "media.content", "files.mp4"] {
+        assert pt_refuses(pt_ask(mut w, operation, 101), 400, "NotFile")
+        assert pt_refuses(pt_ask(mut w, operation, 9), 404, "FileNotFound")
+    }
+    assert pt_text(pt_ask(mut w, "files.url", 9)).contains("\"extra\":{\"file_id\":9}")
+}
+
+test "lost content fails its links and keeps its details" {
+    let w = pt_world()
+    w.lost_files.push(1001)
+    assert pt_refuses(pt_ask(mut w, "media.content", 1001), 410, "FILE_LOST")
+    assert pt_refuses(pt_stream(mut w, "media.hls.video", "video-1001", "index-v1-a1.m3u8"), 410, "FILE_LOST")
+    assert pt_ask(mut w, "files.url", 1001).status == 200
+    assert pt_ask(mut w, "media.content", 1003).status == 200
+}
+
+test "content is the whole file and marks the first access once" {
+    let w = pt_world()
+    let r = pt_ask(mut w, "media.content", 1001)
+    assert r.content_type == "video/mp4"
+    assert r.body.len() == asset_bytes("counter.mp4").len()
+    let first = w.files.items[3].first_accessed_at.clone()
+    assert first == time_text(PLAY_T0)
+    let _ = playback_reply(mut w, pt_call("media.content", 1001, PLAY_T0 + 60))
+    assert w.files.items[3].first_accessed_at == first
+}
+
+test "a position changes only for a time that put.io takes" {
+    let w = pt_world()
+    assert pt_position(mut w, "42.9", true).status == 200
+    assert pt_text(pt_ask(mut w, "files.start-from", 1001)) == "{\"status\":\"OK\",\"start_from\":42}"
+    for wrong in ["-1", "", "soon", "NaN", "inf"] {
+        assert pt_refuses(pt_position(mut w, wrong, true), 400, "BadRequest")
+    }
+    assert pt_refuses(pt_position(mut w, "7", false), 400, "FEATURE_DISABLED")
+    assert w.files.items[3].start_from == 42
+    assert pt_ask(mut w, "files.start-from.clear", 1001).status == 200
+    assert w.files.items[3].start_from == 0
+}
+
+test "subtitles belong to the video whose name they start with" {
+    let w = pt_world()
+    let listed = pt_text(pt_ask(mut w, "files.subtitles", 1001))
+    assert pt_count(listed, "\"format\":\"srt\"") == 2
+    assert listed.contains("\"default\":\"subtitle-1004\"")
+    assert listed.contains("\"language\":\"Undetermined\",\"language_code\":\"und\"")
+    assert pt_text(pt_ask(mut w, "files.subtitles", 1003)) == "{\"status\":\"OK\",\"default\":null,\"subtitles\":[]}"
+    assert pt_text(pt_ask(mut w, "files.subtitles", 0)).contains("\"subtitles\":[]")
+}
+
+test "webvtt changes timestamp commas and preserves dialogue" {
+    let text = "1\n00:00:01,000 --> 00:00:04,500\nHello, you.\n"
+    assert play_webvtt(text) == "WEBVTT\n\n1\n00:00:01.000 --> 00:00:04.500\nHello, you.\n"
+    assert play_last_cue_end(asset_bytes("counter.srt").to_str() ?? "") == 55000
+}
+
+test "a subtitle downloads as itself or as webvtt" {
+    let w = pt_world()
+    let c = pt_call("files.subtitles.download", 1001, PLAY_T0)
+    c.key = "download-1002"
+    let srt = playback_reply(mut w, c)
+    assert (srt.headers.get("content-disposition") ?? "") == "attachment; filename=\"North 10.en.srt\""
+    c.query.insert("format", "webvtt")
+    let vtt = playback_reply(mut w, c)
+    assert pt_text(vtt).starts_with("WEBVTT\n\n1\n00:00:01.000 --> 00:00:04.000\n")
+    c.id = 1003
+    assert pt_refuses(playback_reply(mut w, c), 404, "SUBTITLE_NOT_FOUND")
+}
+
+test "cue ends skip clocks that are none" {
+    assert play_last_cue_end(play_file_text(pt_file(1, 0, "a.srt", "TEXT", "", "counter.srt"))) == 55_000
+    assert play_last_cue_end("1\n00:00:01,000 --> 00:01:04,500\nHi\n") == 64_500
+    assert play_last_cue_end("1 --> 99999999999:1:1:1:1:1:1,0\n --> x,1\n --> 00:01\n") == 0
+}
+
+test "playback names sort by their numbers" {
+    assert play_name_order("North 9.mp4", "north 10.mp4") is .Less
+    assert play_name_order("a", "1") is .Greater
+    assert play_name_order("a", "a1") is .Less
+    assert play_name_order("Same", "same") is .Equal
+}
+
+test "a folder playlist has its videos in order and an empty one is missing" {
+    let w = pt_world()
+    let r = pt_ask(mut w, "files.xspf", 101)
+    let text = pt_text(r)
+    assert pt_count(text, "<track>") == 2
+    assert (text.find("North 9.mp4") ?? 0) < (text.find("North 10.mp4") ?? 0)
+    assert text.contains("?u=file-1003&amp;oauth_token=")
+    assert pt_refuses(pt_ask(mut w, "files.xspf", 102), 404, "NotFound")
+    assert pt_refuses(pt_ask(mut w, "files.xspf", 1002 + 7), 404, "NotFound")
+}
+
+test "hidden subtitles come only when a client asks" {
+    let w = pt_world()
+    let part = "TYPE=SUBTITLES"
+    assert pt_count(pt_master(mut w, "", false), part) == 2
+    assert pt_count(pt_master(mut w, "1", false), part) == 1
+    assert pt_count(pt_master(mut w, "0", false), part) == 0
+    assert pt_count(pt_master(mut w, "", true), part) == 0
+    assert pt_count(pt_master(mut w, "-1", true), part) == 2
+}
+
+test "the master playlist names one default subtitle and no second audio" {
+    let w = pt_world()
+    let text = pt_master(mut w, "", false)
+    assert text.starts_with("#EXTM3U\n#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=65010,")
+    assert pt_count(text, "DEFAULT=YES") == 1
+    assert text.contains("LANGUAGE=\"tr\",NAME=\"Turkish - North 10.tr\",AUTOSELECT=YES,DEFAULT=YES")
+    assert text.contains("LANGUAGE=\"Unknown\",NAME=\"Unknown - North 10.en\",AUTOSELECT=NO,DEFAULT=NO")
+    assert !text.contains("AUDIO=\"aud0\"")
+    assert pt_refuses(pt_stream(mut w, "media.hls.audio", "audio-1001", "index-a1.m3u8"), 404, "NotFound")
+    assert pt_refuses(pt_stream(mut w, "media.hls.audio-segment", "audio-1001", "seg-1-a1.ts"), 404, "NotFound")
+}
+
+test "a world with two audio tracks plays both" {
+    let w = pt_world()
+    w.multi_audio = true
+    let text = pt_master(mut w, "", false)
+    assert pt_count(text, "TYPE=AUDIO") == 2
+    assert text.contains("LANGUAGE=\"en\",NAME=\"English\",AUTOSELECT=YES,DEFAULT=YES")
+    assert text.contains("LANGUAGE=\"tr\",NAME=\"Turkish\",AUTOSELECT=YES,DEFAULT=NO")
+    let second = pt_text(pt_stream(mut w, "media.hls.audio-second", "audio-1001", "index-a2.m3u8"))
+    assert second.contains("#EXT-X-TARGETDURATION:10\n")
+    assert second.contains("/hls/stream-audio/audio-1001/seg-6-a2.ts?oauth_token=")
+    for track in 1..=2 {
+        let length: u64 = 0
+        for number in 1..=6 {
+            length += pt_stream(mut w, "media.hls.audio-segment", "audio-1001", "seg-${number}-a${track}.ts").body.len()
+        }
+        assert length == asset_bytes("counter-a${track}.ts").len()
+    }
+    for wrong in ["seg-0-a1.ts", "seg-7-a1.ts", "seg-1-a0.ts", "seg-1-a3.ts", "seg-1.ts", "seg-1-a1.vtt"] {
+        assert pt_refuses(pt_stream(mut w, "media.hls.audio-segment", "audio-1001", wrong), 404, "NotFound")
+    }
+}
+
+test "video segments cover the stream of their world" {
+    for multi in [false, true] {
+        let w = pt_world()
+        w.multi_audio = multi
+        let length: u64 = 0
+        for number in 1..=6 {
+            let r = pt_stream(mut w, "media.hls.segment", "video-1001", "seg-${number}-v1-a1.ts")
+            assert r.content_type == "video/MP2T"
+            assert r.body.byte(0) == 0x47
+            length += r.body.len()
+        }
+        assert length == asset_bytes(if multi { "counter-video.ts" } else { "counter.ts" }).len()
+        for wrong in ["seg-0-v1-a1.ts", "seg-7-v1-a1.ts", "seg--v1-a1.ts", "seg-v1-a1.ts", "x"] {
+            assert pt_refuses(pt_stream(mut w, "media.hls.segment", "video-1001", wrong), 404, "NotFound")
+        }
+    }
+}
+
+test "stream playlists follow their key" {
+    let w = pt_world()
+    let video = pt_text(pt_stream(mut w, "media.hls.video", "video-1001", "index-v1-a1.m3u8"))
+    assert video.contains("#EXTINF:10.000,\nhttp://127.0.0.1:1/hls/stream-new/video-1001/seg-1-v1-a1.ts?oauth_token=")
+    let frames = pt_text(pt_stream(mut w, "media.hls.keyframes", "video-1001", "iframes-v1-a1.m3u8"))
+    assert frames.contains("#EXTINF:2.000,\n#EXT-X-BYTERANGE:3948@564\n")
+    let subtitle = pt_text(pt_stream(mut w, "media.hls.subtitles", "subtitle-1002", "index.m3u8"))
+    assert subtitle.contains("#EXTINF:55.000,\nhttp://127.0.0.1:1/hls/stream/subtitle-1002/seg-1.vtt?")
+    assert pt_stream(mut w, "media.hls.subtitle-segment", "subtitle-1002", "seg-1.vtt").status == 200
+    assert pt_refuses(pt_stream(mut w, "media.hls.subtitle-segment", "subtitle-1002", "seg-2.vtt"), 404, "NotFound")
+    for wrong in ["video-1002", "video-x-1001", "video-9", "1001", "audio-1001"] {
+        assert pt_refuses(pt_stream(mut w, "media.hls.video", wrong, "index-v1-a1.m3u8"), 404, "NotFound")
+    }
+    for wrong in ["subtitle-1001", "subtitle-x-1002", "subtitle-", "1002"] {
+        assert pt_refuses(pt_stream(mut w, "media.hls.subtitles", wrong, "index.m3u8"), 404, "NotFound")
+    }
+}
+
+test "only the sample video and a converted one have a stream" {
+    let w = pt_world()
+    assert pt_refuses(pt_ask(mut w, "files.hls", 1002), 400, "INVALID_MEDIA")
+    w.files.items[7].asset = ""
+    w.files.items[7].bytes.push_str("not a video")
+    assert pt_refuses(pt_ask(mut w, "files.hls", 2001), 501, "PUTEMU_UNKNOWN_REQUEST")
+    let _ = pt_ask(mut w, "files.mp4.start", 2001)
+    settle_conversions(mut w, PLAY_T0 + 12)
+    assert pt_stream(mut w, "media.hls.video", "video-2001", "index-v1-a1.m3u8").status == 200
+}
+
+test "a conversion goes from the queue to a copy" {
+    let w = pt_world()
+    let queued = "{\"status\":\"OK\",\"mp4\":{\"id\":2001,\"status\":\"IN_QUEUE\"}}"
+    assert pt_refuses(pt_ask(mut w, "files.mp4.stream", 2001), 404, "MP4_NOT_FOUND")
+    assert pt_refuses(pt_ask(mut w, "files.put-mp4-to-my-folders", 2001), 400, "MP4_NOT_FOUND")
+    assert pt_text(pt_ask(mut w, "files.mp4.start", 2001)) == queued
+    settle_conversions(mut w, PLAY_T0 + 7)
+    let half = pt_text(playback_reply(mut w, pt_call("files.mp4.start", 2001, PLAY_T0 + 7)))
+    assert half == "{\"status\":\"OK\",\"mp4\":{\"id\":2001,\"percent_done\":50,\"status\":\"CONVERTING\"}}"
+    let waiting = pt_text(playback_reply(mut w, pt_call("mp4.queue", 0, PLAY_T0 + 7)))
+    assert waiting == "{\"status\":\"OK\",\"mp4s\":[{\"id\":2001,\"percent_done\":50,\"status\":\"CONVERTING\",\"name\":\"Tide.mkv\"}]}"
+    settle_conversions(mut w, PLAY_T0 + 11)
+    assert !conversion_completed(w, 2001)
+    settle_conversions(mut w, PLAY_T0 + 12)
+    assert conversion_completed(w, 2001)
+    // The clock goes back, and the copy stays.
+    settle_conversions(mut w, PLAY_T0)
+    assert pt_text(pt_ask(mut w, "files.mp4", 2001)).contains("\"status\":\"COMPLETED\"")
+    assert pt_text(pt_ask(mut w, "mp4.queue", 0)) == "{\"status\":\"OK\",\"mp4s\":[]}"
+    let copy = pt_ask(mut w, "files.mp4.stream", 2001)
+    assert (copy.headers.get("content-disposition") ?? "") == "inline; filename=\"Tide.mp4\""
+    let before = w.files.items.len()
+    assert pt_ask(mut w, "files.put-mp4-to-my-folders", 2001).status == 200
+    assert w.files.items.len() == before + 1
+}
+
+test "a conversion can fail and start again" {
+    let w = pt_world()
+    let _ = pt_ask(mut w, "files.mp4.start", 2002)
+    settle_conversions(mut w, PLAY_T0 + 6)
+    assert pt_text(pt_ask(mut w, "files.mp4", 2002)).contains("IN_QUEUE")
+    settle_conversions(mut w, PLAY_T0 + 7)
+    assert pt_text(pt_ask(mut w, "files.mp4", 2002)) == "{\"status\":\"OK\",\"mp4\":{\"id\":2002,\"status\":\"ERROR\"}}"
+    assert pt_text(pt_ask(mut w, "files.mp4.start", 2002)).contains("IN_QUEUE")
+    assert pt_text(pt_ask(mut w, "files.mp4.start", 2003)).contains("\"status\":\"ERROR\"")
+}
+
+test "only a video that needs a copy gets one" {
+    let w = pt_world()
+    assert pt_refuses(pt_ask(mut w, "files.mp4.start", 1002), 400, "INVALID_MEDIA")
+    assert pt_text(pt_ask(mut w, "files.mp4.start", 1001)).contains("NOT_AVAILABLE")
+    let c = pt_call("files.convert-mp4", 0, PLAY_T0)
+    c.form.insert("file_ids", "101, 2001,2001,9")
+    assert pt_text(playback_reply(mut w, c)) == "{\"status\":\"OK\",\"count\":1}"
+    assert pt_text(playback_reply(mut w, c)) == "{\"status\":\"OK\",\"count\":0}"
+    c.form.insert("file_ids", "0")
+    assert pt_text(playback_reply(mut w, c)) == "{\"status\":\"OK\",\"count\":2}"
+    c.form.insert("file_ids", "2001,x")
+    assert pt_refuses(playback_reply(mut w, c), 400, "BadRequest")
+}
+
+test "a client cancels a conversion once" {
+    let w = pt_world()
+    assert pt_refuses(pt_ask(mut w, "files.mp4.delete", 2001), 400, "MP4_NOT_FOUND")
+    let _ = pt_ask(mut w, "files.mp4.start", 2001)
+    assert pt_text(pt_ask(mut w, "files.mp4.delete", 2001)) == "{\"status\":\"OK\"}"
+    assert pt_text(pt_ask(mut w, "files.mp4", 2001)).contains("NOT_AVAILABLE")
+    assert pt_refuses(pt_ask(mut w, "files.mp4.delete", 2001), 400, "MP4_NOT_FOUND")
+}
+
+test "an unknown operation fails loudly" {
+    let w = pt_world()
+    assert pt_refuses(pt_ask(mut w, "files.nothing", 1001), 501, "PUTEMU_UNKNOWN_REQUEST")
+}

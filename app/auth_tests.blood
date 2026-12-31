@@ -1,0 +1,367 @@
+namespace putilator
+
+/// `robin:putemu-password`
+priv const AUTH_TEST_GOOD: str = "Basic cm9iaW46cHV0ZW11LXBhc3N3b3Jk"
+/// `robin@example.com:new:password`
+priv const AUTH_TEST_CHANGED: str = "Basic cm9iaW5AZXhhbXBsZS5jb206bmV3OnBhc3N3b3Jk"
+/// 2030-03-04T05:06:07
+priv const AUTH_TEST_NOW: i64 = 1_898_831_167
+
+/// A request with the scope and the session of its token, like the server makes it.
+priv fn auth_test_call(w: World, operation: str, token: str) -> Call {
+    let session = auth_session(w, token)
+    Call {
+        operation: operation.clone(),
+        base: "http://127.0.0.1:7888",
+        token: token.clone(),
+        scope: session.0.clone(),
+        session: session.1,
+        now: AUTH_TEST_NOW,
+    }
+}
+
+priv fn auth_test_send(mut w: World, operation: str, token: str) -> Reply {
+    let c = auth_test_call(w, operation, token)
+    auth_reply(mut w, c)
+}
+
+priv fn auth_test_text(r: Reply) -> str { r.body.to_str() ?? "" }
+
+priv fn auth_test_login(mut w: World, header: str) -> Reply {
+    let c = auth_test_call(w, "auth.login", "")
+    c.key = "7"
+    c.query.insert("client_name", "Web")
+    c.headers.insert("authorization", header.clone())
+    auth_reply(mut w, c)
+}
+
+priv fn auth_test_verify(mut w: World, token: str, code: str) -> Reply {
+    let c = auth_test_call(w, "auth.two-factor.verify", token)
+    c.form.insert("code", code.clone())
+    auth_reply(mut w, c)
+}
+
+priv fn auth_test_new_code(mut w: World, app_id: str, now: i64) -> Reply {
+    let c = auth_test_call(w, "auth.code.create", "")
+    c.query.insert("app_id", app_id.clone())
+    c.query.insert("client_name", "TV")
+    c.now = now
+    auth_reply(mut w, c)
+}
+
+priv fn auth_test_check(mut w: World, code: str, now: i64) -> Reply {
+    let c = auth_test_call(w, "auth.code.check", "")
+    c.key = code.clone()
+    c.now = now
+    auth_reply(mut w, c)
+}
+
+priv fn auth_test_link(mut w: World, code: str) -> Reply {
+    let c = auth_test_call(w, "auth.code.link", "putemu-token")
+    c.form.insert("code", code.clone())
+    auth_reply(mut w, c)
+}
+
+priv fn auth_test_reset(mut w: World, key: str, password: str) -> Reply {
+    let c = auth_test_call(w, "auth.password.reset", "")
+    c.form.insert("key", key.clone())
+    c.form.insert("password", password.clone())
+    auth_reply(mut w, c)
+}
+
+/// Sends a request with an id from the first login of the world.
+priv fn auth_test_with_id(mut w: World, operation: str, id: u64) -> Reply {
+    let c = auth_test_call(w, operation, "putemu-token")
+    c.id = id
+    auth_reply(mut w, c)
+}
+
+priv fn auth_test_scope(w: World, token: str) -> str {
+    let session = auth_session(w, token)
+    session.0.clone()
+}
+
+test "auth_session knows logins and the download token only" {
+    let w = World {}
+    assert auth_session(w, "putemu-token").0 == "account"
+    assert auth_session(w, "putemu-token").1 == 1
+    assert auth_session(w, "putemu-download-token").0 == "download"
+    assert auth_session(w, "putemu-download-token").1 == 0
+    for stranger in ["", "putemu", "putemu-token-2", "putemu-world-2-token", "PUTEMU-TOKEN"] {
+        assert auth_test_scope(w, stranger) == ""
+    }
+}
+
+test "auth_session refuses a download token that expired" {
+    let w = World {}
+    expire_links(mut w)
+    assert auth_test_scope(w, "putemu-download-token") == ""
+    assert auth_test_scope(w, w.download_token) == "download"
+    assert auth_test_scope(w, "putemu-token") == "account"
+}
+
+test "device codes do not repeat" {
+    let seen: Set<str> = Set.new()
+    for i in 0..1000 {
+        let code = auth_code_text(1_000_000 + i)
+        assert code.len() == 6
+        let is_new = seen.insert(move code)
+        assert is_new
+    }
+}
+
+test "a device code gives one token after approval" {
+    let w = World {}
+    let created = auth_test_new_code(mut w, "9", 0)
+    let code = w.auth.codes[0].code.clone()
+    assert auth_test_text(created).contains("\"code\":\"$code\"")
+    assert auth_test_text(created).contains("http://127.0.0.1:7888/v2/oauth2/oob/qr/$code")
+    assert auth_test_text(auth_test_check(mut w, code, 0)).contains("\"oauth_token\":null")
+
+    assert approve(mut w, code, 0)
+    assert approve(mut w, code, 0)
+    assert w.auth.logins.len() == 2
+    assert auth_test_text(auth_test_check(mut w, code, 0)).contains("\"oauth_token\":\"putemu-token-2\"")
+    assert auth_session(w, "putemu-token-2").0 == "account"
+    assert auth_session(w, "putemu-token-2").1 == 2
+
+    assert auth_test_check(mut w, code, 0).status == 404
+    assert !approve(mut w, code, 0)
+    assert !approve(mut w, "NOPE", 0)
+    let _ = auth_test_new_code(mut w, "9", 0)
+    assert w.auth.codes[0].code != code
+}
+
+test "consuming a device code while another waits never reuses either code" {
+    let w = World {}
+    let _ = auth_test_new_code(mut w, "1", 0)
+    let _ = auth_test_new_code(mut w, "2", 0)
+    let first = w.auth.codes[0].code.clone()
+    let second = w.auth.codes[1].code.clone()
+    assert approve(mut w, first, 0)
+    assert auth_test_check(mut w, first, 0).status == 200
+    let _ = auth_test_new_code(mut w, "3", 0)
+    let third = w.auth.codes[1].code.clone()
+    assert first != second && first != third && second != third
+}
+
+test "a device code ends after an hour" {
+    let w = World {}
+    let _ = auth_test_new_code(mut w, "1", 1000)
+    let code = w.auth.codes[0].code.clone()
+    assert auth_test_check(mut w, code, 4599).status == 200
+    assert auth_test_check(mut w, code, 4600).status == 404
+    assert !approve(mut w, code, 4600)
+    assert w.auth.logins.len() == 1
+}
+
+test "a device code needs an app" {
+    let w = World {}
+    for app in ["", "0", "tv", "-1"] {
+        assert auth_test_new_code(mut w, app, 0).status == 400
+    }
+    assert w.auth.codes.is_empty() && w.auth.codes_given == 0
+}
+
+test "a world can approve every device code" {
+    let w = World { approve_codes: true }
+    let _ = auth_test_new_code(mut w, "1", 0)
+    let code = w.auth.codes[0].code.clone()
+    assert auth_test_text(auth_test_check(mut w, code, 0)).contains("putemu-token-2")
+}
+
+test "the link page takes small letters and names the app" {
+    let w = World {}
+    let _ = auth_test_new_code(mut w, "9", AUTH_TEST_NOW)
+    let code = w.auth.codes[0].code.clone()
+    assert auth_test_link(mut w, "nope").status == 404
+    assert w.auth.logins.len() == 1
+    let linked = auth_test_link(mut w, std.text.ascii_lower_str(code))
+    assert linked.status == 200
+    assert auth_test_text(linked).contains("\"id\":9,\"name\":\"TV\"")
+    assert w.auth.logins.len() == 2
+}
+
+test "login takes one user and one password" {
+    let w = World {}
+    let reply = auth_test_login(mut w, AUTH_TEST_GOOD)
+    assert reply.status == 200
+    assert auth_test_text(reply).contains("\"access_token\":\"putemu-token-2\"")
+    assert w.auth.logins[1].app_id == 7 && w.auth.logins[1].client_name == "Web"
+    assert auth_test_scope(w, "putemu-token-2") == "account"
+    // In order: no header, no text, no colon, wrong password, wrong user, wrong scheme.
+    for wrong in [
+        "",
+        "Basic !",
+        "Basic cm9iaW4=",
+        "Basic cm9iaW46bm9wZQ==",
+        "Basic a2ltOnB1dGVtdS1wYXNzd29yZA==",
+        "Bearer cm9iaW46cHV0ZW11LXBhc3N3b3Jk",
+    ] {
+        assert auth_test_login(mut w, wrong).status == 401
+    }
+    assert w.auth.logins.len() == 2
+}
+
+test "two-factor gives a new token for a code" {
+    let w = World {}
+    w.account.two_factor = true
+    let _ = auth_test_login(mut w, AUTH_TEST_GOOD)
+    let half = "putemu-token-2"
+    assert auth_test_scope(w, half) == "two_factor"
+    assert auth_test_text(auth_test_send(mut w, "auth.token.validate", half)).contains("\"token_scope\":\"two_factor\"")
+
+    assert auth_test_text(auth_test_verify(mut w, half, "000000")).contains("invalid_code")
+    assert auth_test_text(auth_test_verify(mut w, half, "")).contains("invalid_code")
+    assert auth_test_scope(w, half) == "two_factor"
+
+    let done = auth_test_verify(mut w, half, "123456")
+    assert auth_test_text(done).contains("\"token\":\"putemu-token-3\"")
+    assert auth_test_scope(w, "putemu-token-3") == "account"
+    assert w.auth.logins[2].app_id == 7 && w.auth.logins[2].client_name == "Web"
+    assert auth_test_scope(w, half) == ""
+}
+
+test "only a half login can verify a code" {
+    let w = World {}
+    for token in ["", "nope", "putemu-token", "putemu-download-token"] {
+        let reply = auth_test_verify(mut w, token, "123456")
+        assert reply.status == 401
+        assert auth_test_text(reply).contains("invalid_scope")
+    }
+    assert w.auth.logins.len() == 1
+}
+
+test "a recovery code signs in once" {
+    let w = World {}
+    w.account.two_factor = true
+    let _ = auth_test_login(mut w, AUTH_TEST_GOOD)
+    assert auth_test_verify(mut w, "putemu-token-2", "code-0002").status == 200
+    let listed = auth_test_text(auth_test_send(mut w, "auth.two-factor.recovery-codes", "putemu-token"))
+    assert listed.contains("{\"code\":\"code-0001\",\"used_at\":null}")
+    assert listed.contains("{\"code\":\"code-0002\",\"used_at\":\"2030-03-04T05:06:07\"}")
+
+    let _ = auth_test_login(mut w, AUTH_TEST_GOOD)
+    for wrong in ["code-0002", "code-0005", "aaaa-bbbb"] {
+        let reply = auth_test_verify(mut w, "putemu-token-4", wrong)
+        assert reply.status == 400
+        assert auth_test_text(reply).contains("code_not_found")
+    }
+    assert auth_test_scope(w, "putemu-token-4") == "two_factor"
+}
+
+test "new recovery codes replace the old ones" {
+    let w = World {}
+    w.account.two_factor = true
+    let fresh = auth_test_text(auth_test_send(mut w, "auth.two-factor.recovery-codes.refresh", "putemu-token"))
+    assert fresh.contains("code-0005") && fresh.contains("code-0008") && !fresh.contains("code-0004")
+    assert fresh.contains("\"created_at\":\"2030-03-04T05:06:07\"")
+    let _ = auth_test_login(mut w, AUTH_TEST_GOOD)
+    assert auth_test_verify(mut w, "putemu-token-2", "code-0001").status == 400
+    let made = auth_test_text(auth_test_send(mut w, "auth.two-factor.generate", "putemu-token"))
+    assert made.contains("code-0009") && made.contains("\"secret\":\"PUTEMU\"")
+}
+
+test "validate says nothing about tokens that are not logins" {
+    let w = World {}
+    let own = auth_test_text(auth_test_send(mut w, "auth.token.validate", "putemu-token"))
+    assert own == "{\"result\":true,\"token_id\":1,\"token_scope\":\"default\",\"user_id\":1}"
+    for token in ["", "nope", "putemu-download-token"] {
+        let text = auth_test_text(auth_test_send(mut w, "auth.token.validate", token))
+        assert text == "{\"result\":false,\"token_id\":null,\"token_scope\":null,\"user_id\":null}"
+    }
+}
+
+test "a password reset needs its key and a password" {
+    let w = World {}
+    assert auth_test_send(mut w, "auth.password.forgot", "").status == 200
+    assert auth_test_text(auth_test_reset(mut w, "nope", "new:password")).contains("INVALID_PASSWORD_RESET_KEY")
+    assert auth_test_reset(mut w, "putemu-reset-key", "").status == 400
+    assert auth_test_login(mut w, AUTH_TEST_GOOD).status == 200
+
+    let done = auth_test_reset(mut w, "putemu-reset-key", "new:password")
+    assert auth_test_text(done).contains("\"access_token\":\"putemu-token-3\"")
+    assert auth_test_login(mut w, AUTH_TEST_GOOD).status == 401
+    assert auth_test_login(mut w, AUTH_TEST_CHANGED).status == 200
+    assert auth_test_scope(w, "putemu-token") == "account"
+}
+
+test "revoking a session ends only that one" {
+    let w = World {}
+    let _ = auth_test_login(mut w, AUTH_TEST_GOOD)
+    let _ = auth_test_login(mut w, AUTH_TEST_GOOD)
+    assert auth_test_with_id(mut w, "auth.sessions.revoke", 2).status == 200
+    assert auth_test_with_id(mut w, "auth.sessions.revoke", 0).status == 200
+    assert auth_test_with_id(mut w, "auth.sessions.revoke", 99).status == 200
+    assert auth_test_scope(w, "putemu-token") == "account"
+    assert auth_test_scope(w, "putemu-token-2") == ""
+    assert auth_test_scope(w, "putemu-token-3") == "account"
+    // The id and the token of an ended login never come back.
+    let _ = auth_test_login(mut w, AUTH_TEST_GOOD)
+    assert auth_session(w, "putemu-token-4").1 == 4
+}
+
+test "revoking an app ends all its logins" {
+    let w = World {}
+    let _ = auth_test_login(mut w, AUTH_TEST_GOOD)
+    let _ = auth_test_login(mut w, AUTH_TEST_GOOD)
+    let apps = auth_test_text(auth_test_with_id(mut w, "auth.apps", 0))
+    assert apps.split("\"id\":7,").len() == 2
+    assert auth_test_with_id(mut w, "auth.apps.revoke", 7).status == 200
+    assert auth_test_scope(w, "putemu-token-2") == "" && auth_test_scope(w, "putemu-token-3") == ""
+    assert auth_test_scope(w, "putemu-token") == "account"
+    assert !auth_test_text(auth_test_with_id(mut w, "auth.apps.short-path", 0)).contains("\"id\":7,")
+}
+
+test "revoke-all keeps the login that asks" {
+    let w = World {}
+    w.account.two_factor = true
+    let _ = auth_test_login(mut w, AUTH_TEST_GOOD)
+    let _ = auth_test_reset(mut w, "putemu-reset-key", "new:password")
+    let _ = auth_test_send(mut w, "auth.sessions.revoke-all", "putemu-token-3")
+    assert auth_test_scope(w, "putemu-token-3") == "account"
+    assert auth_test_scope(w, "putemu-token") == ""
+    assert auth_test_scope(w, "putemu-token-2") == ""
+}
+
+test "logout ends its own login" {
+    let w = World {}
+    let _ = auth_test_login(mut w, AUTH_TEST_GOOD)
+    let _ = auth_test_send(mut w, "auth.logout", "putemu-token")
+    assert auth_test_scope(w, "putemu-token") == ""
+    assert auth_test_scope(w, "putemu-token-2") == "account"
+    assert auth_test_scope(w, "putemu-download-token") == "download"
+}
+
+test "sessions list active logins and their last use" {
+    let w = World {}
+    let _ = auth_test_login(mut w, AUTH_TEST_GOOD)
+    auth_mark_used(mut w, "account", 1, AUTH_TEST_NOW)
+    // The id of a shared link is not the id of a login.
+    auth_mark_used(mut w, "guest", 2, AUTH_TEST_NOW)
+    auth_mark_used(mut w, "download", 0, AUTH_TEST_NOW)
+    let text = auth_test_text(auth_test_with_id(mut w, "auth.sessions", 0))
+    assert text.contains("\"active\":true,\"app_id\":1,")
+    assert text.contains("\"active\":false,\"app_id\":7,")
+    assert text.split("\"last_used_at\":\"2030-03-04T05:06:07\"").len() == 2
+    assert text.split("\"last_used_at\":null").len() == 2
+
+    w.account.two_factor = true
+    let _ = auth_test_login(mut w, AUTH_TEST_GOOD)
+    let half = auth_test_text(auth_test_with_id(mut w, "auth.sessions.short-path", 0))
+    assert !half.contains("\"id\":3,")
+}
+
+test "apps have an icon and a popular one" {
+    let w = World {}
+    let icon = auth_test_with_id(mut w, "auth.apps.icon", 1)
+    assert icon.status == 200 && icon.content_type == "image/png" && !icon.body.is_empty()
+    assert auth_test_text(auth_test_with_id(mut w, "auth.apps.popular", 0)).contains("\"maker\":\"putemu\"")
+}
+
+test "auth refuses an operation that it does not know" {
+    let w = World {}
+    let reply = auth_test_with_id(mut w, "auth.nope", 0)
+    assert reply.status == 501
+    assert auth_test_text(reply).contains("auth.nope")
+}

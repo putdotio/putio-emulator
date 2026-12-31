@@ -26,6 +26,7 @@
     ".": "./dist/index.js"
   },
   "bin": {
+    "putilator": "dist/bin.js",
     "putemu": "dist/bin.js"
   },
   "files": [

@@ -1,0 +1,318 @@
+namespace putilator
+
+/// What a client sends first. The account shows it as `push_token`.
+priv const UPDATES_TOKEN: str = "putemu-push-token"
+
+/// A client that lost its connection comes back much sooner.
+priv const UPDATES_FORGET_MS: u64 = 30_000
+
+/// The client of the web app gives up after 12 seconds without a word.
+priv const UPDATES_HEARTBEAT_MS: u64 = 5_000
+
+/// Some browsers show the first bytes only after 2 KB.
+priv const UPDATES_PRELUDE: u64 = 2048
+
+/// One file, transfer or conversion as a client sees it. Only a file has a parent.
+pub struct UpdatesRow {
+    pub id: u64 = 0,
+    pub parent: u64 = 0,
+    pub json: str = "",
+}
+
+/// Everything that a client can hear about, each list in the order of its ids.
+pub struct UpdatesSnapshot {
+    pub files: Vec<UpdatesRow> = [],
+    pub transfers: Vec<UpdatesRow> = [],
+    pub conversions: Vec<UpdatesRow> = [],
+}
+
+pub struct UpdatesSession {
+    pub name: str = "",
+    /// Links in an update start with the address that the client used.
+    pub base: str = "",
+    /// Only the last connection hears updates.
+    pub connection: u64 = 0,
+    pub is_new: bool = true,
+    pub is_refused: bool = false,
+    pub is_signed_in: bool = false,
+    /// What the client knows, after it signed in.
+    pub seen: UpdatesSnapshot = UpdatesSnapshot {},
+    pub asked_ms: u64 = 0,
+}
+
+/// The clients that hear what changes.
+pub struct Updates {
+    pub sessions: Vec<UpdatesSession> = [],
+    pub connections: u64 = 0,
+    /// The monotonic time of the server. The clock of a world can jump, so it cannot serve here.
+    pub monotonic_ms: u64 = 0,
+}
+
+/// One open reply. The server owns it for as long as its socket is open.
+pub struct UpdatesConnection {
+    pub session: str = "",
+    pub number: u64 = 0,
+    pub world: u64 = 0,
+    pub generation: u64 = 0,
+    pub is_started: bool = false,
+    pub is_closed: bool = false,
+    pub spoke_ms: u64 = 0,
+}
+
+/// What an open reply says next. The server writes `text`, and then ends the reply on `close`.
+pub struct UpdatesChunk {
+    pub text: str = "",
+    pub close: bool = false,
+}
+
+pub fn updates_reply(mut w: World, c: Call) -> Reply {
+    match c.operation {
+        "updates.info" => json_reply(200, "{\"cookie_needed\":false,\"entropy\":1,\"origins\":[\"*:*\"],\"websocket\":false}"),
+        "updates.open" => updates_open(mut w, c),
+        "updates.send" => updates_send(mut w, c),
+        _ => unknown("putemu does not know ${c.method} ${c.path} yet"),
+    }
+}
+
+/// Tells the monotonic time. The server calls this before each request.
+pub fn updates_tick(mut w: World, monotonic_ms: u64) {
+    w.updates.monotonic_ms = monotonic_ms
+}
+
+/// The next bytes of an open reply. Empty text without `close` means that there is no news.
+/// `now` is the time of the world, which the server has settled first.
+/// Changes between two calls become one update, so call this only when the last text is sent.
+pub fn updates_drain(mut w: World, mut connection: UpdatesConnection, now: i64, monotonic_ms: u64, micros: i64 = 0) -> UpdatesChunk {
+    // A reset numbers its connections from the start again.
+    if connection.world != w.number || connection.generation != w.generation {
+        connection.is_closed = true
+        return UpdatesChunk { close: true }
+    }
+    w.updates.monotonic_ms = monotonic_ms
+    let snapshot = UpdatesSnapshot {}
+    if updates_hears(w.updates, connection) is .Some(i) {
+        let base = w.updates.sessions[i].base.clone()
+        snapshot = updates_snapshot(w, base, now, micros)
+    }
+    updates_advance(mut w.updates, mut connection, move snapshot, monotonic_ms)
+}
+
+/// The client went away. Its session stays for a while, so it can hear what it missed.
+pub fn updates_disconnect(mut w: World, connection: UpdatesConnection, monotonic_ms: u64) {
+    if connection.world != w.number || connection.generation != w.generation { return }
+    if updates_session(w.updates, connection.session) is .Some(i) {
+        if w.updates.sessions[i].connection == connection.number {
+            w.updates.sessions[i].asked_ms = monotonic_ms
+        }
+    }
+}
+
+/// Everything that is true now. `updates_transfers` gives the transfers, in any order.
+pub fn updates_snapshot(w: World, base: str, now: i64, micros: i64 = 0) -> UpdatesSnapshot {
+    // Signing in and draining must ask the same way, or every file looks changed.
+    let c = Call { method: "GET", base: base.clone(), token: w.token.clone(), scope: "account", now, micros }
+    let files: Vec<UpdatesRow> = []
+    for file in w.files.items {
+        // The root is no news for anyone.
+        if file.id != 0 {
+            files.push(UpdatesRow { id: file.id, parent: file.parent, json: file_json(w, c, file) })
+        }
+    }
+    let transfers = updates_transfers(w, c)
+    let conversions: Vec<UpdatesRow> = []
+    for conversion in conversion_texts(w, now, micros) {
+        conversions.push(UpdatesRow { id: conversion.id, json: conversion.json.clone() })
+    }
+    files.sort_by_key { row => row.id }
+    transfers.sort_by_key { row => row.id }
+    conversions.sort_by_key { row => row.id }
+    UpdatesSnapshot { files, transfers, conversions }
+}
+
+priv fn updates_session(u: Updates, name: str) -> Option<u64> {
+    for i in 0..u.sessions.len() {
+        if u.sessions[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+/// The session of a connection that needs to know what is true now.
+priv fn updates_hears(u: Updates, connection: UpdatesConnection) -> Option<u64> {
+    if !connection.is_started || connection.is_closed { return .None }
+    let .Some(i) = updates_session(u, connection.session) else { return .None }
+    if u.sessions[i].is_signed_in && u.sessions[i].connection == connection.number {
+        return .Some(i)
+    }
+    .None
+}
+
+/// `/socket/sockjs/{server}/{session}/{action}` names a session with its two middle parts.
+priv fn updates_session_name(path: str) -> str {
+    let parts = path.split("/")
+    if parts.len() < 6 { return "" }
+    "${parts[3]}/${parts[4]}"
+}
+
+priv fn updates_open(mut w: World, c: Call) -> Reply {
+    let name = updates_session_name(c.path)
+    let now_ms = w.updates.monotonic_ms
+    w.updates.sessions.retain { session => now_ms < session.asked_ms + UPDATES_FORGET_MS }
+    w.updates.connections += 1
+    let number = w.updates.connections
+    if updates_session(w.updates, name) is .Some(i) {
+        w.updates.sessions[i].connection = number
+    } else {
+        w.updates.sessions.push(UpdatesSession {
+            name: name.clone(),
+            base: c.base.clone(),
+            connection: number,
+            asked_ms: now_ms,
+        })
+    }
+    let r = Reply {
+        content_type: "application/javascript; charset=UTF-8",
+        updates: .Some(UpdatesConnection {
+            session: move name,
+            number,
+            world: w.number,
+            generation: w.generation,
+        }),
+    }
+    r.headers.insert("cache-control", "no-store")
+    move r
+}
+
+/// The first message of a client is its token.
+priv fn updates_send(mut w: World, c: Call) -> Reply {
+    let name = updates_session_name(c.path)
+    let .Some(i) = updates_session(w.updates, name) else { return not_found() }
+    if w.updates.sessions[i].is_refused { return not_found() }
+    let text = c.form.get("text") ?? ""
+    let messages = std.json.decode<Vec<str>>(text) catch {
+        std.json.Bad { .. } => return api_error(400, "BadRequest", "The body is not a list of messages")
+    }
+    if messages.len() != 1 || w.updates.sessions[i].is_signed_in {
+        return unknown("putemu does not know this message yet")
+    }
+    if messages[0] == UPDATES_TOKEN {
+        // A change right after this reply must be news, so the client knows the world from here on.
+        let base = w.updates.sessions[i].base.clone()
+        let seen = updates_snapshot(w, base, c.now, c.micros)
+        w.updates.sessions[i].seen = move seen
+        w.updates.sessions[i].is_signed_in = true
+    } else {
+        w.updates.sessions[i].is_refused = true
+    }
+    Reply { status: 204, content_type: "" }
+}
+
+/// Adds the first bytes and the heartbeats of a stream to its frames.
+priv fn updates_advance(mut u: Updates, mut connection: UpdatesConnection, move now: UpdatesSnapshot, now_ms: u64) -> UpdatesChunk {
+    if connection.is_closed { return UpdatesChunk { close: true } }
+    if !connection.is_started {
+        connection.is_started = true
+        connection.spoke_ms = now_ms
+        return UpdatesChunk { text: "${std.text.repeat("h", UPDATES_PRELUDE)}\n" }
+    }
+    let chunk = updates_frames(mut u, connection, move now, now_ms)
+    connection.is_closed = chunk.close
+    if chunk.text.is_empty() && !chunk.close && now_ms >= connection.spoke_ms + UPDATES_HEARTBEAT_MS {
+        chunk.text = "h\n"
+    }
+    if !chunk.text.is_empty() { connection.spoke_ms = now_ms }
+    move chunk
+}
+
+/// Compares what the client knows with what is true now.
+priv fn updates_frames(mut u: Updates, connection: UpdatesConnection, move now: UpdatesSnapshot, now_ms: u64) -> UpdatesChunk {
+    let .Some(i) = updates_session(u, connection.session) else { return UpdatesChunk { close: true } }
+    if u.sessions[i].connection != connection.number {
+        return UpdatesChunk { text: "c[2010,\"Another connection still open\"]\n", close: true }
+    }
+    u.sessions[i].asked_ms = now_ms
+    if u.sessions[i].is_refused {
+        let _ = u.sessions.try_remove(i)
+        return UpdatesChunk { text: "c[4001,\"Unauthorized\"]\n", close: true }
+    }
+    let text = ""
+    if u.sessions[i].is_new {
+        u.sessions[i].is_new = false
+        text.push("o\n")
+    }
+    if u.sessions[i].is_signed_in {
+        let updates = updates_between(u.sessions[i].seen, now)
+        if !updates.is_empty() {
+            text.push("a${std.json.encode<Vec<str>>(updates)}\n")
+        }
+        u.sessions[i].seen = move now
+    }
+    UpdatesChunk { text }
+}
+
+/// Finds a row in a list that is in the order of its ids.
+priv fn updates_find(rows: Vec<UpdatesRow>, id: u64) -> Option<u64> {
+    let low: u64 = 0
+    let high = rows.len()
+    while low < high {
+        let middle = low + (high - low) / 2
+        if rows[middle].id == id { return .Some(middle) }
+        if rows[middle].id < id { low = middle + 1 } else { high = middle }
+    }
+    .None
+}
+
+priv fn updates_message(kind: str, value: str) -> str {
+    "{\"type\":${quote(kind)},\"value\":${value}}"
+}
+
+/// The same file, with the folder that it came from.
+priv fn updates_moved(json: str, old_parent: u64) -> str {
+    let members: view str = json[1..json.len()]
+    "{\"old_parent_id\":${old_parent},${members}"
+}
+
+/// Says which rows of `old` are gone.
+priv fn updates_gone(mut updates: Vec<str>, kind: str, old: Vec<UpdatesRow>, new: Vec<UpdatesRow>) {
+    for row in old {
+        if updates_find(new, row.id).is_none() { updates.push(updates_message(kind, row.json)) }
+    }
+}
+
+/// Every difference between two moments, as the updates of put.io.
+priv fn updates_between(old: UpdatesSnapshot, new: UpdatesSnapshot) -> Vec<str> {
+    let updates: Vec<str> = []
+    for file in new.files {
+        if updates_find(old.files, file.id) is .Some(i) {
+            let parent = old.files[i].parent
+            if parent != file.parent {
+                updates.push(updates_message("file_move", updates_moved(file.json, parent)))
+            } else if old.files[i].json != file.json {
+                updates.push(updates_message("file_update", file.json))
+            }
+        } else {
+            updates.push(updates_message("file_create", file.json))
+        }
+    }
+    updates_gone(mut updates, "file_delete", old.files, new.files)
+    for transfer in new.transfers {
+        if updates_find(old.transfers, transfer.id) is .Some(i) {
+            if old.transfers[i].json != transfer.json {
+                updates.push(updates_message("transfer_update", transfer.json))
+            }
+        } else {
+            updates.push(updates_message("transfer_create", transfer.json))
+        }
+    }
+    updates_gone(mut updates, "transfer_delete", old.transfers, new.transfers)
+    if old.transfers.len() != new.transfers.len() {
+        updates.push(updates_message("transfers_count", "${new.transfers.len()}"))
+    }
+    for conversion in new.conversions {
+        let is_known = false
+        if updates_find(old.conversions, conversion.id) is .Some(i) {
+            is_known = old.conversions[i].json == conversion.json
+        }
+        if !is_known { updates.push(updates_message("mp4_update", conversion.json)) }
+    }
+    move updates
+}

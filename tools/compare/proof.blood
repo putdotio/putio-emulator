@@ -1,0 +1,222 @@
+/// What `putemu` says it can do, but the questions did not prove.
+namespace compare
+
+/// Every form of a flag that clients and people use.
+const FLAG_VALUES: [str; 7] = ["1", "true", "True", "yes", "0", "false", ""]
+/// What a reply has around its content.
+const FRAME: [str; 5] = ["breadcrumbs", "cursor", "parent", "status", "total"]
+
+/// A request whose reply was compared.
+pub struct Asked {
+    pub question: str
+    pub method: str
+    pub path: str
+    pub query: str
+    pub form: str
+    /// Whether the reply was a success with content that no known difference covers. An error proves
+    /// only the error.
+    pub answered: bool
+}
+
+priv struct Pair { name: str, value: str }
+
+priv fn asked_of(question: Question, part: Node, known: Vec<Known>) -> Asked {
+    let (address, query) = halves(question.path, "?")
+    let path = if address.contains("://") {
+        let (_, rest) = halves(address, "://")
+        let (host, below) = halves(rest, "/")
+        if host == rest { "" } else { "/$below" }
+    } else {
+        address.clone()
+    }
+    let status = question.reply.status
+    let is_answer = status >= 200 && status < 400
+    Asked {
+        question: question.label.clone()
+        method: question.method.clone()
+        path: move path
+        query: move query
+        form: question.form.clone()
+        answered: is_answer && !is_excused(question.label, part, known)
+    }
+}
+
+/// Whether the known differences of a question cover all content of the reply.
+priv fn is_excused(question: str, part: Node, known: Vec<Known>) -> bool {
+    if is_known(question, "body", known) { return true }
+    let .Object(members) = part.field("body") else { return false }
+    let content: u64 = 0
+    for one in members {
+        if !has(FRAME, one.name) {
+            if !is_known(question, "body ${one.name}", known) { return false }
+            content += 1
+        }
+    }
+    content > 0
+}
+
+priv fn is_known(question: str, field: str, known: Vec<Known>) -> bool {
+    for one in known {
+        if one.question == question && has(one.fields, field) { return true }
+    }
+    false
+}
+
+/// A question proves something only when both sides answered it.
+priv fn answered_by_both(ours: Vec<Asked>, live: Vec<Asked>) -> Vec<Asked> {
+    let used: Vec<bool> = []
+    for _ in 0..live.len() { used.push(false) }
+    let both: Vec<Asked> = []
+    for one in ours {
+        let is_answered = false
+        for index in 0..live.len() {
+            if !used[index] && live[index].question == one.question && live[index].method == one.method {
+                used[index] = true
+                is_answered = live[index].answered
+                break
+            }
+        }
+        both.push(Asked {
+            question: one.question.clone()
+            method: one.method.clone()
+            path: one.path.clone()
+            query: one.query.clone()
+            form: one.form.clone()
+            answered: one.answered && is_answered
+        })
+    }
+    both
+}
+
+priv fn unproven(operations: Vec<Operation>, asked: Vec<Asked>, excuses: Vec<Excuse>) -> Vec<str> {
+    let found: Vec<str> = []
+    let not_sent: Vec<str> = []
+    let unanswered: Vec<str> = []
+    for operation in operations {
+        // Documented and assumed answers make no claim about the live API.
+        if operation.evidence != Evidence.Live { continue }
+        let proofs: Vec<Asked> = []
+        for one in asked {
+            if one.answered && one.method == operation.method && fits(operation.path, one.path) { proofs.push(one.clone()) }
+        }
+        if proofs.is_empty() {
+            found.push("no question covers ${operation.name}")
+            unanswered.push(operation.name.clone())
+            continue
+        }
+        for setting in operation.settings {
+            let sent: Vec<Vec<Pair>> = []
+            for one in proofs {
+                let pairs = if setting.place == Place.Query { pairs_of(one.query) } else { pairs_of(one.form) }
+                sent.push(move pairs)
+            }
+            check_setting(operation.name, setting, sent, mut found, mut not_sent)
+        }
+    }
+    let excused: Vec<str> = []
+    for one in excuses {
+        if !is_live(operations, one.operation) {
+            found.push("the operations do not have ${one.operation} as live, so nothing checks its reason for ${one.option}")
+        } else if !has(unanswered, one.operation) {
+            excused.push("${one.operation} ${one.option}")
+        }
+    }
+    for option in not_sent {
+        if !has(excused, option) { found.push("no question covers $option") }
+    }
+    for option in excused {
+        if !has(not_sent, option) { found.push("a question covers $option, so its reason must go") }
+    }
+    found
+}
+
+priv fn is_live(operations: Vec<Operation>, name: str) -> bool {
+    for one in operations {
+        if one.name == name { return one.evidence == Evidence.Live }
+    }
+    false
+}
+
+priv fn check_setting(operation: str, setting: Setting, sent: Vec<Vec<Pair>>, mut found: Vec<str>, mut not_sent: Vec<str>) {
+    match setting.kind {
+        .Flag => {
+            if !is_left_out(sent, setting.name) { found.push("no question covers $operation without ${setting.name}") }
+            for value in FLAG_VALUES {
+                if !is_sent(sent, setting.name, .Some(value.clone())) { found.push("no question covers $operation with ${setting.name}=$value") }
+            }
+        }
+        .OneOf(values) => {
+            if !is_sent(sent, setting.name, .None) {
+                not_sent.push("$operation ${setting.name}")
+                return
+            }
+            for value in values {
+                if !is_sent(sent, setting.name, .Some(value.clone())) { not_sent.push("$operation ${setting.name}=$value") }
+            }
+        }
+        .Other => {
+            if !is_sent(sent, setting.name, .None) { not_sent.push("$operation ${setting.name}") }
+        }
+    }
+}
+
+/// Whether one of the requests has the option, with this value if there is one.
+priv fn is_sent(sent: Vec<Vec<Pair>>, name: str, value: Option<str>) -> bool {
+    for request in sent {
+        for pair in request {
+            if pair.name == name {
+                match value {
+                    .Some(wanted) => if pair.value == wanted { return true }
+                    .None => return true
+                }
+            }
+        }
+    }
+    false
+}
+
+/// Whether one of the requests does not have the option at all.
+priv fn is_left_out(sent: Vec<Vec<Pair>>, name: str) -> bool {
+    for request in sent {
+        let is_there = false
+        for pair in request {
+            if pair.name == name { is_there = true }
+        }
+        if !is_there { return true }
+    }
+    false
+}
+
+priv fn pairs_of(text: str) -> Vec<Pair> {
+    let found: Vec<Pair> = []
+    for part in text.split("&") {
+        let (name, value) = halves(part, "=")
+        found.push(Pair { name: move name, value: move value })
+    }
+    found
+}
+
+/// Operation IDs are numbers. Other placeholders accept any name.
+priv fn fits(shape: str, path: str) -> bool {
+    let expected = shape.split("/")
+    let parts = path.split("/")
+    if expected.len() != parts.len() { return false }
+    for index in 0..expected.len() {
+        let is_right = if expected[index] == "{id}" {
+            whole_number(parts[index]).is_some()
+        } else if expected[index].starts_with("{") {
+            is_path_name(parts[index])
+        } else {
+            expected[index] == parts[index]
+        }
+        if !is_right { return false }
+    }
+    true
+}
+
+/// Refuses parts that a server could read as another path.
+priv fn is_path_name(part: str) -> bool {
+    let small = part.ascii_lower_str()
+    if small == "" || small == "." || small == ".." { return false }
+    !(small.contains("%2e") || small.contains("%2f") || small.contains("%5c") || small.contains("\\"))
+}

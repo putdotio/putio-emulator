@@ -1,0 +1,222 @@
+namespace putilator
+
+priv fn log_test_known(token: str) -> bool { token == "known" }
+
+priv fn log_test_entry(options: Vec<str>) -> LogEntry {
+    let entry: LogEntry = log_begin("GET", "/v2/files/list", "files.list", .None, .None)
+    entry.unknown_options = options.clone()
+    entry
+}
+
+priv fn log_test_record(r: SentRequest) -> str {
+    record_text(r, { token => log_test_known(token) })
+}
+
+test "control characters show as text" {
+    let cases: Vec<(str, str)> = [
+        ("it's \"ok\" \u{e9}", "it's \"ok\" \u{e9}"),
+        ("a\n200 GET", "a\\n200 GET"),
+        ("\u{1b}[2J\r", "\\u{1b}[2J\\r"),
+        ("\u{9b}2J\u{202e}", "\\u{9b}2J\\u{202e}"),
+        ("\\n", "\\\\n"),
+        ("e\u{301}", "e\\u{301}"),
+        ("a\u{a0}b\u{200b}", "a\\u{a0}b\\u{200b}"),
+    ]
+    for i in 0..cases.len() {
+        assert log_shown(cases[i].0) == cases[i].1
+    }
+}
+
+test "a long text ends early, but never inside a letter or an escape" {
+    let long: str = std.text.repeat("\u{e9}", 100)
+    assert log_shown(long) == long
+    assert log_shown("${long}\u{e9}") == "${long}\u{2026}"
+    assert log_shown(std.text.repeat("\u{1}", 200)) == "${std.text.repeat("\\u{1}", 40)}\u{2026}"
+}
+
+test "tokens hide in text" {
+    let cases: Vec<(str, str)> = [
+        (r#"{ "a": 1.0 }"#, r#"{ "a": 1.0 }"#),
+        (r"C:\users", r"C:\users"),
+        (r#"{ "oauth_token": "known" }"#, r#"{"oauth_token":"known"}"#),
+        (r#"{"oauth_token":"real","oauth_token":"known"}"#, r#"{"oauth_token":"known"}"#),
+        (r#"{"oauth_token":"known","oauth_token":"real"}"#, r#"{"oauth_token":"unknown"}"#),
+        (r#"{"a":{"oauth_token":"real"},"a":1}"#, r#"{"a":1}"#),
+        (r#"{"\u006fauth_token":"real"}"#, r#"{"oauth_token":"unknown"}"#),
+        (r#"[{"access_token":["real"]}]"#, r#"[{"access_token":"unknown"}]"#),
+        (r#"{"b":"{\"oauth_token\":\"real\"}","a":2}"#, r#"{"a":2,"b":"{\"oauth_token\":\"unknown\"}"}"#),
+        (r#""oauth_token""#, "unknown"),
+        ("https://example.com/?oauth_token=real", "unknown"),
+    ]
+    for i in 0..cases.len() {
+        assert log_text(cases[i].0, { token => log_test_known(token) }) == cases[i].1
+    }
+}
+
+test "an authorization header keeps only a usual scheme or a known token" {
+    let cases: Vec<(str, str)> = [
+        ("Bearer known", "Bearer known"),
+        ("known", "known"),
+        ("Bearer real", "Bearer unknown"),
+        ("token real", "token unknown"),
+        ("Basic real", "Basic unknown"),
+        ("real", "unknown"),
+        ("real x", "unknown"),
+        ("Bearer  real", "Bearer unknown"),
+    ]
+    for i in 0..cases.len() {
+        assert log_authorization(cases[i].0, { token => log_test_known(token) }) == cases[i].1
+    }
+}
+
+test "a record shows a form as sent" {
+    let r: SentRequest = SentRequest { method: "POST", path: "/v2/files/1001/start-from/set", authorization: .Some("Bearer known") }
+    r.query.insert("source", "tv")
+    r.form.insert("time", "30")
+    r.form.insert("raw", r#"{ "b":1.0,"a":[] }"#)
+    assert log_test_record(r) == r#"{"authorization":"Bearer known","body_missing":null,"form":{"raw":"{ \"b\":1.0,\"a\":[] }","time":"30"},"json":null,"method":"POST","path":"/v2/files/1001/start-from/set","query":{"source":"tv"}}"#
+}
+
+test "a record shows a JSON body and its fields as text" {
+    let r: SentRequest = SentRequest { method: "PUT", path: "/v2/nothing", json: r#"{ "value": { "on": true }, "name": "x" }"# }
+    assert log_test_record(r) == r#"{"authorization":null,"body_missing":null,"form":{"name":"x","value":"{\"on\":true}"},"json":{"name":"x","value":{"on":true}},"method":"PUT","path":"/v2/nothing","query":{}}"#
+}
+
+test "a token from elsewhere stays secret in every part of a record" {
+    let r: SentRequest = SentRequest {
+        method: "POST",
+        path: "/v2/files/list",
+        json: r#"{"oauth_token":"real","access_token":["real"],"value":[{"oauth_token":"real","access_token":"known"}],"text":"{\"oauth_token\":\"real\"}"}"#,
+        authorization: .Some("Bearer real"),
+    }
+    r.query.insert("oauth_token", "real")
+    let text: str = log_test_record(r)
+    assert !text.contains("real")
+    assert text.contains(r#""value":[{"access_token":"known","oauth_token":"unknown"}]"#)
+    assert text.contains(r#""query":{"oauth_token":"unknown"}"#)
+}
+
+test "the id of a public link is a token only on its own page" {
+    let r: SentRequest = SentRequest { method: "GET", path: "/v2/public_share" }
+    r.query.insert("id", "real")
+    assert log_test_record(r).contains(r#""query":{"id":"unknown"}"#)
+    r.path = "/v2/files/list"
+    assert log_test_record(r).contains(r#""query":{"id":"real"}"#)
+}
+
+test "a record says why its body is missing and shows nothing of it" {
+    let r: SentRequest = SentRequest { method: "POST", path: "/", body_missing: .Some("it has more than 9 bytes") }
+    r.form.insert("time", "30")
+    let text: str = log_test_record(r)
+    assert text.contains(r#""body_missing":"it has more than 9 bytes","form":{},"json":null"#)
+    let list: SentRequest = SentRequest { method: "POST", path: "/", json: r#"["real"]"# }
+    assert log_test_record(list).contains(r#""body_missing":"not a JSON object","form":{},"json":null"#)
+    let broken: SentRequest = SentRequest { method: "POST", path: "/", json: r#"{"oauth_token":"real""# }
+    let hidden: str = log_test_record(broken)
+    assert !hidden.contains("real")
+    assert hidden.contains("putemu cannot read this JSON")
+}
+
+test "a world records only when a test asks" {
+    let w: World = World {}
+    keep_record(mut w, "{}")
+    assert w.log.records.is_empty()
+    assert records_json(w) is .Err(_)
+    w.record = true
+    assert (records_json(w).ok() ?? "") == r#"{"dropped":0,"requests":[]}"#
+    keep_record(mut w, "{}")
+    assert (records_json(w).ok() ?? "") == r#"{"dropped":0,"requests":[{}]}"#
+}
+
+test "records have a limit in number and in size" {
+    let w: World = World { record: true }
+    for i in 0..LOG_RECORDS + 3 {
+        keep_record(mut w, "$i")
+    }
+    assert w.log.records.len() == LOG_RECORDS
+    assert w.log.records_dropped == 3
+    assert w.log.records[0] == "3"
+    let large: str = std.text.repeat("9", LOG_RECORD_BYTES - 1)
+    keep_record(mut w, large)
+    assert w.log.records.len() == 1
+    assert w.log.record_bytes == LOG_RECORD_BYTES - 1
+    keep_record(mut w, "12")
+    assert w.log.records.len() == 1
+    assert w.log.records[0] == "12"
+    assert w.log.record_bytes == 2
+}
+
+test "the log keeps the newest requests and counts the rest" {
+    let log: RequestLog = RequestLog {}
+    for _ in 0..LOG_ENTRIES + 3 {
+        let _ = log.finish(log_test_entry([]), .Some(200), false)
+    }
+    assert log.dropped() == 3
+    assert log.entries.len() == LOG_ENTRIES
+    // The oldest ones are gone, so a late fault must not mark the request in their place.
+    log.mark(3, "\"lose_reply\"")
+    log.mark(LOG_ENTRIES + 4, "\"lose_reply\"")
+    log.mark(0, "\"lose_reply\"")
+    let page: LogPage = log_page(log.to_json())?
+    assert page.dropped == 3
+    assert page.requests[0].number == 4
+    assert page.requests[LOG_ENTRIES - 1].number == LOG_ENTRIES + 3
+    for entry in page.requests {
+        assert entry.fault == "null"
+    }
+    log.mark(LOG_ENTRIES + 3, "\"lose_reply\"")
+    let marked: LogPage = log_page(log.to_json())?
+    assert marked.requests[LOG_ENTRIES - 1].fault == "\"lose_reply\""
+}
+
+test "an entry has every field, also without a reply" {
+    let log: RequestLog = RequestLog {}
+    let entry: LogEntry = log.finish(log_begin("GET", "/v2/nothing", "", .None, .None), .None, false)
+    assert std.json.encode(entry) == r#"{"fault":null,"file":null,"method":"GET","number":1,"operation":null,"path":"/v2/nothing","segment":null,"status":null,"unknown":false,"unknown_options":[]}"#
+}
+
+test "unknown options make a request unknown and have a limit" {
+    let log: RequestLog = RequestLog {}
+    let names: Vec<str> = []
+    for i in 0..150u64 {
+        names.push("n$i")
+    }
+    let entry: LogEntry = log.finish(log_test_entry(names), .Some(200), false)
+    assert entry.unknown
+    assert entry.unknown_options.len() == 21
+    assert entry.unknown_options[20] == "and 130 more"
+    assert !log.finish(log_test_entry([]), .Some(200), false).unknown
+    assert log.finish(log_test_entry([]), .Some(501), true).unknown
+}
+
+test "the first fault of a request stays" {
+    let log: RequestLog = RequestLog {}
+    let begun: LogEntry = log_test_entry([])
+    begun.mark("{\"status\":503}")
+    begun.mark("\"hold\"")
+    let entry: LogEntry = log.finish(begun, .Some(503), false)
+    log.mark(entry.number, "\"hold\"")
+    assert log.entries[0].fault == "{\"status\":503}"
+    assert log_line(entry) == "503 GET  files.list  <- fault status=503"
+}
+
+test "a line says what putemu does not know" {
+    let log: RequestLog = RequestLog {}
+    let segment: LogEntry = log_begin("GET", "/v2/files/{id}/hls", "files.hls", .Some(1001), .Some(2))
+    segment.mark("\"lose_reply\"")
+    assert log_line(log.finish(segment, .Some(200), false)) == "200 GET  files.hls 1001 segment 2  <- fault lose_reply"
+    let unknown: LogEntry = log_begin("DELETE", "/v2/nothing", "", .None, .None)
+    assert log_line(log.finish(unknown, .Some(501), true)) == "501 DELETE /v2/nothing  <- putemu does not know this request"
+    let ignored: LogEntry = log_test_entry(["a", "b"])
+    assert log_line(log.finish(ignored, .None, false)) == "--- GET  files.list  <- putemu ignored a, b"
+    assert log_line(log.finish(log_test_entry([]), .Some(501), true)) == "501 GET  files.list  <- putemu does not know a part of this request"
+}
+
+test "an output names its world" {
+    let w: World = World { port: 4000 }
+    let entry: LogEntry = w.log.finish(log_test_entry([]), .Some(200), false)
+    assert log_output(w, entry, false) == "200 GET  files.list"
+    assert log_output(w, entry, true).ends_with(",\"unknown_options\":[],\"url\":\"http://127.0.0.1:4000\"}")
+    w.number = 2
+    assert log_output(w, entry, false) == "[4000] 200 GET  files.list"
+}

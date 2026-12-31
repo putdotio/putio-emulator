@@ -1,0 +1,42 @@
+#!/bin/sh
+# Run from the checkout after blood pkg fetch in app/. Keep the lock unchanged.
+set -eu
+cd "$(dirname "$0")/.."
+export BLOOD="${BLOOD:-blood}" BLOOD_TOOLCHAIN_AUTO=0 BLOOD_TOOLCHAIN=local
+case $("$BLOOD" --version) in
+    "blood 0.0.28"|"blood 0.0.28 "*) ;;
+    *) echo 'Set BLOOD to Blood 0.0.28' >&2; exit 1 ;;
+esac
+export BLOOD_OFFLINE=1
+unset PUTEMU PUTILATOR_VERSION
+work=$(mktemp -d "${TMPDIR:-/tmp}/putilator-verify.XXXXXX")
+trap 'rm -rf -- "$work"' EXIT
+export PUTILATOR="$work/putilator"
+node tools/embed.mjs
+for project in app tools/compare tools/package/scan; do
+    (
+        cd "$project"
+        "$BLOOD" check --offline --frozen
+        "$BLOOD" lint --frozen
+        "$BLOOD" test --release --offline --frozen
+    )
+done
+(
+    cd app
+    "$BLOOD" build putilator.main --release --offline --frozen -o "$PUTILATOR"
+    ln -s putilator "$work/putemu"
+)
+(
+    cd tools/compare
+    "$BLOOD" build compare.main --release --offline --frozen -o "$work/compare"
+    "$work/compare" examples/live.json examples/putemu.json
+)
+COMPARE="$work/compare" node --test --test-concurrency=1 tools/compare/capture/*.test.mjs
+tools/package/test.sh
+node --test --test-concurrency=1 tools/release/*.test.mjs
+node --test --test-concurrency=1 tests/wire/*.test.mjs tests/assets.test.mjs
+PUTILATOR="$work/putemu" node --test --test-concurrency=1 tests/contracts/*.test.mjs
+npm --prefix npm ci --ignore-scripts --no-audit --no-fund
+npm --prefix npm run check
+npm --prefix npm run build
+npm --prefix npm test

@@ -1,0 +1,327 @@
+namespace putilator
+
+priv const TRANSFER_TEST_START: i64 = 1_893_492_000
+priv const TRANSFER_TEST_LINK: str = "https://example.com/films/Tide%20Pools.mp4"
+
+priv fn transfer_test_world() -> World {
+    let w = World {}
+    w.files = sample_files()
+    w.account.history_enabled = true
+    w
+}
+
+priv fn transfer_test_call(operation: str, now: i64) -> Call {
+    Call { operation: operation.clone(), base: "http://putemu", now }
+}
+
+/// Sends one field of a form.
+priv fn transfer_test_send(mut w: World, operation: str, now: i64, key: str, value: str) -> Reply {
+    let c = transfer_test_call(operation, now)
+    c.form.insert(key.clone(), value.clone())
+    settle_transfers(mut w, now)
+    transfers_reply(mut w, c)
+}
+
+priv fn transfer_test_body(r: Reply) -> str { std.text.from_utf8_lossy(r.body) }
+
+priv fn transfer_test_field(w: World, id: u64, now: i64, key: str) -> str {
+    let json = transfer_json(w, id, now)
+    let text = json_text(json, key)
+    // `json_text` reads only texts, so a number comes from the raw value.
+    if text.is_empty() { json_raw(json, key) } else { text }
+}
+
+priv fn transfer_test_add(mut w: World, url: str, now: i64) -> u64 {
+    let r = transfer_test_send(mut w, "transfers.add", now, "url", url)
+    assert r.status == 200
+    w.transfers.items[w.transfers.items.len() - 1].id
+}
+
+priv fn transfer_test_torrent(mut w: World, now: i64) -> u64 {
+    let data = std.bytes.Bytes.new()
+    data.push_bytes(b"d4:infoe\x00\xff")
+    add_torrent(mut w, "Night Train.torrent", 101, now, move data)
+}
+
+priv fn transfer_test_event(mut w: World, id: u64) -> Reply {
+    let c = transfer_test_call("history.torrent", 0)
+    c.id = id
+    transfers_reply(mut w, c)
+}
+
+priv fn transfer_test_history(mut w: World, before: str, size: str) -> str {
+    let c = transfer_test_call("history.list", 0)
+    if !before.is_empty() { c.query.insert("before", before.clone()) }
+    if !size.is_empty() { c.query.insert("per_page", size.clone()) }
+    transfer_test_body(transfers_reply(mut w, c))
+}
+
+test "the size in a transfer is the size of its video" {
+    assert TRANSFER_VIDEO_SIZE.to_u64() == asset_bytes(TRANSFER_VIDEO).len()
+}
+
+test "the clock finishes a transfer and its end stays" {
+    let w = transfer_test_world()
+    let t = TRANSFER_TEST_START
+    let id = transfer_test_add(mut w, TRANSFER_TEST_LINK, t)
+    assert transfer_test_field(w, id, t + 1, "status") == "IN_QUEUE"
+    assert transfer_test_field(w, id, t + 2, "status") == "DOWNLOADING"
+    assert transfer_test_field(w, id, t + 7, "percent_done") == "50"
+    assert transfer_test_field(w, id, t + 12, "status") == "COMPLETING"
+    assert transfer_test_field(w, id, t + 13, "completion_percent") == "50"
+    settle_transfers(mut w, t + 13)
+    assert w.transfers.items[0].end is .Active
+    settle_transfers(mut w, t + 7200)
+    assert transfer_test_field(w, id, t + 7200, "status") == "COMPLETED"
+    assert transfer_test_field(w, id, t + 7200, "finished_at") == time_text(t + 14)
+    settle_transfers(mut w, t - 60)
+    assert transfer_test_field(w, id, t - 60, "status") == "COMPLETED"
+    let file = std.num.parse_u64(transfer_test_field(w, id, t, "file_id"))?
+    assert file_index(w.files, file) is .Some(_)
+    let i = file_index(w.files, file) ?? 0
+    assert w.files.items[i].name == "Tide Pools.mp4"
+    assert file_size(w.files.items[i]) == TRANSFER_VIDEO_SIZE.to_u64()
+}
+
+test "a completed transfer makes one event that survives its cleanup" {
+    let w = transfer_test_world()
+    let t = TRANSFER_TEST_START
+    transfer_test_add(mut w, TRANSFER_TEST_LINK, t)
+    settle_transfers(mut w, t + 13)
+    assert w.transfers.history.events.is_empty()
+    settle_transfers(mut w, t + 14)
+    settle_transfers(mut w, t + 14)
+    settle_transfers(mut w, t + 90)
+    assert w.transfers.history.events.len() == 1
+    let before = transfer_test_history(mut w, "", "")
+    assert before.contains("\"type\":\"transfer_completed\"")
+    assert before.contains(quote(TRANSFER_TEST_LINK))
+    let r = transfer_test_send(mut w, "transfers.clean", t + 90, "transfer_ids", "")
+    assert transfer_test_body(r).contains("\"deleted_ids\":[3001]")
+    assert w.transfers.items.is_empty()
+    assert transfer_test_history(mut w, "", "") == before
+}
+
+test "transfers get their events in the order of their ends" {
+    let w = transfer_test_world()
+    let t = TRANSFER_TEST_START
+    transfer_test_add(mut w, "https://example.com/later.mp4", t + 5)
+    transfer_test_add(mut w, "https://example.com/sooner.mp4", t)
+    settle_transfers(mut w, t + 60)
+    assert w.transfers.history.events[0].name == "sooner.mp4"
+    assert w.transfers.history.events[1].name == "later.mp4"
+}
+
+test "an uploaded torrent comes back unchanged and counts once" {
+    let w = transfer_test_world()
+    let t = TRANSFER_TEST_START
+    let id = transfer_test_torrent(mut w, t)
+    assert transfer_usage(w.transfers) == 10
+    assert transfer_test_event(mut w, 1).status == 404
+    settle_transfers(mut w, t + 14)
+    assert transfer_usage(w.transfers) == 10
+    let cleaned = transfer_test_send(mut w, "transfers.clean", t + 14, "transfer_ids", "$id")
+    assert cleaned.status == 200 && w.transfers.items.is_empty()
+    let r = transfer_test_event(mut w, 1)
+    let want: Vec<u8> = b"d4:infoe\x00\xff"
+    assert r.status == 200 && r.content_type == "application/x-bittorrent"
+    assert std.bytes.eq(r.body, want)
+
+    let c = transfer_test_call("history.delete", t + 14)
+    c.id = 1
+    assert transfers_reply(mut w, c).status == 200
+    assert transfer_usage(w.transfers) == 0
+    assert transfer_test_event(mut w, 1).status == 404
+}
+
+test "a torrent that is cancelled frees its bytes and makes no event" {
+    let w = transfer_test_world()
+    let t = TRANSFER_TEST_START
+    let id = transfer_test_torrent(mut w, t)
+    transfer_test_send(mut w, "transfers.cancel", t + 1, "transfer_ids", "$id")
+    assert transfer_usage(w.transfers) == 0
+    settle_transfers(mut w, t + 60)
+    assert w.transfers.history.events.is_empty()
+}
+
+test "the source of a torrent event has the download token of now" {
+    let w = transfer_test_world()
+    transfer_test_torrent(mut w, TRANSFER_TEST_START)
+    settle_transfers(mut w, TRANSFER_TEST_START + 14)
+    let link = "http://putemu/v2/events/1/torrent?oauth_token="
+    assert transfer_test_history(mut w, "", "").contains("$link${url_encode(w.download_token)}\"")
+    let old = w.download_token.clone()
+    expire_links(mut w)
+    let after = transfer_test_history(mut w, "", "")
+    assert after.contains("$link${url_encode(w.download_token)}\"")
+    assert !after.contains("$link${url_encode(old)}\"")
+}
+
+test "history that is off forgets the past and keeps only what comes later" {
+    let w = transfer_test_world()
+    let t = TRANSFER_TEST_START
+    transfer_test_torrent(mut w, t)
+    settle_transfers(mut w, t + 14)
+    assert w.transfers.history.events.len() == 1
+    w.account.history_enabled = false
+    transfer_test_torrent(mut w, t + 20)
+    settle_transfers(mut w, t + 40)
+    assert w.transfers.history.events.is_empty()
+    assert w.transfers.items.len() == 2
+    assert transfer_usage(w.transfers) == 0
+    w.account.history_enabled = true
+    settle_transfers(mut w, t + 50)
+    assert w.transfers.history.events.is_empty()
+    transfer_test_torrent(mut w, t + 60)
+    settle_transfers(mut w, t + 80)
+    assert w.transfers.history.events.len() == 1
+    assert w.transfers.history.events[0].id == 2
+}
+
+test "a failed transfer makes no event and can start again" {
+    let w = transfer_test_world()
+    let t = TRANSFER_TEST_START
+    let bad = transfer_test_add(mut w, "https://fail.example/sample.mkv?reason=Source%20offline#part", t)
+    let plain = transfer_test_add(mut w, "https://fail.example/sample.mkv?reason=%20", t)
+    let good = transfer_test_add(mut w, TRANSFER_TEST_LINK, t)
+    settle_transfers(mut w, t + 7)
+    assert transfer_test_field(w, bad, t + 7, "status") == "ERROR"
+    assert transfer_test_field(w, bad, t + 7, "name") == "sample.mkv"
+    assert transfer_test_field(w, bad, t + 7, "error_message") == "Source offline"
+    assert transfer_test_field(w, plain, t + 7, "error_message") == "putemu fails every download from fail.example"
+    assert w.transfers.history.events.is_empty()
+    assert transfer_test_send(mut w, "transfers.retry", t + 20, "id", "$good").status == 403
+    assert transfer_test_send(mut w, "transfers.retry", t + 20, "id", "1").status == 404
+    assert transfer_test_send(mut w, "transfers.retry", t + 20, "id", "x").status == 400
+    let again = transfer_test_send(mut w, "transfers.retry", t + 20, "id", "$bad")
+    assert again.status == 200
+    assert transfer_test_body(again).contains("\"status\":\"IN_QUEUE\"")
+    assert json_raw(transfer_json(w, bad, t + 20), "error_message") == "null"
+}
+
+test "history pages survive removing the boundary event" {
+    let w = transfer_test_world()
+    seed_history(mut w)
+    assert w.transfers.history.events.len() == 3
+    let first = transfer_test_history(mut w, "", "2")
+    assert first.contains("\"id\":3,") && first.contains("\"id\":2,") && !first.contains("\"id\":1,")
+    assert first.contains("\"has_more\":true")
+    let c = transfer_test_call("history.delete", 0)
+    c.id = 2
+    transfers_reply(mut w, c)
+    let second = transfer_test_history(mut w, "2", "1")
+    assert second.contains("\"id\":1,") && second.contains("\"has_more\":false")
+    assert transfer_test_event(mut w, 1).status == 404
+    let cleared = transfers_reply(mut w, transfer_test_call("history.clear", 0))
+    assert transfer_test_body(cleared).contains("\"success\":\"OK\"")
+    assert transfer_test_history(mut w, "", "").contains("\"events\":[]")
+}
+
+test "history knows what a friend shared" {
+    let w = transfer_test_world()
+    for file in mut w.files.items {
+        if file.id == 1001 { file.shared_by = "kim" }
+    }
+    seed_history(mut w)
+    let oldest = transfer_test_history(mut w, "2", "")
+    assert oldest.contains("\"type\":\"file_shared\"") && oldest.contains("\"sharing_user_name\":\"kim\"")
+    assert !oldest.contains("\"source\"")
+}
+
+test "lists the newest first in pages" {
+    let w = transfer_test_world()
+    let t = TRANSFER_TEST_START
+    for _ in 0..3 { transfer_test_add(mut w, "magnet:?xt=urn:btih:0000&dn=Night+Train", t) }
+    let all = transfer_test_body(transfers_reply(mut w, transfer_test_call("transfers.list", t)))
+    assert all.contains("\"name\":\"Night Train\"") && all.contains("\"type\":\"TORRENT\"")
+    assert !all.contains("\"total\"")
+    let c = transfer_test_call("transfers.list", t)
+    c.query.insert("per_page", "2")
+    let first = transfer_test_body(transfers_reply(mut w, c))
+    assert first.contains("\"total\":3") && first.contains("\"cursor\":\"putemu-transfers:2:2\"")
+    assert first.contains("\"id\":3003,") && first.contains("\"id\":3002,") && !first.contains("\"id\":3001,")
+    let next = transfer_test_send(mut w, "transfers.list.continue", t, "cursor", "putemu-transfers:2:2")
+    assert transfer_test_body(next).contains("\"id\":3001,")
+    assert transfer_test_body(next).contains("\"cursor\":null")
+}
+
+test "a cursor that no reply gave stops nothing" {
+    let w = transfer_test_world()
+    transfer_test_add(mut w, TRANSFER_TEST_LINK, 0)
+    for cursor in ["", "nope", "putemu-transfers:", "putemu-transfers:1", "putemu-transfers:1:2:3", "putemu-transfers:-1:2"] {
+        assert transfer_test_send(mut w, "transfers.list.continue", 0, "cursor", cursor).status == 400
+    }
+    let far = "putemu-transfers:18446744073709551615:18446744073709551615"
+    let r = transfer_test_send(mut w, "transfers.list.continue", 0, "cursor", far)
+    assert r.status == 200 && transfer_test_body(r).contains("\"transfers\":[]")
+}
+
+test "says which links are wrong and starts the others" {
+    let w = transfer_test_world()
+    let urls = "[{\"url\":\"https://example.com/a.mp4\"},{\"url\":\"nope\"},{\"url\":\"\"},{\"url\":\"magnet:?dn=a\",\"save_parent_id\":1001},{\"url\":\"magnet:?dn=a\",\"save_parent_id\":999999}]"
+    let r = transfer_test_send(mut w, "transfers.add-multi", 0, "urls", urls)
+    let body = transfer_test_body(r)
+    assert r.status == 200 && w.transfers.items.len() == 1
+    assert body.contains("UNSUPPORTED_URI_SCHEME") && body.contains("EMPTY_URL")
+    assert body.contains("PARENT_NOT_A_FOLDER") && body.contains("PARENT_NOT_FOUND")
+}
+
+test "a wrong list of links starts nothing" {
+    let w = transfer_test_world()
+    let good = "{\"url\":\"https://example.com/a.mp4\"}"
+    for urls in [
+        "nope",
+        "{}",
+        "[$good,{\"url\":\"https://example.com/b.mp4\",\"save_parent_id\":\"101\"}]",
+        "[$good,{\"url\":\"https://example.com/b.mp4\",\"callback_url\":1}]",
+    ] {
+        assert transfer_test_send(mut w, "transfers.add-multi", 0, "urls", urls).status == 400
+    }
+    let unknown_field = "[$good,{\"url\":\"https://example.com/b.mp4\",\"new\":1}]"
+    assert transfer_test_send(mut w, "transfers.add-multi", 0, "urls", unknown_field).status == 501
+    let many = good.clone()
+    for _ in 0..TRANSFER_MADE_UP_URL_LIMIT { many.push(",$good") }
+    assert transfer_test_send(mut w, "transfers.add-multi", 0, "urls", "[$many]").status == 403
+    assert w.transfers.items.is_empty()
+}
+
+test "a transfer whose folder is gone ends in the root folder" {
+    let w = transfer_test_world()
+    transfer_test_torrent(mut w, 0)
+    w.files.items.retain { file => file.id != 101 }
+    settle_transfers(mut w, 14)
+    let made = w.files.items.len() - 1
+    assert w.files.items[made].parent == 0 && w.files.items[made].name == "Night Train.torrent.mp4"
+}
+
+test "only an active torrent asks its trackers again" {
+    let w = transfer_test_world()
+    let link = transfer_test_add(mut w, TRANSFER_TEST_LINK, 0)
+    let magnet = transfer_test_add(mut w, "magnet:?dn=a", 0)
+    let refused = transfer_test_send(mut w, "transfers.reannounce", 1, "id", "$link")
+    assert refused.status == 400 && transfer_test_body(refused).contains("NOT_TORRENT")
+    assert transfer_test_send(mut w, "transfers.reannounce", 1, "id", "$magnet").status == 200
+    let late = transfer_test_send(mut w, "transfers.reannounce", 60, "id", "$magnet")
+    assert late.status == 400 && transfer_test_body(late).contains("TORRENT_NOT_ACTIVE")
+}
+
+test "clearing keeps the transfers that the client did not name" {
+    let w = transfer_test_world()
+    transfer_test_add(mut w, TRANSFER_TEST_LINK, 0)
+    settle_transfers(mut w, 60)
+    let active = transfer_test_add(mut w, TRANSFER_TEST_LINK, 60)
+    let wrong = transfer_test_send(mut w, "transfers.cancel", 60, "transfer_ids", "$active,x")
+    assert wrong.status == 400 && w.transfers.items.len() == 2
+    clear_transfers(mut w.transfers, false, true)
+    assert w.transfers.items.len() == 1 && w.transfers.items[0].id == active
+    clear_transfers(mut w.transfers, true, false)
+    assert w.transfers.items.is_empty()
+}
+
+test "reads the name in a link" {
+    assert (transfers_name("https://example.com/a%2Fb+c.mp4/") ?? "") == "a_b+c.mp4"
+    assert (transfers_name("https://example.com/100%.mp4") ?? "") == "100%.mp4"
+    assert (transfers_name("magnet:?xt=urn:btih:0000") ?? "") == "Download"
+    assert transfers_name("ftp://example.com/a.mp4") is .None
+    assert transfers_name("nope") is .None
+}

@@ -1,0 +1,175 @@
+/// What a question compares of its reply. The label decides, never the file, so a file cannot hide
+/// a part. A label that is not here compares the whole reply.
+namespace compare
+
+@derive(Copy, Eq)
+pub enum Part {
+    Whole
+    Types
+    Config
+    RootList
+    ParentTypes
+    OwnFiles
+    Names
+    SecondPage
+    OwnEvents
+    EventFrame
+    Transfers
+    Conversions
+    OwnEntries
+    RestoredList
+    TakenName
+    TusPart
+}
+
+priv fn part_of(label: str) -> Part {
+    match label {
+        "account" | "account + platform" | "confirmations" | "confirmations + type" | "routes" | "RSS feeds" | "a config value" | "settings" => .Types
+        "validate" | "details of the root" | "number of transfers" | "friends" | "friend requests" | "number of friend requests" | "shared files" | "public links" => .Types
+        "config" => .Config
+        "list the root" | "list the root + parent_id" => .RootList
+        "shared with you" => .ParentTypes
+        "search for nothing" | "search without a query" => .Names
+        "search for a long text" => .Whole
+        "history" | "history before the start" => .OwnEvents
+        "history without a size" => .EventFrame
+        "transfers" | "a page of transfers" => .Transfers
+        "videos on their way to MP4" => .Conversions
+        "trash" | "trash after a restore" => .OwnEntries
+        "list after that restore" => .RestoredList
+        "upload to a taken name" => .TakenName
+        "begin a tus upload" | "send half of a tus upload" | "ask how far a tus upload came" | "send a wrong part of a tus upload" | "send the rest of a tus upload" => .TusPart
+        _ => {
+            if label.starts_with("account + ") || label.starts_with("oauth ") {
+                .Types
+            } else if label.starts_with("search ") {
+                .OwnFiles
+            } else if label.starts_with("second page of a search") {
+                .SecondPage
+            } else {
+                .Whole
+            }
+        }
+    }
+}
+
+priv fn compared_part(question: Question, plain: Node) -> Node {
+    let body = plain.field("body")
+    let left: Node = match part_of(question.label) {
+        .Whole => return plain.clone()
+        .Types => body.types()
+        .Config => {
+            let autoplay = body.field("config").field("autoplay_next_video").types()
+            body.with("config", object([member("autoplay_next_video", move autoplay)]))
+        }
+        .RootList => object([member("parent", body.field("parent").types()), member("keys", names_of(body))])
+        .ParentTypes => body.with("parent", body.field("parent").types())
+        .OwnFiles => {
+            let own = with_named_files(body)
+            own.with("total", body.field("total").types())
+        }
+        .Names => names_of(body)
+        .SecondPage => {
+            let files: Node = match body.field("files") { .List(items) => number(items.len()), _ => .Null }
+            object([member("total", body.field("total").types()), member("files", move files)])
+        }
+        .OwnEvents => own_events(body)
+        .EventFrame => {
+            let first = body.field("events").item(0).field("id").types()
+            let framed = body.with("events", first.types())
+            framed.types()
+        }
+        .Transfers => {
+            let framed = body.with("transfers", is_list(body.field("transfers")))
+            types_if_there(framed, ["total"])
+        }
+        .Conversions => body.with("mp4s", is_list(body.field("mp4s")))
+        .OwnEntries => {
+            let own = with_named_files(body)
+            types_if_there(own, ["cursor", "total", "trash_size"])
+        }
+        .RestoredList => with_restored_names(body)
+        .TakenName => {
+            let file = body.field("file")
+            match without_code(file.field("name"), "new ", ".srt") {
+                .Some(name) => body.with("file", file.with("name", .Text(name.clone())))
+                .None => body.clone()
+            }
+        }
+        .TusPart => object([member("makes_a_file", .Bool(question.reply.header("putio-file-id").is_some()))])
+    }
+    let part = plain.with("body", move left)
+    if part_of(question.label) != Part.TusPart { return part }
+    let has_location = question.reply.header("location").is_some()
+    let headers = part.field("headers").with("location", .Bool(has_location))
+    part.with("headers", move headers)
+}
+
+priv fn names_of(node: Node) -> Node {
+    match node {
+        .Object(members) => {
+            let found: Vec<Node> = []
+            for one in members { found.push(.Text(one.name.clone())) }
+            .List(move found)
+        }
+        _ => .Null
+    }
+}
+
+/// The account can have items of its own, so only this is compared.
+priv fn is_list(node: Node) -> Node { .Bool(node is .List(_)) }
+
+priv fn types_if_there(node: Node, names: [str]) -> Node {
+    let left = node.clone()
+    for name in names {
+        let value = left.field(name)
+        if !(value is .Null) { left = left.with(name, value.types()) }
+    }
+    left
+}
+
+/// The account has other files too. This leaves only the ones that have a name instead of a number.
+priv fn with_named_files(body: Node) -> Node {
+    let .List(items) = body.field("files") else { return body.clone() }
+    let own: Vec<Node> = []
+    for item in items {
+        if item.field("id") is .Text(_) { own.push(item.clone()) }
+    }
+    body.with("files", .List(move own))
+}
+
+/// The events of the account are its own. This keeps the shape of the kind that `putemu` has.
+priv fn own_events(body: Node) -> Node {
+    let .List(items) = body.field("events") else { return body.types() }
+    let own: Vec<Node> = []
+    for item in items {
+        let is_transfer = match item.field("type") { .Text(text) => text == "transfer_completed", _ => false }
+        // The file of an old event can be gone.
+        if is_transfer { own.push(item.with("file_id", .Text("not compared"))) }
+    }
+    let left = body.with("events", .List(move own))
+    left.types()
+}
+
+priv fn with_restored_names(body: Node) -> Node {
+    let .List(items) = body.field("files") else { return body.clone() }
+    let files: Vec<Node> = []
+    for item in items {
+        match without_code(item.field("name"), "One ", "") {
+            .Some(name) => files.push(item.with("name", .Text(name.clone())))
+            .None => files.push(item.clone())
+        }
+    }
+    body.with("files", .List(move files))
+}
+
+/// put.io makes a taken name different with eight letters and digits.
+priv fn without_code(name: Node, before: str, after: str) -> Option<str> {
+    let text = match name { .Text(text) => text.clone(), _ => return .None }
+    if text.len() != before.len() + 8 + after.len() { return .None }
+    if !text.starts_with(before) || !text.ends_with(after) { return .None }
+    for index in before.len()..before.len() + 8 {
+        if !std.text.is_ascii_alnum(text.byte(index)) { return .None }
+    }
+    .Some("${before}<code>${after}")
+}

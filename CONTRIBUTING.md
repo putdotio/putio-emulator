@@ -2,19 +2,25 @@
 
 ## Setup
 
-Install [rustup](https://rustup.rs/), a native linker (macOS: Xcode Command
-Line Tools, Ubuntu: `build-essential`, Windows: MSVC Build Tools) and
-[Node.js](https://nodejs.org/) 24 or newer. Then install the
-[pinned toolchain](rust-toolchain.toml) from the repository root:
+Install [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28),
+[Node.js](https://nodejs.org/) 24 or newer, and Git. Linux builds need Clang
+16 or newer and LLD. On Apple silicon use macOS 26 or newer and the Xcode 26
+Command Line Tools.
+From the repository root, fetch the packages in [the lockfile](app/package.lock):
 
 ```sh
-rustup toolchain install --no-self-update
+(cd app && blood pkg fetch)
+git diff --exit-code -- app/package.lock
 ```
 
 ## Run locally
 
 ```sh
-cargo run -p putemu -- start
+node tools/embed.mjs
+mkdir -p target
+(cd app && blood build putilator.main --release --frozen --offline -o ../target/putilator)
+ln -sf putilator target/putemu
+target/putilator start
 ```
 
 ## Checks
@@ -22,41 +28,44 @@ cargo run -p putemu -- start
 Run the gate before you open or update a pull request. CI runs the same command:
 
 ```sh
-cargo xtask verify
+tools/verify.sh
 ```
+
+To check that the tests catch specific regressions, run these after the gate:
+
+```sh
+node tests/contracts/mutations.mjs
+node tests/wire/mutations.mjs
+```
+
+Each command builds temporary copies offline. It checks a clean build before
+and after introducing one defect at a time. A build failure does not count
+as detecting a regression.
 
 ## Compare with put.io
 
-A new or changed `Live` answer needs a question in its
-[comparison area](xtask/src/area.rs). This asks the live API and `putemu` the
-same questions and lists every field that differs. Build first, so no build
-script can read the token:
+The [offline comparison](tools/compare/README.md) checks saved replies.
+Run its synthetic example without an account:
 
 ```sh
-cargo build --package xtask
-read -rs PUTIO_TEST_TOKEN && export PUTIO_TEST_TOKEN
-target/debug/xtask compare
+(cd tools/compare && blood run compare.main --release --offline -- examples/live.json examples/putemu.json)
 ```
 
-Paste the token after the second line, so it stays out of the history of your shell.
-With `CARGO_TARGET_DIR`, the program is in that folder.
+`putilator operations` reports the basis for each answer. `Live` records a
+previous comparison with put.io. `Documented` follows the API documentation.
+`Assumed` means a client needs an answer we have yet to verify. Passing a
+client test or matching an older emulator cannot promote an assumption.
+Every changed `Live` answer needs independent evidence for its questions.
+Keep exclusions and known differences with their reasons in the
+[comparison tables](tools/compare/tables.blood). Never commit account data.
 
-Use a test account. The command keeps copies of the sample files there, in a
-folder named `putemu-fixture`, and changes nothing else. It stops when that
-folder holds a file that it did not make. It never prints or stores a live
-value.
-
-A new question needs its request in `ALLOWED` of its area, with the files that
-the request changes. The command refuses to change a file that is not below its
-own folder.
-An option of a `Live` answer needs a question too, or its reason in `NOT_SENT`.
-The command prints that list.
-After you change or remove a sample file, the command stops at the old one.
-Move it out of the folder by hand, then run the command again.
+Only the [separate operator command](tools/compare/README.md#compare-with-putio)
+contacts put.io. It changes a test account. The gate uses local emulators and
+a fake transport, and the emulator itself always runs offline.
 
 ## Releases
 
-A merge into `main` that changes the program releases it through Homebrew. The
+Automatic releases are paused. The
 title of the pull request decides the version and becomes a line of the public
 notes, so write it for a stranger:
 
@@ -67,7 +76,7 @@ notes, so write it for a stranger:
 | A `!` after any type, such as `feat!: ...` | Breaking: a new second number before 1.0.0, a new first number after it |
 | Every other type, or the scope `deps` | None |
 
-Work on `xtask`, tests and CI uses another type. Give a revert of a released
+Work on tools, tests and CI uses another type. Give a revert of a released
 change a `fix:` title. Numbers such as `(#12)` are cut. A title with a link, a
 mention or the name of a put.io repository that is not public stays out of the
 notes, and still counts for the version.
@@ -89,7 +98,7 @@ To take a bad version back:
    the formula.
 3. Merge the fix and run the workflow on `main`. Its `plan` job must print a new
    version. Without one, the next release run puts the bad formula back. A
-   change of `Cargo.lock` alone makes no version.
+    change of tooling alone makes no version.
 4. Set the variable to `on` and run the workflow again.
 
 ## The npm package
@@ -100,12 +109,13 @@ This packs the archives of a release and uses the packages in an empty folder:
 
 ```sh
 npm --prefix npm ci && npm --prefix npm run build
-cargo xtask release npm <version> <folder>
+node tools/release/main.mjs npm <version> <folder>
 ```
 
 ## Sample files
 
-`cargo xtask clips` makes the sample video again. It needs `ffmpeg`.
+`node tools/clips.mjs` makes the sample video again. It needs `ffmpeg` and
+`ffprobe`. Run `node --test tests/assets.test.mjs` to check the packet indexes.
 
 ## Pull requests
 

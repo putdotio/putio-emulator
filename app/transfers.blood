@@ -1,0 +1,619 @@
+namespace putilator
+
+// These keep a test short. They say nothing about put.io.
+priv const TRANSFER_DOWNLOADS_AFTER: i64 = 2
+priv const TRANSFER_DOWNLOAD_SECONDS: i64 = 10
+priv const TRANSFER_COMPLETING_SECONDS: i64 = 2
+priv const TRANSFER_FAILS_AT_PERCENT: i64 = 50
+priv const TRANSFER_MADE_UP_URL_LIMIT: u64 = 77
+/// Every download from this host fails.
+priv const TRANSFER_FAILING_HOST: str = "fail.example"
+priv const TRANSFER_CURSOR: str = "putemu-transfers:"
+/// Every download is this video. The size is here so that a reply does not read the asset.
+priv const TRANSFER_VIDEO: str = "counter.mp4"
+
+/// An end stays, also when a test turns the clock back.
+@derive(Copy)
+pub enum TransferEnd {
+    Active
+    Failed
+    File { id: u64, at: i64 }
+}
+
+pub struct Transfer {
+    pub id: u64 = 0,
+    /// Empty for an uploaded torrent file.
+    pub source: str = "",
+    pub name: str = "",
+    pub parent: u64 = 0,
+    /// Only for the reply. `putemu` never calls it.
+    pub callback_url: Option<str> = .None,
+    pub created_at: i64 = 0,
+    /// The time of the last retry, or of the start.
+    pub begins_at: i64 = 0,
+    pub start_micros: i64 = 0,
+    pub end: TransferEnd = .Active,
+    /// The uploaded torrent file. Its event takes it over when the transfer completes.
+    pub torrent: Option<std.bytes.Bytes> = .None,
+}
+
+/// The oldest first.
+pub struct Transfers {
+    pub items: Vec<Transfer> = [],
+    pub count: u64 = 0,
+    pub history: History = History {},
+}
+
+priv struct TransferRefused {
+    status: u16
+    kind: str
+    message: str
+    extra: str = "{}"
+}
+
+pub fn transfers_reply(mut w: World, c: Call) -> Reply {
+    match c.operation {
+        "transfers.list" => transfers_list(w, c),
+        "transfers.list.continue" => transfers_continue(w, c),
+        "transfers.count" => ok("\"count\":${w.transfers.items.len()}"),
+        "transfers.details" => transfers_details(w, c),
+        "transfers.add" => transfers_add(mut w, c),
+        "transfers.add-multi" => transfers_add_multi(mut w, c),
+        "transfers.cancel" => transfers_cancel(mut w, c),
+        "transfers.clean" => transfers_clean(mut w, c),
+        "transfers.retry" => transfers_retry(mut w, c),
+        "transfers.reannounce" => transfers_reannounce(w, c),
+        "history.list" => history_list(w, c),
+        "history.torrent" => history_torrent(w, c),
+        "history.clear" => history_clear(mut w),
+        "history.delete" => history_delete(mut w, c),
+        _ => unknown("putemu does not know ${c.operation} yet"),
+    }
+}
+
+/// Starts a transfer from an uploaded torrent file and owns its bytes from now on.
+pub fn add_torrent(mut w: World, name: str, parent: u64, now: i64, move data: std.bytes.Bytes, micros: i64 = 0) -> u64 {
+    transfers_push(mut w.transfers, Transfer {
+        name: name.clone(),
+        parent,
+        created_at: now,
+        begins_at: now,
+        start_micros: micros,
+        torrent: .Some(data),
+    })
+}
+
+/// Ends every transfer whose time has come, in the order of their ends. Call it before each
+/// request, so that a completion sees the history setting from before that request.
+pub fn settle_transfers(mut w: World, now: i64, micros: i64 = 0) {
+    // History that is off keeps nothing, so turning it on again starts from here.
+    if !w.account.history_enabled { clear_history(mut w.transfers) }
+    let due: Vec<u64> = []
+    let ends: Vec<i64> = []
+    for i in 0..w.transfers.items.len() {
+        let at = transfers_ends_at(w.transfers.items[i]) * 1_000_000 + w.transfers.items[i].start_micros
+        ends.push(at)
+        if w.transfers.items[i].end is .Active && at <= now * 1_000_000 + micros { due.push(i) }
+    }
+    due.sort_by({ (a: u64, b: u64) -> Ordering => if ends[a] == ends[b] { a.cmp(b) } else { ends[a].cmp(ends[b]) } })
+    for i in due {
+        if transfers_fails(w.transfers.items[i]) {
+            w.transfers.items[i].end = .Failed
+        } else {
+            let at = transfers_ends_at(w.transfers.items[i])
+            transfers_complete(mut w, i, at)
+        }
+    }
+}
+
+/// Active and finished transfers of the account. A failed one is finished.
+pub fn clear_transfers(mut t: Transfers, active: bool, finished: bool) {
+    t.items.retain { item => if item.end is .Active { !active } else { !finished } }
+}
+
+pub fn clear_history(mut t: Transfers) {
+    t.history.events.clear()
+}
+
+/// The uploaded bytes here. A torrent file belongs to its transfer or to its event, never to
+/// both, so nothing counts twice.
+pub fn transfer_usage(t: Transfers) -> u64 {
+    let used: u64 = 0
+    for item in t.items {
+        if item.torrent is .Some(bytes) { used += bytes.len() }
+    }
+    for event in t.history.events {
+        if event.torrent is .Some(bytes) { used += bytes.len() }
+    }
+    used
+}
+
+/// One transfer as JSON, or `null` when it is gone.
+pub fn transfer_json(w: World, id: u64, now: i64, micros: i64 = 0) -> str {
+    if transfers_index(w.transfers, id) is .Some(i) {
+        transfers_object(w, w.transfers.items[i], now, micros)
+    } else {
+        "null"
+    }
+}
+
+/// Every transfer as a client of live updates sees it.
+pub fn updates_transfers(w: World, c: Call) -> Vec<UpdatesRow> {
+    let rows: Vec<UpdatesRow> = []
+    for item in w.transfers.items {
+        rows.push(UpdatesRow { id: item.id, json: transfers_object(w, item, c.now, c.micros) })
+    }
+    rows
+}
+
+priv fn transfers_push(mut t: Transfers, move item: Transfer) -> u64 {
+    t.count += 1
+    let id: u64 = 3000 + t.count
+    item.id = id
+    t.items.push(move item)
+    id
+}
+
+priv fn transfers_index(t: Transfers, id: u64) -> Option<u64> {
+    for i in 0..t.items.len() {
+        if t.items[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn transfers_is_torrent(t: Transfer) -> bool { !t.source.contains("://") }
+
+priv fn transfers_fails(t: Transfer) -> bool {
+    if transfers_split(t.source, "://") is .Some((_, rest)) {
+        let host = transfers_before(transfers_before(transfers_before(rest, "/"), ":"), "?")
+        host == TRANSFER_FAILING_HOST
+    } else {
+        false
+    }
+}
+
+/// When it gets its end, if nobody cancels it.
+priv fn transfers_ends_at(t: Transfer) -> i64 {
+    let seconds = if transfers_fails(t) {
+        TRANSFER_DOWNLOADS_AFTER + TRANSFER_DOWNLOAD_SECONDS * TRANSFER_FAILS_AT_PERCENT / 100
+    } else {
+        TRANSFER_DOWNLOADS_AFTER + TRANSFER_DOWNLOAD_SECONDS + TRANSFER_COMPLETING_SECONDS
+    }
+    t.begins_at + seconds
+}
+
+priv fn transfers_failure(t: Transfer) -> str {
+    let url = transfers_before(t.source, "#")
+    if transfers_split(url, "?") is .Some((_, query)) {
+        let given = transfers_query(query, "reason") ?? ""
+        let reason = given.trim()
+        if !reason.is_empty() { return reason.clone() }
+    }
+    "putemu fails every download from ${TRANSFER_FAILING_HOST}"
+}
+
+/// A download is always the sample video, so its name says that it is a video.
+priv fn transfers_file_name(t: Transfer) -> str {
+    let name = std.text.ascii_lower_str(t.name)
+    if name.ends_with(".mp4") || name.ends_with(".mkv") { t.name.clone() } else { "${t.name}.mp4" }
+}
+
+/// Makes the file and, with history on, the one event of this transfer.
+priv fn transfers_complete(mut w: World, i: u64, at: i64) {
+    let name = transfers_file_name(w.transfers.items[i])
+    let wanted = w.transfers.items[i].parent
+    let parent: u64 = if file_index(w.files, wanted) is .Some(_) { wanted } else { 0 }
+    let file = uploaded_file(name, parent, at, std.bytes.Bytes.new(), w.transfers.items[i].start_micros)
+    file.asset = TRANSFER_VIDEO.clone()
+    file.crc32 = VIDEO_CRC
+    file.uploaded = false
+    let id = add_file(mut w.files, move file)
+    w.transfers.items[i].end = .File { id, at }
+    // Without an event nobody can read these bytes again, so they go away here.
+    let torrent = std.mem.take(mut w.transfers.items[i].torrent)
+    if !w.account.history_enabled { return }
+    let event = HistoryEvent {
+        file: id,
+        name: w.transfers.items[i].name.clone(),
+        size: TRANSFER_VIDEO_SIZE.to_u64(),
+        created_at: time_text(at),
+        source: w.transfers.items[i].source.clone(),
+        torrent,
+    }
+    history_push(mut w.transfers.history, move event)
+}
+
+priv fn transfers_optional(text: Option<str>) -> str {
+    if text is .Some(value) { quote(value) } else { "null" }
+}
+
+priv fn transfers_object(w: World, t: Transfer, now: i64, micros: i64) -> str {
+    let status = "IN_QUEUE"
+    let percent: i64 = 0
+    let completed: i64 = 0
+    let error = "null"
+    let file = "null"
+    let finished_at = "null"
+    let file_exists = false
+    match t.end {
+        .Failed => {
+            status = "ERROR"
+            percent = TRANSFER_FAILS_AT_PERCENT
+            error = quote(transfers_failure(t))
+        },
+        .File { id, at } => {
+            status = "COMPLETED"
+            percent = 100
+            completed = 100
+            file = "$id"
+            finished_at = quote(time_text(at))
+            file_exists = file_index(w.files, id) is .Some(_)
+        },
+        .Active => {
+            let elapsed = ((now - t.begins_at) * 1_000_000 + micros - t.start_micros) / 1000
+            let waiting = TRANSFER_DOWNLOADS_AFTER * 1000
+            let downloaded = waiting + TRANSFER_DOWNLOAD_SECONDS * 1000
+            if elapsed >= downloaded {
+                status = "COMPLETING"
+                percent = 100
+                completed = std.num.min((elapsed - downloaded) / (TRANSFER_COMPLETING_SECONDS * 10), 99)
+            } else if elapsed >= waiting {
+                status = "DOWNLOADING"
+                percent = (elapsed - waiting) / (TRANSFER_DOWNLOAD_SECONDS * 10)
+            }
+        },
+    }
+    let is_downloading = status == "DOWNLOADING"
+    let is_torrent = transfers_is_torrent(t)
+    let speed: i64 = if is_downloading { TRANSFER_VIDEO_SIZE / TRANSFER_DOWNLOAD_SECONDS } else { 0 }
+    let left: i64 = TRANSFER_DOWNLOAD_SECONDS * (100 - percent) / 100
+    let estimated = if is_downloading { "$left" } else { "null" }
+    let availability = if is_torrent { "100" } else { "null" }
+    let zero = if is_torrent { "0" } else { "null" }
+    let kind = if is_torrent { "TORRENT" } else { "URL" }
+    let done = TRANSFER_VIDEO_SIZE * percent / 100
+
+    let json = "{\"availability\":$availability,\"callback_url\":${transfers_optional(t.callback_url)},\"client_ip\":null"
+    json.push(",\"completion_percent\":$completed,\"created_at\":${quote(time_text(t.created_at))},\"created_torrent\":false")
+    json.push(",\"current_ratio\":$zero,\"down_speed\":$speed,\"download_id\":${t.id},\"downloaded\":$done")
+    json.push(",\"error_message\":$error,\"estimated_time\":$estimated,\"file_id\":$file,\"finished_at\":$finished_at")
+    json.push(",\"hash\":null,\"id\":${t.id},\"is_private\":false,\"links\":[],\"name\":${quote(t.name)}")
+    json.push(",\"peers_connected\":0,\"peers_getting_from_us\":0,\"peers_sending_to_us\":0,\"percent_done\":$percent")
+    json.push(",\"save_parent_id\":${t.parent},\"seconds_seeding\":$zero,\"simulated\":false,\"size\":${TRANSFER_VIDEO_SIZE}")
+    json.push(",\"source\":${quote(t.source)},\"started_at\":${quote(time_text(t.begins_at))},\"status\":\"$status\"")
+    json.push(",\"subscription_id\":null,\"torrent_link\":null,\"tracker\":null,\"tracker_message\":null,\"type\":\"$kind\"")
+    json.push(",\"up_speed\":0,\"uploaded\":0,\"userfile_exists\":$file_exists}")
+    json
+}
+
+priv fn transfers_parse(text: str) -> Option<u64> {
+    try { .Some(std.num.parse_u64(text)?) } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow => .None,
+    }
+}
+
+/// `.None` also stands for a size of zero, which asks for everything.
+priv fn transfers_page_size(c: Call) -> Option<u64> {
+    let text = c.query.get_cloned("per_page") ?? (c.form.get_cloned("per_page") ?? "")
+    let size = transfers_parse(text) ?? 0
+    if size > 0 { .Some(size) } else { .None }
+}
+
+/// The IDs of a text like `1,2`, or `.None` when one of them is no number.
+priv fn transfers_ids(c: Call) -> Option<Vec<u64>> {
+    let ids: Vec<u64> = []
+    let text = c.form.get_cloned("transfer_ids") ?? ""
+    for part in text.split(",") {
+        if part.is_empty() { continue }
+        let .Some(id) = transfers_parse(part.trim()) else { return .None }
+        ids.push(id)
+    }
+    .Some(ids)
+}
+
+priv fn transfers_list(w: World, c: Call) -> Reply {
+    if transfers_page_size(c) is .Some(size) {
+        return ok("${transfers_page(w, 0, size, c)},\"total\":${w.transfers.items.len()}")
+    }
+    let list = ""
+    for item in w.transfers.items {
+        if !list.is_empty() { list.push(",") }
+        list.push(transfers_object(w, item, c.now, c.micros))
+    }
+    ok("\"transfers\":[$list]")
+}
+
+priv fn transfers_continue(w: World, c: Call) -> Reply {
+    let cursor = c.form.get_cloned("cursor") ?? ""
+    if cursor.starts_with(TRANSFER_CURSOR) {
+        let place: str = cursor[TRANSFER_CURSOR.len()..cursor.len()]
+        if transfers_split(place, ":") is .Some((first, second)) {
+            if transfers_parse(first) is .Some(start) {
+                if transfers_parse(second) is .Some(size) {
+                    return ok(transfers_page(w, start, transfers_page_size(c) ?? size, c))
+                }
+            }
+        }
+    }
+    not_understood(400, "BadRequest")
+}
+
+/// The newest first. A client can send any numbers, so nothing here adds them up unchecked.
+priv fn transfers_page(w: World, start: u64, size: u64, c: Call) -> str {
+    let total = w.transfers.items.len()
+    let left: u64 = if start < total { total - start } else { 0 }
+    let shown = std.num.min(size, left)
+    let list = ""
+    for i in 0..shown {
+        if i > 0 { list.push(",") }
+        list.push(transfers_object(w, w.transfers.items[left - 1 - i], c.now, c.micros))
+    }
+    let cursor = if size < left { quote("${TRANSFER_CURSOR}${start + size}:$size") } else { "null" }
+    "\"cursor\":$cursor,\"transfers\":[$list]"
+}
+
+priv fn transfers_details(w: World, c: Call) -> Reply {
+    if transfers_index(w.transfers, c.id) is .None { return not_found() }
+    ok("\"transfer\":${transfer_json(w, c.id, c.now, c.micros)}")
+}
+
+priv fn transfers_add(mut w: World, c: Call) -> Reply {
+    let parent: Option<u64> = .None
+    if c.form.get_cloned("save_parent_id") is .Some(text) {
+        parent = transfers_parse(text)
+        if parent is .None { return invalid_value("save_parent_id") }
+    }
+    let url = c.form.get_cloned("url") ?? ""
+    let callback_url = c.form.get_cloned("callback_url")
+    let id = transfers_start(mut w, url, parent, callback_url, c.now, c.micros) catch {
+        TransferRefused { status, kind, message, extra } => return api_error_extra(status, kind, message, extra),
+    }
+    ok("\"transfer\":${transfer_json(w, id, c.now)}")
+}
+
+priv fn transfers_add_multi(mut w: World, c: Call) -> Reply {
+    let text = c.form.get_cloned("urls") ?? ""
+    let list = std.json.Value.parse(text) catch { std.json.Bad { .. } => return invalid_value("urls") }
+    if !list.is_array() { return invalid_value("urls") }
+    if list.len() > TRANSFER_MADE_UP_URL_LIMIT {
+        return api_error(403, "TOO_MANY_URLS", "These are too many addresses at once")
+    }
+    // Everything is checked before the first transfer starts.
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(wanted) {
+            if transfers_unknown_field(wanted) is .Some(name) {
+                return unknown("putemu does not know $name of a new transfer yet")
+            }
+        }
+    }
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(wanted) {
+            if !transfers_is_valid(wanted) { return invalid_value("urls") }
+        }
+    }
+    let transfers = ""
+    let errors = ""
+    for i in 0..list.len() {
+        let .Some(wanted) = list.at_view(i) else { continue }
+        let url = transfers_field_text(wanted, "url") ?? ""
+        let parent = transfers_field_number(wanted, "save_parent_id")
+        let callback_url = transfers_field_text(wanted, "callback_url")
+        match try transfers_start(mut w, url, parent, callback_url, c.now, c.micros) {
+            .Ok(id) => {
+                if !transfers.is_empty() { transfers.push(",") }
+                transfers.push(transfer_json(w, id, c.now))
+            },
+            .Err(refused) => {
+                if !errors.is_empty() { errors.push(",") }
+                errors.push("{\"error_type\":${quote(refused.kind)},\"status_code\":${refused.status},\"url\":${quote(url)}}")
+            },
+        }
+    }
+    ok("\"errors\":[$errors],\"transfers\":[$transfers]")
+}
+
+priv fn transfers_unknown_field(wanted: std.json.Value) -> Option<str> {
+    match wanted {
+        .Object { keys, .. } => {
+            for i in 0..keys.len() {
+                match keys.get(i) {
+                    "url" | "save_parent_id" | "callback_url" => {},
+                    _ => return .Some(keys.get(i).clone()),
+                }
+            }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+priv fn transfers_is_valid(wanted: std.json.Value) -> bool {
+    if wanted.get_view("save_parent_id") is .Some(parent) {
+        if !parent.is_null() && parent.as_u64() is .None { return false }
+    }
+    if wanted.get_view("callback_url") is .Some(callback) {
+        if !callback.is_null() && !callback.is_str() { return false }
+    }
+    true
+}
+
+priv fn transfers_field_text(wanted: std.json.Value, key: str) -> Option<str> {
+    if wanted.get_view(key) is .Some(value) { value.as_str() } else { .None }
+}
+
+priv fn transfers_field_number(wanted: std.json.Value, key: str) -> Option<u64> {
+    if wanted.get_view(key) is .Some(value) { value.as_u64() } else { .None }
+}
+
+priv fn transfers_start(
+    mut w: World,
+    address: str,
+    wanted: Option<u64>,
+    callback: Option<str>,
+    now: i64,
+    micros: i64,
+) -> u64 fails { TransferRefused } {
+    let url = address.trim()
+    if url.is_empty() {
+        fail TransferRefused { status: 400, kind: "EMPTY_URL", message: "The address is empty" }
+    }
+    let .Some(name) = transfers_name(url) else {
+        fail TransferRefused {
+            status: 400,
+            kind: "UNSUPPORTED_URI_SCHEME",
+            message: "Only links and magnet links can start a transfer",
+        }
+    }
+    let parent = wanted ?? default_download_folder(w.account)
+    // The root folder is always there.
+    if parent != 0 {
+        let .Some(i) = file_index(w.files, parent) else {
+            fail TransferRefused {
+                status: 404,
+                kind: "PARENT_NOT_FOUND",
+                message: "File not found.",
+                extra: "{\"file_id\":$parent}",
+            }
+        }
+        if w.files.items[i].kind != "FOLDER" {
+            fail TransferRefused {
+                status: 400,
+                kind: "PARENT_NOT_A_FOLDER",
+                message: "The ID does not belong to a folder.",
+                extra: "{\"file_id\":$parent}",
+            }
+        }
+    }
+    let callback_url: Option<str> = .None
+    if callback is .Some(text) {
+        if !text.is_empty() { callback_url = .Some(text.clone()) }
+    }
+    transfers_push(mut w.transfers, Transfer {
+        source: url.clone(),
+        name,
+        parent,
+        callback_url,
+        created_at: now,
+        begins_at: now,
+        start_micros: micros,
+    })
+}
+
+priv fn transfers_cancel(mut w: World, c: Call) -> Reply {
+    let .Some(ids) = transfers_ids(c) else { return invalid_value("transfer_ids") }
+    w.transfers.items.retain { item => !ids.contains(item.id) }
+    ok("")
+}
+
+/// Only completed transfers go. Their files and events stay.
+priv fn transfers_clean(mut w: World, c: Call) -> Reply {
+    let .Some(ids) = transfers_ids(c) else { return invalid_value("transfer_ids") }
+    let deleted: Vec<u64> = []
+    let list = ""
+    for item in w.transfers.items {
+        if item.end is .File { .. } && (ids.is_empty() || ids.contains(item.id)) {
+            if !list.is_empty() { list.push(",") }
+            list.push_u64(item.id)
+            deleted.push(item.id)
+        }
+    }
+    w.transfers.items.retain { item => !deleted.contains(item.id) }
+    ok("\"deleted_ids\":[$list]")
+}
+
+priv fn transfers_retry(mut w: World, c: Call) -> Reply {
+    let .Some(id) = transfers_parse(c.form.get_cloned("id") ?? "") else { return invalid_value("id") }
+    let .Some(i) = transfers_index(w.transfers, id) else { return not_found() }
+    if !(w.transfers.items[i].end is .Failed) {
+        return api_error(403, "Forbidden", "Only a failed transfer can start again")
+    }
+    w.transfers.items[i].end = .Active
+    w.transfers.items[i].begins_at = c.now
+    w.transfers.items[i].start_micros = c.micros
+    ok("\"transfer\":${transfer_json(w, id, c.now)}")
+}
+
+priv fn transfers_reannounce(w: World, c: Call) -> Reply {
+    let .Some(id) = transfers_parse(c.form.get_cloned("id") ?? "") else { return invalid_value("id") }
+    let .Some(i) = transfers_index(w.transfers, id) else { return not_found() }
+    if !transfers_is_torrent(w.transfers.items[i]) {
+        return api_error(400, "NOT_TORRENT", "The transfer is not a torrent")
+    }
+    if !(w.transfers.items[i].end is .Active) {
+        return api_error(400, "TORRENT_NOT_ACTIVE", "The torrent is not active")
+    }
+    ok("")
+}
+
+/// The last part of the path, or the name in a magnet link. `.None` for any other address.
+priv fn transfers_name(url: str) -> Option<str> {
+    let .Some((scheme, rest)) = transfers_split(url, ":") else { return .None }
+    let name = ""
+    match std.text.ascii_lower_str(scheme) {
+        "magnet" => {
+            if transfers_split(rest, "?") is .Some((_, query)) { name = transfers_query(query, "dn") ?? "" }
+        },
+        "http" | "https" => {
+            let path = transfers_before(rest, "?")
+            if !path.starts_with("//") { return .None }
+            // The last part that is not empty, because slashes at the end do not count.
+            let last = ""
+            for part in path.split("/") {
+                if !part.is_empty() { last = part.clone() }
+            }
+            // This part uses form syntax, so `&` and `=` end the name.
+            for field in last.split("&") {
+                if !field.is_empty() {
+                    name = transfers_decode(transfers_before(field, "="), false)
+                    break
+                }
+            }
+        },
+        _ => return .None,
+    }
+    if name.is_empty() { .Some("Download") } else { .Some(name.replace("/", "_")) }
+}
+
+priv fn transfers_split(text: str, mark: str) -> Option<(str, str)> {
+    let at = text.find(mark) catch { NotFound => return .None }
+    let before: str = text[0..at].clone()
+    let after: str = text[at + mark.len()..text.len()].clone()
+    .Some((before, after))
+}
+
+priv fn transfers_before(text: str, mark: str) -> str {
+    if transfers_split(text, mark) is .Some((before, _)) { before.clone() } else { text.clone() }
+}
+
+/// The first value of `key`.
+priv fn transfers_query(query: str, key: str) -> Option<str> {
+    for field in query.split("&") {
+        if transfers_decode(transfers_before(field, "="), true) == key && !field.is_empty() {
+            if transfers_split(field, "=") is .Some((_, value)) { return .Some(transfers_decode(value, true)) }
+            return .Some("")
+        }
+    }
+    .None
+}
+
+/// Keeps a wrong code as it is, where `std.url` would refuse the whole text.
+priv fn transfers_decode(text: str, plus_is_space: bool) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let i: u64 = 0
+    while i < text.len() {
+        let byte = text.byte(i)
+        if byte == '%' && i + 2 < text.len() {
+            if std.enc.hex_nibble(text.byte(i + 1)) is .Some(high) {
+                if std.enc.hex_nibble(text.byte(i + 2)) is .Some(low) {
+                    out.push_byte(high * 16 + low)
+                    i += 3
+                    continue
+                }
+            }
+        }
+        if byte == '+' && plus_is_space { out.push_byte(' ') } else { out.push_byte(byte) }
+        i += 1
+    }
+    std.text.from_utf8_lossy(out)
+}

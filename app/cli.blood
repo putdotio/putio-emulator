@@ -1,0 +1,648 @@
+/// The command line of `putemu` and `putilator`, the private file that tells it where an emulator
+/// runs, and the client that sends its commands there.
+///
+/// Both program names share the files and the control addresses of `putemu`, so either one can
+/// control an emulator that the other one started.
+namespace putilator
+
+const CLI_CONTROL_PREFIX: str = "/_putemu/"
+/// A file of this program is far smaller. Anything larger is not one.
+const CLI_STATE_LIMIT: u64 = 4096
+/// More than a full log.
+const CLI_REPLY_LIMIT: u64 = 67_108_864
+const CLI_READ_CHUNK: u64 = 65_536
+/// How long an emulator can stay silent, in seconds.
+const CLI_PATIENCE: i64 = 5
+const CLI_SITUATIONS: str = "expired-account, lost-file, multi-audio, one-503"
+
+/// Why a command failed, as a sentence for its reader.
+@derive(std.Eq, std.Show)
+pub struct CliError {
+    pub message: str,
+}
+
+/// Where an emulator runs, as its file says.
+@derive(std.Json)
+pub struct Running {
+    pub address: str,
+    pub secret: str,
+}
+
+@derive(cli.Command)
+pub struct CliCommon {
+    @cli.Command(help: "Print JSON, one object per line")
+    pub json: bool,
+    @cli.Command(help: "The port that the emulator uses", default: "7888", value_name: "PORT")
+    pub port: u16,
+}
+
+/// What a new emulator can have.
+@derive(cli.Command)
+pub struct CliWorld {
+    @cli.Command(help: "Sign in every device without the approve command")
+    pub approve_codes: bool,
+    @cli.Command(help: "Keep whole requests for tests, with passwords and other fields")
+    pub record: bool,
+    @cli.Command(help: "Start with expired-account, lost-file, multi-audio, one-503 or a JSON file", value_name: "NAME")
+    pub situation: Option<str>,
+}
+
+@derive(cli.Command)
+pub enum CliCommand {
+    @cli.Command(help: "Start the emulator on this machine and show its requests")
+    Start(CliWorld),
+    @cli.Command(help: "Make another emulator in the running one, with its own port and token")
+    World(CliWorld),
+    @cli.Command(help: "Break the replies of one operation, for example: fault files.list status=503")
+    Fault {
+        @cli.Command(positional: true, help: "A name from the operations command")
+        operation: str,
+        @cli.Command(positional: true, help: "status=503, delay_ms=500, bytes_per_second=50000, cut_after=1000, stall_after=1000, change_byte=1000, lose_reply, hold or hold_reply. For files.hls, file_not_reachable returns 503 with FILE_NOT_REACHABLE. For an upload also stop_upload_after=1000")
+        effect: str,
+        @cli.Command(help: "Send Retry-After with a status fault, in whole seconds (0 or more)", value_name: "SECONDS")
+        retry_after_seconds: Option<u32>,
+        @cli.Command(help: "Act only on this file, or on the list of this folder")
+        file: Option<u64>,
+        @cli.Command(help: "Act only on this HLS video, audio or subtitle segment. The first one is 1")
+        segment: Option<u64>,
+        @cli.Command(help: "How many requests it acts on. Without it, all of them")
+        times: Option<u32>,
+    },
+    @cli.Command(help: "Refuse every link to a file so far, and give the account a new download token")
+    ExpireLinks,
+    @cli.Command(help: "End every open reply and start this emulator again")
+    Reset,
+    @cli.Command(help: "End an emulator that the world command made, and free its port")
+    Close,
+    @cli.Command(help: "Sign in the device that shows this code")
+    Approve {
+        @cli.Command(positional: true, help: "The code on the screen of the device")
+        code: str,
+    },
+    @cli.Command(help: "Show the requests so far")
+    Log {
+        @cli.Command(help: "Show only requests and options that the emulator does not know")
+        unknown: bool,
+    },
+    @cli.Command(help: "List every answer and how it was checked. live: compared with put.io. documented: from public documentation, not compared. assumed: not checked")
+    Operations,
+}
+
+@derive(cli.Command)
+@cli.Command(about: "An offline put.io API emulator for building and testing clients", after_help: "Limits, sizes and dates are made up.")
+pub struct CliArgs {
+    pub common: CliCommon,
+    pub command: CliCommand,
+}
+
+/// Runs one command. `args` has no program name. `program` is the name that messages use.
+/// Returns the exit code: 0, 1 for a failure, or 2 for a command line that makes no sense.
+pub fn cli(args: Vec<str>, program: str) -> u8
+    needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Random, std.sys.Signals, std.sys.Poll } {
+    try {
+        let parsed = cli_parse(args, program)?
+        cli_run(parsed, program)?
+    } catch {
+        cli.Usage { message, code, .. } => cli_show_usage(message, if args.is_empty() { 2 } else { code }),
+        CliError { message } => {
+            std.sys.Stdio.eprintln("$program: $message")
+            1
+        },
+    }
+}
+
+priv fn cli_parse(args: Vec<str>, program: str) -> CliArgs fails { cli.Usage } {
+    cli.parse_versioned<CliArgs>(program, "$program ${VERSION}", cli_words(args))?
+}
+
+/// `help fault` asks for the same page as `fault --help`, and so does no word at all.
+priv fn cli_words(args: Vec<str>) -> Vec<str> {
+    if args.is_empty() {
+        return ["--help"]
+    }
+    if args[0] != "help" {
+        return args.clone()
+    }
+    let words: Vec<str> = args.slice(1, args.len())
+    words.push("--help")
+    words
+}
+
+/// Help and the version are output. Everything else is a complaint.
+priv fn cli_show_usage(message: str, code: u8) -> u8 needs { std.sys.Stdio } {
+    if code != 0 {
+        std.sys.Stdio.eprintln(message.trim_end())
+        return code
+    }
+    try {
+        let _ = cli_write(message)?
+        0
+    } catch {
+        CliError { message: reason } => {
+            std.sys.Stdio.eprintln(reason)
+            1
+        },
+    }
+}
+
+priv fn cli_run(args: CliArgs, program: str) -> u8
+    needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Random, std.sys.Signals, std.sys.Poll }
+    fails { CliError, cli.Usage } {
+    let json: bool = args.common.json
+    let port: u16 = args.common.port
+    match args.command {
+        .Start(options) => {
+            let world = cli_world_options(options)?
+            return serve(port, json, world)
+        },
+        .World(options) => {
+            let world = cli_world_options(options)?
+            let started = cli_ask(port, program, "POST", "world", world)?
+            cli_say(json, started, cli_world_text(started))?
+        },
+        .Fault { operation, effect, retry_after_seconds, file, segment, times } => {
+            let fault = cli_fault_body(operation, effect, retry_after_seconds, file, segment, times)?
+            let reply = cli_ask(port, program, "POST", "fault", fault)?
+            cli_say(json, reply, "$operation is broken now. End it with: $program reset --port $port\n")?
+        },
+        .ExpireLinks => {
+            let reply = cli_ask(port, program, "POST", "links/expire", "")?
+            cli_say(json, reply, "The links to files on port $port no longer work\n")?
+        },
+        .Reset => {
+            let reply = cli_ask(port, program, "POST", "reset", "")?
+            cli_say(json, reply, "The emulator on port $port is new again\n")?
+        },
+        .Close => {
+            let reply = cli_ask(port, program, "POST", "close", "")?
+            cli_say(json, reply, "The emulator on port $port is closed\n")?
+        },
+        .Approve { code } => {
+            let reply = cli_ask(port, program, "POST", "approve", "{\"code\":${quote(code)}}")?
+            cli_say(json, reply, "Signed in the device with code $code\n")?
+        },
+        .Log { unknown } => {
+            let reply = cli_ask(port, program, "GET", "log", "")?
+            let has_reader = cli_write(cli_log_text(reply, unknown, json, program))?
+            let dropped = cli_number(reply, "dropped") ?? 0
+            if has_reader && dropped > 0 {
+                std.sys.Stdio.eprintln("$program: $dropped older requests are gone from the log")
+            }
+        },
+        .Operations => {
+            let _ = cli_write(cli_operations_text(json)?)?
+        },
+    }
+    0
+}
+
+// Output
+
+/// Writes `text` and says whether somebody still reads. A reader that left, as `head` does, is no
+/// failure.
+priv fn cli_write(text: str) -> bool needs { std.sys.Stdio } fails { CliError } {
+    try {
+        std.sys.Stdio.write_out_no_sigpipe(text)?
+        true
+    } catch {
+        std.sys.IoError { kind: std.sys.IoKind.BrokenPipe, .. } => false,
+        std.sys.IoError { kind, .. } => fail CliError { message: "cannot write the output: $kind" },
+    }
+}
+
+/// Shows the reply itself with `--json`, or else `text`, which ends with its own newline.
+priv fn cli_say(json: bool, reply: std.json.Value, text: str) needs { std.sys.Stdio } fails { CliError } {
+    let _ = if json { cli_write("$reply\n")? } else { cli_write(text)? }
+}
+
+/// How to use the emulator that `started` describes, a line for each value. `serve` can print it too.
+pub fn cli_world_text(started: std.json.Value) -> str {
+    let url = cli_text(started, "url")
+    let token = cli_text(started, "token")
+    let video = cli_text(started, "video")
+    "put.io API emulator runs at $url\nSigned-in token: $token\nPlay a video in your browser: $video\n"
+}
+
+priv fn cli_log_text(reply: std.json.Value, only_unknown: bool, json: bool, program: str) -> str {
+    let out = ""
+    let .Some(requests) = reply.get_view("requests") else { return out }
+    for i in 0..requests.len() {
+        if requests.at_view(i) is .Some(entry) {
+            if !only_unknown || cli_is_true(entry, "unknown") {
+                let line = if json { std.json.encode(entry) } else { cli_request_line(entry, program) }
+                out.push(line)
+                out.push("\n")
+            }
+        }
+    }
+    out
+}
+
+/// One request of the log as a line without a newline. `serve` can print it too.
+pub fn cli_request_line(entry: std.json.Value, program: str) -> str {
+    let out = match cli_number(entry, "status") {
+        .Some(status) => "$status ",
+        .None => "--- ",
+    }
+    out.push(cli_pad(cli_text(entry, "method"), 4))
+    out.push(" ")
+    let operation = cli_text(entry, "operation")
+    if operation.is_empty() {
+        out.push(cli_text(entry, "path"))
+        out.push("  <- $program does not know this request")
+    } else {
+        out.push(operation)
+    }
+    if cli_number(entry, "file") is .Some(file) {
+        out.push(" $file")
+    }
+    if cli_number(entry, "segment") is .Some(segment) {
+        out.push(" segment $segment")
+    }
+    let ignored = cli_unknown_options(entry)
+    if !ignored.is_empty() {
+        let names = std.text.join(ignored, ", ")
+        out.push("  <- $program ignored $names")
+    } else if cli_is_true(entry, "unknown") && !operation.is_empty() {
+        out.push("  <- $program does not know a part of this request")
+    }
+    if entry.get_view("fault") is .Some(fault) {
+        out.push(cli_fault_text(fault))
+    }
+    out
+}
+
+priv fn cli_unknown_options(entry: std.json.Value) -> Vec<str> {
+    let names: Vec<str> = []
+    let .Some(options) = entry.get_view("unknown_options") else { return names }
+    for i in 0..options.len() {
+        if options.at_view(i) is .Some(option) {
+            if option.as_str() is .Some(name) {
+                names.push(name.clone())
+            }
+        }
+    }
+    names
+}
+
+/// What a fault did: a name such as `hold`, or a name with its number such as `status=503`.
+priv fn cli_fault_text(fault: std.json.Value) -> str {
+    match fault {
+        .Str { value } => "  <- fault $value",
+        .Object { keys, values } => {
+            let out = ""
+            for i in 0..keys.len() {
+                let name = keys.get(i)
+                let value = values.get(i)
+                out.push("  <- fault $name=$value")
+            }
+            out
+        },
+        .Null | .Bool { .. } | .Number { .. } | .List { .. } => "",
+    }
+}
+
+priv fn cli_operations_text(json: bool) -> str fails { CliError } {
+    let out = ""
+    let known = operations()
+    if !json {
+        for operation in known {
+            out.push(cli_pad(operation.evidence, 10))
+            out.push(" ")
+            out.push(cli_pad(operation.name, 28))
+            out.push(" ")
+            out.push(cli_pad(operation.method, 6))
+            out.push(" ")
+            out.push(operation.path)
+            out.push("\n")
+        }
+        return out
+    }
+    let list = try { std.json.Value.parse(operations_json(known))? } catch {
+        std.json.Bad { .. } => fail CliError { message: "cannot read the list of operations" },
+    }
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(operation) {
+            out.push(std.json.encode(operation))
+            out.push("\n")
+        }
+    }
+    out
+}
+
+priv fn cli_pad(text: str, width: u64) -> str {
+    let out = text.clone()
+    while out.len() < width {
+        out.push(" ")
+    }
+    out
+}
+
+priv fn cli_text(value: std.json.Value, name: str) -> str {
+    let .Some(found) = value.get_view(name) else { return "" }
+    found.as_str() ?? ""
+}
+
+priv fn cli_number(value: std.json.Value, name: str) -> Option<u64> {
+    let .Some(found) = value.get_view(name) else { return .None }
+    found.as_u64()
+}
+
+priv fn cli_is_true(value: std.json.Value, name: str) -> bool {
+    let .Some(found) = value.get_view(name) else { return false }
+    found.as_bool() ?? false
+}
+
+// Bodies
+
+/// The JSON that both `serve` and the control `world` take. `situation` is a name, or the content
+/// of a file, because the emulator itself never opens one.
+priv fn cli_world_options(options: CliWorld) -> str needs { std.sys.Fs } fails { cli.Usage } {
+    let body = "{\"approve_codes\":${options.approve_codes},\"record\":${options.record}"
+    if options.situation is .Some(name) {
+        let situation = cli_situation(name)?
+        body.push(",\"situation\":$situation")
+    }
+    body.push("}")
+    body
+}
+
+/// A known name comes before a file with the same name. The emulator checks the content.
+priv fn cli_situation(name: str) -> str needs { std.sys.Fs } fails { cli.Usage } {
+    match name {
+        "expired-account" | "lost-file" | "multi-audio" | "one-503" => return quote(name),
+        _ => {},
+    }
+    let text = try { std.sys.Fs.read_text(name)? } catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => fail cli.refuse("error: $name is not a file or a situation: ${CLI_SITUATIONS}"),
+    }
+    let content = try { std.json.Value.parse(text)? } catch {
+        std.json.Bad { at, .. } => fail cli.refuse("error: $name is not JSON. Look at byte $at"),
+    }
+    if !content.is_object() {
+        fail cli.refuse("error: $name has to be a JSON object")
+    }
+    std.json.encode(content)
+}
+
+priv fn cli_fault_body(
+    operation: str,
+    effect: str,
+    retry_after_seconds: Option<u32>,
+    file: Option<u64>,
+    segment: Option<u64>,
+    times: Option<u32>,
+) -> str fails { CliError } {
+    let shown = cli_effect(effect)?
+    let body = "{\"operation\":${quote(operation)},\"effect\":$shown"
+    if retry_after_seconds is .Some(seconds) {
+        body.push(",\"retry_after_seconds\":$seconds")
+    }
+    if file is .Some(id) {
+        body.push(",\"file\":$id")
+    }
+    if segment is .Some(number) {
+        body.push(",\"segment\":$number")
+    }
+    if times is .Some(count) {
+        body.push(",\"times\":$count")
+    }
+    body.push("}")
+    body
+}
+
+/// `hold` is `"hold"`, and `status=503` is `{"status":503}`. The emulator knows which names fit.
+priv fn cli_effect(effect: str) -> str fails { CliError } {
+    if !effect.contains("=") {
+        return quote(effect)
+    }
+    let at: u64 = effect.find("=") ?? 0
+    let name: str = effect[0..at].clone()
+    let value: str = effect[at + 1..].clone()
+    let number: u64 = try { std.num.parse_u64(value)? } catch {
+        std.Malformed { .. } => fail CliError { message: "$name needs a whole number, not '$value'" },
+        std.Overflow => fail CliError { message: "the number of $name is too large: $value" },
+    }
+    "{${quote(name)}:$number}"
+}
+
+// The file of a running emulator
+
+/// The file that tells the other commands where the emulator on `port` runs.
+pub fn running_path(port: u16) -> str needs { std.sys.Env } fails { CliError } {
+    let cache = std.sys.Env.var_non_empty("XDG_CACHE_HOME") ?? ""
+    if cache.is_empty() {
+        let home = std.sys.Env.var_non_empty("HOME") ?? (std.sys.Env.var_non_empty("USERPROFILE") ?? "")
+        if home.is_empty() {
+            fail CliError { message: "there is no home folder to keep the running address in" }
+        }
+        cache = std.path.join(home, ".cache")
+    }
+    std.path.join(std.path.join(cache, "putemu"), "$port.json")
+}
+
+/// Tells the other commands of this user, and nobody else, about an emulator that listens on
+/// `port`. It replaces the file of an earlier one, or a link in its place, and returns the path.
+pub fn save_running(port: u16, secret: str) -> str needs { std.sys.Env, std.sys.Fs } fails { CliError } {
+    let path = running_path(port)?
+    if !cli_is_secret(secret) {
+        fail CliError { message: "the secret of an emulator has only letters and digits" }
+    }
+    let text = std.json.encode(Running { address: "127.0.0.1:$port", secret: secret.clone() })
+    try { cli_write_private(path, text)? } catch {
+        std.sys.IoError { kind, .. } => fail CliError { message: "cannot write $path: $kind" },
+    }
+    path
+}
+
+/// Removes the file of an emulator that ends. Another one can own the port by then, so a file with
+/// another secret stays. A file that is gone is no failure.
+pub fn remove_running(port: u16, secret: str) needs { std.sys.Env, std.sys.Fs } fails { CliError } {
+    let path = running_path(port)?
+    let text = try { cli_read_private(path)? } catch {
+        std.sys.IoError { kind: std.sys.IoKind.NotFound, .. } => return,
+        std.sys.IoError { kind, .. } => fail CliError { message: "cannot remove $path: $kind" },
+    }
+    let .Some(running) = cli_running(text, port) else { return }
+    if running.secret != secret {
+        return
+    }
+    try { std.sys.Fs.remove(path)? } catch {
+        std.sys.IoError { kind: std.sys.IoKind.NotFound, .. } => return,
+        std.sys.IoError { kind, .. } => fail CliError { message: "cannot remove $path: $kind" },
+    }
+}
+
+/// Finds the emulator on `port`. A file that others can read or change is not trusted.
+pub fn find_running(port: u16, program: str) -> Running needs { std.sys.Env, std.sys.Fs } fails { CliError } {
+    let path = running_path(port)?
+    let text = try { cli_read_private(path)? } catch {
+        std.sys.IoError { kind: std.sys.IoKind.NotFound, .. } => fail cli_not_running(port, program),
+        std.sys.IoError { kind: std.sys.IoKind.NotPermitted, .. } => fail CliError { message: "other users can open $path. Remove it and start the emulator again" },
+        std.sys.IoError { kind, .. } => fail CliError { message: "cannot read $path: $kind" },
+    }
+    let .Some(running) = cli_running(text, port) else {
+        fail CliError { message: "$path does not describe an emulator on port $port. Remove it and start the emulator again" }
+    }
+    running
+}
+
+/// A new file takes the place of the old one in one step, so nobody reads half of it and no link
+/// is followed. Only this user can open it from its first byte on.
+priv fn cli_write_private(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let folder: str = std.path.parent(path) ?? "."
+    if !std.sys.Fs.exists(folder)? {
+        std.sys.Fs.make_dir_all(std.path.parent(folder) ?? ".")?
+        try { std.sys.Fs.create_dir_mode(folder, 0o700u32)? } catch {
+            // Another start can make it at the same moment.
+            std.sys.IoError { kind: std.sys.IoKind.Exists, .. } => {
+                if !std.sys.Fs.exists(folder)? { fail std.sys.io(std.sys.IoKind.NotFound, folder) }
+            },
+            e => fail e,
+        }
+    }
+    let staged: std.sys.AtomicFile = std.sys.AtomicFile.create(path, 0o600u32)?
+    let failed: Option<std.sys.IoError> = try {
+        std.sys.AtomicFile.write_all(staged, text)?
+        Option.None
+    } catch {
+        e => Option.Some(e),
+    }
+    match failed {
+        .Some(e) => {
+            std.sys.AtomicFile.abort(move staged)
+            fail e
+        },
+        .None => std.sys.AtomicFile.commit(move staged)?,
+    }
+}
+
+/// Reads a small file that is no link. It fails `NotPermitted` when others have a permission on it.
+/// The check and the content come from the same open file.
+priv fn cli_read_private(path: str) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd: std.os.Fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let stat = std.sys.Fs.stat_fd(fd)?
+    if cli_is_shared(stat.mode) {
+        fail std.sys.io(std.sys.IoKind.NotPermitted, path)
+    }
+    std.sys.Fs.read_regular_bounded_fd(fd, CLI_STATE_LIMIT)?
+}
+
+/// Whether anybody but the owner has a permission.
+priv fn cli_is_shared(mode: u16) -> bool {
+    let others: u16 = 0o077
+    (mode & others) != 0
+}
+
+/// The emulator that `text` describes, when it is one on this machine and on `port`.
+priv fn cli_running(text: std.bytes.Bytes, port: u16) -> Option<Running> {
+    let running = try { std.json.decode_bytes<Running>(text)? } catch {
+        std.json.Bad { .. } => return .None,
+    }
+    if running.address != "127.0.0.1:$port" || !cli_is_secret(running.secret) {
+        return .None
+    }
+    .Some(running)
+}
+
+/// A secret goes into a header, so nothing else may fit in it.
+priv fn cli_is_secret(secret: str) -> bool {
+    for i in 0..secret.len() {
+        let letter: u8 = secret.byte(i)
+        let fits = (letter >= '0' && letter <= '9') || (letter >= 'a' && letter <= 'z') || (letter >= 'A' && letter <= 'Z')
+        if !fits {
+            return false
+        }
+    }
+    !secret.is_empty()
+}
+
+priv fn cli_not_running(port: u16, program: str) -> CliError {
+    CliError { message: "$program is not running on port $port. Start it with `$program start --port $port`." }
+}
+
+// The control client
+
+priv fn cli_ask(port: u16, program: str, method: str, path: str, body: str) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { CliError } {
+    let running = find_running(port, program)?
+    control_call(port, running.secret, program, method, path, body)?
+}
+
+/// Sends one control to the emulator on `port` of this machine and returns its JSON reply. `path`
+/// is the part after `/_putemu/`. The secret never goes to another machine.
+pub fn control_call(port: u16, secret: str, program: str, method: str, path: str, body: str) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock } fails { CliError } {
+    let patience = std.os.Timespec { sec: CLI_PATIENCE, nsec: 0 }
+    let fd: std.os.Fd = try { std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(patience))? } catch {
+        std.sys.IoError { .. } => fail cli_not_running(port, program),
+    }
+    defer std.sys.Net.close_quiet(move fd)
+    let reply = try {
+        std.sys.Net.send(fd, cli_control_request(port, secret, method, path, body))?
+        cli_read_reply(fd)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail CliError { message: "$program on port $port did not answer: $kind" },
+    }
+    cli_control_reply(reply, program)?
+}
+
+priv fn cli_control_request(port: u16, secret: str, method: str, path: str, body: str) -> str {
+    "$method ${CLI_CONTROL_PREFIX}$path HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nAuthorization: Bearer $secret\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body"
+}
+
+/// Reads until the emulator ends the connection. It gives up when no byte comes for a while.
+priv fn cli_read_reply(fd: std.os.Fd) -> std.bytes.Bytes needs { std.sys.Net, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Net.set_nonblocking(fd, true)?
+    let reply = std.bytes.Bytes.new()
+    let patience: u64 = CLI_PATIENCE.to_u64() * 1_000_000_000
+    let heard: u64 = std.sys.Clock.now()
+    while true {
+        let got: Option<u64> = try { Option.Some(std.sys.Net.recv_upto(fd, mut reply, CLI_READ_CHUNK)?) } catch {
+            std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. } => Option.None,
+            e => fail e,
+        }
+        match got {
+            .Some(0) => break,
+            .Some(_) => {
+                heard = std.sys.Clock.now()
+            },
+            .None => {
+                if std.sys.Clock.now() - heard >= patience {
+                    fail std.sys.io(std.sys.IoKind.TimedOut, "")
+                }
+                std.sys.Clock.sleep(std.time.millis(1))
+            },
+        }
+        if reply.len() > CLI_REPLY_LIMIT {
+            fail std.sys.io(std.sys.IoKind.Invalid, "")
+        }
+    }
+    reply
+}
+
+/// The JSON of a reply. A reply with an `error`, or with another status than 200, is a failure.
+priv fn cli_control_reply(reply: std.bytes.Bytes, program: str) -> std.json.Value fails { CliError } {
+    let text = try { reply.to_str()? } catch {
+        std.Malformed { .. } => fail CliError { message: "$program sent a reply that is not text" },
+    }
+    if !text.contains("\r\n\r\n") {
+        fail CliError { message: "$program sent an empty reply" }
+    }
+    let end: u64 = text.find("\r\n\r\n") ?? 0
+    let body: str = text[end + 4..].clone()
+    let value = try { std.json.Value.parse(body)? } catch {
+        std.json.Bad { .. } => fail CliError { message: "$program sent a reply that is not JSON" },
+    }
+    let error = cli_text(value, "error")
+    if !error.is_empty() {
+        fail CliError { message: error }
+    }
+    if !text.starts_with("HTTP/1.1 200 ") {
+        let line: u64 = text.find("\r\n") ?? 0
+        let status: str = text[0..line].clone()
+        fail CliError { message: "$program refused the command: $status" }
+    }
+    value
+}

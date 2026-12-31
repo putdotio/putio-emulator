@@ -1,0 +1,292 @@
+namespace putilator
+
+priv const UPLOAD_TEST_LIFE: u64 = 255
+
+priv fn upload_test_text(u: Uploads, blob: u64) -> str {
+    if upload_content(u, blob) is .Some(bytes) { std.text.from_utf8_lossy(bytes) } else { "<none>" }
+}
+
+priv fn upload_test_handoff(progress: Uploads.Progress) -> Uploads.Handoff fails { NotFound } {
+    if progress.state is .Ready(handoff) { handoff.clone() } else { fail NotFound {} }
+}
+
+/// Makes a file of a form with these bytes.
+priv fn upload_test_form(mut u: Uploads, name: str, bytes: [u8]) -> Uploads.Handoff fails { Uploads.Error } {
+    let turn = u.begin_form()
+    u.store(turn, bytes)?
+    u.finish_form(turn, name, 101)?
+}
+
+test "a resumable upload goes on where it stopped" {
+    let u = Uploads.with_limit(UPLOAD_TEST_LIFE, 100)
+    let created = u.create("Tide.bin", 101, 5)?
+    assert created.state is .Open
+    assert created.offset == 0 && created.length == 5
+    let address = u.address(created.id)
+    let first = u.resume(address, .Some(0))?
+    u.store(first, "ab")?
+    u.leave(first)
+
+    let probed = u.probe(address)?
+    assert probed.offset == 2 && probed.length == 5
+    assert probed.state is .Open
+    let second = u.resume(address, .Some(2))?
+    u.store(second, "c")?
+    u.store(second, b"\x00\xff")?
+    let done = u.finish_turn(second)?
+    assert done.offset == 5
+    let handoff = upload_test_handoff(done)?
+    assert handoff.name == "Tide.bin" && handoff.parent == 101 && handoff.length == 5
+    assert !handoff.is_torrent
+    let want: Vec<u8> = b"abc\x00\xff"
+    let got: Vec<u8> = u.take_bytes(handoff.blob) ?? []
+    assert std.bytes.eq(got, want)
+}
+
+test "a lost last reply leads to the same single owner" {
+    let u = Uploads.with_limit(UPLOAD_TEST_LIFE, 100)
+    let id = u.create("Tide.bin", 101, 3)?.id
+    let address = u.address(id)
+    let turn = u.resume(address, .Some(0))?
+    u.store(turn, "abc")?
+    // The connection broke before its end, so nobody has made a file.
+    let ready = upload_test_handoff(u.probe(address)?)?
+    let again = upload_test_handoff(u.probe(address)?)?
+    assert ready.blob == again.blob
+    assert u.stored() == 3
+
+    let made = u.made(id, .File(7))?
+    assert made.state is .Made(.File(7))
+    assert (try u.made(id, .File(8))) is .Err(.NotReady)
+    let probed = u.probe(address)?
+    assert probed.offset == 3
+    assert probed.state is .Made(.File(7))
+
+    assert (try u.resume(address, .Some(0))) is .Err(.WrongOffset)
+    let last = u.resume(address, .Some(3))?
+    let done = u.finish_turn(last)?
+    assert done.state is .Made(.File(7))
+    assert (try u.store(last, "x")) is .Err(.TooLong)
+    assert u.stored() == 3
+    assert upload_test_text(u, ready.blob) == "abc"
+}
+
+test "only the last turn can add bytes" {
+    let u = Uploads.with_limit(UPLOAD_TEST_LIFE, 100)
+    let address_id = u.create("Tide.bin", 101, 5)?.id
+    let address = u.address(address_id)
+    let old = u.resume(address, .Some(0))?
+    u.store(old, "ab")?
+    let newer = u.resume(address, .Some(2))?
+    assert (try u.store(old, "xxx")) is .Err(.Superseded)
+    assert (try u.finish_turn(old)) is .Err(.Superseded)
+    // The old connection hears late that it is gone.
+    u.leave(old)
+    u.store(newer, "cd")?
+    let _ = u.probe(address)?
+    assert (try u.store(newer, "e")) is .Err(.Superseded)
+    let last = u.resume(address, .Some(4))?
+    u.store(last, "e")?
+    let handoff = upload_test_handoff(u.finish_turn(last)?)?
+    assert upload_test_text(u, handoff.blob) == "abcde"
+    assert (try u.finish_turn(newer)) is .Err(.Superseded)
+}
+
+test "a wrong offset takes no turn" {
+    let u = Uploads.with_limit(UPLOAD_TEST_LIFE, 100)
+    let address_id = u.create("Tide.bin", 101, 3)?.id
+    let address = u.address(address_id)
+    let turn = u.resume(address, .Some(0))?
+    u.store(turn, "a")?
+    assert (try u.resume(address, .Some(0))) is .Err(.WrongOffset)
+    assert (try u.resume(address, .Some(3))) is .Err(.WrongOffset)
+    assert (try u.resume(address, .None)) is .Err(.WrongOffset)
+    u.store(turn, "bc")?
+    let done = u.finish_turn(turn)?
+    assert done.offset == 3
+}
+
+test "an upload takes no more bytes than its client said" {
+    let u = Uploads.with_limit(UPLOAD_TEST_LIFE, 100)
+    let address_id = u.create("Tide.bin", 101, 3)?.id
+    let address = u.address(address_id)
+    let turn = u.resume(address, .Some(0))?
+    assert (try u.store(turn, "long")) is .Err(.TooLong)
+    assert u.stored() == 0
+    u.store(turn, "abc")?
+    assert (try u.store(turn, "d")) is .Err(.TooLong)
+    assert u.stored() == 3
+}
+
+test "an empty upload is ready at once" {
+    let u = Uploads.with_limit(UPLOAD_TEST_LIFE, 0)
+    let created = u.create("Empty.bin", 101, 0)?
+    let handoff = upload_test_handoff(created)?
+    assert handoff.length == 0
+    assert upload_test_text(u, handoff.blob) == ""
+    let made = u.made(created.id, .File(7))?
+    assert made.offset == 0
+    assert u.release(handoff.blob)
+    assert !u.release(handoff.blob)
+    let form = upload_test_form(mut u, "Empty.bin", "")?
+    assert upload_test_text(u, form.blob) == ""
+}
+
+test "an old address or turn never leads to a new upload" {
+    let old = Uploads.with_limit(1, 100)
+    let old_address_id = old.create("Old.bin", 101, 3)?.id
+    let old_address = old.address(old_address_id)
+    let old_turn = old.resume(old_address, .Some(0))?
+    let old_form = old.begin_form()
+
+    let u = Uploads.with_limit(2, 100)
+    let address_id = u.create("New.bin", 101, 3)?.id
+    let address = u.address(address_id)
+    let turn = u.resume(address, .Some(0))?
+    let form = u.begin_form()
+    assert old_turn.id == turn.id && old_form.id == form.id
+    assert (try u.probe(old_address)) is .Err(.NotFound)
+    assert (try u.resume(old_address, .Some(0))) is .Err(.NotFound)
+    assert (try u.store(old_turn, "x")) is .Err(.Reset)
+    assert (try u.finish_turn(old_turn)) is .Err(.Reset)
+    assert (try u.store(old_form, "x")) is .Err(.Reset)
+    assert (try u.finish_form(old_form, "Old.bin", 101)) is .Err(.Reset)
+    u.leave(old_form)
+    u.store(form, "new")?
+    assert u.finish_form(form, "New.bin", 101)?.length == 3
+}
+
+test "only the exact address finds an upload" {
+    let u = Uploads.with_limit(UPLOAD_TEST_LIFE, 100)
+    let id = u.create("Tide.bin", 101, 3)?.id
+    assert u.address(id) == "00000000000000ff-1"
+    let form = u.begin_form()
+    let wrong: Vec<str> = [
+        "",
+        "1",
+        "é",
+        "00000000000000ff-",
+        "00000000000000ff-0",
+        "00000000000000ff-01",
+        "00000000000000ff-+1",
+        "00000000000000ff-é",
+        "00000000000000FF-1",
+        "00000000000000ff-99",
+        "00000000000000ff-99999999999999999999999",
+        u.address(form.id),
+    ]
+    for address in wrong {
+        assert (try u.probe(address)) is .Err(.NotFound)
+    }
+    assert u.probe("00000000000000ff-1")?.id == id
+}
+
+test "a form that its client leaves keeps nothing" {
+    let u = Uploads.with_limit(UPLOAD_TEST_LIFE, 10)
+    for _ in 0..3 {
+        let turn = u.begin_form()
+        u.store(turn, "1234")?
+        u.store(turn, "5678")?
+        assert u.stored() == 8
+        u.leave(turn)
+        assert u.stored() == 0
+        assert (try u.store(turn, "x")) is .Err(.NotFound)
+    }
+    let turn = u.begin_form()
+    u.store(turn, "1234")?
+    let handoff = u.finish_form(turn, "Kept.bin", 101)?
+    u.leave(turn)
+    assert upload_test_text(u, handoff.blob) == "1234"
+    assert (try u.finish_form(turn, "Kept.bin", 101)) is .Err(.NotFound)
+}
+
+test "a full world takes no more bytes until an owner is gone" {
+    let u = Uploads.with_limit(UPLOAD_TEST_LIFE, 10)
+    let file = upload_test_form(mut u, "One.bin", "123456")?
+    let more = u.begin_form()
+    assert (try u.store(more, "12345")) is .Err(.NoRoom)
+    u.store(more, "1234")?
+    assert u.stored() == 10
+    u.leave(more)
+    assert (try u.create("Two.bin", 101, 5)) is .Err(.NoRoom)
+
+    // An owner that keeps the bytes itself still uses the room.
+    assert u.take_bytes(file.blob) is .Some(_)
+    assert u.take_bytes(file.blob) is .None
+    assert upload_content(u, file.blob) is .None
+    assert u.stored() == 6
+    assert u.release(file.blob)
+    assert u.stored() == 0
+    assert u.create("Two.bin", 101, 10)?.state is .Open
+}
+
+test "a resumable upload without room goes away and blocks no other" {
+    let u = Uploads.with_limit(UPLOAD_TEST_LIFE, 10)
+    let one_id = u.create("One.bin", 101, 6)?.id
+    let one = u.address(one_id)
+    let two_id = u.create("Two.bin", 101, 6)?.id
+    let two = u.address(two_id)
+    let turn_two = u.resume(two, .Some(0))?
+    u.store(turn_two, "1")?
+    let turn_one = u.resume(one, .Some(0))?
+    u.store(turn_one, "123456")?
+    assert (try u.store(turn_two, "2345")) is .Err(.NoRoom)
+    assert (try u.probe(two)) is .Err(.NotFound)
+    assert (try u.store(turn_two, "2")) is .Err(.NotFound)
+    assert u.stored() == 6
+    let handoff = upload_test_handoff(u.finish_turn(turn_one)?)?
+    assert upload_test_text(u, handoff.blob) == "123456"
+}
+
+test "a world keeps 64 MB" {
+    let u = Uploads.new(UPLOAD_TEST_LIFE)
+    assert (try u.create("Tide.bin", 101, 67_108_865)) is .Err(.NoRoom)
+    assert (try u.create("Tide.bin", 101, std.u64.MAX)) is .Err(.NoRoom)
+    assert u.create("Tide.bin", 101, 67_108_864)?.state is .Open
+}
+
+test "the bytes of a torrent count once until its last owner is gone" {
+    let u = Uploads.with_limit(UPLOAD_TEST_LIFE, 10)
+    let created = u.create("Tide.TORRENT", 101, 4)?
+    let turn = u.resume(u.address(created.id), .Some(0))?
+    u.store(turn, "1234")?
+    let handoff = upload_test_handoff(u.finish_turn(turn)?)?
+    assert handoff.is_torrent
+    let made = u.made(created.id, .Transfer(9))?
+    assert made.state is .Made(.Transfer(9))
+    assert u.stored() == 4
+    assert upload_retain(mut u, handoff.blob)
+    assert u.stored() == 4
+    assert u.release(handoff.blob)
+    assert u.stored() == 4
+    assert upload_test_text(u, handoff.blob) == "1234"
+    assert u.release(handoff.blob)
+    assert u.stored() == 0
+    assert upload_content(u, handoff.blob) is .None
+    assert !upload_retain(mut u, handoff.blob)
+    // The upload still says what it became.
+    assert u.probe(u.address(created.id))?.state is .Made(.Transfer(9))
+}
+
+test "an upload needs a name that putemu knows" {
+    let u = Uploads.with_limit(UPLOAD_TEST_LIFE, 10)
+    assert (try u.create("", 101, 1)) is .Err(.NoName)
+    assert (try u.create("a/b", 101, 1)) is .Err(.UnknownName)
+    let longest = ""
+    for _ in 0..UPLOAD_NAME_LIMIT { longest.push("a") }
+    assert u.create(longest, 101, 1)?.state is .Open
+    longest.push("a")
+    assert (try u.create(longest, 101, 1)) is .Err(.UnknownName)
+    let turn = u.begin_form()
+    u.store(turn, "1")?
+    assert (try u.finish_form(turn, "a/b", 101)) is .Err(.UnknownName)
+    u.leave(turn)
+    assert u.stored() == 0
+}
+
+test "only complete bytes can get an owner" {
+    let u = Uploads.with_limit(UPLOAD_TEST_LIFE, 10)
+    let id = u.create("Tide.bin", 101, 3)?.id
+    assert (try u.made(id, .File(7))) is .Err(.NotReady)
+    assert (try u.made(99, .File(7))) is .Err(.NotFound)
+}

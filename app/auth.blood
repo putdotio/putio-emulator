@@ -1,0 +1,412 @@
+namespace putilator
+
+/// The public API documentation names this time, in seconds.
+priv const AUTH_CODE_LIFE: i64 = 3600
+priv const AUTH_USER_ID: u64 = 1
+priv const AUTH_USERNAME: str = "robin"
+priv const AUTH_MAIL: str = "robin@example.com"
+priv const AUTH_FIRST_DATE: str = "2026-01-05T12:00:00"
+priv const AUTH_TWO_FACTOR_CODE: str = "123456"
+priv const AUTH_RESET_KEY: str = "putemu-reset-key"
+priv const AUTH_RECOVERY_CODES: u64 = 4
+
+@derive(Copy, Eq)
+pub enum AuthState {
+    /// Signed in with a password. Only a two-factor code helps from here.
+    NeedsCode
+    Active
+    SignedOut
+}
+
+pub struct AuthLogin {
+    /// Empty for the first login, which uses the token of the world.
+    pub token: str = "",
+    pub app_id: u64 = 1,
+    pub client_name: str = "putemu",
+    pub created_at: str = AUTH_FIRST_DATE,
+    pub last_used_at: Option<str> = .None,
+    pub state: AuthState = .Active,
+}
+
+/// A device code that waits. It has a token after approval.
+pub struct AuthCode {
+    pub code: str = "",
+    pub given_at: i64 = 0,
+    pub app_id: u64 = 1,
+    pub client_name: str = "",
+    pub token: Option<str> = .None,
+}
+
+/// Each code signs in once.
+pub struct AuthRecovery {
+    pub set: u64 = 0,
+    pub created_at: str = AUTH_FIRST_DATE,
+    pub used_at: Vec<Option<str>> = auth_unused_codes(),
+}
+
+/// Who is signed in, and the device codes that wait.
+pub struct Auth {
+    pub password: str = "putemu-password",
+    /// The id of a login is its place in this list, from 1.
+    pub logins: Vec<AuthLogin> = auth_first_logins(),
+    pub codes: Vec<AuthCode> = [],
+    /// How many codes there were, so that no later one repeats a used one.
+    pub codes_given: u64 = 0,
+    pub recovery: AuthRecovery = AuthRecovery {},
+}
+
+priv fn auth_unused_codes() -> Vec<Option<str>> {
+    let unused: Option<str> = .None
+    Vec.filled(AUTH_RECOVERY_CODES, move unused)
+}
+
+priv fn auth_first_logins() -> Vec<AuthLogin> {
+    let logins: Vec<AuthLogin> = []
+    logins.push(AuthLogin {})
+    logins
+}
+
+/// The scope and the login id of a token, or `("", 0)` for a stranger.
+/// Tokens of shared links are not logins, so this does not know them.
+pub fn auth_session(w: World, token: str) -> (str, u64) {
+    if token == w.download_token { return ("download", 0) }
+    for i in 0..w.auth.logins.len() {
+        let is_own = if i == 0 { token == w.token } else { token == w.auth.logins[i].token }
+        if is_own {
+            return match w.auth.logins[i].state {
+                .Active => ("account", i + 1),
+                .NeedsCode => ("two_factor", i + 1),
+                .SignedOut => ("", 0),
+            }
+        }
+    }
+    ("", 0)
+}
+
+/// Remembers when a login was used. Call it for every request with access, before its answer.
+/// The download token and shared links are not logins.
+pub fn auth_mark_used(mut w: World, scope: str, session: u64, now: i64) {
+    if scope != "account" && scope != "two_factor" { return }
+    if session == 0 || session > w.auth.logins.len() { return }
+    w.auth.logins[session - 1].last_used_at = .Some(time_text(now))
+}
+
+/// Does what the link page does. Returns false for a code that is unknown, old or used.
+pub fn approve(mut w: World, code: str, now: i64) -> bool {
+    let .Some(index) = auth_waiting(w, code, now) else { return false }
+    if w.auth.codes[index].token.is_none() {
+        let app_id = w.auth.codes[index].app_id
+        let name = w.auth.codes[index].client_name.clone()
+        let token = auth_sign_in(mut w, now, app_id, name, .Active)
+        w.auth.codes[index].token = .Some(move token)
+    }
+    true
+}
+
+/// The error for a wrong two-factor code. Account settings ask for the same code.
+pub fn auth_two_factor_error(code: str) -> Option<Reply> {
+    if code == AUTH_TWO_FACTOR_CODE { return .None }
+    .Some(api_error(400, "invalid_code", "The code is not valid"))
+}
+
+/// The caller checks first that the scope may use the operation.
+pub fn auth_reply(mut w: World, c: Call) -> Reply {
+    match c.operation {
+        "auth.code.create" => auth_create_code(mut w, c),
+        "auth.code.check" => auth_check_code(mut w, c),
+        "auth.code.link" => auth_link_device(mut w, c),
+        "auth.token.validate" => auth_validate(c),
+        "auth.login" => auth_login(mut w, c),
+        "auth.two-factor.verify" => auth_verify_code(mut w, c),
+        "auth.two-factor.generate" => auth_generate_codes(mut w, c),
+        "auth.two-factor.recovery-codes" => auth_recovery_codes(w),
+        "auth.two-factor.recovery-codes.refresh" => auth_refresh_codes(mut w, c),
+        // putilator sends no mail and answers every address the same way.
+        "auth.password.forgot" => ok(""),
+        "auth.password.reset" => auth_reset_password(mut w, c),
+        "auth.logout" => auth_logout(mut w, c),
+        "auth.apps" | "auth.apps.short-path" => auth_apps(w),
+        "auth.apps.revoke" => auth_revoke_app(mut w, c),
+        "auth.apps.icon" => Reply { content_type: "image/png", body: asset_bytes("icon.png") },
+        "auth.apps.popular" => auth_popular_apps(),
+        "auth.sessions" | "auth.sessions.short-path" => auth_sessions(w, c),
+        "auth.sessions.revoke" => auth_revoke_session(mut w, c),
+        "auth.sessions.revoke-all" => auth_revoke_others(mut w, c),
+        _ => unknown("putemu has no answer for ${c.operation}"),
+    }
+}
+
+/// The place of a code that still works.
+priv fn auth_waiting(w: World, code: str, now: i64) -> Option<u64> {
+    for i in 0..w.auth.codes.len() {
+        if w.auth.codes[i].code == code {
+            if now - w.auth.codes[i].given_at < AUTH_CODE_LIFE { return .Some(i) }
+            return .None
+        }
+    }
+    .None
+}
+
+priv fn auth_sign_in(mut w: World, now: i64, app_id: u64, name: str, state: AuthState) -> str {
+    let token = "${w.token}-${w.auth.logins.len() + 1}"
+    w.auth.logins.push(AuthLogin {
+        token: token.clone(),
+        app_id,
+        client_name: name.clone(),
+        created_at: time_text(now),
+        last_used_at: .None,
+        state,
+    })
+    token
+}
+
+priv fn auth_sign_out(mut w: World, id: u64) {
+    if id == 0 || id > w.auth.logins.len() { return }
+    w.auth.logins[id - 1].state = .SignedOut
+}
+
+/// The login of this request, or 0. The id of a shared link is not one.
+priv fn auth_own_login(c: Call) -> u64 {
+    match c.scope {
+        "account" | "two_factor" => c.session,
+        _ => 0,
+    }
+}
+
+priv fn auth_client_name(c: Call) -> str { c.query.get("client_name") ?? "Made-up app" }
+
+priv fn auth_field(c: Call, name: str) -> str { c.form.get(name) ?? "" }
+
+/// Six letters that differ for every code and stay the same on every run.
+priv fn auth_code_text(number: u64) -> str {
+    let value: u64 = (number * 7_368_787 + 123_456_789) % 308_915_776
+    let text: str = ""
+    for _ in 0..6 {
+        let letter: u8 = 'A'
+        text.push_byte(letter + (value % 26).to_u8())
+        value /= 26
+    }
+    text
+}
+
+priv fn auth_create_code(mut w: World, c: Call) -> Reply {
+    let app_id = std.num.parse_u64(c.query.get("app_id") ?? "") ?? 0
+    if app_id == 0 { return invalid_value("app_id") }
+    let code = auth_code_text(w.number * 1_000_000 + w.auth.codes_given)
+    w.auth.codes_given += 1
+    w.auth.codes.push(AuthCode {
+        code: code.clone(),
+        given_at: c.now,
+        app_id,
+        client_name: auth_client_name(c),
+        token: .None,
+    })
+    if w.approve_codes {
+        let _ = approve(mut w, code, c.now)
+    }
+    let link = "${c.base}/v2/oauth2/oob/qr/$code"
+    ok("\"code\":${quote(code)},\"qr_code_url\":${quote(link)}")
+}
+
+/// The token comes once, also when its reply gets lost.
+priv fn auth_check_code(mut w: World, c: Call) -> Reply {
+    let .Some(index) = auth_waiting(w, c.key, c.now) else { return not_found() }
+    let token = w.auth.codes[index].token.clone()
+    if token.is_some() {
+        let _ = try w.auth.codes.remove(index)
+    }
+    ok("\"oauth_token\":${std.json.encode(token)}")
+}
+
+priv fn auth_link_device(mut w: World, c: Call) -> Reply {
+    let code = std.text.ascii_upper_str(auth_field(c, "code"))
+    let .Some(index) = auth_waiting(w, code, c.now) else { return not_found() }
+    let app = auth_app_json(w.auth.codes[index].app_id, w.auth.codes[index].client_name)
+    let _ = approve(mut w, code, c.now)
+    ok("\"app\":{$app}")
+}
+
+/// This answer has no `status`.
+priv fn auth_validate(c: Call) -> Reply {
+    let scope = match c.scope {
+        "account" => "default",
+        "two_factor" => "two_factor",
+        _ => "",
+    }
+    if scope.is_empty() {
+        return json_reply(200, "{\"result\":false,\"token_id\":null,\"token_scope\":null,\"user_id\":null}")
+    }
+    json_reply(200, "{\"result\":true,\"token_id\":${c.session},\"token_scope\":${quote(scope)},\"user_id\":${AUTH_USER_ID}}")
+}
+
+/// Knows one user, by name or mail address.
+priv fn auth_login(mut w: World, c: Call) -> Reply {
+    let header = c.headers.get("authorization") ?? ""
+    let .Some(given) = auth_basic(header) else { return unauthorized() }
+    let is_user = given.0 == AUTH_USERNAME || given.0 == AUTH_MAIL
+    if !is_user || given.1 != w.auth.password { return unauthorized() }
+    let state: AuthState = if w.account.two_factor { .NeedsCode } else { .Active }
+    // A number in the path can arrive as the id.
+    let app_id = if c.key.is_empty() { c.id } else { std.num.parse_u64(c.key) ?? 1 }
+    let token = auth_sign_in(mut w, c.now, app_id, auth_client_name(c), state)
+    ok("\"access_token\":${quote(token)},\"user_id\":${AUTH_USER_ID}")
+}
+
+/// The name and the password of a `Basic` header. A password can have colons.
+priv fn auth_basic(header: str) -> Option<(str, str)> {
+    let parts = std.text.split_once(header, " ") catch { NotFound => return .None }
+    if !std.text.eq_ignore_ascii_case(parts.before, "basic") { return .None }
+    let .Some(text) = base64_text(parts.after) else { return .None }
+    let user = std.text.split_once(text, ":") catch { NotFound => return .None }
+    .Some((user.before.clone(), user.after.clone()))
+}
+
+priv fn auth_verify_code(mut w: World, c: Call) -> Reply {
+    if c.scope != "two_factor" || c.session == 0 || c.session > w.auth.logins.len() {
+        return not_understood(401, "invalid_scope")
+    }
+    let code = auth_field(c, "code")
+    if !code.contains("-") {
+        let refused = auth_two_factor_error(code)
+        if move refused is .Some(error) { return error }
+    } else if !auth_spend_code(mut w, code, c.now) {
+        return api_error(400, "code_not_found", "There is no such recovery code")
+    }
+    let app_id = w.auth.logins[c.session - 1].app_id
+    let name = w.auth.logins[c.session - 1].client_name.clone()
+    auth_sign_out(mut w, c.session)
+    let token = auth_sign_in(mut w, c.now, app_id, name, .Active)
+    ok("\"token\":${quote(token)},\"user_id\":${AUTH_USER_ID}")
+}
+
+/// `code-` and four digits.
+priv fn auth_recovery_text(set: u64, place: u64) -> str {
+    let number = (set * AUTH_RECOVERY_CODES + 1 + place) % 10_000
+    let zeros = if number < 10 { "000" } else if number < 100 { "00" } else if number < 1000 { "0" } else { "" }
+    "code-${zeros}${number}"
+}
+
+priv fn auth_spend_code(mut w: World, code: str, now: i64) -> bool {
+    for i in 0..w.auth.recovery.used_at.len() {
+        if auth_recovery_text(w.auth.recovery.set, i) == code {
+            if w.auth.recovery.used_at[i].is_some() { return false }
+            w.auth.recovery.used_at[i] = .Some(time_text(now))
+            return true
+        }
+    }
+    false
+}
+
+priv fn auth_replace_codes(mut w: World, now: i64) {
+    let set = w.auth.recovery.set + 1
+    w.auth.recovery = AuthRecovery { set, created_at: time_text(now) }
+}
+
+priv fn auth_recovery_json(w: World) -> str {
+    let codes: Vec<str> = []
+    for i in 0..w.auth.recovery.used_at.len() {
+        let code = auth_recovery_text(w.auth.recovery.set, i)
+        codes.push("{\"code\":${quote(code)},\"used_at\":${std.json.encode(w.auth.recovery.used_at[i])}}")
+    }
+    let list = std.text.join(codes, ",")
+    "\"recovery_codes\":{\"codes\":[$list],\"created_at\":${quote(w.auth.recovery.created_at)}}"
+}
+
+priv fn auth_generate_codes(mut w: World, c: Call) -> Reply {
+    auth_replace_codes(mut w, c.now)
+    let codes = auth_recovery_json(w)
+    ok("${codes},\"secret\":\"PUTEMU\",\"uri\":\"otpauth://totp/putemu:robin?secret=PUTEMU&issuer=putemu\"")
+}
+
+priv fn auth_recovery_codes(w: World) -> Reply { ok(auth_recovery_json(w)) }
+
+priv fn auth_refresh_codes(mut w: World, c: Call) -> Reply {
+    auth_replace_codes(mut w, c.now)
+    auth_recovery_codes(w)
+}
+
+/// The key of the link is always the same. Other logins stay.
+priv fn auth_reset_password(mut w: World, c: Call) -> Reply {
+    if auth_field(c, "key") != AUTH_RESET_KEY {
+        return api_error(400, "INVALID_PASSWORD_RESET_KEY", "The key is not valid")
+    }
+    let password = auth_field(c, "password")
+    if password.is_empty() { return invalid_value("password") }
+    w.auth.password = move password
+    let token = auth_sign_in(mut w, c.now, 1, "putemu", .Active)
+    ok("\"access_token\":${quote(token)}")
+}
+
+priv fn auth_logout(mut w: World, c: Call) -> Reply {
+    auth_sign_out(mut w, auth_own_login(c))
+    ok("")
+}
+
+/// The members of an app, without the braces.
+priv fn auth_app_json(id: u64, name: str) -> str {
+    "\"description\":\"A made-up app\",\"has_icon\":true,\"id\":${id},\"name\":${quote(name)},\"website\":\"https://example.com\""
+}
+
+/// Every app once, with the name of its first active login.
+priv fn auth_apps(w: World) -> Reply {
+    let seen: Vec<u64> = []
+    let apps: Vec<str> = []
+    for login in w.auth.logins {
+        if login.state == .Active && !seen.contains(login.app_id) {
+            seen.push(login.app_id)
+            apps.push("{${auth_app_json(login.app_id, login.client_name)}}")
+        }
+    }
+    let list = std.text.join(apps, ",")
+    ok("\"apps\":[$list]")
+}
+
+priv fn auth_popular_apps() -> Reply {
+    let app = auth_app_json(2, "Made-up player")
+    ok("\"apps\":[{${app},\"maker\":\"putemu\"}]")
+}
+
+priv fn auth_revoke_app(mut w: World, c: Call) -> Reply {
+    for i in 0..w.auth.logins.len() {
+        if w.auth.logins[i].app_id == c.id {
+            w.auth.logins[i].state = .SignedOut
+        }
+    }
+    ok("")
+}
+
+priv fn auth_sessions(w: World, c: Call) -> Reply {
+    let own = auth_own_login(c)
+    let clients: Vec<str> = []
+    for i in 0..w.auth.logins.len() {
+        if w.auth.logins[i].state == .Active {
+            clients.push(auth_client_json(w.auth.logins[i], i + 1, own))
+        }
+    }
+    let list = std.text.join(clients, ",")
+    ok("\"clients\":[$list]")
+}
+
+priv fn auth_client_json(login: AuthLogin, id: u64, own: u64) -> str {
+    let name = quote(login.client_name)
+    let used = std.json.encode(login.last_used_at)
+    let json = "{\"active\":${id == own},\"app_id\":${login.app_id},\"app_name\":${name},\"client_name\":${name}"
+    json.push(",\"created_at\":${quote(login.created_at)},\"id\":${id},\"ip_address\":\"192.0.2.1\"")
+    json.push(",\"last_used_at\":${used},\"note\":null,\"user_agent\":\"putemu\"}")
+    json
+}
+
+priv fn auth_revoke_session(mut w: World, c: Call) -> Reply {
+    auth_sign_out(mut w, c.id)
+    ok("")
+}
+
+priv fn auth_revoke_others(mut w: World, c: Call) -> Reply {
+    let own = auth_own_login(c)
+    for i in 0..w.auth.logins.len() {
+        if i + 1 != own {
+            w.auth.logins[i].state = .SignedOut
+        }
+    }
+    ok("")
+}

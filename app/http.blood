@@ -1,0 +1,154 @@
+namespace putilator
+
+priv fn read_head(mut c: Call, raw: [u8], h: http.RequestHead) -> Option<Reply> {
+    c.method = http.method_name(h.method)
+    c.path = http.path(raw, h)
+    let first = h.headers.off.to_u64()
+    let lines = http.text(raw, first, first + h.headers.len.to_u64()) ?? { return .Some(Reply { status: 400 }) }
+    for line in lines.split("\r\n") {
+        if line.is_empty() { continue }
+        let colon = line.find(":") ?? { return .Some(Reply { status: 400 }) }
+        let name = std.text.ascii_lower_str(line[0..colon].clone())
+        if c.headers.contains(name) {
+            match name {
+                "host" | "authorization" | "origin" | "referer" | "sec-fetch-site" |
+                "content-length" | "transfer-encoding" => return .Some(Reply { status: 400 }),
+                _ => continue,
+            }
+        }
+        c.headers.insert(move name, line[colon+1..line.len()].trim().clone())
+    }
+    if h.authority.len != 0 || !local_request(c.headers) {
+        return .Some(api_error(403, "PUTEMU_FOREIGN_REQUEST", "putemu answers only programs and web pages of this machine"))
+    }
+    let host = c.headers.get("host") ?? ""
+    c.base = "http://$host"
+    c.query = pairs(http.query_text(raw, h))
+    .None
+}
+
+priv fn bind_path(mut c: Call, op: Operation) {
+    c.operation = op.name.clone()
+    let actual = c.path.split("/")
+    let template = op.path.split("/")
+    for i in 0..template.len() {
+        if template[i] == "{id}" {
+            let value = actual[i]
+            let start = if value.starts_with("+") { 1u64 } else { 0u64 }
+            c.id = std.num.parse_u64(value[start..value.len()]) ?? 0
+        } else if template[i].starts_with("{") && c.key.is_empty() {
+            c.key = actual[i].clone()
+        }
+    }
+    c.token = request_token(c)
+}
+
+/// One decoded interval at a time, so an interrupted PATCH keeps its accepted prefix.
+priv enum Framing { Fixed, Size, Data, Separator, Trailers, Done }
+priv struct BodyReader {
+    phase: Framing = .Fixed,
+    left: u64 = 0,
+    line: std.bytes.Bytes = std.bytes.Bytes.new(),
+    trailer_bytes: u64 = 0,
+}
+
+priv enum BodyStep { Piece { start: u64, end: u64 }, More, End, Bad }
+
+priv fn body_next(mut b: BodyReader, raw: [u8], mut at: u64) -> BodyStep {
+    loop {
+        if b.phase is .Done { return .End }
+        if b.phase is .Fixed && b.left == 0 { return .End }
+        if at >= raw.len { return .More }
+        if b.phase is .Data || b.phase is .Fixed {
+            let n = std.num.min(b.left, raw.len - at)
+            let start = at
+            at += n
+            b.left -= n
+            if b.left == 0 && b.phase is .Data { b.phase = .Separator }
+            return .Piece { start, end: at }
+        }
+        let byte = raw[at]
+        at += 1
+        if b.line.len() >= 8192 { return .Bad }
+        b.line.push_byte(byte)
+        if byte != '\n' { continue }
+        let line = std.bytes.to_str(b.line.view_of()) ?? { return .Bad }
+        b.line.clear()
+        if !line.ends_with("\r\n") { return .Bad }
+        if b.phase is .Separator {
+            if line.len() != 2 { return .Bad }
+            b.phase = .Size
+        } else if b.phase is .Trailers {
+            b.trailer_bytes += line.len()
+            if b.trailer_bytes > 16384 { return .Bad }
+            if line.len() == 2 { b.phase = .Done }
+            else if !line.contains(":") { return .Bad }
+        } else {
+            let end = line.find(";") ?? (line.len() - 2)
+            if end == 0 { return .Bad }
+            for i in 0..end {
+                if !std.text.is_ascii_hexdigit(line.byte(i)) { return .Bad }
+            }
+            b.left = std.num.parse_u64_radix(line[0..end], 16) ?? { return .Bad }
+            b.phase = if b.left == 0 { .Trailers } else { .Data }
+        }
+    }
+}
+
+priv fn byte_range(header: str, length: u64) -> Option<(u64, u64)> {
+    if !header.starts_with("bytes=") { return .None }
+    let dash = header.find("-") ?? { return .None }
+    let first = header[6..dash].trim()
+    let last = header[dash+1..header.len()].trim()
+    if first.is_empty() {
+        let count = std.num.parse_u64(last) ?? { return .None }
+        return .Some((length - std.num.min(count, length), length))
+    }
+    let start = std.num.parse_u64(first) ?? { return .None }
+    if last.is_empty() { return .Some((start, length)) }
+    let inclusive = std.num.parse_u64(last) ?? { return .None }
+    if inclusive < start { return .None }
+    .Some((start, if inclusive >= length { length } else { inclusive + 1 }))
+}
+
+priv fn range_reply(mut r: Reply, header: str) {
+    let length = r.body.len()
+    r.headers.insert("cache-control", "no-cache")
+    let .Some(bounds) = byte_range(header, length) else {
+        r.headers.insert("accept-ranges", "bytes")
+        return
+    }
+    let (start, end) = bounds
+    r.headers.remove("accept-ranges")
+    if start >= end {
+        r.status = 416
+        r.headers.insert("content-range", "bytes */$length")
+        r.body.clear()
+        r.body.push_str("invalid range: failed to overlap\n")
+    } else {
+        r.status = 206
+        r.headers.insert("content-range", "bytes $start-${end - 1}/$length")
+        let part = r.body.view_range(start, end).to_vec()
+        r.body = std.bytes.Bytes.from_vec(move part)
+    }
+}
+
+priv fn response_head(r: Reply) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("HTTP/1.1 ${r.status} ${http.reason(r.status)}\r\nConnection: close\r\n")
+    if r.updates is .None && r.status != 204 && r.status != 304 {
+        out.push_str("Content-Length: ${r.body.len()}\r\n")
+    }
+    if !r.content_type.is_empty() && !r.content_type.contains("\r") && !r.content_type.contains("\n") {
+        out.push_str("Content-Type: ${r.content_type}\r\n")
+    }
+    for key in r.headers.keys_view() {
+        let name = std.text.ascii_lower_str(key)
+        if name == "content-length" || name == "connection" || name == "transfer-encoding" { continue }
+        let value = r.headers.get(key) ?? ""
+        if value.contains("\r") || value.contains("\n") { continue }
+        out.push_str("$key: $value\r\n")
+    }
+    out.push_str("\r\n")
+    move out
+}

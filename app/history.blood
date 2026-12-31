@@ -1,0 +1,112 @@
+namespace putilator
+
+priv const HISTORY_DEFAULT_PAGE: u64 = 33
+priv const HISTORY_USER_ID: u64 = 1
+priv const HISTORY_MADE_UP_DATE: str = "2026-01-05T12:00:00"
+
+/// Something that happened. It does not change, also when its transfer or its file goes away.
+pub struct HistoryEvent {
+    pub id: u64 = 0,
+    pub file: u64 = 0,
+    pub name: str = "",
+    pub size: u64 = 0,
+    pub created_at: str = "",
+    /// The friend who shared the file. Empty for a completed transfer.
+    pub shared_by: str = "",
+    pub source: str = "",
+    /// The torrent file that a client uploaded, byte for byte.
+    pub torrent: Option<std.bytes.Bytes> = .None,
+}
+
+/// The oldest first. An ID never comes back, also after a delete.
+pub struct History {
+    pub events: Vec<HistoryEvent> = [],
+    pub next_id: u64 = 1,
+}
+
+/// Every video of a new world came from a transfer or from a friend.
+pub fn seed_history(mut w: World) {
+    w.transfers.history = History {}
+    let videos: Vec<u64> = []
+    for i in 0..w.files.items.len() {
+        if w.files.items[i].kind == "VIDEO" { videos.push(i) }
+    }
+    videos.sort_by({ (a: u64, b: u64) -> Ordering => w.files.items[a].id.cmp(w.files.items[b].id) })
+    for i in videos {
+        let event = HistoryEvent {
+            file: w.files.items[i].id,
+            name: w.files.items[i].name.clone(),
+            size: file_size(w.files.items[i]),
+            created_at: HISTORY_MADE_UP_DATE.clone(),
+            shared_by: w.files.items[i].shared_by.clone(),
+            source: "https://example.com/made-up",
+        }
+        history_push(mut w.transfers.history, move event)
+    }
+}
+
+priv fn history_push(mut h: History, move event: HistoryEvent) {
+    event.id = h.next_id
+    h.next_id += 1
+    h.events.push(move event)
+}
+
+priv fn history_object(w: World, c: Call, e: HistoryEvent) -> str {
+    let shared = "\"created_at\":${quote(e.created_at)},\"file_id\":${e.file},\"id\":${e.id},\"user_id\":${HISTORY_USER_ID}"
+    if !e.shared_by.is_empty() {
+        return "{$shared,\"file_name\":${quote(e.name)},\"file_size\":${e.size},\"sharing_user_name\":${quote(e.shared_by)},\"type\":\"file_shared\"}"
+    }
+    // The link takes the token of now, because an older one can be expired.
+    let source = if e.torrent is .Some(_) {
+        "${c.base}/v2/events/${e.id}/torrent?oauth_token=${url_encode(w.download_token)}"
+    } else {
+        e.source.clone()
+    }
+    "{$shared,\"source\":${quote(source)},\"transfer_name\":${quote(e.name)},\"transfer_size\":${e.size},\"type\":\"transfer_completed\"}"
+}
+
+priv fn history_list(w: World, c: Call) -> Reply {
+    let before = transfers_parse(c.query.get_cloned("before") ?? "") ?? std.u64.MAX
+    let size = transfers_parse(c.query.get_cloned("per_page") ?? "") ?? HISTORY_DEFAULT_PAGE
+    let list = ""
+    let shown: u64 = 0
+    let has_more = false
+    let i = w.transfers.history.events.len()
+    while i > 0 {
+        i -= 1
+        if w.transfers.history.events[i].id >= before { continue }
+        if shown == size {
+            has_more = true
+            break
+        }
+        if shown > 0 { list.push(",") }
+        list.push(history_object(w, c, w.transfers.history.events[i]))
+        shown += 1
+    }
+    ok("\"events\":[$list],\"has_more\":$has_more")
+}
+
+/// The server checks the token first: one of the account or the download token of now.
+priv fn history_torrent(w: World, c: Call) -> Reply {
+    for event in w.transfers.history.events {
+        if event.id == c.id {
+            if event.torrent is .Some(bytes) {
+                let r = Reply { content_type: "application/x-bittorrent", body: bytes.clone() }
+                let name = event.name.replace("\"", "'")
+                r.headers.insert("content-disposition", "inline; filename=\"$name\"")
+                return move r
+            }
+        }
+    }
+    not_found()
+}
+
+priv fn history_clear(mut w: World) -> Reply {
+    clear_history(mut w.transfers)
+    ok("\"success\":\"OK\"")
+}
+
+priv fn history_delete(mut w: World, c: Call) -> Reply {
+    w.transfers.history.events.retain { event => event.id != c.id }
+    ok("\"success\":\"OK\"")
+}

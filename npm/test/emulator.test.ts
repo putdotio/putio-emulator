@@ -3,11 +3,11 @@ import { execFile } from "node:child_process";
 import { after, before, test } from "node:test";
 import { promisify } from "node:util";
 
-import { account, PutemuError, startPutemu } from "../src/index.ts";
+import { account, PutemuError, PutilatorError, startPutemu, startPutilator } from "../src/index.ts";
 import type { FaultEffect, Putemu, World } from "../src/index.ts";
 import { findProgram } from "../src/program.ts";
 
-const program = process.env.PUTEMU ?? "";
+const program = process.env.PUTILATOR ?? process.env.PUTEMU ?? "";
 let putemu: Putemu;
 
 before(async () => {
@@ -15,6 +15,11 @@ before(async () => {
 });
 
 after(() => putemu.stop());
+
+test("both names expose the same controller and errors", () => {
+  assert.equal(startPutilator, startPutemu);
+  assert.equal(PutilatorError, PutemuError);
+});
 
 const list = (world: World) =>
   fetch(`${world.url}/v2/files/list?parent_id=0`, {
@@ -223,7 +228,7 @@ test("says why putemu does not start", async () => {
 test("putemu ends with the process that started it", async () => {
   const code = `
     const { startPutemu } = await import(${JSON.stringify(new URL("../src/index.ts", import.meta.url).href)});
-    console.log((await startPutemu({ program: process.env.PUTEMU })).url);
+    console.log((await startPutemu({ program: process.env.PUTILATOR ?? process.env.PUTEMU })).url);
     process.exit(0);
   `;
   const run = await promisify(execFile)(process.execPath, ["--input-type=module", "-e", code]);

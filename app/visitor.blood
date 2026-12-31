@@ -1,0 +1,81 @@
+namespace putilator
+
+priv fn decimal_port(s: str) -> bool {
+    if s.is_empty() { return false }
+    for i in 0..s.len() {
+        if !std.text.is_ascii_digit(s.byte(i)) { return false }
+    }
+    (std.num.parse_u64(s) ?? 65536) <= 65535
+}
+
+priv fn local_host(host: str) -> bool {
+    if host == "[::1]" { return true }
+    if host.starts_with("[::1]:") { return decimal_port(host[6..host.len()]) }
+    let parts = host.split(":")
+    if parts.len() > 2 || (parts.len() == 2 && !decimal_port(parts[1])) { return false }
+    if parts.is_empty() { return false }
+    let name = std.text.ascii_lower_str(parts[0])
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !std.text.is_ascii_alpha(b) && !std.text.is_ascii_digit(b) && b != '.' && b != '-' { return false }
+    }
+    if name == "localhost" || name.ends_with(".localhost") { return true }
+    let octets = name.split(".")
+    if octets.len() != 4 || octets[0] != "127" { return false }
+    for part in octets {
+        if part.len() > 1 && part.starts_with("0") { return false }
+        if (std.num.parse_u64(part) ?? 256) > 255 { return false }
+    }
+    true
+}
+
+priv fn local_page(s: str) -> bool {
+    if !s.starts_with("http://") && !s.starts_with("https://") { return false }
+    let start = if s.starts_with("https:") { 8u64 } else { 7u64 }
+    let end = s.find_from("/", start) ?? s.len()
+    local_host(s[start..end])
+}
+
+priv fn local_request(headers: Map<str, str>) -> bool {
+    if !local_host(headers.get("host") ?? "") { return false }
+    let identified = false
+    for name in ["origin", "referer"] {
+        if headers.lookup(name) is .Some(value) {
+            if !local_page(value) { return false }
+            identified = true
+        }
+    }
+    identified || (headers.get("sec-fetch-site") ?? "") != "cross-site"
+}
+
+priv fn preflight(c: Call) -> Reply {
+    let r = Reply { content_type: "" }
+    r.headers.insert("access-control-allow-methods", "DELETE, GET, HEAD, OPTIONS, PATCH, POST, PUT")
+    r.headers.insert("access-control-max-age", "86400")
+    if c.headers.lookup("access-control-request-headers") is .Some(names) {
+        r.headers.insert("access-control-allow-headers", names.clone())
+    }
+    move r
+}
+
+priv fn cors(c: Call, mut r: Reply) {
+    if r.status == 416 { return }
+    let tus = c.path.starts_with("/files/") && c.method != "OPTIONS"
+    if tus { r.headers.insert("tus-resumable", "1.0.0") }
+    r.headers.insert("vary", "Origin")
+    if c.headers.lookup("origin") is .Some(origin) {
+        r.headers.insert("access-control-allow-origin", origin.clone())
+        r.headers.insert("access-control-allow-credentials", "true")
+        let exposed = if tus {
+            "Location, Putio-File-Id, Putio-Transfer-Id, Tus-Resumable, Upload-Length, Upload-Offset"
+        } else if r.headers.contains("content-range") || r.headers.contains("accept-ranges") {
+            "Content-Length,Content-Range,Accept-Ranges"
+        } else {
+            "Putio-Client-IP, Putio-Version"
+        }
+        if r.headers.contains("Retry-After") || r.headers.contains("retry-after") {
+            exposed.push(", Retry-After")
+        }
+        r.headers.insert("access-control-expose-headers", move exposed)
+    }
+}

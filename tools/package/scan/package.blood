@@ -1,0 +1,5 @@
+Package {
+    name: "putilator_scan"
+    entry: "putilator_scan.main"
+    caps: [.Env, .Fs, .Stdio]
+}

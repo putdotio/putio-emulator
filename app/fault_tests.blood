@@ -1,0 +1,415 @@
+namespace putilator
+
+priv fn fault_test_world(json: str) -> World fails { FaultRefused } {
+    World { faults: faults_from_json(json)? }
+}
+
+priv fn fault_test_add(mut w: World, json: str) fails { FaultRefused } {
+    fault_add(mut w.faults, fault_from_json(json)?)
+}
+
+/// Why a fault is refused, or an empty text.
+priv fn fault_test_reason(json: str) -> str {
+    try {
+        let _ = fault_from_json(json)?
+        ""
+    } catch { FaultRefused { reason } => reason.clone() }
+}
+
+priv fn fault_test_choose(mut w: World, operation: str) -> Chosen {
+    fault_choose(mut w, operation, FaultTarget {})
+}
+
+/// The status that a request gets from its fault, or 200.
+priv fn fault_test_status(mut w: World, operation: str, target: FaultTarget) -> u16 {
+    let chosen = fault_choose(mut w, operation, target)
+    let _ = fault_before(mut w, mut chosen)
+    if fault_reply_now(chosen, operation) is .Some(reply) { reply.status } else { 200 }
+}
+
+priv fn fault_test_list(mut w: World, folder: u64) -> u16 {
+    fault_test_status(mut w, "files.list", FaultTarget { file: .Some(folder) })
+}
+
+priv fn fault_test_target(name: str, c: Call) -> FaultTarget {
+    let known = operations()
+    for operation in known {
+        if operation.name == name { return fault_target(operation, c) }
+    }
+    FaultTarget {}
+}
+
+priv fn fault_test_control(mut w: World, method: str, name: str, json: str) -> (u16, str) {
+    let .Some(reply) = fault_control(mut w, method, name, json) else { return (404, "") }
+    (reply.status, std.text.from_utf8_lossy(reply.body))
+}
+
+test "an error acts as often as asked" {
+    let w = fault_test_world(
+        "[{\"operation\":\"files.list\",\"effect\":{\"status\":503},\"times\":2}]",
+    )?
+    assert fault_test_status(mut w, "files.start-from", FaultTarget {}) == 200
+    assert fault_test_list(mut w, 0) == 503
+    assert fault_test_list(mut w, 0) == 503
+    assert fault_test_list(mut w, 0) == 200
+}
+
+test "a new fault replaces the old one of its operation" {
+    let w = World {}
+    fault_test_add(mut w, "{\"operation\":\"files.list\",\"effect\":{\"status\":500}}")?
+    fault_test_add(mut w, "{\"operation\":\"files.list\",\"effect\":{\"status\":502}}")?
+    assert fault_test_list(mut w, 0) == 502
+    assert fault_test_list(mut w, 0) == 502
+    fault_clear(mut w.faults)
+    assert fault_test_list(mut w, 0) == 200
+}
+
+test "a status sends its Retry-After" {
+    let w = fault_test_world(
+        "[{\"operation\":\"files.list\",\"effect\":{\"status\":429},\"retry_after_seconds\":0}]",
+    )?
+    let chosen = fault_test_choose(mut w, "files.list")
+    assert fault_reply_now(chosen, "files.list").is_none()
+    assert fault_before(mut w, mut chosen)
+    let .Some(reply) = fault_reply_now(chosen, "files.list") else {
+        assert false
+        return
+    }
+    assert reply.status == 429
+    assert (reply.headers.get("Retry-After") ?? "") == "0"
+    let body = std.text.from_utf8_lossy(reply.body)
+    assert json_text(body, "error_type") == "PUTEMU_FAULT"
+    assert json_text(body, "error_message") == "A fault for files.list is on"
+    assert chosen.mark == "{\"status\":429}"
+}
+
+test "an unreachable file has its own error" {
+    let w = fault_test_world(
+        "[{\"operation\":\"files.hls\",\"effect\":\"file_not_reachable\",\"file\":1001}]",
+    )?
+    assert fault_test_status(mut w, "files.hls", FaultTarget { file: .Some(1002) }) == 200
+    let chosen = fault_choose(mut w, "files.hls", FaultTarget { file: .Some(1001) })
+    assert fault_before(mut w, mut chosen)
+    let .Some(reply) = fault_reply_now(chosen, "files.hls") else {
+        assert false
+        return
+    }
+    assert reply.status == 503
+    assert json_text(std.text.from_utf8_lossy(reply.body), "error_type") == "FILE_NOT_REACHABLE"
+}
+
+test "a delay counts only when it acts" {
+    let w = fault_test_world(
+        "[{\"operation\":\"files.list\",\"effect\":{\"delay_ms\":300},\"times\":1}]",
+    )?
+    let chosen = fault_test_choose(mut w, "files.list")
+    assert fault_delay(chosen) == 0
+    assert fault_before(mut w, mut chosen)
+    assert fault_delay(chosen) == 300
+    assert !fault_waiting(w, chosen)
+    assert fault_reply_now(chosen, "files.list").is_none()
+}
+
+test "a wrong fault is refused" {
+    let start = "{\"operation\":\"files.list\",\"effect\":"
+    let wrong: Vec<str> = [
+        "",
+        "[]",
+        "null",
+        "{\"operation\":\"files.list\"}",
+        "{\"effect\":\"hold\"}",
+        "{\"operation\":\"files.nope\",\"effect\":\"hold\"}",
+        "$start\"nothing\"}",
+        "$start\"status\"}",
+        "$start{}}",
+        "$start{\"nothing\":1}}",
+        "$start{\"hold\":1}}",
+        "$start{\"status\":503,\"delay_ms\":1}}",
+        "$start{\"status\":200}}",
+        "$start{\"status\":600}}",
+        "$start{\"status\":65936}}",
+        "$start{\"status\":\"503\"}}",
+        "$start{\"cut_after\":-1}}",
+        "$start{\"delay_ms\":4294967296}}",
+        "$start{\"bytes_per_second\":0}}",
+        "$start{\"stop_upload_after\":1}}",
+        "$start\"file_not_reachable\"}",
+        "$start\"hold\",\"time\":1}",
+        "$start\"hold\",\"times\":-1}",
+        "$start\"hold\",\"times\":1.5}",
+        "$start\"hold\",\"times\":1,\"times\":1}",
+        "$start\"hold\",\"retry_after_seconds\":0}",
+        "$start{\"status\":429},\"retry_after_seconds\":\"60\"}",
+        "$start\"hold\"} {}",
+        "$start\"hold\"",
+    ]
+    for json in wrong {
+        assert fault_test_reason(json) != ""
+    }
+    assert fault_test_reason("$start\"hold\",\"file\":null,\"segment\":null,\"times\":null}") == ""
+}
+
+test "a fault names only what a request can name" {
+    assert fault_test_reason("{\"operation\":\"account.info\",\"effect\":\"hold\",\"file\":1001}")
+        .contains("does not name one file")
+    assert fault_test_reason("{\"operation\":\"transfers.details\",\"effect\":\"hold\",\"file\":1}")
+        .contains("does not name one file")
+    assert fault_test_reason("{\"operation\":\"sharing.links.revoke\",\"effect\":\"hold\",\"file\":1}")
+        .contains("does not name one file")
+    assert fault_test_reason("{\"operation\":\"files.hls\",\"effect\":\"hold\",\"segment\":1}")
+        .contains("has no segments")
+    let segment = "{\"operation\":\"media.hls.segment\",\"effect\":\"hold\",\"segment\":"
+    assert fault_test_reason("${segment}0}").contains("from 1 to 6")
+    assert fault_test_reason("${segment}7}").contains("from 1 to 6")
+    assert fault_test_reason("${segment}6}") == ""
+    assert fault_test_reason(
+        "{\"operation\":\"media.hls.subtitle-segment\",\"effect\":\"hold\",\"segment\":2}",
+    ).contains("from 1 to 1")
+    let names: Vec<str> = [
+        "files.list",
+        "files.details",
+        "media.content",
+        "media.hls.subtitles",
+        "media.hls.audio",
+        "media.hls.audio-segment",
+        "sharing.links.create",
+        "sharing.public.url",
+    ]
+    for name in names {
+        assert fault_test_reason("{\"operation\":\"$name\",\"effect\":\"hold\",\"file\":1001}") == ""
+    }
+}
+
+test "the number of segments is that of the sample clips" {
+    let assets: Vec<str> = ["counter.json", "counter-video.json"]
+    for name in assets {
+        let text = asset_bytes(name).to_str()?
+        let segments = std.json.Cursor.new(text).field("segments")?
+        let count: u64 = 0
+        while segments.next_elem()? is .Some(_) { count += 1 }
+        assert count == FAULT_CLIP_SEGMENTS
+    }
+}
+
+test "the fault that names more comes first, and then the oldest" {
+    let w = World {}
+    let start = "{\"operation\":\"files.list\",\"effect\":"
+    fault_test_add(mut w, "$start{\"status\":500}}")?
+    fault_test_add(mut w, "$start{\"status\":501},\"file\":101,\"times\":1}")?
+    fault_test_add(mut w, "$start{\"status\":502},\"file\":102}")?
+    fault_test_add(mut w, "$start{\"status\":503},\"file\":102}")?
+    assert fault_test_list(mut w, 0) == 500
+    assert fault_test_list(mut w, 101) == 501
+    assert fault_test_list(mut w, 101) == 500
+    assert fault_test_list(mut w, 102) == 503
+    // It acts everywhere, so it replaces all of them.
+    fault_test_add(mut w, "$start{\"status\":504},\"times\":1}")?
+    assert fault_test_list(mut w, 102) == 504
+    assert fault_test_list(mut w, 102) == 200
+}
+
+test "a request names its file and its segment" {
+    let query: Map<str, str> = Map.new()
+    assert fault_test_target("files.list", Call {}).file == .Some(0)
+    query.insert("parent_id", "102")
+    assert fault_test_target("files.list", Call { query: query.clone() }).file == .Some(102)
+    query.insert("parent_id", "films")
+    assert fault_test_target("files.list", Call { query: query.clone() }).file == .Some(0)
+    query.insert("parent_id", "-1")
+    assert fault_test_target("files.list", Call { query: query.clone() }).file.is_none()
+    assert fault_test_target("files.details", Call { id: 7 }).file == .Some(7)
+    assert fault_test_target("account.info", Call {}).file.is_none()
+
+    let c = Call { key: "video-1001", path: "/hls/stream-new/video-1001/seg-5-v1-a1.ts" }
+    let target = fault_test_target("media.hls.segment", c)
+    assert target.file == .Some(1001) && target.segment == .Some(5)
+    let wrong = Call { key: "video", path: "/hls/stream-new/video/nothing.ts" }
+    let nothing = fault_test_target("media.hls.segment", wrong)
+    assert nothing.file.is_none() && nothing.segment.is_none()
+}
+
+test "one segment fails and its neighbors play" {
+    let w = fault_test_world(
+        "[{\"operation\":\"media.hls.segment\",\"effect\":{\"status\":404},\"file\":1001,\"segment\":3}]",
+    )?
+    let name = "media.hls.segment"
+    assert fault_test_status(mut w, name, FaultTarget { file: .Some(1001), segment: .Some(2) }) == 200
+    assert fault_test_status(mut w, name, FaultTarget { file: .Some(1002), segment: .Some(3) }) == 200
+    assert fault_test_status(mut w, name, FaultTarget { file: .Some(1001), segment: .Some(3) }) == 404
+}
+
+test "faults of a situation act in their order" {
+    let w = fault_test_world(
+        "[{\"operation\":\"media.content\",\"effect\":{\"cut_after\":9},\"times\":1},{\"operation\":\"media.content\",\"effect\":{\"status\":503},\"times\":1},{\"operation\":\"media.content\",\"effect\":\"lose_reply\",\"times\":1}]",
+    )?
+    // A HEAD has no bytes to cut, so the cut still waits.
+    let head = fault_test_choose(mut w, "media.content")
+    assert !fault_before(mut w, mut head)
+    assert !fault_reply(mut w, mut head, .Some(0))
+    assert head.kind == "" && head.mark == ""
+    assert w.faults.active.len() == 3
+
+    let cut = fault_test_choose(mut w, "media.content")
+    assert !fault_before(mut w, mut cut)
+    assert fault_reply(mut w, mut cut, .Some(100))
+    assert cut.kind == "cut_after" && cut.value == 9 && cut.mark == ""
+    fault_act(mut w, mut cut)
+    assert cut.mark == "{\"cut_after\":9}"
+
+    assert fault_test_status(mut w, "media.content", FaultTarget {}) == 503
+    let lost = fault_test_choose(mut w, "media.content")
+    assert fault_reply(mut w, mut lost, .Some(0))
+    assert lost.kind == "lose_reply" && lost.mark == "\"lose_reply\""
+    assert fault_test_choose(mut w, "media.content").kind == ""
+}
+
+test "only a request with the byte takes the fault" {
+    let w = fault_test_world(
+        "[{\"operation\":\"files.list\",\"effect\":{\"cut_after\":9},\"times\":1}]",
+    )?
+    let short = fault_test_choose(mut w, "files.list")
+    let long = fault_test_choose(mut w, "files.list")
+    let later = fault_test_choose(mut w, "files.list")
+    let last = fault_test_choose(mut w, "files.list")
+    assert !fault_reply(mut w, mut short, .Some(9))
+    assert fault_reply(mut w, mut long, .Some(10))
+    assert fault_test_choose(mut w, "files.list").kind == ""
+    assert !fault_reply(mut w, mut last, .Some(10))
+    // The client left before the byte.
+    fault_leave(mut w, mut long)
+    fault_leave(mut w, mut long)
+    assert fault_reply(mut w, mut later, .Some(10))
+    fault_act(mut w, mut later)
+    fault_act(mut w, mut later)
+    assert w.faults.active[0].acted == 1
+    assert w.faults.active[0].under_way == 0
+    assert fault_test_choose(mut w, "files.list").kind == ""
+}
+
+test "a reply without a known length can reach every byte" {
+    let w = fault_test_world(
+        "[{\"operation\":\"updates.open\",\"effect\":{\"stall_after\":1000}}]",
+    )?
+    let chosen = fault_test_choose(mut w, "updates.open")
+    assert fault_reply(mut w, mut chosen, .None)
+}
+
+test "a slow reply needs a byte" {
+    let w = fault_test_world(
+        "[{\"operation\":\"files.list\",\"effect\":{\"bytes_per_second\":5}}]",
+    )?
+    let empty = fault_test_choose(mut w, "files.list")
+    assert !fault_reply(mut w, mut empty, .Some(0))
+    let short = fault_test_choose(mut w, "files.list")
+    assert fault_reply(mut w, mut short, .Some(1))
+}
+
+test "a short upload does not use the fault up" {
+    let w = fault_test_world(
+        "[{\"operation\":\"uploads.append\",\"effect\":{\"stop_upload_after\":10},\"times\":1}]",
+    )?
+    let short = fault_test_choose(mut w, "uploads.append")
+    assert !fault_before(mut w, mut short)
+    assert fault_upload(mut w, mut short, .Some(10)).is_none()
+    assert !fault_reply(mut w, mut short, .Some(0))
+
+    // It did not say its length and ended too early.
+    let early = fault_test_choose(mut w, "uploads.append")
+    assert fault_upload(mut w, mut early, .None) == .Some(10)
+    assert !fault_reply(mut w, mut early, .Some(0))
+    assert early.mark == ""
+    assert w.faults.active[0].acted == 0 && w.faults.active[0].under_way == 0
+
+    let long = fault_test_choose(mut w, "uploads.append")
+    assert fault_upload(mut w, mut long, .Some(11)) == .Some(10)
+    fault_act(mut w, mut long)
+    assert long.mark == "{\"stop_upload_after\":10}"
+    assert fault_test_choose(mut w, "uploads.append").kind == ""
+}
+
+test "a held request waits for its release" {
+    let w = fault_test_world("[{\"operation\":\"files.list\",\"effect\":\"hold\",\"times\":2}]")?
+    let first = fault_test_choose(mut w, "files.list")
+    let second = fault_test_choose(mut w, "files.list")
+    assert fault_before(mut w, mut first) && fault_before(mut w, mut second)
+    assert fault_waiting(w, first) && fault_waiting(w, second)
+    assert fault_release(mut w.faults, "files.details") == 0
+    assert fault_waiting(w, first)
+    // The client of the second one leaves.
+    fault_leave(mut w, mut second)
+    assert !fault_waiting(w, second)
+    assert fault_release(mut w.faults, "files.list") == 1
+    assert !fault_waiting(w, first)
+    assert fault_release(mut w.faults, "files.list") == 0
+    assert !fault_reply(mut w, mut first, .Some(5))
+    assert first.mark == "\"hold\""
+}
+
+test "a release does not count a request that is held later" {
+    let w = fault_test_world("[{\"operation\":\"files.list\",\"effect\":\"hold\"}]")?
+    let old = fault_test_choose(mut w, "files.list")
+    assert fault_before(mut w, mut old)
+    assert fault_release(mut w.faults, "files.list") == 1
+    let later = fault_test_choose(mut w, "files.list")
+    assert fault_before(mut w, mut later)
+    fault_leave(mut w, mut old)
+    assert w.faults.active[0].waiting == 1
+    assert fault_waiting(w, later)
+    fault_clear(mut w.faults)
+    assert !fault_waiting(w, later)
+}
+
+test "a held reply waits after its work" {
+    let w = fault_test_world("[{\"operation\":\"files.list\",\"effect\":\"hold_reply\"}]")?
+    let chosen = fault_test_choose(mut w, "files.list")
+    assert !fault_before(mut w, mut chosen)
+    assert !fault_waiting(w, chosen)
+    assert fault_reply(mut w, mut chosen, .Some(0))
+    assert fault_waiting(w, chosen)
+}
+
+test "a new fault leaves a held request alone" {
+    let w = World {}
+    fault_test_add(mut w, "{\"operation\":\"files.list\",\"effect\":\"hold\"}")?
+    let held = fault_test_choose(mut w, "files.list")
+    assert fault_before(mut w, mut held)
+    fault_test_add(mut w, "{\"operation\":\"files.list\",\"effect\":{\"status\":503}}")?
+    assert fault_test_list(mut w, 0) == 503
+    assert fault_waiting(w, held)
+    assert fault_release(mut w.faults, "files.list") == 1
+    assert !fault_waiting(w, held)
+    assert fault_test_list(mut w, 0) == 503
+    assert w.faults.active.len() == 1
+}
+
+test "a request from before a reset changes no new fault" {
+    let json = "[{\"operation\":\"files.list\",\"effect\":\"hold\",\"times\":1}]"
+    let w = fault_test_world(json)?
+    let old = fault_test_choose(mut w, "files.list")
+    let held = fault_test_choose(mut w, "files.list")
+    assert fault_before(mut w, mut held)
+    w.generation += 1
+    w.faults = faults_from_json(json)?
+    assert !fault_before(mut w, mut old)
+    assert !fault_waiting(w, held)
+    let later = fault_test_choose(mut w, "files.list")
+    assert fault_before(mut w, mut later)
+    fault_leave(mut w, mut held)
+    assert w.faults.active[0].waiting == 1
+}
+
+test "the controls add, list, release and clear" {
+    let w = World {}
+    let fault = "{\"operation\":\"files.list\",\"effect\":{\"status\":429},\"retry_after_seconds\":60,\"file\":0,\"times\":1}"
+    assert fault_test_control(mut w, "POST", "fault", fault).1 == "{\"done\":true}"
+    assert fault_test_control(mut w, "GET", "fault", "").1
+        == "{\"faults\":[{\"acted\":0,\"effect\":{\"status\":429},\"file\":0,\"operation\":\"files.list\",\"retry_after_seconds\":60,\"segment\":null,\"times\":1,\"waiting\":0}]}"
+    let release = "{\"operation\":\"files.list\"}"
+    assert fault_test_control(mut w, "POST", "fault/release", release).1 == "{\"released\":0}"
+    assert fault_test_control(mut w, "POST", "fault/release", "{}").0 == 400
+    assert fault_test_control(mut w, "POST", "fault", "{}").0 == 400
+    assert w.faults.active.len() == 1
+    assert fault_test_control(mut w, "POST", "fault/clear", "").0 == 200
+    assert fault_test_control(mut w, "GET", "fault", "").1 == "{\"faults\":[]}"
+    assert fault_test_control(mut w, "GET", "log", "").0 == 404
+}

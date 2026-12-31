@@ -1,0 +1,155 @@
+namespace putilator
+
+/// The name of the operation that answers, or an empty text.
+priv fn op_test_name(method: str, path: str) -> str {
+    let ops = operations()
+    if resolve(ops, method, path) is .Some(index) {
+        return ops[index].name.clone()
+    }
+    ""
+}
+
+priv fn op_test_json(name: str) -> str {
+    let all = operations()
+    let found: Vec<Operation> = []
+    for op in move all {
+        if op.name == name {
+            found.push(move op)
+        }
+    }
+    operations_json(found)
+}
+
+priv fn op_test_evidence(evidence: str) -> u64 {
+    let ops = operations()
+    let count: u64 = 0
+    for op in ops {
+        if op.evidence == evidence {
+            count += 1
+        }
+    }
+    count
+}
+
+priv fn op_test_access(access: str) -> u64 {
+    let ops = operations()
+    let count: u64 = 0
+    for op in ops {
+        if op.access == access {
+            count += 1
+        }
+    }
+    count
+}
+
+test "operations keep the evidence of every answer" {
+    assert operations().len() == 122
+    assert op_test_evidence("live") == 58
+    assert op_test_evidence("documented") == 28
+    assert op_test_evidence("assumed") == 36
+}
+
+test "operations keep who may use them" {
+    assert op_test_access("account") == 85
+    assert op_test_access("media") == 16
+    assert op_test_access("public") == 14
+    assert op_test_access("guest") == 5
+    assert op_test_access("subtitle") == 1
+    assert op_test_access("torrent") == 1
+}
+
+test "every operation is reachable and has its own name" {
+    let ops = operations()
+    for i in 0..ops.len() {
+        let path = ops[i].path.replace("{id}", "1").replace("{", "").replace("}", "")
+        assert resolve(ops, ops[i].method, path) == .Some(i)
+        for j in (i + 1)..ops.len() {
+            assert ops[i].name != ops[j].name
+        }
+    }
+}
+
+test "resolve finds an operation by method and path" {
+    assert op_test_name("GET", "/v2/files/12/subtitles") == "files.subtitles"
+    assert op_test_name("GET", "/v2/files/12/subtitles/en") == "files.subtitles.download"
+    assert op_test_name("GET", "/v2/files/12/start-from/delete") == "files.start-from.delete"
+    assert op_test_name("POST", "/v2/files/12/start-from/delete") == "files.start-from.clear"
+    assert op_test_name("POST", "/v2/files/12/subtitles") == ""
+    assert op_test_name("GET", "/v2/files/abc/subtitles") == ""
+    assert op_test_name("GET", "/v2/files/12/subtitles/") == ""
+    assert op_test_name("GET", "/v2/files/12/nope") == ""
+    assert op_test_name("GET", "/v2/files") == ""
+    assert op_test_name("GET", "") == ""
+}
+
+test "resolve keeps both spellings of apps and sessions" {
+    assert op_test_name("GET", "/v2/oauth/grants/") == "auth.apps"
+    assert op_test_name("GET", "/v2/oauth/grants") == "auth.apps.short-path"
+    assert op_test_name("GET", "/v2/oauth/clients/") == "auth.sessions"
+    assert op_test_name("GET", "/v2/oauth/clients") == "auth.sessions.short-path"
+}
+
+test "resolve answers HEAD like GET unless it has its own operation" {
+    assert op_test_name("HEAD", "/v2/files/list") == "files.list"
+    assert op_test_name("HEAD", "/files/upload-1") == "uploads.offset"
+    assert op_test_name("GET", "/files/upload-1") == ""
+    assert op_test_name("HEAD", "/v2/files/rename") == ""
+    assert op_test_name("TRACE", "/v2/files/list") == ""
+    assert op_test_name("get", "/v2/files/list") == ""
+}
+
+test "resolve takes only ids that fit" {
+    assert op_test_name("GET", "/v2/files/0") == "files.details"
+    assert op_test_name("GET", "/v2/files/007") == "files.details"
+    assert op_test_name("GET", "/v2/files/+7") == "files.details"
+    assert op_test_name("GET", "/v2/files/18446744073709551615") == "files.details"
+    assert op_test_name("GET", "/v2/files/18446744073709551616") == ""
+    assert op_test_name("GET", "/v2/files/99999999999999999999") == ""
+    assert op_test_name("GET", "/v2/files/-1") == ""
+    assert op_test_name("GET", "/v2/files/+") == ""
+    assert op_test_name("GET", "/v2/files/") == ""
+    assert op_test_name("GET", "/v2/files/1 ") == ""
+}
+
+test "resolve needs text for every other placeholder" {
+    assert op_test_name("GET", "/v2/config/theme") == "config.get"
+    assert op_test_name("GET", "/v2/config/") == ""
+    assert op_test_name("GET", "/hls/stream/subtitle-1002/seg-1.vtt") == "media.hls.subtitle-segment"
+    assert op_test_name("GET", "/hls/stream//seg-1.vtt") == ""
+}
+
+test "the torrent of an event follows the history list" {
+    let ops = operations()
+    let .Some(index) = resolve(ops, "GET", "/v2/events/7/torrent") else {
+        assert false
+        return
+    }
+    assert ops[index].name == "history.torrent"
+    assert ops[index].access == "torrent"
+    assert ops[index].evidence == "documented"
+    assert ops[index - 1].name == "history.list"
+    assert ops[index + 1].name == "history.clear"
+    assert op_test_name("GET", "/v2/events/first/torrent") == ""
+}
+
+test "operations_json writes the objects of the old command line" {
+    assert operations_json([]) == "[]"
+    assert op_test_json("files.list.continue") == r#"[{"evidence":"live","form":{"cursor":"text","per_page":"number"},"method":"POST","name":"files.list.continue","path":"/v2/files/list/continue","query":{"per_page":"number"}}]"#
+    assert op_test_json("history.torrent") == r#"[{"evidence":"documented","form":{},"method":"GET","name":"history.torrent","path":"/v2/events/{id}/torrent","query":{}}]"#
+}
+
+test "operations_json sorts options and separates operations" {
+    let ops = operations()
+    let two: Vec<Operation> = [ops[0].clone(), ops[1].clone()]
+    assert operations_json(two) == r#"[{"evidence":"documented","form":{},"method":"GET","name":"auth.code.create","path":"/v2/oauth2/oob/code","query":{"app_id":"number","client_name":"text"}},{"evidence":"documented","form":{},"method":"GET","name":"auth.code.check","path":"/v2/oauth2/oob/code/{code}","query":{}}]"#
+    assert op_test_json("files.move") == r#"[{"evidence":"live","form":{"cursor":"text","exclude_ids":"text","file_ids":"text","parent_id":"number"},"method":"POST","name":"files.move","path":"/v2/files/move","query":{}}]"#
+}
+
+test "operations_json tells every kind of option apart" {
+    assert op_test_json("account.info").contains(r#""query":{"download_token":"strict_flag","features":"strict_flag","intercom":"strict_flag","pas":"strict_flag","platform":"text","profitwell":"strict_flag","push_token":"strict_flag","sharing":"strict_flag"}"#)
+    assert op_test_json("files.hls").contains(r#""query":{"max_subtitle_count":"integer","original":"flag","subtitle_key":{"one_of":["all"]},"subtitle_languages":"text"}"#)
+    assert op_test_json("files.start-from.set").contains(r#""form":{"time":"seconds"}"#)
+    assert op_test_json("files.upload").contains(r#""form":{"file":"file","filename":"text","parent_id":"number"}"#)
+    assert op_test_json("files.next").contains(r#""file_type":{"one_of":["FOLDER","FILE","AUDIO","VIDEO","IMAGE","ARCHIVE","PDF","TEXT","SWF"]}"#)
+    assert op_test_json("account.settings.save").contains(r#""theme":{"one_of":["dark","light","auto"]}"#)
+}

@@ -1,0 +1,725 @@
+/// Stops a package that shows something private, needs a library it should not or misses a license.
+namespace putilator_scan
+
+pub struct Refused {
+    why: str
+}
+
+@derive(Copy, Eq)
+pub enum System {
+    LinuxX64
+    LinuxArm64
+    MacosArm64
+}
+
+/// What an archive must hold.
+pub struct Expected {
+    system: System
+    folder: str
+    license: Vec<u8>
+    libraries: Vec<u8>
+    traces: Vec<str>
+}
+
+/// One member of an archive: its name and where its content is.
+pub struct Member {
+    path: str
+    link: str
+    kind: u8
+    mode: u64
+    from: u64
+    to: u64
+}
+
+const PROGRAM: str = "putilator"
+const ALIAS: str = "putemu"
+const LICENSE: str = "LICENSE"
+const LIBRARIES: str = "LIBRARY-LICENSES.txt"
+
+const HOMES: [str; 5] = ["/Users/", "/home/", "/root/", "/_work/", "/var/folders/"]
+const PRIVATE_HOSTS: [str; 3] = [".corp", ".lan", ".local"]
+/// Long enough to find them also when a program has no gap after them.
+const LONG_PRIVATE_HOSTS: [str; 4] = [".home.arpa", ".internal", ".intranet", ".ts.net"]
+const PUBLIC_HOSTS: [str; 2] = ["api.put.io", "app.put.io"]
+const TOKENS: [str; 10] = [
+    "ghp_",
+    "gho_",
+    "ghs_",
+    "ghu_",
+    "github_pat_",
+    "glpat-",
+    "npm_",
+    "ops_",
+    "xoxb-",
+    "xoxp-",
+]
+const TOKEN_LENGTH: u64 = 20
+const SYMBOLS: [str; 4] = [".symtab\0", ".debug_info\0", "_ZN4core", "_RNv"]
+const SYSTEM_LIBRARIES: [str; 3] = ["/ld-linux", "/ld-musl", "libc.so."]
+
+const MAX_ARCHIVE: u64 = 268_435_456
+const BLOCK: u64 = 512
+const REGULAR: u8 = '0'
+const SYMLINK: u8 = '2'
+const FOLDER: u8 = '5'
+
+const EHDR_SIZE: u64 = 64
+const PHDR_SIZE: u64 = 56
+const SHDR_SIZE: u64 = 64
+const DYN_SIZE: u64 = 16
+
+const MACH_HEADER_SIZE: u64 = 32
+const MACH_SEGMENT_SIZE: u64 = 72
+const MACH_SECTION_SIZE: u64 = 80
+const MACH_SYMBOL_SIZE: u64 = 16
+/// LC_BUILD_VERSION must agree with the Tahoe minimum in the formula.
+const MACOS_OLDEST: u64 = 0x001a_0000
+/// Every Mac has the libraries in these folders.
+const MACOS_LIBRARIES: [str; 2] = ["/usr/lib/", "/System/Library/"]
+
+priv fn contains(d: [u8], part: [u8]) -> bool {
+    std.bytes.find(d, 0, d.len(), part) < d.len()
+}
+
+/// Whether `size` bytes at `at` are inside `len` bytes. It cannot overflow.
+priv fn fits(len: u64, at: u64, size: u64) -> bool {
+    at <= len && size <= len - at
+}
+
+// Secrets and names of machines.
+
+priv fn is_digit(c: u8) -> bool {
+    c >= '0' && c <= '9'
+}
+
+priv fn is_upper(c: u8) -> bool {
+    c >= 'A' && c <= 'Z'
+}
+
+priv fn is_letter_or_digit(c: u8) -> bool {
+    is_digit(c) || is_upper(c) || (c >= 'a' && c <= 'z')
+}
+
+/// The part of a host, an address, a repository or a token.
+priv fn is_word(c: u8) -> bool {
+    is_letter_or_digit(c) || c == '-' || c == '.' || c == '_'
+}
+
+/// The word in lower case without dots around it.
+priv fn host_of(word: [u8]) -> std.bytes.Bytes {
+    let from: u64 = 0
+    let to = word.len()
+    while from < to && word[from] == '.' { from += 1 }
+    while to > from && word[to - 1] == '.' { to -= 1 }
+    let host = std.bytes.Bytes.with_capacity(to - from)
+    for i in from..to {
+        host.push_byte(std.text.ascii_lower(word[i]))
+    }
+    host
+}
+
+priv fn ends_with(d: [u8], end: [u8]) -> bool {
+    let n = d.len()
+    let m = end.len()
+    n >= m && std.bytes.eq(d[n - m..n], end)
+}
+
+priv fn is_private_address(host: [u8]) -> bool {
+    let parts: Vec<u64> = []
+    let value: u64 = 0
+    let digits: u64 = 0
+    let n = host.len()
+    for i in 0..=n {
+        if i == n || host[i] == '.' {
+            if digits == 0 { return false }
+            parts.push(value)
+            value = 0
+            digits = 0
+        } else {
+            if !is_digit(host[i]) { return false }
+            value = value * 10 + (host[i] - '0').to_u64()
+            digits += 1
+            if value > 255 { return false }
+        }
+    }
+    if parts.len() != 4 { return false }
+    let a = parts[0]
+    let b = parts[1]
+    a == 10 || (a == 192 && b == 168) || (a == 172 && b >= 16 && b < 32) || (a == 100 && b >= 64 && b < 128)
+}
+
+priv fn is_private_host(host: [u8]) -> bool {
+    for end in LONG_PRIVATE_HOSTS {
+        let at = std.bytes.find(host, 0, host.len(), end)
+        if at > 0 && at < host.len() { return true }
+    }
+    for end in PRIVATE_HOSTS {
+        if ends_with(host, end) { return true }
+    }
+    if is_private_address(host) { return true }
+    if !ends_with(host, ".put.io") { return false }
+    for public in PUBLIC_HOSTS {
+        if std.bytes.eq(host, public) { return false }
+    }
+    true
+}
+
+priv fn has_prefixed_token(word: [u8]) -> bool {
+    let n = word.len()
+    for start in TOKENS {
+        let from: u64 = 0
+        while from < n {
+            let at = std.bytes.find(word, from, n, start)
+            if at >= n { break }
+            let rest = at + start.len()
+            if fits(n, rest, TOKEN_LENGTH) {
+                let all = true
+                for i in rest..rest + TOKEN_LENGTH {
+                    if !is_letter_or_digit(word[i]) && word[i] != '_' { all = false }
+                }
+                if all { return true }
+            }
+            from = at + 1
+        }
+    }
+    false
+}
+
+priv fn has_web_token(word: [u8]) -> bool {
+    let n = word.len()
+    let at = std.bytes.find(word, 0, n, "eyJ")
+    let dots: u64 = 0
+    for i in at..n {
+        if word[i] == '.' { dots += 1 }
+    }
+    at < n && dots == 2
+}
+
+/// A run of exactly 20 capitals and digits that has both.
+priv fn has_capitals_token(word: [u8]) -> bool {
+    let n = word.len()
+    let run: u64 = 0
+    let digits: u64 = 0
+    for i in 0..=n {
+        if i < n && (is_upper(word[i]) || is_digit(word[i])) {
+            run += 1
+            if is_digit(word[i]) { digits += 1 }
+        } else {
+            if run == TOKEN_LENGTH && digits > 0 && digits < run { return true }
+            run = 0
+            digits = 0
+        }
+    }
+    false
+}
+
+/// The pinned Blood 0.0.28 std/unicode.blood tables contain three 20-character runs.
+/// Only an entire, byte-identical, NUL-delimited table in the program can explain a match.
+priv fn unicode_table(data: [u8], from: u64, to: u64) -> bool {
+    let a = from
+    let b = to
+    while a > 0 && b - a <= 13571 && data[a-1] != 0 { a -= 1 }
+    while b < data.len && b - a <= 13571 && data[b] != 0 { b += 1 }
+    if a == 0 || b == data.len { return false }
+    let expected = match b - a {
+        13571 => "1dc1089b7a65ce24ffc9e7c449c8639354e40bf80c05c47ebe6527a513d9f2bd",
+        1853 => "e864833d6ba771fc5597cb969cc5b28183a5fc61ec5dd76976079ea3d6ca961c",
+        _ => return false,
+    }
+    std.enc.hex_str(std.crypto.sha256(data[a..b])) == expected
+}
+
+priv fn check_word(name: str, data: [u8], from: u64, to: u64, program: bool) fails { Refused } {
+    let word = data[from..to]
+    if is_private_host(host_of(word)) {
+        fail Refused { why: "$name has a private host: ${std.text.from_utf8_lossy(word)}" }
+    }
+    // The message never shows it.
+    if has_prefixed_token(word) || has_web_token(word) ||
+        (has_capitals_token(word) && !(program && unicode_table(data, from, to))) {
+        fail Refused { why: "$name has a token" }
+    }
+}
+
+/// A program stores its messages without a gap: `the router.internal error`.
+priv fn without_internal_error(d: [u8]) -> std.bytes.Bytes {
+    let part = "internal error"
+    let n = d.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let from: u64 = 0
+    while from < n {
+        let at = std.bytes.find(d, from, n, part)
+        out.push_bytes(d[from..at])
+        if at < n {
+            out.push_byte(' ')
+            from = at + part.len()
+        } else {
+            from = n
+        }
+    }
+    out
+}
+
+/// Checks any file for a home folder, a private host or a token.
+pub fn check_bytes(name: str, content: [u8], program: bool = false) fails { Refused } {
+    for home in HOMES {
+        if contains(content, home) { fail Refused { why: "$name has a home folder" } }
+    }
+    let text = without_internal_error(content)
+    let n = text.len()
+    let from: u64 = 0
+    for i in 0..=n {
+        if i == n || !is_word(text.byte(i)) {
+            if i - from > 4 { check_word(name, text.view_of(), from, i, program)? }
+            from = i + 1
+        }
+    }
+}
+
+/// Checks a packed file for the folders and names of the machine that built it.
+pub fn check_machine(name: str, content: [u8], traces: Vec<str>) fails { Refused } {
+    for trace in traces {
+        if trace.len() > 4 && contains(content, trace) {
+            fail Refused { why: "$name shows the machine that built it" }
+        }
+    }
+}
+
+// The program.
+
+priv fn check_dynamic(name: str, d: [u8], at: u64, size: u64, is_pie: bool) fails { Refused } {
+    let position_independent = false
+    let ended = false
+    let i: u64 = 0
+    while !ended && fits(size, i, DYN_SIZE) {
+        let tag = std.bytes.load_u64_le(d, at + i)
+        let value = std.bytes.load_u64_le(d, at + i + 8)
+        if tag == 0 { ended = true }
+        if tag == 1 { fail Refused { why: "$name needs a system library: it has NEEDED" } }
+        if tag == 15 || tag == 29 { fail Refused { why: "$name has a path to libraries" } }
+        // DT_FLAGS_1 with DF_1_PIE tells a program from a library.
+        if tag == 0x6ffffffb && (value & 0x08000000) != 0 { position_independent = true }
+        i += DYN_SIZE
+    }
+    if !ended { fail Refused { why: "$name has a dynamic table without an end" } }
+    if is_pie && !position_independent { fail Refused { why: "$name is a library" } }
+}
+
+/// Checks that this is a static program for the system, from its ELF tables.
+pub fn check_elf(system: System, name: str, d: [u8]) fails { Refused } {
+    let n = d.len()
+    if n < EHDR_SIZE || !std.bytes.starts_with(d, b"\x7fELF") {
+        fail Refused { why: "$name is not an ELF program" }
+    }
+    // 64 bits, little endian, version 1, for System V or Linux.
+    if d[4] != 2 || d[5] != 1 || d[6] != 1 || (d[7] != 0 && d[7] != 3) {
+        fail Refused { why: "$name is not a 64-bit Linux program" }
+    }
+    let kind = std.bytes.load_u16_le(d, 16).to_u64()
+    let machine = std.bytes.load_u16_le(d, 18).to_u64()
+    let wanted: u64 = match system {
+        .LinuxX64 => 62,
+        .LinuxArm64 => 183,
+        .MacosArm64 => fail Refused { why: "$name has no ELF program for macOS" },
+    }
+    if machine != wanted { fail Refused { why: "$name is for another machine: $machine" } }
+    if kind != 2 && kind != 3 { fail Refused { why: "$name is not a program" } }
+    if std.bytes.load_u64_le(d, 24) == 0 { fail Refused { why: "$name has no start" } }
+
+    let phoff = std.bytes.load_u64_le(d, 32)
+    let phentsize = std.bytes.load_u16_le(d, 54).to_u64()
+    let phnum = std.bytes.load_u16_le(d, 56).to_u64()
+    if phnum == 0 || phentsize != PHDR_SIZE || !fits(n, phoff, phnum * PHDR_SIZE) {
+        fail Refused { why: "$name has a broken program table" }
+    }
+    let loads: u64 = 0
+    let dynamics: u64 = 0
+    for i in 0..phnum {
+        let at = phoff + i * PHDR_SIZE
+        let segment = std.bytes.load_u32_le(d, at).to_u64()
+        let offset = std.bytes.load_u64_le(d, at + 8)
+        let size = std.bytes.load_u64_le(d, at + 32)
+        if segment == 1 { loads += 1 }
+        if segment == 3 { fail Refused { why: "$name needs a system library: it has a loader" } }
+        if segment == 1 || segment == 2 {
+            if !fits(n, offset, size) { fail Refused { why: "$name has a segment outside the file" } }
+        }
+        if segment == 2 {
+            dynamics += 1
+            check_dynamic(name, d, offset, size, kind == 3)?
+        }
+    }
+    if loads == 0 { fail Refused { why: "$name loads nothing" } }
+    if dynamics > 1 || (kind == 3 && dynamics == 0) {
+        fail Refused { why: "$name has a broken program table" }
+    }
+
+    let shoff = std.bytes.load_u64_le(d, 40)
+    let shentsize = std.bytes.load_u16_le(d, 58).to_u64()
+    let shnum = std.bytes.load_u16_le(d, 60).to_u64()
+    if shoff == 0 && shnum == 0 { return }
+    if shnum == 0 || shentsize != SHDR_SIZE || !fits(n, shoff, shnum * SHDR_SIZE) {
+        fail Refused { why: "$name has a broken section table" }
+    }
+    for i in 0..shnum {
+        if std.bytes.load_u32_le(d, shoff + i * SHDR_SIZE + 4).to_u64() == 2 {
+            fail Refused { why: "$name has symbols" }
+        }
+    }
+}
+
+priv fn mach_u32(d: [u8], at: u64) -> u64 {
+    std.bytes.load_u32_le(d, at).to_u64()
+}
+
+/// The text of a load command. Its place is at byte 8 and its NUL is inside the command.
+priv fn mach_text(name: str, d: [u8], at: u64, size: u64, header: u64) -> str fails { Refused } {
+    if size < header { fail Refused { why: "$name has a broken load command" } }
+    let from = mach_u32(d, at + 8)
+    if from < header || from >= size { fail Refused { why: "$name has a broken load command" } }
+    let end = std.bytes.find_byte(d, at + from, at + size, 0)
+    if end == at + size { fail Refused { why: "$name has a broken load command" } }
+    std.text.from_utf8_lossy(d[at + from..end])
+}
+
+priv fn check_mach_library(name: str, library: str) fails { Refused } {
+    let known = false
+    for folder in MACOS_LIBRARIES {
+        if library.starts_with(folder) { known = true }
+    }
+    if !known || library.contains("/../") {
+        fail Refused { why: "$name needs a library that macOS does not have" }
+    }
+}
+
+/// Imports and exports may stay. Debug entries and local names must not.
+priv fn check_mach_symbols(name: str, d: [u8], at: u64) fails { Refused } {
+    let symbols = mach_u32(d, at + 8)
+    let count = mach_u32(d, at + 12)
+    if !fits(d.len(), symbols, count * MACH_SYMBOL_SIZE) ||
+        !fits(d.len(), mach_u32(d, at + 16), mach_u32(d, at + 20)) {
+        fail Refused { why: "$name has a broken symbol table" }
+    }
+    for i in 0..count {
+        let kind = d[symbols + i * MACH_SYMBOL_SIZE + 4]
+        let is_debug = (kind & 0xe0) != 0
+        let is_defined = (kind & 0x0e) != 0
+        let is_exported = (kind & 0x11) == 1
+        if is_debug || (is_defined && !is_exported) { fail Refused { why: "$name has symbols" } }
+    }
+}
+
+/// Checks that this is a signed program for Apple silicon that needs only macOS.
+pub fn check_macho(name: str, d: [u8]) fails { Refused } {
+    let n = d.len()
+    if n < MACH_HEADER_SIZE || mach_u32(d, 0) != 0xfeedfacf {
+        fail Refused { why: "$name is not a 64-bit Mach-O program" }
+    }
+    // The high byte of the subtype holds flags. Subtype 2 is arm64e, which only Apple ships.
+    if mach_u32(d, 4) != 0x0100000c || (mach_u32(d, 8) & 0x00ffffff) != 0 {
+        fail Refused { why: "$name is for another machine" }
+    }
+    if mach_u32(d, 12) != 2 { fail Refused { why: "$name is not a program" } }
+    let count = mach_u32(d, 16)
+    let commands = mach_u32(d, 20)
+    if count == 0 || !fits(n, MACH_HEADER_SIZE, commands) {
+        fail Refused { why: "$name has broken load commands" }
+    }
+
+    let end = MACH_HEADER_SIZE + commands
+    let at = MACH_HEADER_SIZE
+    let code_end: u64 = 0
+    let start: u64 = 0
+    let starts: u64 = 0
+    let loaders: u64 = 0
+    let versions: u64 = 0
+    let signatures: u64 = 0
+    let has_system = false
+    for _ in 0..count {
+        if !fits(end, at, 8) { fail Refused { why: "$name has broken load commands" } }
+        let command = mach_u32(d, at)
+        let size = mach_u32(d, at + 4)
+        if size % 8 != 0 || !fits(end, at, size) {
+            fail Refused { why: "$name has broken load commands" }
+        }
+        // LC_SEGMENT_64, LC_SYMTAB, LC_BUILD_VERSION, LC_MAIN and LC_CODE_SIGNATURE.
+        let least: u64 = match command {
+            0x19 => MACH_SEGMENT_SIZE,
+            0x02 | 0x32 | 0x80000028 => 24,
+            0x1d => 16,
+            _ => 8,
+        }
+        if size < least { fail Refused { why: "$name has a broken load command" } }
+
+        if command == 0x19 {
+            let from = std.bytes.load_u64_le(d, at + 40)
+            let length = std.bytes.load_u64_le(d, at + 48)
+            if size != MACH_SEGMENT_SIZE + mach_u32(d, at + 64) * MACH_SECTION_SIZE {
+                fail Refused { why: "$name has a broken load command" }
+            }
+            if !fits(n, from, length) { fail Refused { why: "$name has a segment outside the file" } }
+            let segment = d[at + 8..at + 24]
+            if std.bytes.starts_with(segment, "__DWARF\0") { fail Refused { why: "$name has symbols" } }
+            if std.bytes.starts_with(segment, "__TEXT\0") {
+                if from != 0 || code_end != 0 { fail Refused { why: "$name has broken code" } }
+                code_end = length
+            }
+        } else if command == 0x02 {
+            check_mach_symbols(name, d, at)?
+        } else if command == 0x0c || command == 0x20 || command == 0x80000018 ||
+            command == 0x8000001f || command == 0x80000023 {
+            // Each way to load a library: plain, lazy, weak, again and upward.
+            let library = mach_text(name, d, at, size, 24)?
+            check_mach_library(name, library)?
+            if library == "/usr/lib/libSystem.B.dylib" { has_system = true }
+        } else if command == 0x0e {
+            loaders += 1
+            if mach_text(name, d, at, size, 12)? != "/usr/lib/dyld" {
+                fail Refused { why: "$name has another loader" }
+            }
+        } else if command == 0x8000001c || command == 0x27 {
+            // LC_RPATH and LC_DYLD_ENVIRONMENT.
+            fail Refused { why: "$name has a path to libraries" }
+        } else if command == 0x32 {
+            versions += 1
+            if mach_u32(d, at + 8) != 1 { fail Refused { why: "$name is not for macOS" } }
+            if mach_u32(d, at + 12) != MACOS_OLDEST { fail Refused { why: "$name must target macOS 26.0" } }
+        } else if command == 0x80000028 {
+            starts += 1
+            start = std.bytes.load_u64_le(d, at + 8)
+        } else if command == 0x1d {
+            signatures += 1
+            let from = mach_u32(d, at + 8)
+            let length = mach_u32(d, at + 12)
+            if length < 12 || !fits(n, from, length) ||
+                std.bytes.load_u32_be(d, from).to_u64() != 0xfade0cc0 ||
+                std.bytes.load_u32_be(d, from + 4).to_u64() > length {
+                fail Refused { why: "$name has a broken signature" }
+            }
+        }
+        at += size
+    }
+    if at != end { fail Refused { why: "$name has broken load commands" } }
+    if starts != 1 || start < end || start >= code_end { fail Refused { why: "$name has no start" } }
+    if loaders != 1 || !has_system { fail Refused { why: "$name does not load macOS" } }
+    if versions != 1 { fail Refused { why: "$name does not name its macOS" } }
+    // Apple silicon stops a program without one.
+    if signatures != 1 { fail Refused { why: "$name has no signature" } }
+}
+
+pub fn check_program(system: System, name: str, d: [u8]) fails { Refused } {
+    if system == System.MacosArm64 {
+        check_macho(name, d)?
+    } else {
+        check_elf(system, name, d)?
+    }
+    for symbol in SYMBOLS {
+        if contains(d, symbol) { fail Refused { why: "$name has symbols" } }
+    }
+    if system == System.MacosArm64 { return }
+    for part in SYSTEM_LIBRARIES {
+        if contains(d, part) { fail Refused { why: "$name needs a system library" } }
+    }
+}
+
+// The archive. Only plain ustar passes, so no extra record can hide a name.
+
+/// The text of a field up to its first NUL. Only NUL may follow.
+priv fn field(d: [u8], from: u64, size: u64) -> str fails { Refused } {
+    let end = std.bytes.find_byte(d, from, from + size, 0)
+    for i in end..from + size {
+        if d[i] != 0 { fail Refused { why: "the archive has a broken header" } }
+    }
+    std.text.from_utf8_slice(d[from..end]) catch {
+        _ => fail Refused { why: "the archive has a broken name" }
+    }
+}
+
+priv fn octal(d: [u8], from: u64, size: u64) -> u64 fails { Refused } {
+    let value: u64 = 0
+    let digits: u64 = 0
+    let ended = false
+    for i in from..from + size {
+        let c = d[i]
+        if c == 0 || c == ' ' {
+            if digits > 0 { ended = true }
+        } else {
+            if ended || c < '0' || c > '7' { fail Refused { why: "the archive has a broken number" } }
+            // A field has at most 12 digits, so this cannot overflow.
+            value = value * 8 + (c - '0').to_u64()
+            digits += 1
+        }
+    }
+    if digits == 0 { fail Refused { why: "the archive has a broken number" } }
+    value
+}
+
+priv fn checksum(d: [u8], at: u64) -> u64 {
+    let sum: u64 = 0
+    for i in 0..BLOCK {
+        sum += if i >= 148 && i < 156 { 32 } else { d[at + i].to_u64() }
+    }
+    sum
+}
+
+priv fn is_zero(d: [u8], from: u64, to: u64) -> bool {
+    for i in from..to {
+        if d[i] != 0 { return false }
+    }
+    true
+}
+
+pub fn read_members(tar: [u8]) -> Vec<Member> fails { Refused } {
+    let n = tar.len()
+    let members: Vec<Member> = []
+    let at: u64 = 0
+    while fits(n, at, BLOCK) && !is_zero(tar, at, at + BLOCK) {
+        if octal(tar, at + 148, 8)? != checksum(tar, at) {
+            fail Refused { why: "the archive has a wrong checksum" }
+        }
+        if !std.bytes.eq(tar[at + 257..at + 265], b"ustar\x0000") {
+            fail Refused { why: "the archive is not plain ustar" }
+        }
+        let path = field(tar, at, 100)?
+        check_bytes("a header of the archive", tar[at..at + BLOCK])?
+        if !is_zero(tar, at + 345, at + BLOCK) {
+            fail Refused { why: "the archive has a long name" }
+        }
+        let is_root = octal(tar, at + 108, 8)? == 0 && octal(tar, at + 116, 8)? == 0
+        if !is_root || field(tar, at + 265, 32)? != "root" || field(tar, at + 297, 32)? != "root" {
+            fail Refused { why: "$path names the user who packed it" }
+        }
+        let size = octal(tar, at + 124, 12)?
+        let from = at + BLOCK
+        if !fits(n, from, size) { fail Refused { why: "$path is cut" } }
+        let kind = tar[at + 156]
+        if kind != REGULAR && size != 0 { fail Refused { why: "$path is not a file and has content" } }
+        let padded = (size + BLOCK - 1) / BLOCK * BLOCK
+        if !fits(n, from, padded) || !is_zero(tar, from + size, from + padded) {
+            fail Refused { why: "$path has something after its end" }
+        }
+        members.push(Member {
+            path: path,
+            link: field(tar, at + 157, 100)?,
+            kind: kind,
+            mode: octal(tar, at + 100, 8)?,
+            from: from,
+            to: from + size,
+        })
+        at = from + padded
+    }
+    if !fits(n, at, 2 * BLOCK) || !is_zero(tar, at, n) {
+        fail Refused { why: "the archive has no clean end" }
+    }
+    members
+}
+
+/// The only member with this path, which must have this kind, mode and link.
+priv fn only(members: Vec<Member>, path: str, kind: u8, mode: u64, link: str) -> u64 fails { Refused } {
+    let found = members.len()
+    for i in 0..members.len() {
+        if members[i].path == path {
+            if found < members.len() { fail Refused { why: "the archive holds $path twice" } }
+            found = i
+        }
+    }
+    if found == members.len() { fail Refused { why: "the archive misses $path" } }
+    if members[found].kind != kind || members[found].link != link {
+        fail Refused { why: "$path has another kind or target" }
+    }
+    // The system decides the mode of a link.
+    if kind != SYMLINK && members[found].mode != mode {
+        fail Refused { why: "$path has other permissions" }
+    }
+    found
+}
+
+pub fn check_tar(tar: [u8], want: Expected) fails { Refused } {
+    let members = read_members(tar)?
+    let folder = want.folder
+    let _ = only(members, "$folder/", FOLDER, 493, "")?
+    let _ = only(members, "$folder/${ALIAS}", SYMLINK, 511, PROGRAM)?
+    let program = only(members, "$folder/${PROGRAM}", REGULAR, 493, "")?
+    let license = only(members, "$folder/${LICENSE}", REGULAR, 420, "")?
+    let libraries = only(members, "$folder/${LIBRARIES}", REGULAR, 420, "")?
+    if members.len() != 5 { fail Refused { why: "the archive holds something else" } }
+
+    for m in members {
+        let content = tar[m.from..m.to]
+        check_bytes(m.path, content, m.from == members[program].from)?
+        check_machine(m.path, content, want.traces)?
+    }
+    check_program(want.system, PROGRAM, tar[members[program].from..members[program].to])?
+    if !std.bytes.eq(tar[members[license].from..members[license].to], want.license) {
+        fail Refused { why: "the archive has another license" }
+    }
+    if !std.bytes.eq(tar[members[libraries].from..members[libraries].to], want.libraries) {
+        fail Refused { why: "the archive misses the license of a library" }
+    }
+}
+
+pub fn check_archive(file: [u8], want: Expected) fails { Refused } {
+    // A flag in the header adds a name, a comment or another field.
+    if file.len() < 18 || file[0] != 0x1f || file[1] != 0x8b || file[2] != 8 || file[3] != 0 {
+        fail Refused { why: "the archive is not plain gzip" }
+    }
+    let tar = std.compress.gzip.decompress(file, MAX_ARCHIVE) catch {
+        _ => fail Refused { why: "the archive cannot be opened" }
+    }
+    check_tar(tar, want)?
+}
+
+// The command.
+
+priv fn system_of(name: str) -> System fails { Refused } {
+    match name {
+        "linux-x64" => .LinuxX64,
+        "linux-arm64" => .LinuxArm64,
+        "macos-arm64" => .MacosArm64,
+        _ => fail Refused { why: "no package for $name" },
+    }
+}
+
+pub fn run(args: Vec<str>) needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    let split = args.len()
+    for i in 0..args.len() {
+        if args[i] == "--traces" && split == args.len() { split = i }
+    }
+    let traces: Vec<str> = []
+    for i in split..args.len() {
+        if i > split { traces.push(args[i].clone()) }
+    }
+    if split == 3 && args[0] == "program" {
+        let content = std.sys.Fs.read(args[2])?
+        check_bytes(PROGRAM, content, true)?
+        check_machine(PROGRAM, content, traces)?
+        check_program(system_of(args[1])?, PROGRAM, content)?
+    } else if split == 6 && args[0] == "archive" {
+        let want = Expected {
+            system: system_of(args[1])?,
+            folder: args[2].clone(),
+            license: std.sys.Fs.read(args[4])?,
+            libraries: std.sys.Fs.read(args[5])?,
+            traces: move traces,
+        }
+        check_archive(std.sys.Fs.read(args[3])?, want)?
+    } else {
+        fail Refused { why: "usage: program <system> <file> | archive <system> <folder> <archive> <license> <libraries> [--traces <text>...]" }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        run(std.os.args())?
+        0
+    } catch {
+        Refused { why } => {
+            std.sys.Stdio.eprintln("package: $why")
+            1
+        }
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("package: cannot read $path")
+            1
+        }
+    }
+}
