@@ -1172,19 +1172,21 @@ async function view(world) {
   return JSON.parse(JSON.stringify(parts).replaceAll(world.url, 'URL').replaceAll(name, 'NAME'))
 }
 
-/** Runs `body` with an emulator that stops right after it, not at the end of the test. */
-async function withWorld(body) {
-  const after = []
+/** Runs `body` in a fresh isolated world, then closes it. */
+async function withFreshWorld(emulator, body) {
+  const world = await emulator.world({})
   try {
-    return await body(await start({ after: (stop) => after.push(stop) }))
+    return await body(world)
   } finally {
-    for (const stop of after) await stop()
+    await world.control('POST', 'close')
   }
 }
 
 test('orders::any_order_of_events_ends_in_a_new_world', async (t) => {
   const settings = settingsFrom(process.env)
-  const fresh = await withWorld(view)
+  // One emulator process serves every trial, each in a fresh isolated world.
+  const emulator = await start(t)
+  const fresh = await withFreshWorld(emulator, view)
   await checkProperty({
     name: 'orders::any_order_of_events_ends_in_a_new_world',
     file: 'tests/contracts/updates.test.mjs',
@@ -1194,7 +1196,7 @@ test('orders::any_order_of_events_ends_in_a_new_world', async (t) => {
     cover: { began: 10, held: 3, video: 10 },
     settings,
     say: (text) => t.diagnostic(text),
-    body: (steps, collect) => withWorld(async (world) => {
+    body: (steps, collect) => withFreshWorld(emulator, async (world) => {
       const trial = new Trial(world)
       try {
         for (const step of [...steps, 'Reset']) {
