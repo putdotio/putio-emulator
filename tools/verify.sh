@@ -36,6 +36,7 @@ done
     "$BLOOD" check --offline --frozen
     "$BLOOD" lint --frozen
     "$BLOOD" test --release --offline --frozen
+    PUTILATOR="$work/putemu" "$BLOOD" test --release --offline --frozen -k cli::prints_its_version
 )
 (
     cd tools/compare

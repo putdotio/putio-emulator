@@ -35,6 +35,9 @@ priv fn contracts() -> Vec<Defect> {
         Defect { area: "history", before: "\"application/x-bittorrent\"", after: "\"application/octet-stream\"",
             name: "uploads::same_named_torrents_keep_their_own_bytes_in_history",
             diagnostic: "the torrent content type is wrong" },
+        Defect { area: "request", before: "\"it has more than 1048576 bytes\"", after: "\"unknown size\"",
+            name: "records::a_record_says_why_its_body_is_missing",
+            diagnostic: "body 0 missing reason is unknown size" },
     ]
 }
 

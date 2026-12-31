@@ -1,0 +1,2433 @@
+/// Black-box checks for the command line, worlds, records and visitors.
+///
+/// The checks start the binary named by $PUTILATOR or $PUTEMU in private temporary
+/// homes, speak HTTP over loopback sockets, and keep every read, wait and cleanup bounded.
+namespace putilator_native
+
+pub const CLI_TOKEN: str = "oauth_token=putemu-token"
+pub const CLI_FORM: str = "application/x-www-form-urlencoded"
+pub const CLI_VIDEO: u64 = 1001
+
+const CLI_POLL_NS: u64 = 1_000_000
+const CLI_POLL: u64 = 2_000_000
+const CLI_CHILD_NS: u64 = 30_000_000_000
+const CLI_READ_CHUNK: u64 = 65_536
+const CLI_REPLY_LIMIT: u64 = 16_777_216
+const CLI_OUTPUT_LIMIT: u64 = 16_777_216
+const CLI_FIFO_FILL: u64 = 262_144
+
+pub struct CliBinary {
+    pub path: str
+    pub name: str
+    pub version: str
+}
+
+pub struct CliWorld {
+    pub folder: str
+    pub url: str
+    pub port: u16
+    pub token: str
+    pub secret: str
+    pub video: str
+}
+
+pub struct CliEmu {
+    pub world: CliWorld
+    pub child: std.sys.IoChild
+    pub stdout_path: str
+}
+
+pub struct CliConnection {
+    fd: std.os.Fd
+    buffer: std.bytes.Bytes = std.bytes.Bytes.new()
+    eof: bool = false
+    reset: bool = false
+}
+
+pub struct CliCommandResult {
+    pub code: i32
+    pub stdout: str
+    pub stderr: str
+}
+
+pub struct CliUnreadResult {
+    pub code: i32
+    pub stderr: str
+}
+
+pub struct CliFinished {
+    pub exit: std.sys.Exit
+    pub stderr: str
+}
+
+pub fn cli_check(ok: bool, what: str) -> Result<(), Failed> {
+    if ok {
+        .Ok(())
+    } else {
+        .Err(Failed { message: what.clone() })
+    }
+}
+
+fn cli_text(bytes: [u8]) -> str fails { Failed } {
+    try { std.text.from_utf8_slice(bytes)? } catch {
+        std.Malformed { .. } => fail Failed { message: "a reply is not UTF-8" },
+    }
+}
+
+pub fn cli_exit_code(exit: std.sys.Exit) -> i32 {
+    match exit {
+        .Code { code } => code.to_u64().to_i64().to_i32(),
+        .Signal { number } => -number.to_u64().to_i64().to_i32(),
+        .Unknown => -1,
+    }
+}
+
+pub fn cli_basename(path: str) -> str {
+    let at: u64 = 0
+    for i in 0..path.len() {
+        if path.byte(i) == '/' {
+            at = i + 1
+        }
+    }
+    path[at..path.len()].clone()
+}
+
+pub fn cli_binary() -> Result<CliBinary, Failed> needs { std.sys.Env } {
+    let path = try { binary_from_env()? } catch {
+        Failed { message } => return .Err(Failed { message: message.clone() }),
+    }
+    let name = cli_basename(path)
+    let version = if std.sys.Env.var("PUTEMU") is .Some(_) {
+        "0.12.0"
+    } else {
+        std.sys.Env.var("PUTILATOR_VERSION") ?? "0.0.0"
+    }
+    .Ok(CliBinary { path, name, version })
+}
+
+// Small capability wrappers that turn host errors into Failed.
+
+pub fn cli_fs_open(path: str, how: std.sys.OpenHow) -> Result<std.os.Fd, Failed> needs { std.sys.Fs } {
+    try { .Ok(std.sys.Fs.open(path, how)?) } catch {
+        std.sys.IoError { kind, .. } => .Err(Failed { message: "cannot open $path: $kind" }),
+    }
+}
+
+pub fn cli_fs_remove(path: str) -> Result<(), Failed> needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.remove(path)?
+        .Ok(())
+    } catch {
+        std.sys.IoError { kind: std.sys.IoKind.NotFound, .. } => .Ok(()),
+        std.sys.IoError { kind, .. } => .Err(Failed { message: "cannot remove $path: $kind" }),
+    }
+}
+
+pub fn cli_fs_exists(path: str) -> Result<bool, Failed> needs { std.sys.Fs } {
+    try { .Ok(std.sys.Fs.exists(path)?) } catch {
+        std.sys.IoError { kind, .. } => .Err(Failed { message: "cannot check $path: $kind" }),
+    }
+}
+
+pub fn cli_fs_list(path: str) -> Result<Vec<std.sys.DirEntry>, Failed> needs { std.sys.Fs } {
+    try { .Ok(std.sys.Fs.list(path)?) } catch {
+        std.sys.IoError { kind, .. } => .Err(Failed { message: "cannot list $path: $kind" }),
+    }
+}
+
+pub fn cli_net_connect(world: CliWorld) -> Result<std.os.Fd, Failed> needs { std.sys.Net } {
+    let patience = std.os.Timespec { sec: 10, nsec: 0 }
+    try { .Ok(std.sys.Net.connect(std.sys.SocketAddr.localhost(world.port), .Some(patience))?) } catch {
+        std.sys.IoError { kind, .. } => .Err(Failed { message: "cannot connect to 127.0.0.1:${world.port}: $kind" }),
+    }
+}
+
+pub fn cli_net_set_nonblocking(fd: std.os.Fd, on: bool) -> Result<(), Failed> needs { std.sys.Net } {
+    try {
+        std.sys.Net.set_nonblocking(fd, on)?
+        .Ok(())
+    } catch {
+        std.sys.IoError { kind, .. } => .Err(Failed { message: "cannot set socket mode: $kind" }),
+    }
+}
+
+pub fn cli_net_send_all(fd: std.os.Fd, bytes: [u8], deadline_ns: u64) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(bytes)
+    let end = std.sys.Clock.now() + deadline_ns
+    let at: u64 = 0
+    while at < out.len() {
+        let sent: Option<u64> = try {
+            Option.Some(std.sys.Net.send_from(fd, out, at)?)
+        } catch {
+            std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. } => Option.None,
+            std.sys.IoError { kind, .. } => return .Err(Failed { message: "sending a request: $kind" }),
+        }
+        match sent {
+            .Some(count) => {
+                if count == 0 { return .Err(Failed { message: "sending a request sent nothing" }) }
+                at += count
+            },
+            .None => {
+                if std.sys.Clock.now() >= end {
+                    return .Err(Failed { message: "sending a request took more than ${deadline_ns / 1_000_000} ms" })
+                }
+                std.sys.Clock.sleep(std.time.nanos(CLI_POLL_NS))
+            },
+        }
+    }
+    .Ok(())
+}
+
+pub fn cli_net_listen_once(port: u16) -> Result<(), Failed> needs { std.sys.Net } {
+    let options = std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 16, v6_only: .None }
+    let listener = try { std.sys.Net.listen(std.sys.SocketAddr.localhost(port), options)? } catch {
+        std.sys.IoError { kind, .. } => return .Err(Failed { message: "port $port is still in use: $kind" }),
+    }
+    std.sys.Net.close_quiet(move listener)
+    .Ok(())
+}
+
+pub fn cli_is_refused(world: CliWorld) -> bool needs { std.sys.Net } {
+    let patience = std.os.Timespec { sec: 1, nsec: 0 }
+    let outcome = try {
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(world.port), .Some(patience))?
+        std.sys.Net.close_quiet(move fd)
+        false
+    } catch {
+        std.sys.IoError { kind: std.sys.IoKind.Other { code }, .. } => code == std.os.ECONNREFUSED,
+        std.sys.IoError { .. } => false,
+    }
+    outcome
+}
+
+// JSON helpers.
+
+pub fn cli_json_field_raw(text: str, key: str) -> Result<str, Failed> {
+    let c = std.json.Cursor.new(text)
+    let found = try { c.field(key)? } catch {
+        std.json.Bad { .. } => return .Err(Failed { message: "the JSON has no field $key: $text" }),
+    }
+    let raw = try { found.raw()? } catch {
+        std.json.Bad { .. } => return .Err(Failed { message: "the JSON field $key is not valid" }),
+    }
+    try { .Ok(std.text.from_utf8_slice(raw)?) } catch {
+        std.Malformed { .. } => .Err(Failed { message: "the JSON field $key is not UTF-8" }),
+    }
+}
+
+pub fn cli_json_field_str(text: str, key: str) -> Result<str, Failed> {
+    let c = std.json.Cursor.new(text)
+    try { .Ok(c.field(key)?.as_str()?) } catch {
+        std.json.Bad { .. } => .Err(Failed { message: "the JSON has no string $key: $text" }),
+    }
+}
+
+pub fn cli_json_field_opt_str(text: str, key: str) -> Result<Option<str>, Failed> {
+    let c = std.json.Cursor.new(text)
+    try { .Ok(c.opt_str(key)?) } catch {
+        std.json.Bad { .. } => .Err(Failed { message: "the JSON field $key is not a string or null: $text" }),
+    }
+}
+
+pub fn cli_json_field_u64(text: str, key: str) -> Result<u64, Failed> {
+    let c = std.json.Cursor.new(text)
+    try { .Ok(c.field(key)?.as_u64()?) } catch {
+        std.json.Bad { .. } => .Err(Failed { message: "the JSON has no whole number $key: $text" }),
+    }
+}
+
+pub fn cli_json_field_bool(text: str, key: str) -> Result<bool, Failed> {
+    let c = std.json.Cursor.new(text)
+    try { .Ok(c.field(key)?.as_bool()?) } catch {
+        std.json.Bad { .. } => .Err(Failed { message: "the JSON has no boolean $key: $text" }),
+    }
+}
+
+pub fn cli_json_array_raws(text: str, key: str) -> Result<Vec<str>, Failed> {
+    let c = std.json.Cursor.new(text)
+    let found = try { c.field(key)? } catch {
+        std.json.Bad { .. } => return .Err(Failed { message: "the JSON has no array $key: $text" }),
+    }
+    let items = found
+    let out: Vec<str> = []
+    loop {
+        let next = try { items.next_elem()? } catch {
+            std.json.Bad { .. } => return .Err(Failed { message: "the JSON array $key is not valid" }),
+        }
+        let .Some(item) = next else { break }
+        let raw = try { item.raw()? } catch {
+            std.json.Bad { .. } => return .Err(Failed { message: "a JSON element of $key is not valid" }),
+        }
+        let element = try { std.text.from_utf8_slice(raw)? } catch {
+            std.Malformed { .. } => return .Err(Failed { message: "a JSON element of $key is not UTF-8" }),
+        }
+        out.push(move element)
+    }
+    .Ok(out)
+}
+
+pub fn cli_json_elem_field_u64(text: str, index: u64, key: str) -> Result<u64, Failed> {
+    let c = std.json.Cursor.new(text)
+    try { .Ok(c.index(index)?.field(key)?.as_u64()?) } catch {
+        std.json.Bad { .. } => .Err(Failed { message: "the JSON element $index has no whole number $key" }),
+    }
+}
+
+pub fn cli_json_index_str(text: str, index: u64) -> Result<str, Failed> {
+    let c = std.json.Cursor.new(text)
+    try { .Ok(c.index(index)?.as_str()?) } catch {
+        std.json.Bad { .. } => .Err(Failed { message: "the JSON array has no string at $index" }),
+    }
+}
+
+pub fn cli_json_opt_nested_str(text: str, outer: str, inner: str) -> Result<Option<str>, Failed> {
+    let raw = cli_json_field_raw(text, outer)?
+    cli_json_field_opt_str(raw, inner)
+}
+
+pub fn cli_json_object_value_raw(text: str, outer: str, inner: str) -> Result<str, Failed> {
+    let c = std.json.Cursor.new(text)
+    let object = try { c.field(outer)? } catch {
+        std.json.Bad { .. } => return .Err(Failed { message: "the JSON has no object $outer: $text" }),
+    }
+    let found = try { object.opt_field(inner)? } catch {
+        std.json.Bad { .. } => return .Err(Failed { message: "the JSON object $outer is not valid" }),
+    }
+    let .Some(field) = found else {
+        return .Ok("null")
+    }
+    let raw = try { field.raw()? } catch {
+        std.json.Bad { .. } => return .Err(Failed { message: "the JSON field $outer.$inner is not valid" }),
+    }
+    try { .Ok(std.text.from_utf8_slice(raw)?) } catch {
+        std.Malformed { .. } => .Err(Failed { message: "the JSON field $outer.$inner is not UTF-8" }),
+    }
+}
+
+// Starting and stopping an emulator.
+
+pub fn cli_started_from_text(folder: str, text: str) -> Result<CliWorld, Failed> {
+    let c = std.json.Cursor.new(text)
+    let url = try { c.field("url")?.as_str()? } catch {
+        std.json.Bad { .. } => return .Err(Failed { message: "the start line has no url string" }),
+    }
+    let token = try { c.field("token")?.as_str()? } catch {
+        std.json.Bad { .. } => return .Err(Failed { message: "the start line has no token string" }),
+    }
+    let secret = try { c.field("secret")?.as_str()? } catch {
+        std.json.Bad { .. } => return .Err(Failed { message: "the start line has no secret string" }),
+    }
+    let video = try { c.field("video")?.as_str()? } catch {
+        std.json.Bad { .. } => return .Err(Failed { message: "the start line has no video string" }),
+    }
+    let prefix = "http://127.0.0.1:"
+    if !url.starts_with(prefix) {
+        return .Err(Failed { message: "the emulator names a host other than 127.0.0.1" })
+    }
+    let digits = url[prefix.len()..].clone()
+    if digits.is_empty() {
+        return .Err(Failed { message: "the emulator start line has no port" })
+    }
+    for i in 0..digits.len() {
+        let b = digits.byte(i)
+        if b < '0' || b > '9' {
+            return .Err(Failed { message: "the emulator start line has a port that is not a number" })
+        }
+    }
+    let port = try { std.num.parse_u16(digits)? } catch {
+        std.Malformed { .. } => return .Err(Failed { message: "the emulator start line has a malformed port" }),
+        std.Overflow { .. } => return .Err(Failed { message: "the emulator start line has an out-of-range port" }),
+    }
+    if port == 0 {
+        return .Err(Failed { message: "the emulator start line has port 0" })
+    }
+    if token.is_empty() {
+        return .Err(Failed { message: "the emulator start line has an empty token" })
+    }
+    if secret.len() < 32 {
+        return .Err(Failed { message: "the control secret is too short" })
+    }
+    if video.is_empty() {
+        return .Err(Failed { message: "the emulator start line has an empty video" })
+    }
+    .Ok(CliWorld { folder: folder.clone(), url, port, token, secret, video })
+}
+
+fn cli_collect_child_stderr(mut child: std.sys.IoChild, mut err: std.bytes.Bytes) -> str needs { std.sys.Clock } {
+    let end = std.sys.Clock.now() + 100_000_000
+    while std.sys.Clock.now() < end {
+        let got: Option<u64> = try {
+            Option.Some(child.read_stderr_within(mut err, 20_000_000)?)
+        } catch {
+            std.sys.IoError { .. } => Option.None,
+        }
+        match got {
+            .Some(0) => break,
+            .Some(_) => {},
+            .None => break,
+        }
+    }
+    std.text.from_utf8_lossy(err.view_of()).trim()
+}
+
+pub fn cli_stop_io_within(move child: std.sys.IoChild, timeout_ns: u64) -> std.sys.Exit needs { std.sys.Process } {
+    let running = child
+    let pid = running.pid()
+    if pid != 0 {
+        let _ = try {
+            std.sys.Process.kill(pid.to_u64(), std.os.SIGTERM)?
+            true
+        } catch {
+            std.os.Errno { .. } => false,
+        }
+        let waited = try {
+            running.wait_within(timeout_ns)?
+        } catch {
+            std.sys.IoError { .. } => .None,
+        }
+        match waited {
+            .Some(exit) => {
+                let _ = try {
+                    running.close_exit()?
+                } catch {
+                    std.sys.IoError { .. } => std.sys.Exit.Unknown,
+                }
+                exit
+            },
+            .None => {
+                let _ = try {
+                    std.sys.Process.kill(pid.to_u64(), std.sys.SIGKILL)?
+                    true
+                } catch {
+                    std.os.Errno { .. } => false,
+                }
+                let killed = try {
+                    running.wait_within(STOP_NS)?
+                } catch {
+                    std.sys.IoError { .. } => .None,
+                };
+                match killed {
+                    .Some(exit) => {
+                        let _ = try {
+                            running.close_exit()?
+                        } catch {
+                            std.sys.IoError { .. } => std.sys.Exit.Unknown,
+                        }
+                        exit
+                    },
+                    .None => {
+                        running.abort()
+                        std.sys.Exit.Unknown
+                    },
+                }
+            },
+        }
+    } else {
+        running.abort()
+        std.sys.Exit.Unknown
+    }
+}
+
+pub fn cli_stop_io(move child: std.sys.IoChild) -> std.sys.Exit needs { std.sys.Process } {
+    cli_stop_io_within(move child, STOP_NS)
+}
+
+pub fn cli_stop_emu(move emu: CliEmu) -> std.sys.Exit needs { std.sys.Process } {
+    let child = emu.child
+    cli_stop_io(move child)
+}
+
+pub fn cli_start_emu(binary: str, folder: str, extra: Vec<str>) -> Result<CliEmu, Failed>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let stdout_path = std.path.join(folder, "start.out")
+    let cmd = std.sys.command(binary)
+    std.sys.arg(mut cmd, "--json")
+    std.sys.arg(mut cmd, "--port")
+    std.sys.arg(mut cmd, "0")
+    std.sys.arg(mut cmd, "start")
+    for arg in extra {
+        std.sys.arg(mut cmd, arg)
+    }
+    std.sys.in_dir(mut cmd, folder)
+    cmd.env = .Some(["HOME=$folder", "XDG_CACHE_HOME=$folder/cache", "TMPDIR=$folder"])
+    std.sys.timeout(mut cmd, CLI_CHILD_NS)
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    options.stdout = .File { path: stdout_path.clone(), append: false }
+    options.stderr = .Capture
+    let child = try { std.sys.spawn_io(cmd, options)? } catch {
+        std.sys.IoError { kind, .. } => return .Err(Failed { message: "cannot start $binary: $kind" }),
+    }
+    let outcome = cli_read_world_start(mut child, stdout_path, folder)
+    match outcome {
+        .Ok(world) => .Ok(CliEmu { world, child, stdout_path }),
+        .Err(Failed { message }) => {
+            let _ = cli_stop_io(move child)
+            .Err(Failed { message })
+        },
+    }
+}
+
+fn cli_read_world_start(mut child: std.sys.IoChild, path: str, folder: str) -> Result<CliWorld, Failed>
+    needs { std.sys.Fs, std.sys.Clock } {
+    let line = cli_read_start_file(mut child, path)?
+    cli_started_from_text(folder, line)
+}
+
+fn cli_read_start_file(mut child: std.sys.IoChild, path: str) -> Result<str, Failed>
+    needs { std.sys.Fs, std.sys.Clock } {
+    let end = std.sys.Clock.now() + START_NS
+    loop {
+        let content = try { std.sys.Fs.read_text(path)? } catch {
+            std.sys.IoError { kind, .. } => return .Err(Failed { message: "cannot read the start line: $kind" }),
+            std.Malformed { .. } => return .Err(Failed { message: "the start line is not UTF-8" }),
+        }
+        let newline = content.find("\n") ?? {
+            if std.sys.Clock.now() >= end {
+                let hint_err = std.bytes.Bytes.new()
+                let hint = cli_collect_child_stderr(mut child, mut hint_err)
+                return .Err(Failed { message: "the binary did not print its start line within ${START_NS / 1_000_000} ms: $hint" })
+            }
+            let exited: Option<std.sys.Exit> = try { child.try_wait()? } catch {
+                std.sys.IoError { .. } => Option.None,
+            }
+            if exited is .Some(_) {
+                let hint_err = std.bytes.Bytes.new()
+                let hint = cli_collect_child_stderr(mut child, mut hint_err)
+                return .Err(Failed { message: "the binary ended before it started: $hint" })
+            }
+            std.sys.Clock.sleep(std.time.nanos(CLI_POLL))
+            continue
+        }
+        let line = content[0..newline].trim()
+        return .Ok(line.clone())
+    }
+}
+
+// Child commands.
+
+pub fn cli_run_command(binary: str, folder: str, cache: str, args: Vec<str>) -> Result<CliCommandResult, Failed>
+    needs { std.sys.Process } {
+    let cmd = std.sys.command(binary)
+    for arg in args {
+        std.sys.arg(mut cmd, arg)
+    }
+    std.sys.in_dir(mut cmd, folder)
+    cmd.env = .Some(["HOME=$folder", "XDG_CACHE_HOME=$cache", "TMPDIR=$folder"])
+    std.sys.timeout(mut cmd, DEADLINE_NS)
+    let output = try { std.sys.run_bytes(cmd, CLI_OUTPUT_LIMIT)? } catch {
+        std.sys.IoError { kind: std.sys.IoKind.TimedOut, .. } => return .Err(Failed { message: "a command took more than ${DEADLINE_NS / 1_000_000} ms" }),
+        std.sys.IoError { kind, .. } => return .Err(Failed { message: "cannot run $binary: $kind" }),
+    }
+    if output.timed_out {
+        return .Err(Failed { message: "a command took more than ${DEADLINE_NS / 1_000_000} ms" })
+    }
+    let stdout = try { std.text.from_utf8_slice(output.stdout.view_of())? } catch {
+        std.Malformed { .. } => return .Err(Failed { message: "the command printed invalid UTF-8" }),
+    }
+    let stderr = try { std.text.from_utf8_slice(output.stderr.view_of())? } catch {
+        std.Malformed { .. } => return .Err(Failed { message: "the command printed invalid UTF-8 on stderr" }),
+    }
+    .Ok(CliCommandResult { code: cli_exit_code(output.status), stdout, stderr })
+}
+
+pub fn cli_run_cli(binary: str, world: CliWorld, args: Vec<str>) -> Result<CliCommandResult, Failed>
+    needs { std.sys.Process } {
+    let full: Vec<str> = ["--json", "--port", "${world.port}"]
+    for arg in args {
+        full.push(arg.clone())
+    }
+    cli_run_command(binary, world.folder, std.path.join(world.folder, "cache"), full)
+}
+
+pub fn cli_lines(text: str) -> Vec<str> {
+    let parts = text.split("\n")
+    let out: Vec<str> = []
+    for i in 0..parts.len() {
+        if parts[i] != "" || i < parts.len() - 1 {
+            out.push(parts[i].clone())
+        }
+    }
+    out
+}
+
+pub fn cli_log_lines(binary: str, world: CliWorld, unknown_only: bool) -> Result<Vec<str>, Failed>
+    needs { std.sys.Process } {
+    let args: Vec<str> = ["log"]
+    if unknown_only {
+        args.push("--unknown")
+    }
+    let output = cli_run_cli(binary, world, args)?
+    if output.code != 0 {
+        return .Err(Failed { message: "log failed with ${output.code}: ${output.stderr}" })
+    }
+    .Ok(cli_lines(output.stdout))
+}
+
+fn cli_make_fifo(path: str) -> Result<(), Failed> needs { std.sys.Process } {
+    let cmd = std.sys.command("mkfifo")
+    std.sys.arg(mut cmd, path)
+    std.sys.timeout(mut cmd, DEADLINE_NS)
+    let made = try { std.sys.run_bytes(cmd, 1024)? } catch {
+        std.sys.IoError { kind, .. } => return .Err(Failed { message: "cannot make a pipe: $kind" }),
+    }
+    match made.status {
+        .Code { code } => if code != 0 {
+            return .Err(Failed { message: "cannot make a pipe" })
+        },
+        _ => return .Err(Failed { message: "cannot make a pipe" }),
+    }
+    .Ok(())
+}
+
+fn cli_finish_child(move child: std.sys.IoChild, deadline_ns: u64) -> Result<CliFinished, Failed>
+    needs { std.sys.Process, std.sys.Clock } {
+    let running = child
+    let err = std.bytes.Bytes.new()
+    let end = std.sys.Clock.now() + deadline_ns
+    let exited: Option<std.sys.Exit> = .None
+    let failure: Option<str> = .None
+    loop {
+        let got: Option<u64> = try {
+            Option.Some(running.read_stderr_within(mut err, 5_000_000)?)
+        } catch {
+            std.sys.IoError { kind: std.sys.IoKind.TimedOut, .. } => Option.None,
+            std.sys.IoError { kind, .. } => {
+                failure = .Some("reading stderr: $kind")
+                Option.None
+            },
+        }
+        let _ = got
+        if failure is .Some(_) { break }
+        let waited: Option<std.sys.Exit> = try { running.try_wait()? } catch {
+            std.sys.IoError { kind, .. } => {
+                failure = .Some("waiting for a command: $kind")
+                Option.None
+            },
+        }
+        match waited {
+            .Some(exit) => {
+                exited = .Some(exit)
+                break
+            },
+            .None => {},
+        }
+        if std.sys.Clock.now() >= end {
+            failure = .Some("a command took more than ${deadline_ns / 1_000_000} ms")
+            break
+        }
+    }
+    match failure {
+        .Some(message) => {
+            running.abort()
+            return .Err(Failed { message })
+        },
+        .None => {},
+    }
+    let drain_end = std.sys.Clock.now() + 100_000_000
+    while std.sys.Clock.now() < drain_end {
+        let got: Option<u64> = try {
+            Option.Some(running.read_stderr_within(mut err, 10_000_000)?)
+        } catch {
+            std.sys.IoError { .. } => Option.None,
+        }
+        match got {
+            .Some(0) => break,
+            .Some(_) => {},
+            .None => break,
+        }
+    }
+    let final_exit = try { running.close_exit()? } catch {
+        std.sys.IoError { .. } => exited ?? std.sys.Exit.Unknown,
+    }
+    let stderr = try { std.text.from_utf8_slice(err.view_of())? } catch {
+        std.Malformed { .. } => return .Err(Failed { message: "a command printed invalid UTF-8 on stderr" }),
+    }
+    .Ok(CliFinished { exit: final_exit, stderr })
+}
+
+pub fn cli_run_unread(binary: str, folder: str, cache: str, args: Vec<str>) -> Result<CliUnreadResult, Failed>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    let path = std.path.join(folder, "pipe")
+    let _ = cli_fs_remove(path)?
+    cli_make_fifo(path)?
+    let reader = cli_fs_open(path, std.sys.OpenHow.ReadNonBlock)?
+    let writer = match cli_fs_open(path, std.sys.OpenHow.WriteOnly) {
+        .Ok(fd) => fd,
+        .Err(Failed { message }) => {
+            std.sys.Fs.close_quiet(move reader)
+            return .Err(Failed { message: message.clone() })
+        },
+    }
+    let setup: Result<(), Failed> = try {
+        std.sys.Net.set_nonblocking(writer, true)?
+        let big = std.bytes.Bytes.with_capacity(CLI_FIFO_FILL)
+        for _ in 0..CLI_FIFO_FILL { big.push_byte('x') }
+        let full = try {
+            std.sys.Fs.write_all(writer, big.view_of())?
+            false
+        } catch {
+            std.sys.IoError { kind, .. } => kind is std.sys.IoKind.WouldBlock,
+        }
+        if !full { fail Failed { message: "the pipe did not fill" } }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+        std.sys.IoError { kind, .. } => .Err(Failed { message: "cannot fill the pipe: $kind" }),
+    }
+    std.sys.Fs.close_quiet(move writer)
+    match setup {
+        .Ok(_) => {},
+        .Err(Failed { message }) => {
+            std.sys.Fs.close_quiet(move reader)
+            let _ = cli_fs_remove(path)
+            return .Err(Failed { message })
+        },
+    }
+    let cmd = std.sys.command(binary)
+    for arg in args {
+        std.sys.arg(mut cmd, arg)
+    }
+    std.sys.in_dir(mut cmd, folder)
+    cmd.env = .Some(["HOME=$folder", "XDG_CACHE_HOME=$cache", "TMPDIR=$folder"])
+    std.sys.timeout(mut cmd, CLI_CHILD_NS)
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    options.stdout = .File { path: path.clone(), append: false }
+    options.stderr = .Capture
+    let child = try { std.sys.spawn_io(cmd, options)? } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Fs.close_quiet(move reader)
+            let _ = cli_fs_remove(path)
+            return .Err(Failed { message: "cannot start $binary: $kind" })
+        },
+    }
+    std.sys.Fs.close_quiet(move reader)
+    let _ = cli_fs_remove(path)
+    let finished = cli_finish_child(move child, DEADLINE_NS)?
+    .Ok(CliUnreadResult { code: cli_exit_code(finished.exit), stderr: finished.stderr })
+}
+
+// HTTP connections and replies.
+
+fn cli_find_header_end(raw: [u8]) -> Option<u64> {
+    if raw.len() < 4 { return .None }
+    for i in 0..(raw.len() - 3) {
+        if raw[i] == '\r' && raw[i + 1] == '\n' && raw[i + 2] == '\r' && raw[i + 3] == '\n' {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+fn cli_parse_reply(data: std.bytes.Bytes) -> Result<Reply, Failed> {
+    let end = cli_find_header_end(data.view_of()) ?? {
+        return .Err(Failed { message: "the emulator sent no whole reply header" })
+    }
+    let head = try { std.text.from_utf8_slice(data.view_range(0, end))? } catch {
+        std.Malformed { .. } => return .Err(Failed { message: "the reply header is not UTF-8" }),
+    }
+    let lines = head.split("\r\n")
+    if lines.len() == 0 {
+        return .Err(Failed { message: "the reply has no status line" })
+    }
+    let status_parts = lines[0].split(" ")
+    if status_parts.len() < 2 {
+        return .Err(Failed { message: "the reply has no status code" })
+    }
+    let status = try { std.num.parse_u64(status_parts[1])? } catch {
+        std.Malformed { .. } => return .Err(Failed { message: "the reply status is malformed" }),
+        std.Overflow { .. } => return .Err(Failed { message: "the reply status is too large" }),
+    }
+    let headers: Map<str, str> = Map.new()
+    for i in 1..lines.len() {
+        let line = lines[i]
+        if line.is_empty() { continue }
+        let colon = line.find(":") ?? {
+            return .Err(Failed { message: "the reply has a header without a colon" })
+        }
+        let name = std.text.ascii_lower_str(line[0..colon].clone())
+        let value = line[colon + 1..line.len()].trim()
+        headers.insert(move name, move value)
+    }
+    let body = std.bytes.Bytes.new()
+    body.push_bytes(data.view_range(end + 4, data.len()))
+    .Ok(Reply { status, headers, body })
+}
+
+fn cli_pump(mut conn: CliConnection, timeout_ns: u64) -> Result<bool, Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    let end = std.sys.Clock.now() + timeout_ns
+    loop {
+        let got: Option<u64> = try {
+            Option.Some(std.sys.Net.recv_upto(conn.fd, mut conn.buffer, CLI_READ_CHUNK)?)
+        } catch {
+            std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. } => Option.None,
+            std.sys.IoError { kind: std.sys.IoKind.Other { code }, .. } if code == std.os.ECONNRESET => {
+                conn.reset = true
+                conn.eof = true
+                return .Ok(false)
+            },
+            std.sys.IoError { kind, .. } => return .Err(Failed { message: "reading a reply: $kind" }),
+        }
+        match got {
+            .Some(0) => {
+                conn.eof = true
+                return .Ok(false)
+            },
+            .Some(_) => {
+                if conn.buffer.len() > CLI_REPLY_LIMIT {
+                    return .Err(Failed { message: "the reply is too large" })
+                }
+                return .Ok(true)
+            },
+            .None => {
+                if std.sys.Clock.now() >= end { return .Ok(false) }
+                std.sys.Clock.sleep(std.time.nanos(CLI_POLL_NS))
+            },
+        }
+    }
+}
+
+fn cli_conn_wait_end(mut conn: CliConnection, deadline_ns: u64) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    let end = std.sys.Clock.now() + deadline_ns
+    while !conn.eof {
+        let now = std.sys.Clock.now()
+        if now >= end {
+            return .Err(Failed { message: "a reply took more than ${deadline_ns / 1_000_000} ms" })
+        }
+        let slice = std.num.min(end - now, 50_000_000)
+        let _ = cli_pump(mut conn, slice)?
+    }
+    .Ok(())
+}
+
+pub fn cli_connection_close(move conn: CliConnection) needs { std.sys.Net } {
+    std.sys.Net.close_quiet(move conn.fd)
+}
+
+pub fn cli_connection_open(world: CliWorld, request: str) -> Result<CliConnection, Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    let fd = cli_net_connect(world)?
+    match cli_net_set_nonblocking(fd, true) {
+        .Ok(_) => {},
+        .Err(Failed { message }) => {
+            std.sys.Net.close_quiet(move fd)
+            return .Err(Failed { message: message.clone() })
+        },
+    }
+    let conn = CliConnection { fd, buffer: std.bytes.Bytes.new(), eof: false, reset: false }
+    if request.is_empty() {
+        return .Ok(conn)
+    }
+    let request_bytes = std.bytes.of_str(request)
+    match cli_net_send_all(conn.fd, request_bytes.view_of(), DEADLINE_NS) {
+        .Ok(_) => .Ok(conn),
+        .Err(Failed { message }) => {
+            cli_connection_close(move conn)
+            .Err(Failed { message: message.clone() })
+        },
+    }
+}
+
+pub fn cli_connection_send(mut conn: CliConnection, text: str) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    let bytes = std.bytes.of_str(text)
+    cli_net_send_all(conn.fd, bytes.view_of(), DEADLINE_NS)
+}
+
+pub fn cli_connection_take(mut conn: CliConnection, length: u64) -> Result<std.bytes.Bytes, Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    let end = std.sys.Clock.now() + DEADLINE_NS
+    while conn.buffer.len() < length {
+        if conn.eof || conn.reset {
+            return .Err(Failed { message: "the connection ended early" })
+        }
+        let now = std.sys.Clock.now()
+        if now >= end {
+            return .Err(Failed { message: "${length} bytes took more than ${DEADLINE_NS / 1_000_000} ms" })
+        }
+        let slice = std.num.min(end - now, 50_000_000)
+        let _ = cli_pump(mut conn, slice)?
+    }
+    let taken = std.bytes.Bytes.new()
+    taken.push_bytes(conn.buffer.view_range(0, length))
+    conn.buffer.consume(length)
+    .Ok(taken)
+}
+
+pub fn cli_connection_head(mut conn: CliConnection) -> Result<str, Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    let end = std.sys.Clock.now() + DEADLINE_NS
+    loop {
+        if cli_find_header_end(conn.buffer.view_of()) is .Some(at) {
+            let taken = cli_connection_take(mut conn, at + 4)?
+            return try { .Ok(std.text.from_utf8_slice(taken.view_of())?) } catch {
+                std.Malformed { .. } => .Err(Failed { message: "the reply head is not UTF-8" }),
+            }
+        }
+        if conn.eof || conn.reset {
+            return .Err(Failed { message: "the connection ended early" })
+        }
+        let now = std.sys.Clock.now()
+        if now >= end {
+            return .Err(Failed { message: "the head of the reply took more than ${DEADLINE_NS / 1_000_000} ms" })
+        }
+        let slice = std.num.min(end - now, 50_000_000)
+        let _ = cli_pump(mut conn, slice)?
+    }
+}
+
+pub fn cli_connection_rest(mut conn: CliConnection) -> Result<str, Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    cli_conn_wait_end(mut conn, DEADLINE_NS)?
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(conn.buffer.view_of())
+    conn.buffer.clear()
+    try { .Ok(std.text.from_utf8_slice(out.view_of())?) } catch {
+        std.Malformed { .. } => .Err(Failed { message: "the reply is not UTF-8" }),
+    }
+}
+
+pub fn cli_connection_reply(mut conn: CliConnection) -> Result<str, Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    let text = cli_connection_rest(mut conn)?
+    if conn.reset {
+        return .Err(Failed { message: "the connection was reset" })
+    }
+    .Ok(text)
+}
+
+pub fn cli_connection_status(mut conn: CliConnection) -> Result<u64, Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    let text = cli_connection_reply(mut conn)?
+    let first = text.split(" ")
+    if first.len() < 2 {
+        return .Err(Failed { message: "the reply has no status code" })
+    }
+    try { .Ok(std.num.parse_u64(first[1])?) } catch {
+        std.Malformed { .. } => .Err(Failed { message: "the reply status is malformed" }),
+        std.Overflow { .. } => .Err(Failed { message: "the reply status is too large" }),
+    }
+}
+
+pub fn cli_connection_finish(mut conn: CliConnection) -> Result<Reply, Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    cli_conn_wait_end(mut conn, DEADLINE_NS)?
+    if conn.reset {
+        return .Err(Failed { message: "the connection was reset" })
+    }
+    cli_parse_reply(conn.buffer)
+}
+
+fn cli_has_header(headers: Vec<(str, str)>, name: str) -> bool {
+    for pair in headers {
+        if std.text.ascii_lower_str(pair.0) == name {
+            return true
+        }
+    }
+    false
+}
+
+fn cli_build_request(world: CliWorld, method: str, path: str, headers: Vec<(str, str)>, body: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("$method $path HTTP/1.1\r\n")
+    if !cli_has_header(headers, "host") {
+        out.push_str("Host: 127.0.0.1:${world.port}\r\n")
+    }
+    out.push_str("Connection: close\r\n")
+    for pair in headers {
+        out.push_str("${pair.0}: ${pair.1}\r\n")
+    }
+    if body.len() > 0 && !cli_has_header(headers, "content-type") {
+        out.push_str("Content-Type: application/json\r\n")
+    }
+    if (body.len() > 0 || method != "GET") && !cli_has_header(headers, "content-length") {
+        out.push_str("Content-Length: ${body.len()}\r\n")
+    }
+    out.push_str("\r\n")
+    out.push_bytes(body)
+    out
+}
+
+pub fn cli_http_request(
+    world: CliWorld,
+    method: str,
+    path: str,
+    headers: Vec<(str, str)>,
+    body: [u8],
+) -> Result<Reply, Failed> needs { std.sys.Net, std.sys.Clock } {
+    let raw = cli_build_request(world, method, path, headers, body)
+    let conn = cli_connection_open(world, "")?
+    let sent = cli_net_send_all(conn.fd, raw.view_of(), DEADLINE_NS)
+    let outcome: Result<Reply, Failed> = match sent {
+        .Err(Failed { message }) => .Err(Failed { message }),
+        .Ok(_) => cli_connection_finish(mut conn),
+    }
+    cli_connection_close(move conn)
+    outcome
+}
+
+pub fn cli_http_text(
+    world: CliWorld,
+    method: str,
+    path: str,
+    headers: Vec<(str, str)>,
+    body: str,
+) -> Result<Reply, Failed> needs { std.sys.Net, std.sys.Clock } {
+    let bytes = std.bytes.of_str(body)
+    cli_http_request(world, method, path, headers, bytes.view_of())
+}
+
+pub fn cli_ask(world: CliWorld, path: str) -> Result<Reply, Failed> needs { std.sys.Net, std.sys.Clock } {
+    let headers: Vec<(str, str)> = []
+    cli_http_request(world, "GET", path, headers, [])
+}
+
+pub fn cli_ask_with_headers(world: CliWorld, path: str, headers: Vec<(str, str)>) -> Result<Reply, Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    cli_http_request(world, "GET", path, headers, [])
+}
+
+pub fn cli_bearer(token: str) -> Vec<(str, str)> {
+    let headers: Vec<(str, str)> = [("authorization", "Bearer $token")]
+    headers
+}
+
+pub fn cli_get_auth(world: CliWorld, path: str) -> Result<Reply, Failed> needs { std.sys.Net, std.sys.Clock } {
+    cli_http_request(world, "GET", path, cli_bearer(world.token), [])
+}
+
+pub fn cli_control_send(world: CliWorld, method: str, name: str, body: Option<str>) -> Result<Reply, Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    let headers = cli_bearer(world.secret)
+    let path = "/_putemu/$name"
+    match body {
+        .Some(text) => cli_http_text(world, method, path, headers, text),
+        .None => cli_http_request(world, method, path, headers, []),
+    }
+}
+
+pub fn cli_control_ok(world: CliWorld, method: str, name: str, body: Option<str>) -> Result<Reply, Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    let reply = cli_control_send(world, method, name, body)?
+    cli_check(reply.status == 200, "$method $name: status ${reply.status}: ${reply_text(reply)}")?
+    .Ok(reply)
+}
+
+pub fn cli_world_new(world: CliWorld, options_json: str) -> Result<CliWorld, Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    let reply = cli_control_ok(world, "POST", "world", .Some(options_json.clone()))?
+    cli_started_from_text(world.folder, reply_text(reply))
+}
+
+pub fn cli_reset_ok(world: CliWorld) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    let _ = cli_control_ok(world, "POST", "reset", .None)?
+    .Ok(())
+}
+
+pub fn cli_fault_set(world: CliWorld, operation: str, effect_json: str, times: Option<u64>) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    let tail = match times {
+        .Some(count) => ",\"times\":$count",
+        .None => "",
+    }
+    let body = "{\"operation\":\"${operation}\",\"effect\":${effect_json}${tail}}"
+    let _ = cli_control_ok(world, "POST", "fault", .Some(body))?
+    .Ok(())
+}
+
+pub fn cli_fault_status(world: CliWorld, operation: str, status: u64) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    cli_fault_set(world, operation, "{\"status\":${status}}", .None)
+}
+
+pub fn cli_fault_stall(world: CliWorld, operation: str, after: u64) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    cli_fault_set(world, operation, "{\"stall_after\":${after}}", .None)
+}
+
+pub fn cli_fault_hold(world: CliWorld, operation: str) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    cli_fault_set(world, operation, "\"hold\"", .None)
+}
+
+pub fn cli_faults_raw(world: CliWorld) -> Result<str, Failed> needs { std.sys.Net, std.sys.Clock } {
+    let reply = cli_control_ok(world, "GET", "fault", .None)?
+    cli_json_field_raw(reply_text(reply), "faults")
+}
+
+pub fn cli_faults_waiting_at(world: CliWorld, index: u64) -> Result<u64, Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    let faults = cli_faults_raw(world)?
+    cli_json_elem_field_u64(faults, index, "waiting")
+}
+
+pub fn cli_wait_fault_waiting(world: CliWorld, index: u64, count: u64) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    let end = std.sys.Clock.now() + DEADLINE_NS
+    loop {
+        if cli_faults_waiting_at(world, index)? == count {
+            return .Ok(())
+        }
+        if std.sys.Clock.now() >= end {
+            return .Err(Failed { message: "$count held requests never happened" })
+        }
+        std.sys.Clock.sleep(std.time.nanos(5_000_000))
+    }
+}
+
+pub fn cli_world_path(world: CliWorld, link: str) -> Result<str, Failed> {
+    if link.starts_with(world.url) {
+        let rest = link[world.url.len()..].clone()
+        if rest.starts_with("/") {
+            return .Ok(rest)
+        }
+    }
+    if link.starts_with("/") {
+        return .Ok(link.clone())
+    }
+    .Err(Failed { message: "a reply links to another host: $link" })
+}
+
+pub fn cli_watch(world: CliWorld) -> Result<Reply, Failed> needs { std.sys.Net, std.sys.Clock } {
+    let path = cli_world_path(world, world.video)?
+    cli_ask(world, path)
+}
+
+pub fn cli_position(world: CliWorld) -> Result<u64, Failed> needs { std.sys.Net, std.sys.Clock } {
+    let reply = cli_ask(world, "/v2/files/${CLI_VIDEO}/start-from?${CLI_TOKEN}")?
+    if reply.status != 200 {
+        return .Err(Failed { message: "reading start-from returned ${reply.status}: ${reply_text(reply)}" })
+    }
+    cli_json_field_u64(reply_text(reply), "start_from")
+}
+
+pub fn cli_records_text(world: CliWorld) -> Result<str, Failed> needs { std.sys.Net, std.sys.Clock } {
+    let reply = cli_control_ok(world, "GET", "records", .None)?
+    .Ok(reply_text(reply))
+}
+
+pub fn cli_records_raws(world: CliWorld) -> Result<Vec<str>, Failed> needs { std.sys.Net, std.sys.Clock } {
+    let text = cli_records_text(world)?
+    cli_json_array_raws(text, "requests")
+}
+
+pub fn cli_state_file(world: CliWorld) -> str {
+    std.path.join(world.folder, "cache/putemu/${world.port}.json")
+}
+
+pub fn cli_counter_bytes() -> Result<Vec<u8>, Failed> needs { std.sys.Fs } {
+    for path in ["../../assets/counter.mp4", "assets/counter.mp4"] {
+        let found = try { std.sys.Fs.exists(path)? } catch {
+            std.sys.IoError { .. } => false,
+        }
+        if found {
+            return try { .Ok(std.sys.Fs.read(path)?) } catch {
+                std.sys.IoError { kind, .. } => .Err(Failed { message: "cannot read the sample video: $kind" }),
+            }
+        }
+    }
+    .Err(Failed { message: "cannot find the sample video" })
+}
+
+pub fn cli_lines_contain(lines: Vec<str>, needle: str) -> bool {
+    for line in lines {
+        if line.contains(needle) {
+            return true
+        }
+    }
+    false
+}
+
+pub fn cli_repeat_char(ch: str, count: u64) -> str {
+    let size = std.num.min(count, 4096u64)
+    if size == 0 { return "" }
+    let chunk = ""
+    for _ in 0..size {
+        chunk.push(ch)
+    }
+    let out = ""
+    let left = count
+    while left >= size {
+        out.push(chunk)
+        left -= size
+    }
+    for _ in 0..left {
+        out.push(ch)
+    }
+    out
+}
+
+pub fn cli_large_names() -> str {
+    let out = std.bytes.Bytes.new()
+    for number in 0..100_000u64 {
+        out.push_str("n")
+        out.push_u64(number)
+        out.push_str("&")
+    }
+    std.bytes.to_str(out.view_of()) ?? ""
+}
+
+pub fn cli_query_options(count: u64) -> str {
+    let out = ""
+    for number in 0..count {
+        out.push("&n")
+        std.text.push_u64(mut out, number)
+        out.push("=1")
+    }
+    out
+}
+
+// Shared test support.
+
+fn cli_temp() -> std.r#test.TempDir needs { std.sys.Env, std.sys.Fs } fails { Failed } {
+    try { std.r#test.TempDir.with_prefix("putemu-contract-")? } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "cannot make a temporary directory: $kind" },
+    }
+}
+
+fn cli_stop_emu_quiet(move emu: CliEmu) needs { std.sys.Process } {
+    let _ = cli_stop_emu(move emu)
+}
+
+fn cli_stop_io_quiet(move child: std.sys.IoChild) needs { std.sys.Process } {
+    let _ = cli_stop_io(move child)
+}
+
+fn cli_terminate_borrowed(mut child: std.sys.IoChild, timeout_ns: u64) -> Result<std.sys.Exit, Failed>
+    needs { std.sys.Process } {
+    let pid = child.pid()
+    if pid != 0 {
+        let _ = try {
+            std.sys.Process.kill(pid.to_u64(), std.os.SIGTERM)?
+            true
+        } catch {
+            std.os.Errno { .. } => false,
+        }
+    }
+    let waited = try { child.wait_within(timeout_ns)? } catch {
+        std.sys.IoError { kind, .. } => return .Err(Failed { message: "waiting for the emulator: $kind" }),
+    }
+    match waited {
+        .Some(exit) => .Ok(exit),
+        .None => .Err(Failed { message: "stopping took more than ${timeout_ns / 1_000_000} ms" }),
+    }
+}
+
+fn cli_wait_exit_borrowed(mut child: std.sys.IoChild, deadline_ns: u64) -> Result<std.sys.Exit, Failed>
+    needs { std.sys.Clock } {
+    let end = std.sys.Clock.now() + deadline_ns
+    loop {
+        let waited = try { child.try_wait()? } catch {
+            std.sys.IoError { kind, .. } => return .Err(Failed { message: "waiting for the emulator: $kind" }),
+        }
+        match waited {
+            .Some(exit) => return .Ok(exit),
+            .None => {},
+        }
+        if std.sys.Clock.now() >= end {
+            return .Err(Failed { message: "the emulator did not end within ${deadline_ns / 1_000_000} ms" })
+        }
+        std.sys.Clock.sleep(std.time.nanos(5_000_000))
+    }
+}
+
+fn cli_drain_stderr(mut child: std.sys.IoChild) -> Result<str, Failed> needs { std.sys.Clock } {
+    let err = std.bytes.Bytes.new()
+    let end = std.sys.Clock.now() + 100_000_000
+    while std.sys.Clock.now() < end {
+        let got: Option<u64> = try {
+            Option.Some(child.read_stderr_within(mut err, 10_000_000)?)
+        } catch {
+            std.sys.IoError { kind: std.sys.IoKind.TimedOut, .. } => Option.None,
+            std.sys.IoError { kind, .. } => return .Err(Failed { message: "reading stderr: $kind" }),
+        }
+        match got {
+            .Some(0) => break,
+            .Some(_) => {},
+            .None => break,
+        }
+    }
+    try { .Ok(std.text.from_utf8_slice(err.view_of())?) } catch {
+        std.Malformed { .. } => .Err(Failed { message: "stderr is not UTF-8" }),
+    }
+}
+
+fn cli_unread_world(mut child: std.sys.IoChild, move reader: std.os.Fd, folder: str) -> Result<CliWorld, Failed>
+    needs { std.sys.Fs, std.sys.Clock } {
+    let line = match cli_read_unread_line(mut child, reader) {
+        .Ok(text) => text,
+        .Err(Failed { message }) => {
+            std.sys.Fs.close_quiet(move reader)
+            return .Err(Failed { message: message.clone() })
+        },
+    }
+    std.sys.Fs.close_quiet(move reader)
+    cli_started_from_text(folder, line)
+}
+
+fn cli_read_unread_line(mut child: std.sys.IoChild, reader: std.os.Fd) -> Result<str, Failed>
+    needs { std.sys.Fs, std.sys.Clock } {
+    let line = std.bytes.Bytes.new()
+    let end = std.sys.Clock.now() + START_NS
+    loop {
+        let one = std.bytes.Bytes.new()
+        let got: Option<u64> = try {
+            Option.Some(std.sys.Fs.read_some_max(reader, mut one, 1)?)
+        } catch {
+            std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. } => Option.None,
+            std.sys.IoError { kind, .. } => return .Err(Failed { message: "reading the start line: $kind" }),
+        }
+        match got {
+            .Some(0) => {
+                let hint = match cli_drain_stderr(mut child) {
+                    .Ok(text) => text,
+                    .Err(Failed { .. }) => "",
+                }
+                return .Err(Failed { message: "the binary ended before it started: $hint" })
+            },
+            .Some(_) => {
+                let b = one.byte(0)
+                if b == '\n' {
+                    return try { .Ok(std.text.from_utf8_slice(line.view_of())?) } catch {
+                        std.Malformed { .. } => .Err(Failed { message: "the start line is not UTF-8" }),
+                    }
+                }
+                line.push_byte(b)
+            },
+            .None => {
+                if std.sys.Clock.now() >= end {
+                    return .Err(Failed { message: "the start line took more than ${START_NS / 1_000_000} ms" })
+                }
+                std.sys.Clock.sleep(std.time.nanos(CLI_POLL_NS))
+            },
+        }
+    }
+}
+
+fn cli_assert_device_browses(world: CliWorld, check: str) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let checked = cli_ask(world, check)?
+    cli_check(checked.status == 200, "checking the device code returned ${checked.status}")?
+    let token = cli_json_field_str(reply_text(checked), "oauth_token")?
+    cli_check(!token.is_empty(), "the approved device got no token")?
+    let list = cli_ask(world, "/v2/files/list?oauth_token=${token}")?
+    cli_check(list.status == 200, "listing files returned ${list.status}")?
+    let files = cli_json_array_raws(reply_text(list), "files")?
+    cli_check(files.len() > 0, "the file list is empty")?
+    let name = cli_json_field_str(files[0], "name")?
+    cli_check(name == "Films", "the first folder is $name")?
+}
+
+fn cli_assert_theme(world: CliWorld, expected: Option<str>) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = cli_get_auth(world, "/v2/config")?
+    cli_check(reply.status == 200, "reading config returned ${reply.status}")?
+    let theme = cli_json_opt_nested_str(reply_text(reply), "config", "theme")?
+    match (theme, expected) {
+        (.None, .None) => {},
+        (.Some(got), .Some(want)) => cli_check(got == want, "theme is $got, not $want")?,
+        _ => cli_check(false, "theme has the wrong value")?,
+    }
+}
+
+fn cli_assert_position(world: CliWorld, expected: u64) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let got = cli_position(world)?
+    cli_check(got == expected, "start_from is $got, not $expected")?
+}
+
+fn cli_check_world_tokens(world: CliWorld, tokens: Vec<str>) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    for token in tokens {
+        let reply = cli_ask(world, "/v2/files/list?oauth_token=${token}")?
+        let want: u64 = if token == world.token { 200 } else { 401 }
+        cli_check(reply.status == want, "token $token in world ${world.port} returned ${reply.status}")?
+    }
+    cli_check((cli_watch(world)?).status == 200, "watching a world's video failed")?
+}
+
+fn cli_code_token(world: CliWorld, code: str) -> Result<Option<str>, Failed> needs { std.sys.Net, std.sys.Clock } {
+    let reply = cli_ask(world, "/v2/oauth2/oob/code/${code}")?
+    cli_json_field_opt_str(reply_text(reply), "oauth_token")
+}
+
+fn cli_check_survivor(world: CliWorld) needs { std.sys.Fs, std.sys.Net, std.sys.Clock } fails { Failed } {
+    cli_check(cli_fs_exists(cli_state_file(world))?, "a surviving world lost its state file")?
+    cli_check((cli_watch(world)?).status == 200, "a surviving world stopped watching")?
+}
+
+// Named checks.
+
+pub fn cli_test_prints_its_version() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    try {
+        let binary = cli_binary()?
+        cli_check(binary.name == "putemu" || binary.name == "putilator", "unexpected binary name ${binary.name}")?
+        let folder = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let output = cli_run_command(binary.path, folder.path(), std.path.join(folder.path(), "cache"), ["--version"])?
+        cli_check(output.code == 0, "--version returned ${output.code}")?
+        cli_check(output.stdout == "${binary.name} ${binary.version}\n", "--version printed ${output.stdout}")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn cli_test_starts_with_a_link_to_a_video() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    try {
+        let binary = cli_binary()?
+        let folder = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let extra: Vec<str> = []
+        let emu = cli_start_emu(binary.path, folder.path(), extra)?
+        defer cli_stop_emu_quiet(move emu)
+        let reply = cli_watch(emu.world)?
+        cli_check(reply.status == 200, "the video link returned ${reply.status}")?
+        cli_check(reply_header(reply, "content-type") == "video/mp4", "the video has the wrong content type")?
+        let counter = cli_counter_bytes()?
+        cli_check(std.bytes.eq(reply.body.view_of(), counter.view_of()), "the video bytes are not counter.mp4")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn cli_test_says_when_nothing_runs_on_the_port() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    try {
+        let binary = cli_binary()?
+        let folder = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let output = cli_run_command(binary.path, folder.path(), std.path.join(folder.path(), "cache"), ["--port", "1", "approve", "ABCDEF"])?
+        cli_check(output.code == 1, "a missing emulator returned ${output.code}")?
+        cli_check(output.stderr.contains("not running on port 1"), "stderr was ${output.stderr}")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn cli_test_a_device_signs_in_after_approval() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    try {
+        let binary = cli_binary()?
+        let folder = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let extra: Vec<str> = []
+        let emu = cli_start_emu(binary.path, folder.path(), extra)?
+        defer cli_stop_emu_quiet(move emu)
+        let reply = cli_ask(emu.world, "/v2/oauth2/oob/code?app_id=1&client_name=TV")?
+        cli_check(reply.status == 200, "creating a device code returned ${reply.status}")?
+        let code = cli_json_field_str(reply_text(reply), "code")?
+        cli_check(!code.is_empty(), "the device code is empty")?
+        let check = "/v2/oauth2/oob/code/${code}"
+        let before = cli_ask(emu.world, check)?
+        cli_check(before.status == 200, "checking the device code returned ${before.status}")?
+        let before_body = reply_text(before)
+        let before_value = try { std.json.Value.parse(before_body)? } catch {
+            std.json.Bad { .. } => fail Failed { message: "the device code reply is not JSON" },
+        }
+        cli_check(before_value.len() == 2, "the waiting reply has extra fields: $before_body")?
+        cli_check(cli_json_field_opt_str(before_body, "oauth_token")? is .None, "a waiting device already has a token")?
+        cli_check(cli_json_field_str(before_body, "status")? == "OK", "the waiting device is not OK")?
+        let wrong = cli_run_cli(binary.path, emu.world, ["approve", "WRONG"])?
+        cli_check(wrong.code != 0, "approving a wrong code succeeded")?
+        let lower = std.text.ascii_lower_str(code)
+        let approved = cli_run_cli(binary.path, emu.world, ["approve", lower])?
+        cli_check(approved.code == 0, "approving the code returned ${approved.code}: ${approved.stderr}")?
+        cli_assert_device_browses(emu.world, check)?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn cli_test_can_approve_every_device_by_itself() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    try {
+        let binary = cli_binary()?
+        let folder = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let extra: Vec<str> = ["--approve-codes"]
+        let emu = cli_start_emu(binary.path, folder.path(), extra)?
+        defer cli_stop_emu_quiet(move emu)
+        let reply = cli_ask(emu.world, "/v2/oauth2/oob/code?app_id=1")?
+        cli_check(reply.status == 200, "creating a device code returned ${reply.status}")?
+        let code = cli_json_field_str(reply_text(reply), "code")?
+        cli_check(!code.is_empty(), "the device code is empty")?
+        cli_assert_device_browses(emu.world, "/v2/oauth2/oob/code/${code}")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn cli_test_reports_what_it_does_not_know() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    try {
+        let binary = cli_binary()?
+        let folder = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let extra: Vec<str> = []
+        let emu = cli_start_emu(binary.path, folder.path(), extra)?
+        defer cli_stop_emu_quiet(move emu)
+        let error = cli_ask(emu.world, "/v2/zips/list?${CLI_TOKEN}")?
+        cli_check(error.status == 501, "an unknown request returned ${error.status}")?
+        let body = reply_text(error)
+        cli_check(cli_json_field_str(body, "error_type")? == "PUTEMU_UNKNOWN_REQUEST", "the error type is wrong")?
+        cli_check(cli_json_field_str(body, "error_message")?.contains("GET /v2/zips/list"), "the error does not name the request")?
+        cli_check((cli_ask(emu.world, "/v2/files/list?${CLI_TOKEN}")?).status == 200, "listing files failed")?
+        cli_check((cli_ask(emu.world, "/v2/files/list?${CLI_TOKEN}&invisible=1")?).status == 200, "listing files with an unknown option failed")?
+        let unknown = cli_log_lines(binary.path, emu.world, true)?
+        cli_check(unknown.len() == 2, "the unknown log has ${unknown.len()} entries")?
+        cli_check(cli_json_field_str(unknown[0], "path")? == "/v2/zips/list", "the first unknown path is wrong")?
+        cli_check(same_json(cli_json_field_raw(unknown[1], "unknown_options")?, "[\"invisible\"]"), "the unknown option is wrong")?
+        let all = cli_log_lines(binary.path, emu.world, false)?
+        cli_check(all.len() == 3, "the whole log has ${all.len()} entries")?
+        cli_check(!cli_lines_contain(all, "putemu-token"), "the log contains a token")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn cli_test_controls_need_the_secret_and_refuse_web_pages() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    try {
+        let binary = cli_binary()?
+        let folder = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let extra: Vec<str> = []
+        let emu = cli_start_emu(binary.path, folder.path(), extra)?
+        defer cli_stop_emu_quiet(move emu)
+        cli_check((cli_ask(emu.world, "/_putemu/log")?).status == 403, "a control without a secret was accepted")?
+        let secret: Vec<(str, str)> = [("authorization", "Bearer ${emu.world.secret}")]
+        let ok = cli_http_request(emu.world, "GET", "/_putemu/log", secret, [])?
+        cli_check(ok.status == 200, "a control with the secret returned ${ok.status}")?
+        let page: Vec<(str, str)> = [
+            ("authorization", "Bearer ${emu.world.secret}"),
+            ("origin", "https://example.com"),
+        ]
+        let refused = cli_http_request(emu.world, "GET", "/_putemu/log", page, [])?
+        cli_check(refused.status == 403, "a control from a web page returned ${refused.status}")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn cli_test_changes_a_config_value_with_put_and_delete() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    try {
+        let binary = cli_binary()?
+        let folder = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let extra: Vec<str> = []
+        let emu = cli_start_emu(binary.path, folder.path(), extra)?
+        defer cli_stop_emu_quiet(move emu)
+        let read = cli_ask(emu.world, "/v2/config?${CLI_TOKEN}")?
+        cli_check(read.status == 200, "reading config returned ${read.status}")?
+        cli_check(cli_json_object_value_raw(reply_text(read), "config", "autoplay_next_video")? == "true", "autoplay is not on")?
+        let path = "/v2/config/autoplay_next_video?${CLI_TOKEN}"
+        let put = cli_http_text(emu.world, "PUT", path, [], "{\"value\":{\"on\":false}}")?
+        cli_check(put.status == 200, "PUT config returned ${put.status}")?
+        let after_put = cli_ask(emu.world, "/v2/config?${CLI_TOKEN}")?
+        cli_check(same_json(cli_json_object_value_raw(reply_text(after_put), "config", "autoplay_next_video")?, "{\"on\":false}"), "the config value was not saved")?
+        let deleted = cli_http_request(emu.world, "DELETE", path, [], [])?
+        cli_check(deleted.status == 200, "DELETE config returned ${deleted.status}")?
+        let after_delete = cli_ask(emu.world, "/v2/config?${CLI_TOKEN}")?
+        cli_check(cli_json_object_value_raw(reply_text(after_delete), "config", "autoplay_next_video")? == "null", "the config value was not deleted")?
+        let error = cli_http_request(emu.world, "PATCH", path, [], [])?
+        cli_check(error.status == 501, "PATCH config returned ${error.status}")?
+        cli_check(cli_json_field_str(reply_text(error), "error_message")?.contains("PATCH"), "the PATCH error does not name PATCH")?
+        cli_check(cli_log_lines(binary.path, emu.world, true)?.len() == 1, "the unknown log has the wrong length")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn cli_test_lists_the_options_of_the_address_and_the_form() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    try {
+        let binary = cli_binary()?
+        let folder = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let output = cli_run_command(binary.path, folder.path(), std.path.join(folder.path(), "cache"), ["--json", "operations"])?
+        cli_check(output.code == 0, "operations returned ${output.code}: ${output.stderr}")?
+        let lines = cli_lines(output.stdout)
+        let found: Option<str> = .None
+        for line in lines {
+            let name = match cli_json_field_str(line, "name") {
+                .Ok(value) => value,
+                .Err(Failed { .. }) => "",
+            }
+            if name == "files.list.continue" {
+                found = .Some(line.clone())
+                break
+            }
+        }
+        let .Some(operation) = found else {
+            fail Failed { message: "operations did not list files.list.continue" }
+        }
+        let query = cli_json_field_raw(operation, "query")?
+        cli_check(same_json(query, "{\"per_page\":\"number\"}"), "query is $query")?
+        let form = cli_json_field_raw(operation, "form")?
+        cli_check(same_json(form, "{\"cursor\":\"text\",\"per_page\":\"number\"}"), "form is $form")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn cli_test_reports_a_body_that_it_does_not_read() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    try {
+        let binary = cli_binary()?
+        let folder = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let extra: Vec<str> = []
+        let emu = cli_start_emu(binary.path, folder.path(), extra)?
+        defer cli_stop_emu_quiet(move emu)
+        let path = "/v2/config/theme?${CLI_TOKEN}"
+        let plain_headers: Vec<(str, str)> = [("content-type", "text/plain")]
+        let plain = cli_http_text(emu.world, "PUT", path, plain_headers, "dark")?
+        cli_check(plain.status == 501, "a text body returned ${plain.status}")?
+        cli_check(cli_json_field_str(reply_text(plain), "error_type")? == "PUTEMU_UNKNOWN_REQUEST", "the text body error type is wrong")?
+        let json_headers: Vec<(str, str)> = [("content-type", "application/json")]
+        let list = cli_http_text(emu.world, "PUT", path, json_headers, "[]")?
+        cli_check(list.status == 400, "a JSON array body returned ${list.status}")?
+        let large = cli_repeat_char(" ", 1_048_577)
+        let big = cli_http_text(emu.world, "PUT", path, json_headers, large)?
+        cli_check(big.status == 413, "a large JSON body returned ${big.status}")?
+        let hidden = cli_http_text(emu.world, "PUT", "${path}&hidden=1", [], large)?
+        cli_check(hidden.status == 413, "a large body with an unknown option returned ${hidden.status}")?
+        let all = cli_log_lines(binary.path, emu.world, false)?
+        cli_check(all.len() == 4, "the log has ${all.len()} entries")?
+        let expected_operations: Vec<str> = ["config.set", "config.set", "config.set", "config.set"]
+        let expected_status: Vec<u64> = [501, 400, 413, 413]
+        let expected_unknown: Vec<bool> = [true, false, false, true]
+        for i in 0..4 {
+            let operation = cli_json_field_str(all[i], "operation")?
+            let status = cli_json_field_u64(all[i], "status")?
+            let unknown = cli_json_field_bool(all[i], "unknown")?
+            cli_check(operation == expected_operations[i], "log entry $i has operation $operation")?
+            cli_check(status == expected_status[i], "log entry $i has status $status")?
+            cli_check(unknown == expected_unknown[i], "log entry $i has unknown $unknown")?
+        }
+        cli_check(same_json(cli_json_field_raw(all[3], "unknown_options")?, "[\"hidden\"]"), "the hidden option was not logged")?
+        let unknown = cli_log_lines(binary.path, emu.world, true)?
+        cli_check(unknown.len() == 2, "the unknown log has ${unknown.len()} entries")?
+        cli_check(unknown[0] == all[0], "the first unknown log entry is wrong")?
+        cli_check(unknown[1] == all[3], "the second unknown log entry is wrong")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn cli_test_a_start_that_nobody_reads_leaves_nothing_behind() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    try {
+        let binary = cli_binary()?
+        let folder = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let cache = std.path.join(folder.path(), "unread")
+        let result = cli_run_unread(binary.path, folder.path(), cache, ["--port", "0", "start"])?
+        cli_check(result.code == 0, "an unread start returned ${result.code}")?
+        cli_check(result.stderr == "", "an unread start wrote stderr: ${result.stderr}")?
+        let left = cli_fs_list(std.path.join(cache, "putemu"))?
+        cli_check(left.len() == 0, "an unread start left ${left.len()} files")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn cli_test_every_command_ends_quietly_when_nobody_reads_its_output() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    try {
+        let binary = cli_binary()?
+        let folder = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let extra: Vec<str> = []
+        let emu = cli_start_emu(binary.path, folder.path(), extra)?
+        defer cli_stop_emu_quiet(move emu)
+        let list = cli_get_auth(emu.world, "/v2/files/list")?
+        cli_check(list.status == 200, "listing files returned ${list.status}")?
+        let reply = cli_ask(emu.world, "/v2/oauth2/oob/code?app_id=1")?
+        let code = cli_json_field_str(reply_text(reply), "code")?
+        cli_check(!code.is_empty(), "the device code is empty")?
+        let commands: Vec<(u16, Vec<str>)> = [
+            (0, ["start"]),
+            (emu.world.port, ["--help"]),
+            (emu.world.port, ["operations"]),
+            (emu.world.port, ["log"]),
+            (emu.world.port, ["world"]),
+            (emu.world.port, ["approve", code]),
+            (emu.world.port, ["fault", "files.list", "status=503"]),
+            (emu.world.port, ["expire-links"]),
+            (emu.world.port, ["reset"]),
+            (emu.world.port, ["close"]),
+        ]
+        let json_modes: Vec<Vec<str>> = [[], ["--json"]]
+        for command in commands {
+            let port = command.0
+            let args = command.1
+            for json in json_modes {
+                let other = cli_world_new(emu.world, "{}")?
+                let chosen = if args[0] == "close" { other.port } else { port }
+                let full: Vec<str> = ["--port", "${chosen}"]
+                for flag in json { full.push(flag.clone()) }
+                for arg in args { full.push(arg.clone()) }
+                let result = cli_run_unread(binary.path, emu.world.folder, std.path.join(emu.world.folder, "cache"), full)?
+                cli_check(result.code == 0, "${args[0]} returned ${result.code}")?
+                cli_check(result.stderr == "", "${args[0]} wrote stderr: ${result.stderr}")?
+            }
+        }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn cli_test_start_answers_and_ends_when_its_reader_leaves() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    try {
+        let binary = cli_binary()?
+        let folder = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = std.path.join(folder.path(), "pipe")
+        let _ = cli_fs_remove(path)?
+        cli_make_fifo(path)?
+        let reader = cli_fs_open(path, std.sys.OpenHow.ReadNonBlock)?
+        let cmd = std.sys.command(binary.path)
+        std.sys.arg(mut cmd, "--json")
+        std.sys.arg(mut cmd, "--port")
+        std.sys.arg(mut cmd, "0")
+        std.sys.arg(mut cmd, "start")
+        std.sys.in_dir(mut cmd, folder.path())
+        cmd.env = .Some(["HOME=${folder.path()}", "XDG_CACHE_HOME=${folder.path()}/cache", "TMPDIR=${folder.path()}"])
+        std.sys.timeout(mut cmd, CLI_CHILD_NS)
+        let options = std.sys.SpawnOptions.piped()
+        options.stdin = .Null
+        options.stdout = .File { path: path.clone(), append: false }
+        options.stderr = .Capture
+        let child = try { std.sys.spawn_io(cmd, options)? } catch {
+            std.sys.IoError { kind, .. } => {
+                std.sys.Fs.close_quiet(move reader)
+                let _ = cli_fs_remove(path)
+                fail Failed { message: "cannot start ${binary.path}: $kind" }
+            },
+        }
+        defer cli_stop_io_quiet(move child)
+        let world = cli_unread_world(mut child, move reader, folder.path())?
+        let _ = cli_fs_remove(path)
+        let list = "/v2/files/list?${CLI_TOKEN}"
+        let first = cli_ask(world, list)?
+        cli_check(first.status == 200, "listing after the reader left returned ${first.status}")?
+        let exit = cli_wait_exit_borrowed(mut child, DEADLINE_NS)?
+        let stderr = cli_drain_stderr(mut child)?
+        cli_check(cli_exit_code(exit) == 0, "the emulator ended with ${cli_exit_code(exit)}")?
+        cli_check(stderr == "", "the emulator wrote stderr: $stderr")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn cli_test_answers_when_nobody_reads_its_output() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    try {
+        let binary = cli_binary()?
+        let folder = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = std.path.join(folder.path(), "pipe")
+        let _ = cli_fs_remove(path)?
+        cli_make_fifo(path)?
+        let reader = cli_fs_open(path, std.sys.OpenHow.ReadNonBlock)?
+        defer std.sys.Fs.close_quiet(move reader)
+        let cmd = std.sys.command(binary.path)
+        std.sys.arg(mut cmd, "--json")
+        std.sys.arg(mut cmd, "--port")
+        std.sys.arg(mut cmd, "0")
+        std.sys.arg(mut cmd, "start")
+        std.sys.in_dir(mut cmd, folder.path())
+        cmd.env = .Some(["HOME=${folder.path()}", "XDG_CACHE_HOME=${folder.path()}/cache", "TMPDIR=${folder.path()}"])
+        std.sys.timeout(mut cmd, CLI_CHILD_NS)
+        let options = std.sys.SpawnOptions.piped()
+        options.stdin = .Null
+        options.stdout = .File { path: path.clone(), append: false }
+        options.stderr = .Capture
+        let child = try { std.sys.spawn_io(cmd, options)? } catch {
+            std.sys.IoError { kind, .. } => {
+                let _ = cli_fs_remove(path)
+                fail Failed { message: "cannot start ${binary.path}: $kind" }
+            },
+        }
+        defer cli_stop_io_quiet(move child)
+        let line = cli_read_unread_line(mut child, reader)?
+        let world = cli_started_from_text(folder.path(), line)?
+        let _ = cli_fs_remove(path)
+        for _ in 0..1500u64 {
+            let reply = cli_ask(world, "/v2/config")?
+            cli_check(reply.status == 401, "a request with no reader returned ${reply.status}")?
+        }
+        let exit = cli_terminate_borrowed(mut child, DEADLINE_NS)?
+        cli_check(cli_exit_code(exit) == 0, "stopping with no reader returned ${cli_exit_code(exit)}")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn cli_test_a_world_has_its_own_address_token_and_data() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    try {
+        let binary = cli_binary()?
+        let folder = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let extra: Vec<str> = []
+        let emu = cli_start_emu(binary.path, folder.path(), extra)?
+        defer cli_stop_emu_quiet(move emu)
+        let first = emu.world
+        let one = cli_world_new(first, "{}")?
+        let two = cli_world_new(first, "{\"approve_codes\":true}")?
+        let tokens: Vec<str> = [first.token.clone(), one.token.clone(), two.token.clone()]
+        cli_check(tokens[0] != tokens[1] && tokens[0] != tokens[2] && tokens[1] != tokens[2], "world tokens are not distinct")?
+        cli_check_world_tokens(first, tokens)?
+        cli_check_world_tokens(one, tokens)?
+        cli_check_world_tokens(two, tokens)?
+        let put = cli_http_text(one, "PUT", "/v2/config/theme?oauth_token=${one.token}", [], "{\"value\":\"dark\"}")?
+        cli_check(put.status == 200, "setting the theme returned ${put.status}")?
+        cli_assert_theme(one, .Some("dark"))?
+        cli_assert_theme(two, .None)?
+        cli_assert_theme(first, .None)?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn cli_test_a_code_works_only_in_its_own_world() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    try {
+        let binary = cli_binary()?
+        let folder = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let extra: Vec<str> = []
+        let emu = cli_start_emu(binary.path, folder.path(), extra)?
+        defer cli_stop_emu_quiet(move emu)
+        let first = emu.world
+        let one = cli_world_new(first, "{}")?
+        let auto = cli_world_new(first, "{\"approve_codes\":true}")?
+        let code_reply = cli_ask(one, "/v2/oauth2/oob/code?app_id=1")?
+        let code = cli_json_field_str(reply_text(code_reply), "code")?
+        cli_check(!code.is_empty(), "the code is empty")?
+        let first_code_reply = cli_ask(first, "/v2/oauth2/oob/code?app_id=1")?
+        let first_code = cli_json_field_str(reply_text(first_code_reply), "code")?
+        cli_check(code != first_code, "two worlds made the same code")?
+        cli_check((cli_run_cli(binary.path, first, ["approve", code.clone()])?).code != 0, "another world approved the code")?
+        cli_check(cli_code_token(one, code)? is .None, "the unapproved world gave a token")?
+        cli_check((cli_run_cli(binary.path, one, ["approve", code.clone()])?).code == 0, "the code's own world refused it")?
+        match cli_code_token(one, code)? {
+            .Some(value) => cli_check(!value.is_empty(), "the approved code gave an empty token")?,
+            .None => cli_check(false, "the approved code gave no token")?,
+        }
+        let auto_reply = cli_ask(auto, "/v2/oauth2/oob/code?app_id=1")?
+        let auto_code = cli_json_field_str(reply_text(auto_reply), "code")?
+        let auto_check = cli_ask(auto, "/v2/oauth2/oob/code/${auto_code}")?
+        match cli_json_field_opt_str(reply_text(auto_check), "oauth_token")? {
+            .Some(value) => cli_check(!value.is_empty(), "the automatic world gave an empty token")?,
+            .None => cli_check(false, "the automatic world gave no token")?,
+        }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn cli_test_a_fault_and_the_log_stay_in_their_world() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    try {
+        let binary = cli_binary()?
+        let folder = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let extra: Vec<str> = []
+        let emu = cli_start_emu(binary.path, folder.path(), extra)?
+        defer cli_stop_emu_quiet(move emu)
+        let first = emu.world
+        let one = cli_world_new(first, "{}")?
+        let two = cli_world_new(first, "{}")?
+        cli_fault_status(one, "files.list", 503)?
+        let a = cli_get_auth(one, "/v2/files/list")?
+        let b = cli_get_auth(two, "/v2/files/list")?
+        let c = cli_get_auth(two, "/v2/files/list")?
+        cli_check(a.status == 503 && b.status == 200 && c.status == 200, "a fault leaked between worlds")?
+        cli_check(cli_log_lines(binary.path, one, false)?.len() == 1, "the first world has the wrong log length")?
+        cli_check(cli_log_lines(binary.path, two, false)?.len() == 2, "the second world has the wrong log length")?
+        cli_check(cli_log_lines(binary.path, first, false)?.len() == 0, "the first emulator has a log")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn cli_test_the_command_makes_a_world() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    try {
+        let binary = cli_binary()?
+        let folder = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let extra: Vec<str> = []
+        let emu = cli_start_emu(binary.path, folder.path(), extra)?
+        defer cli_stop_emu_quiet(move emu)
+        let output = cli_run_cli(binary.path, emu.world, ["world"])?
+        cli_check(output.code == 0, "world returned ${output.code}: ${output.stderr}")?
+        let lines = cli_lines(output.stdout)
+        cli_check(lines.len() == 1, "world printed ${lines.len()} lines")?
+        let made = cli_started_from_text(emu.world.folder, lines[0])?
+        cli_check(made.url != emu.world.url, "the new world has the same address")?
+        cli_check((cli_ask(made, "/v2/files/list?oauth_token=${made.token}")?).status == 200, "the new world refused its token")?
+        let error = cli_control_send(emu.world, "POST", "world", .Some("{\"files\":1}"))?
+        cli_check(error.status == 400, "a bad world option returned ${error.status}")?
+        cli_check(cli_json_field_str(reply_text(error), "error")?.contains("files"), "the world error does not name files")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn cli_test_a_closed_world_leaves_nothing_behind() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    try {
+        let binary = cli_binary()?
+        let folder = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let extra: Vec<str> = []
+        let emu = cli_start_emu(binary.path, folder.path(), extra)?
+        defer cli_stop_emu_quiet(move emu)
+        let first = emu.world
+        let stay = cli_world_new(first, "{}")?
+        for by_command in [false, true] {
+            let world = cli_world_new(first, "{}")?
+            cli_fault_stall(world, "media.content", 1000)?
+            cli_fault_hold(world, "files.list")?
+            let video_path = cli_world_path(world, world.video)?
+            let video = cli_connection_open(world, "GET ${video_path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")?
+            defer cli_connection_close(move video)
+            let head = std.text.ascii_lower_str(cli_connection_head(mut video)?)
+            let counter = cli_counter_bytes()?
+            cli_check(head.contains("content-length: ${counter.len()}\r\n"), "the video reply has no content length: $head")?
+            let taken = cli_connection_take(mut video, 1000)?
+            cli_check(taken.len() == 1000, "the stalled video sent ${taken.len()} bytes")?
+            let begun = cli_connection_open(world, "POST /v2/files/${CLI_VIDEO}/start-from/set HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${world.token}\r\nContent-Type: application/json\r\nContent-Length: 11\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n")?
+            defer cli_connection_close(move begun)
+            let cont = cli_connection_take(mut begun, 25)?
+            cli_check(cli_text(cont.view_of())? == "HTTP/1.1 100 Continue\r\n\r\n", "the write got no 100 Continue")?
+            let idle = cli_connection_open(world, "")?
+            defer cli_connection_close(move idle)
+            let held = cli_connection_open(world, "GET /v2/files/list?oauth_token=${world.token} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n")?
+            defer cli_connection_close(move held)
+            cli_wait_fault_waiting(world, 1, 1)?
+            if by_command {
+                let closed = cli_run_cli(binary.path, world, ["close"])?
+                cli_check(closed.code == 0, "close returned ${closed.code}: ${closed.stderr}")?
+            } else {
+                let closed = cli_control_send(world, "POST", "close", .None)?
+                cli_check(closed.status == 200, "control close returned ${closed.status}")?
+            }
+            cli_check(!cli_fs_exists(cli_state_file(world))?, "a closed world left its state file")?
+            cli_net_listen_once(world.port)?
+            cli_check((cli_connection_rest(mut video)?) == "", "the stalled video sent more bytes")?
+            let begun_status = cli_connection_status(mut begun)?
+            cli_check(begun_status == 503, "the held write returned $begun_status")?
+            let held_status = cli_connection_status(mut held)?
+            cli_check(held_status == 503, "the held list returned $held_status")?
+            cli_check((cli_connection_rest(mut idle)?) == "", "the idle connection sent bytes")?
+            cli_check((cli_run_cli(binary.path, world, ["reset"])?).code != 0, "reset of a closed world succeeded")?
+        }
+        cli_check_survivor(first)?
+        cli_check_survivor(stay)?
+        let error = cli_control_send(first, "POST", "close", .None)?
+        cli_check(error.status == 400, "closing the first emulator returned ${error.status}: ${reply_text(error)}")?
+        cli_check((cli_run_cli(binary.path, first, ["close"])?).code != 0, "the close command closed the first emulator")?
+        cli_check((cli_watch(first)?).status == 200, "the first emulator stopped watching")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn cli_test_a_close_that_began_before_a_reset_closes_nothing() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    try {
+        let binary = cli_binary()?
+        let folder = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let extra: Vec<str> = []
+        let emu = cli_start_emu(binary.path, folder.path(), extra)?
+        defer cli_stop_emu_quiet(move emu)
+        let first = emu.world
+        let world = cli_world_new(first, "{}")?
+        let late = cli_connection_open(world, "POST /_putemu/close HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${world.secret}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n")?
+        defer cli_connection_close(move late)
+        let cont = cli_connection_take(mut late, 25)?
+        cli_check(cli_text(cont.view_of())? == "HTTP/1.1 100 Continue\r\n\r\n", "the close got no 100 Continue")?
+        cli_reset_ok(world)?
+        cli_connection_send(mut late, "{}")?
+        let status = cli_connection_status(mut late)?
+        cli_check(status == 400, "a close from before reset returned $status")?
+        cli_check((cli_watch(world)?).status == 200, "the world did not survive the late close")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn cli_test_a_port_is_free_as_soon_as_its_world_closes() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    try {
+        let binary = cli_binary()?
+        let folder = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let extra: Vec<str> = []
+        let emu = cli_start_emu(binary.path, folder.path(), extra)?
+        defer cli_stop_emu_quiet(move emu)
+        let first = emu.world
+        for _ in 0..300u64 {
+            let world = cli_world_new(first, "{}")?
+            let closed = cli_control_send(world, "POST", "close", .None)?
+            cli_check(closed.status == 200, "control close returned ${closed.status}")?
+            cli_net_listen_once(world.port)?
+            cli_check(!cli_fs_exists(cli_state_file(world))?, "a closed world left its state file")?
+        }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn cli_test_stopping_ends_every_world_and_leaves_no_file() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    try {
+        let binary = cli_binary()?
+        let folder = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let extra: Vec<str> = []
+        let emu = cli_start_emu(binary.path, folder.path(), extra)?
+        let first = emu.world
+        let made = cli_world_new(first, "{}")
+        let one = match made {
+            .Ok(world) => world,
+            .Err(Failed { message }) => {
+                let _ = cli_stop_emu(move emu)
+                fail Failed { message: message.clone() }
+            },
+        }
+        let files: Vec<str> = [cli_state_file(first), cli_state_file(one)]
+        let first_present = match cli_fs_exists(files[0]) {
+            .Ok(value) => value,
+            .Err(Failed { .. }) => false,
+        }
+        let child_present = match cli_fs_exists(files[1]) {
+            .Ok(value) => value,
+            .Err(Failed { .. }) => false,
+        }
+        let _ = cli_fs_remove(files[0])
+        let exit = cli_stop_emu(move emu)
+        cli_check(first_present, "the first state file is missing")?
+        cli_check(child_present, "the child state file is missing")?
+        cli_check(cli_exit_code(exit) == 0, "stopping returned ${cli_exit_code(exit)}")?
+        cli_check(!cli_fs_exists(files[0])?, "the first state file remains")?
+        cli_check(!cli_fs_exists(files[1])?, "the child state file remains")?
+        cli_check(cli_is_refused(one), "the stopped emulator still accepts connections")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn cli_test_a_world_records_only_when_a_test_asks() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    try {
+        let binary = cli_binary()?
+        let folder = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let extra: Vec<str> = []
+        let emu = cli_start_emu(binary.path, folder.path(), extra)?
+        defer cli_stop_emu_quiet(move emu)
+        let first = emu.world
+        let error = cli_control_send(first, "GET", "records", .None)?
+        cli_check(error.status == 400, "records without --record returned ${error.status}")?
+        cli_check(cli_json_field_str(reply_text(error), "error")?.contains("--record"), "the records error does not name --record")?
+        let world = cli_world_new(first, "{\"record\":true}")?
+        let form_headers: Vec<(str, str)> = [
+            ("authorization", "Bearer ${world.token}"),
+            ("content-type", CLI_FORM),
+        ]
+        let form = cli_http_text(world, "POST", "/v2/files/${CLI_VIDEO}/start-from/set?source=tv", form_headers, "time=30&note=a%20b&raw={%20%22b%22:1.0,%22a%22:[]%20}")?
+        cli_check(form.status == 200, "the form write returned ${form.status}")?
+        let json_body = cli_http_text(world, "PUT", "/v2/nothing", [], "{\"value\":{\"on\":true}}")?
+        let _ = json_body
+        let records = cli_records_raws(world)?
+        cli_check(records.len() == 2, "the world recorded ${records.len()} requests")?
+        let expected_first = "{\"authorization\":\"Bearer ${world.token}\",\"body_missing\":null,\"form\":{\"note\":\"a b\",\"raw\":\"{ \\\"b\\\":1.0,\\\"a\\\":[] }\",\"time\":\"30\"},\"json\":null,\"method\":\"POST\",\"path\":\"/v2/files/1001/start-from/set\",\"query\":{\"source\":\"tv\"}}"
+        let expected_second = "{\"authorization\":null,\"body_missing\":null,\"form\":{\"value\":\"{\\\"on\\\":true}\"},\"json\":{\"value\":{\"on\":true}},\"method\":\"PUT\",\"path\":\"/v2/nothing\",\"query\":{}}"
+        cli_check(same_json(records[0], expected_first), "the first record is ${records[0]}")?
+        cli_check(same_json(records[1], expected_second), "the second record is ${records[1]}")?
+        cli_check((cli_ask(world, "/_putemu/records")?).status == 403, "records were readable without the secret")?
+        let log = cli_log_lines(binary.path, world, false)?
+        cli_check(!cli_lines_contain(log, world.token) && !cli_lines_contain(log, "a b"), "the log contains recorded data")?
+        cli_reset_ok(world)?
+        cli_check(cli_records_raws(world)?.len() == 0, "reset kept the records")?
+        let _ = cli_ask(world, "/v2/nothing")?
+        cli_check(cli_records_raws(world)?.len() == 1, "the reset world did not record a request")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn cli_test_a_token_from_elsewhere_stays_secret() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    try {
+        let binary = cli_binary()?
+        let folder = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let extra: Vec<str> = ["--record"]
+        let emu = cli_start_emu(binary.path, folder.path(), extra)?
+        defer cli_stop_emu_quiet(move emu)
+        let world = emu.world
+        let secret = "a-real-token"
+        let auths: Vec<str> = [
+            "Bearer a-real-token",
+            "token a-real-token",
+            "Basic a-real-token",
+            "a-real-token",
+            "a-real-token x",
+            "Bearer  a-real-token",
+        ]
+        for authorization in auths {
+            let headers: Vec<(str, str)> = [("authorization", authorization.clone())]
+            let _ = cli_ask_with_headers(world, "/v2/files/list?oauth_token=${secret}", headers)?
+        }
+        let _ = cli_http_text(world, "POST", "/v2/files/list", [], "{\"access_token\":[\"${secret}\"],\"oauth_token\":\"${secret}\",\"text\":\"{\\\"oauth_token\\\":\\\"${secret}\\\"}\",\"value\":[{\"access_token\":\"putemu-token\",\"oauth_token\":\"${secret}\"}]}")?
+        let form_headers: Vec<(str, str)> = [("content-type", CLI_FORM)]
+        let _ = cli_http_text(world, "POST", "/v2/files/list", form_headers, "oauth_token=${secret}&access_token=putemu-token")?
+        let _ = cli_ask(world, "/v2/public_share?id=${secret}")?
+        let records = cli_records_raws(world)?
+        cli_check(!cli_lines_contain(records, secret), "a record contains the foreign token")?
+        let auth_expected: Vec<str> = [
+            "Bearer unknown", "token unknown", "Basic unknown", "unknown", "unknown", "Bearer unknown",
+        ]
+        for i in 0..6 {
+            let authorization = cli_json_field_opt_str(records[i], "authorization")?
+            match authorization {
+                .Some(value) => cli_check(value == auth_expected[i], "record $i authorization is $value")?,
+                .None => cli_check(false, "record $i has no authorization")?,
+            }
+        }
+        let first_query = cli_json_field_raw(records[0], "query")?
+        cli_check(cli_json_field_str(first_query, "oauth_token")? == "unknown", "the first query token is not unknown")?
+        let last_query = cli_json_field_raw(records[8], "query")?
+        cli_check(cli_json_field_str(last_query, "id")? == "unknown", "the public share id is not unknown")?
+        let known = "{\"access_token\":\"putemu-token\",\"oauth_token\":\"unknown\"}"
+        cli_check(same_json(cli_json_field_raw(records[7], "form")?, known), "the form record is wrong")?
+        let json_raw = cli_json_field_raw(records[6], "json")?
+        cli_check(same_json(cli_json_field_raw(json_raw, "value")?, "[${known}]"), "the JSON record value is wrong")?
+        let form_raw = cli_json_field_raw(records[6], "form")?
+        cli_check(cli_json_field_str(form_raw, "value")? == "[${known}]", "the JSON body form is wrong")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn cli_test_a_record_shows_which_link_a_client_used() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    try {
+        let binary = cli_binary()?
+        let folder = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let extra: Vec<str> = ["--record"]
+        let emu = cli_start_emu(binary.path, folder.path(), extra)?
+        defer cli_stop_emu_quiet(move emu)
+        let world = emu.world
+        let _ = cli_control_ok(world, "POST", "links/expire", .None)?
+        cli_check((cli_watch(world)?).status == 401, "an expired video link still worked")?
+        let info = cli_ask(world, "/v2/account/info?download_token=1&oauth_token=${world.token}")?
+        let fresh = cli_json_opt_nested_str(reply_text(info), "info", "download_token")?
+        let .Some(fresh_token) = fresh else {
+            fail Failed { message: "account info has no download token" }
+        }
+        cli_check(!fresh_token.is_empty(), "the fresh download token is empty")?
+        let _ = cli_ask(world, "/v2/files/${CLI_VIDEO}/stream?oauth_token=${fresh_token}")?
+        let records = cli_records_raws(world)?
+        cli_check(records.len() >= 3, "only ${records.len()} requests were recorded")?
+        let first_query = cli_json_field_raw(records[0], "query")?
+        cli_check(cli_json_field_str(first_query, "oauth_token")? == "putemu-download-token", "the expired link token was not recorded")?
+        let third_query = cli_json_field_raw(records[2], "query")?
+        cli_check(cli_json_field_str(third_query, "oauth_token")? == fresh_token, "the fresh link token was not recorded")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn cli_test_a_record_says_why_its_body_is_missing() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    try {
+        let binary = cli_binary()?
+        let folder = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let extra: Vec<str> = ["--record"]
+        let emu = cli_start_emu(binary.path, folder.path(), extra)?
+        defer cli_stop_emu_quiet(move emu)
+        let world = emu.world
+        let nines = cli_repeat_char("9", 1_048_576)
+        let large = "time=${nines}"
+        let many = cli_large_form_fields()
+        let form = CLI_FORM
+        let kinds: Vec<str> = [form.clone(), "application/json", "text/plain", form]
+        let bodies: Vec<str> = [large.clone(), "[]", "x", many]
+        let statuses: Vec<u64> = [413, 400, 501, 413]
+        let reasons: Vec<str> = ["more than 1048576 bytes", "not a JSON object", "text/plain", ""]
+        for i in 0..4 {
+            let headers: Vec<(str, str)> = [
+                ("authorization", "Bearer real"),
+                ("content-type", kinds[i].clone()),
+            ]
+            let reply = cli_http_text(world, "POST", "/v2/files/${CLI_VIDEO}/start-from/set?source=tv", headers, bodies[i])?
+            cli_check(reply.status == statuses[i], "body $i returned ${reply.status}")?
+            let records = cli_records_raws(world)?
+            cli_check(records.len() == i + 1, "body $i left ${records.len()} records")?
+            let record = records[records.len() - 1]
+            cli_check(cli_json_field_str(record, "method")? == "POST", "body $i recorded the wrong method")?
+            cli_check(cli_json_field_str(record, "path")? == "/v2/files/1001/start-from/set", "body $i recorded the wrong path")?
+            cli_check(same_json(cli_json_field_raw(record, "query")?, "{\"source\":\"tv\"}"), "body $i recorded the wrong query")?
+            match cli_json_field_opt_str(record, "authorization")? {
+                .Some(value) => cli_check(value == "Bearer unknown", "body $i recorded authorization $value")?,
+                .None => cli_check(false, "body $i recorded no authorization")?,
+            }
+            if reasons[i] != "" {
+                let missing = cli_json_field_str(record, "body_missing")?
+                cli_check(missing.contains(reasons[i]), "body $i missing reason is $missing")?
+            } else {
+                let form_raw = cli_json_field_raw(record, "form")?
+                cli_check(cli_json_field_str(form_raw, "299")? == "1", "body $i kept no 299 field")?
+            }
+        }
+        cli_check(cli_records_raws(world)?.len() == 4, "the record count is wrong")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+fn cli_large_form_fields() -> str {
+    let out = std.bytes.Bytes.new()
+    for at in 0..300u64 {
+        out.push_u64(at)
+        out.push_str("=1&")
+    }
+    std.bytes.to_str(out.view_of()) ?? ""
+}
+
+pub fn cli_test_records_have_a_limit() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    try {
+        let binary = cli_binary()?
+        let folder = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let extra: Vec<str> = ["--record"]
+        let emu = cli_start_emu(binary.path, folder.path(), extra)?
+        defer cli_stop_emu_quiet(move emu)
+        let world = emu.world
+        let body = "time=${cli_repeat_char("9", 900_000)}"
+        let headers: Vec<(str, str)> = [("content-type", CLI_FORM)]
+        for _ in 0..12 {
+            let _ = cli_http_text(world, "POST", "/v2/files/${CLI_VIDEO}/start-from/set", headers, body)?
+        }
+        let reply = cli_control_ok(world, "GET", "records", .None)?
+        let text = reply_text(reply)
+        let kept = cli_json_array_raws(text, "requests")?.len()
+        let dropped = cli_json_field_u64(text, "dropped")?
+        cli_check(dropped == 12 - kept, "dropped is $dropped for $kept kept records")?
+        cli_check(kept >= 5 && kept < 12, "kept $kept records")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn cli_test_another_website_changes_nothing_and_leaves_no_trace() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    try {
+        let binary = cli_binary()?
+        let folder = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let extra: Vec<str> = []
+        let emu = cli_start_emu(binary.path, folder.path(), extra)?
+        defer cli_stop_emu_quiet(move emu)
+        let world = emu.world
+        let set = "/v2/files/${CLI_VIDEO}/start-from/set?${CLI_TOKEN}"
+        let page: Vec<(str, str)> = [
+            ("content-type", CLI_FORM),
+            ("origin", "http://localhost:5173"),
+        ]
+        let ok = cli_http_text(world, "POST", set, page, "time=30")?
+        cli_check(ok.status == 200, "a local page write returned ${ok.status}")?
+        let plain: Vec<(str, str)> = [("content-type", CLI_FORM)]
+        let ok2 = cli_http_text(world, "POST", set, plain, "time=31")?
+        cli_check(ok2.status == 200, "a plain write returned ${ok2.status}")?
+        let clear = "/v2/files/${CLI_VIDEO}/start-from/delete?${CLI_TOKEN}"
+        let form_site: Vec<(str, str)> = [
+            ("content-type", CLI_FORM),
+            ("origin", "https://example.com"),
+        ]
+        let form_null: Vec<(str, str)> = [
+            ("content-type", CLI_FORM),
+            ("origin", "null"),
+        ]
+        let cross: Vec<(str, str)> = [("sec-fetch-site", "cross-site")]
+        let referer: Vec<(str, str)> = [("referer", "https://example.com/")]
+        let host: Vec<(str, str)> = [("host", "example.com")]
+        let site: Vec<(str, str)> = [("origin", "https://example.com")]
+        let refused_1 = cli_http_text(world, "POST", set, form_site, "time=5")?
+        cli_check(refused_1.status == 403 && cli_json_field_str(reply_text(refused_1), "error_type")? == "PUTEMU_FOREIGN_REQUEST", "a foreign form write was not refused")?
+        let refused_2 = cli_http_text(world, "POST", set, form_null, "time=5")?
+        cli_check(refused_2.status == 403 && cli_json_field_str(reply_text(refused_2), "error_type")? == "PUTEMU_FOREIGN_REQUEST", "a null origin write was not refused")?
+        let refused_3 = cli_http_request(world, "GET", clear, cross, [])?
+        cli_check(refused_3.status == 403 && cli_json_field_str(reply_text(refused_3), "error_type")? == "PUTEMU_FOREIGN_REQUEST", "a cross-site delete was not refused")?
+        let refused_4 = cli_http_request(world, "GET", clear, referer, [])?
+        cli_check(refused_4.status == 403 && cli_json_field_str(reply_text(refused_4), "error_type")? == "PUTEMU_FOREIGN_REQUEST", "a referer delete was not refused")?
+        let refused_5 = cli_http_request(world, "GET", clear, host, [])?
+        cli_check(refused_5.status == 403 && cli_json_field_str(reply_text(refused_5), "error_type")? == "PUTEMU_FOREIGN_REQUEST", "a foreign host delete was not refused")?
+        let refused_6 = cli_http_request(world, "OPTIONS", set, site, [])?
+        cli_check(refused_6.status == 403 && cli_json_field_str(reply_text(refused_6), "error_type")? == "PUTEMU_FOREIGN_REQUEST", "a foreign preflight was not refused")?
+        let refused_7 = cli_http_request(world, "GET", "/v2/nothing", site, [])?
+        cli_check(refused_7.status == 403 && cli_json_field_str(reply_text(refused_7), "error_type")? == "PUTEMU_FOREIGN_REQUEST", "a foreign unknown request was not refused")?
+        cli_assert_position(world, 31)?
+        cli_check(cli_log_lines(binary.path, world, false)?.len() == 3, "foreign requests left a log entry")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn cli_test_another_website_gets_no_permission_to_read() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    try {
+        let binary = cli_binary()?
+        let folder = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let extra: Vec<str> = []
+        let emu = cli_start_emu(binary.path, folder.path(), extra)?
+        defer cli_stop_emu_quiet(move emu)
+        let world = emu.world
+        let origins: Vec<str> = ["https://example.com", "http://127.0.0.1:1"]
+        let expected: Vec<bool> = [false, true]
+        for i in 0..2 {
+            let raw = "GET /v2/files/list?${CLI_TOKEN} HTTP/1.1\r\nHost: localhost\r\nOrigin: ${origins[i]}\r\nConnection: close\r\n\r\n"
+            let conn = cli_connection_open(world, raw)?
+            defer cli_connection_close(move conn)
+            let reply = cli_connection_reply(mut conn)?
+            cli_check(reply.starts_with("HTTP/1.1 "), "the reply is not HTTP/1.1")?
+            let allowed = std.text.ascii_lower_str(reply).contains("access-control-allow-origin")
+            cli_check(allowed == expected[i], "origin ${origins[i]} allowed=$allowed")?
+        }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn cli_test_large_requests_leave_a_small_log() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    try {
+        let binary = cli_binary()?
+        let folder = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let extra: Vec<str> = []
+        let emu = cli_start_emu(binary.path, folder.path(), extra)?
+        defer cli_stop_emu_quiet(move emu)
+        let world = emu.world
+        let set = "/v2/files/${CLI_VIDEO}/start-from/set?${CLI_TOKEN}"
+        let headers: Vec<(str, str)> = [("content-type", CLI_FORM)]
+        let name = cli_repeat_char("n", 1_000_000)
+        let names = cli_large_names()
+        for body in [name, names] {
+            for _ in 0..10 {
+                let reply = cli_http_text(world, "POST", set, headers, body)?
+                cli_check(reply.status == 413, "a large form returned ${reply.status}")?
+            }
+        }
+        let many_p = cli_repeat_char("p", 10_000)
+        let long_path = "/v2/${many_p}"
+        cli_check((cli_ask(world, long_path)?).status == 501, "a long path was not unknown")?
+        let options = cli_query_options(150)
+        cli_check((cli_ask(world, "/v2/files/list?${CLI_TOKEN}${options}")?).status == 200, "many options failed")?
+        let many_x = cli_repeat_char("x", 17_000)
+        cli_check((cli_ask(world, "/v2/files/list?${CLI_TOKEN}&x=${many_x}")?).status == 413, "a long query was not too large")?
+        cli_assert_position(world, 0)?
+        let all = cli_log_lines(binary.path, world, false)?
+        cli_check(all.len() == 24, "the log has ${all.len()} entries")?
+        let joined = "["
+        for line in all {
+            if joined.len() > 1 { joined.push(",") }
+            joined.push(line)
+        }
+        joined.push("]")
+        cli_check(joined.len() < 12_000, "the log is ${joined.len()} bytes")?
+        let option_list = cli_json_field_raw(all[21], "unknown_options")?
+        cli_check(cli_json_index_str(option_list, 20)? == "and 130 more", "the option list was not shortened")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn cli_test_a_config_has_an_end() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    try {
+        let binary = cli_binary()?
+        let folder = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let extra: Vec<str> = []
+        let emu = cli_start_emu(binary.path, folder.path(), extra)?
+        defer cli_stop_emu_quiet(move emu)
+        let world = emu.world
+        let large = cli_repeat_char("x", 100_000)
+        let big = cli_http_text(world, "PUT", "/v2/config/large?${CLI_TOKEN}", [], "{\"value\":\"${large}\"}")?
+        cli_check(big.status == 413, "a large config value returned ${big.status}")?
+        let last: Option<u64> = .None
+        let number: u64 = 0
+        while number < 2_000 && last is .None {
+            let reply = cli_http_text(world, "PUT", "/v2/config/k${number}?${CLI_TOKEN}", [], "{\"value\":\"x\"}")?
+            if reply.status != 200 {
+                last = .Some(number)
+            }
+            number += 1
+        }
+        let .Some(limit) = last else {
+            fail Failed { message: "config never reached its end" }
+        }
+        cli_check(limit == 1110, "config ended at $limit")?
+        let again = cli_http_text(world, "PUT", "/v2/config/k1?${CLI_TOKEN}", [], "{\"value\":\"y\"}")?
+        cli_check(again.status == 200, "updating an existing config key returned ${again.status}")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn cli_test_a_request_cannot_write_to_the_terminal() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    try {
+        let binary = cli_binary()?
+        let folder = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let extra: Vec<str> = []
+        let emu = cli_start_emu(binary.path, folder.path(), extra)?
+        defer cli_stop_emu_quiet(move emu)
+        let world = emu.world
+        let fake = "x%0A200%20GET%20%20files.list%1B%5B2J%C2%9B2J"
+        cli_check((cli_ask(world, "/v2/files/list?${CLI_TOKEN}&${fake}=1")?).status == 200, "the fake option was refused")?
+        let modes: Vec<Vec<str>> = [["--json"], []]
+        for mode in modes {
+            let args: Vec<str> = []
+            for flag in mode { args.push(flag.clone()) }
+            args.push("--port")
+            args.push("${world.port}")
+            args.push("log")
+            let output = cli_run_command(binary.path, world.folder, std.path.join(world.folder, "cache"), args)?
+            cli_check(output.code == 0, "log returned ${output.code}: ${output.stderr}")?
+            let lines = cli_lines(output.stdout)
+            cli_check(lines.len() == 1, "log printed ${lines.len()} lines")?
+            let text = output.stdout.trim_end()
+            let at: u64 = 0
+            while at < text.len() {
+                let decoded = std.text.decode_char(text, at)
+                let c: u32 = decoded.c
+                let control = c <= 0x1f || (c >= 0x7f && c <= 0x9f)
+                cli_check(!control, "log printed a control character")?
+                at += decoded.len
+            }
+        }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}

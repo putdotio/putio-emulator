@@ -16,6 +16,10 @@ Fault tests check error replies, delays, cut streams and changed bytes. Hold
 tests settle waiting requests by release, clear, reset or disconnect. Control
 tests check the secret, the private state files and what logs and records hide.
 
+CLI tests exercise the installed name, isolated cache files, port reuse and
+request records. They also start commands with closed output and send 1,500
+requests while the emulator's output goes unread.
+
 ## Run
 
 Use Blood 0.0.28 offline. Set exactly one absolute reference binary path:

@@ -45,7 +45,7 @@ tools/verify.sh
 For a focused check against the local build:
 
 ```sh
-PUTILATOR="$PWD/target/putilator" node --test --test-name-pattern=cli::prints_its_version tests/contracts/cli.test.mjs
+(cd tests/native && PUTILATOR="$PWD/../../target/putilator" blood test --release --offline --frozen -k cli::prints_its_version)
 ```
 
 `PUTILATOR` expects version `0.0.0` unless you set `PUTILATOR_VERSION`.
