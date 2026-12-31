@@ -1,0 +1,363 @@
+// Synthetic fixtures for the npm and release integration tests.
+
+namespace archive
+
+const FINE: str = "Putio-Client-IP putio-file-id on the router.internal error http://127.0.0.1:7888 http://api.put.io/v2/docs"
+
+priv fn repository() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(std.path.join("../../..", "app/package.blood"))? {
+        return std.path.resolve("../../..")?
+    }
+    if std.sys.Fs.exists(std.path.join(".", "app/package.blood"))? {
+        return std.path.resolve(".")?
+    }
+    std.path.resolve("../../..")?
+}
+
+priv fn write_checkout(root: str) needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    let from = repository()?
+    let app = std.path.join(root, "app")
+    if std.sys.Fs.exists(app)? { fail refused("$app exists already") }
+    std.sys.Fs.make_dir_all(app)?
+    let texts = "tools/release/licenses"
+    std.sys.Fs.make_dir_all(std.path.join(root, "$texts/extra"))?
+    std.sys.Fs.write(std.path.join(root, LICENSE), std.sys.Fs.read(std.path.join(from, LICENSE))?)?
+    for library in LIBRARY_FILES {
+        let file = "$texts/${library.file}"
+        std.sys.Fs.write(std.path.join(root, file), std.sys.Fs.read(std.path.join(from, file))?)?
+    }
+    std.sys.write_text(
+        std.path.join(app, "package.blood"),
+        "Package {\n    name: \"putilator\"\n    toolchain: \"0.0.28\"\n}\n",
+    )?
+    std.sys.write_text(
+        std.path.join(app, "package.lock"),
+        "Lock {\n  deps: [\n    LockedDep {\n      name: \"http\"\n      url: \"https://github.com/anomalyco/blood.git\"\n    }\n  ]\n}\n",
+    )?
+}
+
+// The packer of the synthetic archives.
+
+priv fn put_ascii(mut b: std.bytes.Bytes, at: u64, text: str) {
+    for i in 0..text.len() {
+        b.set(at + i, text.byte(i))
+    }
+}
+
+priv fn write_octal(mut b: std.bytes.Bytes, value: u64, at: u64, width: u64) {
+    let left = value
+    let i = width - 1
+    while i > 0 {
+        i -= 1
+        let digit = (left % 8).to_u8() + '0'
+        b.set(at + i, digit)
+        left /= 8
+    }
+}
+
+priv fn write_tar(members: Vec<Member>) -> Vec<u8> fails { Refused } {
+    let out = std.bytes.Bytes.with_capacity(4096)
+    for member in members {
+        if member.path.len() > 100 || member.link.len() > 100 {
+            fail refused("${member.path} is too long")
+        }
+        let size = member.content.len()
+        let header = std.bytes.Bytes.new()
+        for _ in 0..BLOCK { header.push_byte(0) }
+        put_ascii(mut header, 0, member.path)
+        write_octal(mut header, member.mode, 100, 8)
+        write_octal(mut header, 0, 108, 8)
+        write_octal(mut header, 0, 116, 8)
+        write_octal(mut header, size, 124, 12)
+        write_octal(mut header, 0, 136, 12)
+        header.set(156, member.kind)
+        put_ascii(mut header, 157, member.link)
+        put_ascii(mut header, 257, "ustar")
+        put_ascii(mut header, 263, "00")
+        put_ascii(mut header, 265, "root")
+        put_ascii(mut header, 297, "root")
+        write_octal(mut header, 0, 329, 8)
+        write_octal(mut header, 0, 337, 8)
+        let sum: u64 = 0
+        for i in 0..BLOCK {
+            if i >= 148 && i < 156 { sum += 32 } else { sum += header.byte(i).to_u64() }
+        }
+        write_octal(mut header, sum, 148, 8)
+        out.push_bytes(header.view_of())
+        out.push_bytes(member.content)
+        let pad = (BLOCK - size % BLOCK) % BLOCK
+        for _ in 0..pad { out.push_byte(0) }
+    }
+    for _ in 0..(2 * BLOCK) { out.push_byte(0) }
+    out.into_vec()
+}
+
+priv fn contents(folder: str, move program: Vec<u8>, move license: Vec<u8>, move texts: Vec<u8>) -> Vec<Member> {
+    [
+        Member { path: "${folder}/", kind: FOLDER, mode: 493 },
+        Member { path: "${folder}/${LIBRARIES}", kind: REGULAR, mode: 420, content: texts },
+        Member { path: "${folder}/${LICENSE}", kind: REGULAR, mode: 420, content: license },
+        Member { path: "${folder}/${ALIAS}", kind: SYMLINK, mode: 511, link: PROGRAM },
+        Member { path: "${folder}/${PROGRAM}", kind: REGULAR, mode: 493, content: program },
+    ]
+}
+
+/// Packs a program that is built already. Nothing of this machine gets into the archive.
+priv fn pack(
+    root: str,
+    system: System,
+    version: str,
+    program: str,
+    folder: str,
+    traces: Vec<str> = [],
+) -> str needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    let name = archive_of(system, version)
+    let file = std.path.join(folder, name)
+    if std.sys.Fs.exists(file)? { fail refused("$file exists already") }
+    let found = try { std.sys.Fs.lstat(program)? } catch {
+        std.sys.IoError { .. } => fail refused("$program is not a file"),
+    }
+    if !(found.kind is .File) { fail refused("$program is not a file") }
+    let program_bytes = std.sys.Fs.read(program)?
+    let license_bytes = std.sys.Fs.read(std.path.join(root, LICENSE))?
+    let library_text = libraries(root, system)?
+    let members = contents(
+        folder_of(system, version),
+        move program_bytes,
+        move license_bytes,
+        move std.bytes.of_str(library_text),
+    )
+    let archive = std.compress.gzip.compress_level(write_tar(members)?, 9)
+    let _ = check_archive(root, system, version, archive, traces)?
+    std.sys.Fs.make_dir_all(folder)?
+    std.sys.Fs.write_atomic(file, archive)?
+    file
+}
+
+// Synthetic programs.
+
+struct ElfShape {
+    text: str = FINE
+    kind: u16 = 2
+    segments: Vec<u32> = [1]
+    dynamic: Vec<(u64, u64)> = []
+    section: u32 = 0
+}
+
+priv fn elf_machine(system: System) -> u16 {
+    match system {
+        .LinuxX64 => 62,
+        .LinuxArm64 => 183,
+        .MacosArm64 => 62,
+    }
+}
+
+priv fn set_le(mut b: std.bytes.Bytes, at: u64, value: u64, width: u64) {
+    let left = value
+    for i in 0..width {
+        b.set(at + i, (left % 256).to_u8())
+        left /= 256
+    }
+}
+
+priv fn elf(system: System, s: ElfShape) -> Vec<u8> {
+    let table_len = 64 + s.segments.len() * 56
+    let entries_len = s.dynamic.len() * 16
+    let b = std.bytes.Bytes.new()
+    b.push_bytes(b"\x7fELF\x02\x01\x01\x00")
+    b.push_u64_le(0)
+    b.push_u16_le(s.kind)
+    b.push_u16_le(elf_machine(system))
+    b.push_u32_le(1)
+    b.push_u64_le(4096)
+    b.push_u64_le(64)
+    b.push_u64_le(0)
+    b.push_u32_le(0)
+    b.push_u16_le(64)
+    b.push_u16_le(56)
+    b.push_u16_le(s.segments.len().to_u16())
+    b.push_u16_le(64)
+    b.push_u16_le(if s.section == 0 { 0 } else { 1 })
+    b.push_u16_le(0)
+    for segment in s.segments {
+        b.push_u32_le(segment)
+        b.push_u32_le(0)
+        b.push_u64_le(if segment == 2 { table_len } else { 0 })
+        b.push_u64_le(0)
+        b.push_u64_le(0)
+        b.push_u64_le(if segment == 2 { entries_len } else { 64 })
+        b.push_u64_le(0)
+        b.push_u64_le(0)
+    }
+    for pair in s.dynamic {
+        b.push_u64_le(pair.0)
+        b.push_u64_le(pair.1)
+    }
+    b.push_byte(0)
+    b.push_str(s.text)
+    b.push_byte(0)
+    if s.section != 0 {
+        let shoff = b.len()
+        set_le(mut b, 40, shoff, 8)
+        b.push_u32_le(0)
+        b.push_u32_le(s.section)
+        for _ in 0..56 { b.push_byte(0) }
+    }
+    b.into_vec()
+}
+
+struct MachShape {
+    text: str = FINE
+    cpu: u32 = 0x0100000c
+    kind: u32 = 2
+    libraries: Vec<str> = ["/usr/lib/libSystem.B.dylib"]
+    is_signed: bool = true
+    commands: Vec<Vec<u8>> = []
+    minimum: u32 = 0x001a0000
+}
+
+priv fn mach_field(mut b: std.bytes.Bytes, text: str, size: u64) {
+    b.push_str(text)
+    for _ in text.len()..size { b.push_byte(0) }
+}
+
+priv fn mach_command(mut all: std.bytes.Bytes, command: u32, content: std.bytes.Bytes) {
+    let raw = content.view_of()
+    let padded = (raw.len() + 7) / 8 * 8
+    all.push_u32_le(command)
+    all.push_u32_le((padded + 8).to_u32())
+    all.push_bytes(raw)
+    for _ in raw.len()..padded { all.push_byte(0) }
+}
+
+priv fn mach_named(at: u32, gap: u64, text: str) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    b.push_u32_le(at)
+    for _ in 0..gap { b.push_byte(0) }
+    b.push_str(text)
+    b.push_byte(0)
+    b
+}
+
+priv fn mach_numbers(all: Vec<u32>) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    for value in all { b.push_u32_le(value) }
+    b
+}
+
+priv fn mach_segment(name: str, from: u64, size: u64, sections: u32) -> std.bytes.Bytes {
+    let b = std.bytes.Bytes.new()
+    mach_field(mut b, name, 16)
+    b.push_u64_le(0)
+    b.push_u64_le(size)
+    b.push_u64_le(from)
+    b.push_u64_le(size)
+    b.push_u32_le(5)
+    b.push_u32_le(5)
+    b.push_u32_le(sections)
+    b.push_u32_le(0)
+    b
+}
+
+priv fn mach_o(m: MachShape) -> Vec<u8> {
+    let commands = std.bytes.Bytes.new()
+    let count: u32 = 0
+    mach_command(mut commands, 0x19, mach_segment("__TEXT", 0, 0, 0))
+    count += 1
+    mach_command(mut commands, 0x0e, mach_named(12, 0, "/usr/lib/dyld"))
+    count += 1
+    mach_command(mut commands, 0x32, mach_numbers([1, m.minimum, 0x001a0000, 0]))
+    count += 1
+    let main_at = 32 + commands.len() + 8
+    let start_parts = std.bytes.Bytes.new()
+    start_parts.push_u64_le(0)
+    start_parts.push_u64_le(0)
+    mach_command(mut commands, 0x80000028, start_parts)
+    count += 1
+    for library in m.libraries {
+        mach_command(mut commands, 0x0c, mach_named(24, 12, library))
+        count += 1
+    }
+    for extra in m.commands {
+        commands.push_bytes(extra)
+        count += 1
+    }
+    let sig_at: u64 = 0
+    if m.is_signed {
+        sig_at = 32 + commands.len() + 8
+        let sig = std.bytes.Bytes.new()
+        sig.push_u32_le(0)
+        sig.push_u32_le(12)
+        mach_command(mut commands, 0x1d, sig)
+        count += 1
+    }
+    let commands_len = commands.len()
+    let start = 32 + commands_len
+    let text_len = m.text.len() + 2
+    let signature_len: u64 = if m.is_signed { 12 } else { 0 }
+    let total = start + text_len + signature_len
+    let file = std.bytes.Bytes.new()
+    file.push_u32_le(0xfeedfacf)
+    file.push_u32_le(m.cpu)
+    file.push_u32_le(0)
+    file.push_u32_le(m.kind)
+    file.push_u32_le(count)
+    file.push_u32_le(commands_len.to_u32())
+    file.push_u32_le(0x00200085)
+    file.push_u32_le(0)
+    file.push_bytes(commands.view_of())
+    file.push_byte(0)
+    file.push_str(m.text)
+    file.push_byte(0)
+    if m.is_signed {
+        file.push_u32_be(0xfade0cc0)
+        file.push_u32_be(12)
+        file.push_u32_be(0)
+    }
+    // The __TEXT segment is the first command at byte 32.
+    set_le(mut file, 80, total, 8)
+    set_le(mut file, main_at, start, 8)
+    if m.is_signed {
+        set_le(mut file, sig_at, start + text_len, 4)
+    }
+    file.into_vec()
+}
+
+priv fn program(system: System, text: str = FINE) -> Vec<u8> {
+    if system == MAC {
+        mach_o(MachShape { text: text.clone() })
+    } else {
+        elf(system, ElfShape { text: text.clone() })
+    }
+}
+
+const FIXTURE_USAGE: str = "Usage: archive.fixture.main <root> <version> <folder>"
+
+pub fn fixture_run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    if args.len() != 3 {
+        std.sys.Stdio.eprintln(FIXTURE_USAGE)
+        return 2
+    }
+    try {
+        let root = args[0]
+        let version = args[1]
+        let folder = args[2]
+        let _ = parse_version(version)?
+        write_checkout(root)?
+        for system in [MAC, LINUX_ARM, LINUX_X64] {
+            let built = std.path.join(root, "built-${system_name(system)}")
+            std.sys.Fs.write(built, program(system))?
+            let _ = pack(root, system, version, built, folder, [])?
+        }
+        0
+    } catch {
+        Refused { why } => {
+            std.sys.Stdio.eprintln("release: $why")
+            1
+        }
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("release: cannot read $path")
+            1
+        }
+    }
+}

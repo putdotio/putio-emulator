@@ -1,0 +1,6 @@
+/// Writes a synthetic checkout and its three archives for the release and npm tests.
+namespace archive.fixture
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    archive.fixture_run(std.os.args())
+}

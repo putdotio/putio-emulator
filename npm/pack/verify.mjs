@@ -1,14 +1,23 @@
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { execFileSync } from 'node:child_process'
+import {
+  copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync,
+} from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { test } from 'node:test'
 
-import { pack } from './archive.mjs'
-import { checkout, program, temporary, write } from './fixture.mjs'
 import { checkPackages, library, packPackages } from './npm.mjs'
-import { SYSTEMS, output } from './system.mjs'
 
 const VERSION = '1.2.3'
+const REPOSITORY = resolve(import.meta.dirname, '../..')
+const SYSTEMS = [
+  { name: 'macos-arm64', npm: 'darwin-arm64' },
+  { name: 'linux-arm64', npm: 'linux-arm64' },
+  { name: 'linux-x64', npm: 'linux-x64' },
+]
+const PROGRAM = 'putilator'
+
 // It stands in for the build of npm/, so the test needs no other package.
 const BIN = `#!/usr/bin/env node
 import { basename } from 'node:path'
@@ -30,8 +39,40 @@ export const startPutilator = async () => {
 export const startPutemu = startPutilator
 `
 
+function output(program, args, cwd, env = {}) {
+  const { PATH, HOME, TMPDIR, PUTILATOR_ARCHIVE } = process.env
+  try {
+    return execFileSync(program, args, {
+      cwd,
+      encoding: 'utf8',
+      env: { PATH, HOME, TMPDIR, PUTILATOR_ARCHIVE, ...env },
+      maxBuffer: 64 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+  } catch (cause) {
+    throw new Error(`${program} failed: ${cause.stderr || cause.message}`, { cause })
+  }
+}
+
+function temporary(t) {
+  const folder = mkdtempSync(join(tmpdir(), 'putilator-release-'))
+  t.after(() => rmSync(folder, { recursive: true, force: true }))
+  return folder
+}
+
+function write(root, file, content) {
+  mkdirSync(dirname(join(root, file)), { recursive: true })
+  writeFileSync(join(root, file), content)
+}
+
 function release(t, { bin = { putilator: 'dist/bin.js', putemu: 'dist/bin.js' }, index = INDEX } = {}) {
-  const root = checkout(t)
+  const root = temporary(t)
+  const folder = join(root, 'release')
+  const fixture = process.env.PUTILATOR_ARCHIVE_FIXTURE
+  if (!fixture || !isAbsolute(fixture)) {
+    throw new Error('set PUTILATOR_ARCHIVE_FIXTURE to the absolute path of the fixture helper')
+  }
+  output(fixture, [root, VERSION, folder], REPOSITORY)
   const json = (file, content) => write(root, file, JSON.stringify(content))
   json('npm/package.json', {
     name: '@putdotio/emulator', version: '0.0.0', license: 'MIT', type: 'module', bin,
@@ -44,11 +85,6 @@ function release(t, { bin = { putilator: 'dist/bin.js', putemu: 'dist/bin.js' },
   write(root, 'npm/dist/index.js', index)
   json('npm/dist/meta.json', { inputs: { 'node_modules/@a/b/c.js': {}, 'src/index.ts': {} } })
   write(root, 'npm/node_modules/@a/b/LICENSE', 'Text of b\n')
-  const folder = join(root, 'release')
-  for (const system of SYSTEMS) {
-    write(root, `built-${system.name}`, program(system))
-    pack(root, system, VERSION, join(root, `built-${system.name}`), folder)
-  }
   return { root, folder }
 }
 
@@ -70,14 +106,23 @@ test('the packages keep their names, and the last one installs both commands', t
     files.map(file => file.slice(join(folder, 'npm/').length)),
     ['darwin-arm64.tgz', 'linux-arm64.tgz', 'linux-x64.tgz', 'emulator.tgz'],
   )
-  const [mac, , , main] = files.map(file => {
+  const packages = files.map(file => {
     const open = temporary(t)
     output('tar', ['-xzf', file, '--strip-components=1'], open)
     return { open, content: JSON.parse(readFileSync(join(open, 'package.json'), 'utf8')) }
   })
+  for (const [index, system] of SYSTEMS.entries()) {
+    const name = `putemu-${VERSION}-${system.name}`
+    const source = temporary(t)
+    output('tar', ['-xzf', join(folder, `${name}.tar.gz`)], source)
+    for (const file of [PROGRAM, 'LICENSE', 'LIBRARY-LICENSES.txt']) {
+      const original = readFileSync(join(source, name, file))
+      assert.ok(readFileSync(join(packages[index].open, file)).equals(original), `${name}/${file}`)
+    }
+  }
+  const [mac, , , main] = packages
   assert.equal(mac.content.name, '@putdotio/emulator-darwin-arm64')
   assert.deepEqual([mac.content.os, mac.content.cpu], [['darwin'], ['arm64']])
-  assert.ok(readFileSync(join(mac.open, 'putilator')).equals(program(SYSTEMS[0])))
   assert.ok(readFileSync(join(mac.open, 'LIBRARY-LICENSES.txt'), 'utf8').includes('- Blood\n'))
   assert.equal(main.content.name, '@putdotio/emulator')
   assert.equal(main.content.version, VERSION)
@@ -94,6 +139,32 @@ test('the packages keep their names, and the last one installs both commands', t
   assert.throws(() => checkPackages('1.2.4', folder), /the installed putilator is putilator 1\.2\.3/)
   assert.throws(() => checkPackages(VERSION, folder, 'win32-x64'), /no package for this system/)
   assert.throws(() => packPackages(root, VERSION, folder), /exists already/)
+})
+
+test('release::npm::the command packs and checks the packages from the checkout root', t => {
+  const { root, folder } = release(t)
+  mkdirSync(join(root, 'npm/pack'), { recursive: true })
+  for (const name of ['main.mjs', 'npm.mjs']) {
+    copyFileSync(join(REPOSITORY, 'npm/pack', name), join(root, 'npm/pack', name))
+  }
+  const printed = output(process.execPath, ['npm/pack/main.mjs', VERSION, folder], root)
+  const files = ['darwin-arm64', 'linux-arm64', 'linux-x64', 'emulator']
+    .map(name => join(folder, 'npm', `${name}.tgz`))
+  const native = `${process.platform}-${process.arch}`
+  const system = SYSTEMS.find(system => system.npm === native).name
+  assert.equal(printed, `${files.join('\n')}\nThe packages of ${system} work\n`)
+})
+
+test('packs again after an archive was missing', t => {
+  const { root, folder } = release(t)
+  for (const { name } of SYSTEMS) {
+    const archive = join(folder, `putemu-${VERSION}-${name}.tar.gz`)
+    renameSync(archive, `${archive}.away`)
+    assert.throws(() => packPackages(root, VERSION, folder), new RegExp(`${name}.*`))
+    assert.ok(!existsSync(join(folder, 'npm')), name)
+    renameSync(`${archive}.away`, archive)
+  }
+  assert.equal(packPackages(root, VERSION, folder).length, 4)
 })
 
 test('stops a package that misses a command or shows something private', t => {
