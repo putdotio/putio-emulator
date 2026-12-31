@@ -1,0 +1,539 @@
+/// Shared loopback socket and emulator account helpers for the native contract tests.
+namespace putilator_native
+
+const TEAR_NET_POLL_NS: u64 = 5_000_000
+const TEAR_NET_CHUNK: u64 = 65_536
+
+pub struct TearAccount {
+    pub url: str
+    pub port: u16
+    pub token: str
+    pub secret: str
+    pub video: str
+}
+
+pub fn tear_account_of(world: World) -> TearAccount {
+    TearAccount {
+        url: world.url.clone(),
+        port: world.port,
+        token: world.token.clone(),
+        secret: world.secret.clone(),
+        video: world.video.clone(),
+    }
+}
+
+fn tear_digits(text: str) -> bool {
+    if text.is_empty() { return false }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b < '0' || b > '9' { return false }
+    }
+    true
+}
+
+pub fn tear_account_parse(text: str) -> Result<TearAccount, Failed> {
+    let c = std.json.Cursor.new(text)
+    let parsed: Result<TearAccount, Failed> = try {
+        let url = c.field("url")?.as_str()?
+        let token = c.field("token")?.as_str()?
+        let secret = c.field("secret")?.as_str()?
+        let video = c.field("video")?.as_str()?
+        Result.Ok(TearAccount { url, port: 0, token, secret, video })
+    } catch {
+        std.json.Bad { .. } => Result.Err(Failed { message: "the start line is not a whole world" }),
+    }
+    let account = match parsed {
+        .Ok(value) => value,
+        .Err(err) => return .Err(err),
+    }
+    let prefix = "http://127.0.0.1:"
+    if !account.url.starts_with(prefix) {
+        return .Err(Failed { message: "the emulator names a host other than 127.0.0.1" })
+    }
+    let digits = account.url[prefix.len()..].clone()
+    if !tear_digits(digits) {
+        return .Err(Failed { message: "the emulator start line has a malformed port" })
+    }
+    let port = try { std.num.parse_u16(digits)? } catch {
+        std.Malformed { .. } => return .Err(Failed { message: "the emulator start line has a malformed port" }),
+        std.Overflow { .. } => return .Err(Failed { message: "the emulator start line has an out-of-range port" }),
+    }
+    if port == 0 {
+        return .Err(Failed { message: "the emulator start line has port 0" })
+    }
+    if account.token.is_empty() {
+        return .Err(Failed { message: "the emulator start line has an empty token" })
+    }
+    if account.secret.len() < 32 {
+        return .Err(Failed { message: "the control secret is too short" })
+    }
+    if account.video.is_empty() {
+        return .Err(Failed { message: "the emulator start line has an empty video" })
+    }
+    .Ok(TearAccount {
+        url: account.url,
+        port,
+        token: account.token,
+        secret: account.secret,
+        video: account.video,
+    })
+}
+
+fn tear_connect(port: u16) -> Result<std.os.Fd, Failed> needs { std.sys.Net } {
+    let patience = std.os.Timespec { sec: 10, nsec: 0 }
+    let outcome: Result<std.os.Fd, Failed> = try {
+        Result.Ok(std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(patience))?)
+    } catch {
+        std.sys.IoError { kind, .. } => Result.Err(Failed { message: "cannot connect to 127.0.0.1:$port: $kind" }),
+    }
+    outcome
+}
+
+fn tear_send_all(fd: std.os.Fd, bytes: [u8]) -> Result<(), Failed> needs { std.sys.Net } {
+    let outcome: Result<(), Failed> = try {
+        let _ = std.sys.Net.send(fd, bytes)?
+        Result.Ok(())
+    } catch {
+        std.sys.IoError { kind, .. } => Result.Err(Failed { message: "sending a request: $kind" }),
+    }
+    outcome
+}
+
+fn tear_set_nonblocking(fd: std.os.Fd, on: bool) -> Result<(), Failed> needs { std.sys.Net } {
+    let outcome: Result<(), Failed> = try {
+        std.sys.Net.set_nonblocking(fd, on)?
+        Result.Ok(())
+    } catch {
+        std.sys.IoError { kind, .. } => Result.Err(Failed { message: "setting a socket non-blocking: $kind" }),
+    }
+    outcome
+}
+
+pub fn tear_http_request_bytes(
+    account: TearAccount,
+    method: str,
+    path: str,
+    headers: Vec<(str, str)>,
+    body: [u8],
+) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_str("$method $path HTTP/1.1\r\n")
+    out.push_str("Host: 127.0.0.1:${account.port}\r\n")
+    out.push_str("Connection: close\r\n")
+    for pair in headers {
+        out.push_str("${pair.0}: ${pair.1}\r\n")
+    }
+    if body.len() > 0 || method != "GET" {
+        out.push_str("Content-Length: ${body.len()}\r\n")
+    }
+    out.push_str("\r\n")
+    out.push_bytes(body)
+    out
+}
+
+fn tear_parse_reply(method: str, data: std.bytes.Bytes) -> Result<Reply, Failed> {
+    try { .Ok(parse_reply(method, data)?) } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn tear_ok(label: str, result: Result<(), Failed>) -> bool needs { std.sys.Stdio } {
+    match result {
+        .Ok(_) => true,
+        .Err(Failed { message }) => {
+            std.sys.Stdio.eprintln("$label: $message")
+            false
+        },
+    }
+}
+
+pub fn tear_reply_text(reply: Reply) -> str {
+    std.text.from_utf8_lossy(reply.body.view_of())
+}
+
+fn tear_read_eof(fd: std.os.Fd, mut buffer: std.bytes.Bytes, deadline_ns: u64) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    let end = std.sys.Clock.now() + deadline_ns
+    loop {
+        let result: Result<u64, std.sys.IoKind> = try {
+            Result.Ok(std.sys.Net.recv_upto(fd, mut buffer, TEAR_NET_CHUNK)?)
+        } catch {
+            std.sys.IoError { kind, .. } => Result.Err(kind),
+        }
+        match result {
+            .Ok(0) => return .Ok(()),
+            .Ok(_) => {},
+            .Err(.WouldBlock) => {
+                if std.sys.Clock.now() >= end {
+                    return .Err(Failed { message: "a reply took more than ${deadline_ns / 1_000_000} ms" })
+                }
+                std.sys.Clock.sleep(std.time.nanos(TEAR_NET_POLL_NS))
+            },
+            .Err(kind) => return .Err(Failed { message: "reading a reply: $kind" }),
+        }
+    }
+}
+
+pub fn tear_request(
+    account: TearAccount,
+    method: str,
+    path: str,
+    headers: Vec<(str, str)>,
+    body: [u8],
+) -> Result<Reply, Failed> needs { std.sys.Net, std.sys.Clock } {
+    let fd = match tear_connect(account.port) {
+        .Ok(value) => value,
+        .Err(err) => return .Err(err),
+    }
+    defer std.sys.Net.close_quiet(move fd)
+    let bytes = tear_http_request_bytes(account, method, path, headers, body)
+    match tear_send_all(fd, bytes.view_of()) {
+        .Ok(_) => {},
+        .Err(err) => return .Err(err),
+    }
+    match tear_set_nonblocking(fd, true) {
+        .Ok(_) => {},
+        .Err(err) => return .Err(err),
+    }
+    let buffer = std.bytes.Bytes.new()
+    match tear_read_eof(fd, mut buffer, DEADLINE_NS) {
+        .Ok(_) => {},
+        .Err(err) => return .Err(err),
+    }
+    tear_parse_reply(method, buffer)
+}
+
+pub fn tear_control(
+    account: TearAccount,
+    method: str,
+    name: str,
+    body: str,
+) -> Result<Reply, Failed> needs { std.sys.Net, std.sys.Clock } {
+    let headers: Vec<(str, str)> = [
+        ("authorization", "Bearer ${account.secret}"),
+        ("content-type", "application/json"),
+    ]
+    let bytes = std.bytes.of_str(body)
+    let reply = tear_request(account, method, "/_putemu/$name", headers, bytes.view_of())?
+    if reply.status != 200u64 {
+        return .Err(Failed { message: "$method $name: status ${reply.status}: ${tear_reply_text(reply)}" })
+    }
+    .Ok(reply)
+}
+
+pub fn tear_world_open(root: TearAccount, options: str) -> Result<TearAccount, Failed> needs { std.sys.Net, std.sys.Clock } {
+    let reply = tear_control(root, "POST", "world", options)?
+    tear_account_parse(tear_reply_text(reply))
+}
+
+pub fn tear_world_close(account: TearAccount) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    let _ = tear_control(account, "POST", "close", "")?
+    .Ok(())
+}
+
+pub fn tear_path_of(account: TearAccount, link: str) -> Result<str, Failed> {
+    if !link.starts_with(account.url) {
+        return .Err(Failed { message: "a reply links to another host" })
+    }
+    let rest = link[account.url.len()..].clone()
+    if rest.is_empty() { return .Ok("/") }
+    if !rest.starts_with("/") {
+        return .Err(Failed { message: "a reply links to another host" })
+    }
+    .Ok(rest)
+}
+
+// A raw loopback connection whose body is read without a whole-reply deadline.
+
+pub struct TearWire {
+    raw: i32
+    closed: bool = false
+    pub buffer: std.bytes.Bytes = std.bytes.Bytes.new()
+    pub eof: bool = false
+    pub error_code: Option<str> = .None
+}
+
+fn tear_error_code(kind: std.sys.IoKind) -> str {
+    match kind {
+        .Other { code } => if code == std.os.ECONNRESET { "ECONNRESET" } else { "OTHER" },
+        .BrokenPipe => "EPIPE",
+        .TimedOut => "ETIMEDOUT",
+        _ => "IOERROR",
+    }
+}
+
+pub fn tear_wire_open(port: u16, request_text: str) -> Result<TearWire, Failed> needs { std.sys.Net } {
+    let fd = match tear_connect(port) {
+        .Ok(value) => value,
+        .Err(err) => return .Err(err),
+    }
+    let bytes = std.bytes.of_str(request_text)
+    match tear_send_all(fd, bytes.view_of()) {
+        .Ok(_) => {},
+        .Err(err) => {
+            std.sys.Net.close_quiet(move fd)
+            return .Err(err)
+        },
+    }
+    match tear_set_nonblocking(fd, true) {
+        .Ok(_) => {},
+        .Err(err) => {
+            std.sys.Net.close_quiet(move fd)
+            return .Err(err)
+        },
+    }
+    let raw = std.os.into_raw(move fd)
+    .Ok(TearWire { raw })
+}
+
+pub fn tear_wire_leave(mut wire: TearWire) needs { std.sys.Net } {
+    if !wire.closed {
+        let fd = std.os.from_raw(wire.raw)
+        std.sys.Net.close_quiet(move fd)
+        wire.closed = true
+        wire.eof = true
+        wire.raw = -1
+    }
+}
+
+pub fn tear_wire_write(mut wire: TearWire, text: str) -> Result<(), Failed> needs { std.sys.Net } {
+    if wire.closed { return .Err(Failed { message: "writing to a closed connection" }) }
+    let fd = std.os.from_raw(wire.raw)
+    let bytes = std.bytes.of_str(text)
+    let outcome = tear_send_all(fd, bytes.view_of())
+    wire.raw = std.os.into_raw(move fd)
+    outcome
+}
+
+pub fn tear_wire_more(mut wire: TearWire, timeout_ns: u64) -> Result<bool, Failed> needs { std.sys.Net, std.sys.Clock } {
+    if wire.eof { return .Ok(true) }
+    if wire.closed {
+        wire.eof = true
+        return .Ok(true)
+    }
+    let end = std.sys.Clock.now() + timeout_ns
+    loop {
+        let fd = std.os.from_raw(wire.raw)
+        let result: Result<u64, std.sys.IoKind> = try {
+            Result.Ok(std.sys.Net.recv_upto(fd, mut wire.buffer, TEAR_NET_CHUNK)?)
+        } catch {
+            std.sys.IoError { kind, .. } => Result.Err(kind),
+        }
+        wire.raw = std.os.into_raw(move fd)
+        match result {
+            .Ok(0) => {
+                wire.eof = true
+                return .Ok(true)
+            },
+            .Ok(_) => return .Ok(true),
+            .Err(.WouldBlock) => {
+                if std.sys.Clock.now() >= end { return .Ok(false) }
+                std.sys.Clock.sleep(std.time.nanos(TEAR_NET_POLL_NS))
+            },
+            .Err(kind) => {
+                wire.eof = true
+                wire.error_code = .Some(tear_error_code(kind))
+                return .Ok(true)
+            },
+        }
+    }
+}
+
+pub fn tear_wire_exactly(mut wire: TearWire, length: u64) -> Result<Vec<u8>, Failed> needs { std.sys.Net, std.sys.Clock } {
+    while wire.buffer.len() < length {
+        if wire.eof {
+            let reason = wire.error_code ?? ""
+            return .Err(Failed { message: "the connection ended early: $reason" })
+        }
+        if !tear_wire_more(mut wire, DEADLINE_NS)? {
+            return .Err(Failed { message: "the connection is silent" })
+        }
+    }
+    let out = wire.buffer.view_range(0, length).to_vec()
+    wire.buffer.consume(length)
+    .Ok(out)
+}
+
+fn tear_head_ends(head: std.bytes.Bytes) -> bool {
+    if head.len() < 4 { return false }
+    let at = head.len() - 4
+    head.byte(at) == 13u8 && head.byte(at + 1u64) == 10u8 && head.byte(at + 2u64) == 13u8 && head.byte(at + 3u64) == 10u8
+}
+
+pub fn tear_wire_head(mut wire: TearWire) -> Result<str, Failed> needs { std.sys.Net, std.sys.Clock } {
+    let head = std.bytes.Bytes.new()
+    loop {
+        let byte = tear_wire_exactly(mut wire, 1u64)?
+        head.push_bytes(byte.view_of())
+        if tear_head_ends(head) {
+            return .Ok(std.text.from_utf8_lossy(head.view_of()))
+        }
+    }
+}
+
+pub fn tear_wire_rest(mut wire: TearWire) -> Result<Vec<u8>, Failed> needs { std.sys.Net, std.sys.Clock } {
+    while !wire.eof {
+        if !tear_wire_more(mut wire, DEADLINE_NS)? {
+            return .Err(Failed { message: "the connection is silent" })
+        }
+    }
+    if wire.error_code is .Some(code) {
+        if code != "ECONNRESET" {
+            return .Err(Failed { message: "the connection failed with $code" })
+        }
+    }
+    let out = wire.buffer.view_range(0, wire.buffer.len()).to_vec()
+    wire.buffer.clear()
+    .Ok(out)
+}
+
+pub fn tear_wire_status(mut wire: TearWire) -> Result<u64, Failed> needs { std.sys.Net, std.sys.Clock } {
+    let bytes = tear_wire_rest(mut wire)?
+    let reply = std.text.from_utf8_lossy(bytes.view_of())
+    if wire.error_code is .Some(_) {
+        return .Err(Failed { message: "the connection ended with an error" })
+    }
+    let parts = reply.split(" ")
+    let status_text = if parts.len() > 1u64 { parts[1].clone() } else { "" }
+    if !tear_digits(status_text) {
+        return .Err(Failed { message: "the reply has no status code" })
+    }
+    let status = try { std.num.parse_u64(status_text)? } catch {
+        std.Malformed { .. } => return .Err(Failed { message: "the reply status is malformed" }),
+        std.Overflow { .. } => return .Err(Failed { message: "the reply status is too large" }),
+    }
+    .Ok(status)
+}
+
+pub fn tear_json_u64(text: str, key: str) -> Result<u64, Failed> {
+    let c = std.json.Cursor.new(text)
+    try { .Ok(c.field(key)?.as_u64()?) } catch {
+        std.json.Bad { .. } => .Err(Failed { message: "the reply has no whole number $key" }),
+    }
+}
+
+pub fn tear_json_str(text: str, key: str) -> Result<str, Failed> {
+    let c = std.json.Cursor.new(text)
+    try { .Ok(c.field(key)?.as_str()?) } catch {
+        std.json.Bad { .. } => .Err(Failed { message: "the reply has no string $key" }),
+    }
+}
+
+pub fn tear_json_bool(text: str, key: str) -> Result<bool, Failed> {
+    let c = std.json.Cursor.new(text)
+    try { .Ok(c.field(key)?.as_bool()?) } catch {
+        std.json.Bad { .. } => .Err(Failed { message: "the reply has no boolean $key" }),
+    }
+}
+
+pub fn tear_json_raw(text: str, key: str) -> Result<str, Failed> {
+    let c = std.json.Cursor.new(text)
+    let raw = try { c.field(key)?.raw()? } catch {
+        std.json.Bad { .. } => return .Err(Failed { message: "the reply has no value $key" }),
+    }
+    .Ok(std.text.from_utf8_lossy(raw))
+}
+
+pub fn tear_post_json(account: TearAccount, path: str, body: str) -> Result<Reply, Failed> needs { std.sys.Net, std.sys.Clock } {
+    let headers: Vec<(str, str)> = [
+        ("authorization", "Bearer ${account.token}"),
+        ("content-type", "application/json"),
+    ]
+    let bytes = std.bytes.of_str(body)
+    tear_request(account, "POST", path, headers, bytes.view_of())
+}
+
+pub fn tear_get_authed(account: TearAccount, path: str) -> Result<Reply, Failed> needs { std.sys.Net, std.sys.Clock } {
+    let headers: Vec<(str, str)> = [("authorization", "Bearer ${account.token}")]
+    tear_request(account, "GET", path, headers, [])
+}
+
+pub fn tear_set_fault(
+    account: TearAccount,
+    operation: str,
+    effect_json: str,
+    times: Option<u64>,
+) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    let tail = match times {
+        .Some(count) => ",\"times\":$count",
+        .None => "",
+    }
+    let body = "{\"operation\":${std.json.encode(operation)},\"effect\":${effect_json}${tail}}"
+    let _ = tear_control(account, "POST", "fault", body)?
+    .Ok(())
+}
+
+pub fn tear_release(account: TearAccount, operation: str) -> Result<u64, Failed> needs { std.sys.Net, std.sys.Clock } {
+    let body = "{\"operation\":${std.json.encode(operation)}}"
+    let reply = tear_control(account, "POST", "fault/release", body)?
+    tear_json_u64(tear_reply_text(reply), "released")
+}
+
+pub fn tear_reset(account: TearAccount) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    let _ = tear_control(account, "POST", "reset", "")?
+    .Ok(())
+}
+
+pub fn tear_fault_clear(account: TearAccount) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    let _ = tear_control(account, "POST", "fault/clear", "")?
+    .Ok(())
+}
+
+pub fn tear_faults_first(account: TearAccount) -> Result<FaultState, Failed> needs { std.sys.Net, std.sys.Clock } {
+    let reply = tear_control(account, "GET", "fault", "")?
+    let text = tear_reply_text(reply)
+    let c = std.json.Cursor.new(text)
+    let parsed: Result<FaultState, Failed> = try {
+        let faults = c.field("faults")?
+        let items = faults
+        let next = items.next_elem()?
+        let .Some(item) = next else { return .Err(Failed { message: "the fault reply has no faults" }) }
+        let acted = item.field("acted")?.as_u64()?
+        let waiting = item.field("waiting")?.as_u64()?
+        let times = item.field("times")?.as_u64()?
+        Result.Ok(FaultState { acted, waiting, times })
+    } catch {
+        std.json.Bad { .. } => Result.Err(Failed { message: "the fault reply is not JSON" }),
+    }
+    parsed
+}
+
+pub fn tear_faults_waiting_total(account: TearAccount) -> Result<u64, Failed> needs { std.sys.Net, std.sys.Clock } {
+    let reply = tear_control(account, "GET", "fault", "")?
+    let text = tear_reply_text(reply)
+    let c = std.json.Cursor.new(text)
+    let parsed: Result<u64, Failed> = try {
+        let faults = c.field("faults")?
+        let items = faults
+        let total: u64 = 0
+        loop {
+            let next = items.next_elem()?
+            let .Some(item) = next else { break }
+            let waiting = item.field("waiting")?.as_u64()?
+            total += waiting
+        }
+        Result.Ok(total)
+    } catch {
+        std.json.Bad { .. } => Result.Err(Failed { message: "the fault reply is not JSON" }),
+    }
+    parsed
+}
+
+pub fn tear_log_len(account: TearAccount) -> Result<u64, Failed> needs { std.sys.Net, std.sys.Clock } {
+    let reply = tear_control(account, "GET", "log", "")?
+    let text = tear_reply_text(reply)
+    let c = std.json.Cursor.new(text)
+    let parsed: Result<u64, Failed> = try {
+        let requests = c.field("requests")?
+        let items = requests
+        let count: u64 = 0
+        loop {
+            let next = items.next_elem()?
+            if next is .None { break }
+            count += 1u64
+        }
+        Result.Ok(count)
+    } catch {
+        std.json.Bad { .. } => Result.Err(Failed { message: "the log reply is not JSON" }),
+    }
+    parsed
+}

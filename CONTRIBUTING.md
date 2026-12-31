@@ -53,14 +53,13 @@ For a focused check against the local build:
 `PUTILATOR` expects version `0.0.0` unless you set `PUTILATOR_VERSION`.
 `PUTEMU` always selects the frozen `0.12.0` baseline.
 
-To check that the tests catch specific regressions, run these after the gate:
+To check that the tests catch specific regressions, run this after the gate:
 
 ```sh
 (cd tests/mutations && blood run mutations.main --release --offline --frozen)
-node tests/contracts/mutations.mjs
 ```
 
-Each command builds temporary copies offline. It checks a clean build before
+It builds temporary copies offline. It checks a clean build before
 and after introducing one defect at a time. A build failure does not count
 as detecting a regression.
 

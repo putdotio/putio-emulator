@@ -1,0 +1,450 @@
+/// Real event orders against fresh emulator worlds.
+namespace putilator_native
+
+const ORDERS_VIDEO: u64 = 1001
+const ORDERS_SET_POSITION: str = "files.start-from.set"
+const ORDERS_COUNTER_PATH: str = "../../assets/counter.mp4"
+
+@derive(Copy, Eq)
+enum OrdersFault {
+    None
+    Hold
+    FailOnce
+}
+
+struct OrdersBegun {
+    wire: u64
+    body: str
+    written: u64
+}
+
+@derive(Copy)
+struct OrdersHeld {
+    wire: u64
+    written: u64
+}
+
+struct OrdersTrial {
+    account: TearAccount
+    fault: OrdersFault = .None
+    begun: Vec<OrdersBegun> = []
+    held: Vec<OrdersHeld> = []
+    videos: Vec<u64> = []
+    writes: u64 = 0
+    positions: Vec<u64> = []
+    requests: u64 = 0
+    wires: Vec<TearWire> = []
+}
+
+fn orders_trial_open(mut trial: OrdersTrial, request: str) -> Result<u64, Failed> needs { std.sys.Net } {
+    let wire = tear_wire_open(trial.account.port, request)?
+    let index = trial.wires.len()
+    trial.wires.push(wire)
+    .Ok(index)
+}
+
+fn orders_trial_leave_all(mut trial: OrdersTrial) needs { std.sys.Net } {
+    for i in 0..trial.wires.len() {
+        tear_wire_leave(mut trial.wires[i])
+    }
+}
+
+fn orders_trial_begin_write(mut trial: OrdersTrial) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    trial.writes += 1u64
+    let body = "{\"time\":${trial.writes}}"
+    let request = "POST /v2/files/1001/start-from/set HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${trial.account.token}\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n"
+    let wire = orders_trial_open(mut trial, request)?
+    let first = tear_wire_exactly(mut trial.wires[wire], 25u64)?
+    let line = std.text.from_utf8_lossy(first.view_of())
+    if line != "HTTP/1.1 100 Continue\r\n\r\n" {
+        return .Err(Failed { message: "the write did not get 100 Continue: $line" })
+    }
+    trial.begun.push(OrdersBegun { wire, body, written: trial.writes })
+    .Ok(())
+}
+
+fn orders_trial_wait_for_held(trial: OrdersTrial) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    let end = std.sys.Clock.now() + DEADLINE_NS
+    loop {
+        let waiting = tear_faults_waiting_total(trial.account)?
+        if waiting == trial.held.len() { return .Ok(()) }
+        if std.sys.Clock.now() >= end {
+            return .Err(Failed { message: "the held write never happened" })
+        }
+        std.sys.Clock.sleep(std.time.nanos(5_000_000u64))
+    }
+}
+
+fn orders_trial_wait_for_log(trial: OrdersTrial) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    let end = std.sys.Clock.now() + DEADLINE_NS
+    loop {
+        let count = tear_log_len(trial.account)?
+        if count == trial.requests { return .Ok(()) }
+        if std.sys.Clock.now() >= end {
+            return .Err(Failed { message: "the request in the log never happened" })
+        }
+        std.sys.Clock.sleep(std.time.nanos(5_000_000u64))
+    }
+}
+
+fn orders_trial_end_write(mut trial: OrdersTrial, item: OrdersBegun) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    match tear_wire_write(mut trial.wires[item.wire], item.body) {
+        .Ok(_) => {},
+        .Err(err) => return .Err(err),
+    }
+    if trial.fault == .Hold {
+        trial.held.push(OrdersHeld { wire: item.wire, written: item.written })
+        return orders_trial_wait_for_held(trial)
+    }
+    trial.requests += 1u64
+    let fault = trial.fault
+    trial.fault = .None
+    let status = tear_wire_status(mut trial.wires[item.wire])?
+    if fault == .FailOnce {
+        if status != 503u64 { return .Err(Failed { message: "a failing write returned $status" }) }
+    } else {
+        if status != 200u64 { return .Err(Failed { message: "a write returned $status" }) }
+        trial.positions = [item.written]
+    }
+    .Ok(())
+}
+
+fn orders_trial_write(mut trial: OrdersTrial) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    orders_trial_begin_write(mut trial)?
+    let popped = trial.begun.try_pop() ?? {
+        return .Err(Failed { message: "no write began" })
+    }
+    orders_trial_end_write(mut trial, popped)
+}
+
+fn orders_trial_end_oldest(mut trial: OrdersTrial) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    if trial.begun.is_empty() { return .Ok(()) }
+    let item = try { trial.begun.remove(0u64)? } catch {
+        std.NotFound => return .Err(Failed { message: "no write began" }),
+    }
+    orders_trial_end_write(mut trial, item)
+}
+
+fn orders_trial_leave(mut trial: OrdersTrial) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    let wire: Option<u64> = .None
+    if !trial.held.is_empty() {
+        let item = try { trial.held.remove(0u64)? } catch {
+            std.NotFound => return .Err(Failed { message: "no held write" }),
+        }
+        wire = .Some(item.wire)
+    } else if !trial.begun.is_empty() {
+        let item = try { trial.begun.remove(0u64)? } catch {
+            std.NotFound => return .Err(Failed { message: "no begun write" }),
+        }
+        wire = .Some(item.wire)
+    }
+    let .Some(index) = wire else { return .Ok(()) }
+    tear_wire_leave(mut trial.wires[index])
+    trial.requests += 1u64
+    orders_trial_wait_for_log(trial)
+}
+
+fn orders_counter_len() -> Result<u64, Failed> needs { std.sys.Fs } {
+    let stat = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(ORDERS_COUNTER_PATH))? } catch {
+        std.sys.IoError { kind, .. } => return .Err(Failed { message: "cannot read the counter asset: $kind" }),
+    }
+    .Ok(stat.len)
+}
+
+fn orders_trial_open_stalled_video(mut trial: OrdersTrial) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock, std.sys.Fs } {
+    tear_set_fault(trial.account, "media.content", "{\"stall_after\":1000}", .Some(1u64))?
+    let path = tear_path_of(trial.account, trial.account.video)?
+    let request = "GET $path HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+    let wire = orders_trial_open(mut trial, request)?
+    let head = tear_wire_head(mut trial.wires[wire])?
+    let lower = std.text.ascii_lower_str(head)
+    let expected = "content-length: ${orders_counter_len()?}\r\n"
+    if !lower.contains(expected) {
+        return .Err(Failed { message: "the stalled video has another length: $lower" })
+    }
+    let _ = tear_wire_exactly(mut trial.wires[wire], 1000u64)?
+    trial.videos.push(wire)
+    trial.requests += 1u64
+    .Ok(())
+}
+
+fn orders_trial_hold(mut trial: OrdersTrial) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    tear_set_fault(trial.account, ORDERS_SET_POSITION, "\"hold\"", .None)?
+    trial.fault = .Hold
+    .Ok(())
+}
+
+fn orders_trial_fail_once(mut trial: OrdersTrial) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    tear_set_fault(trial.account, ORDERS_SET_POSITION, "{\"status\":503}", .Some(1u64))?
+    trial.fault = .FailOnce
+    .Ok(())
+}
+
+fn orders_trial_expect_held_land(mut trial: OrdersTrial) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    let held = std.mem.replace(mut trial.held, [])
+    if !held.is_empty() { trial.positions = [] }
+    for item in held {
+        let status = tear_wire_status(mut trial.wires[item.wire])?
+        if status != 200u64 { return .Err(Failed { message: "a released write returned $status" }) }
+        trial.positions.push(item.written)
+        trial.requests += 1u64
+    }
+    .Ok(())
+}
+
+fn orders_trial_release(mut trial: OrdersTrial) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    let released = tear_release(trial.account, ORDERS_SET_POSITION)?
+    if released != trial.held.len() {
+        return .Err(Failed { message: "released $released writes, held ${trial.held.len()}" })
+    }
+    orders_trial_expect_held_land(mut trial)
+}
+
+fn orders_trial_clear_faults(mut trial: OrdersTrial) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    tear_fault_clear(trial.account)?
+    trial.fault = .None
+    orders_trial_expect_held_land(mut trial)
+}
+
+fn orders_read_start(account: TearAccount) -> Result<u64, Failed> needs { std.sys.Net, std.sys.Clock } {
+    let path = "/v2/files/1001/start-from?oauth_token=${account.token}"
+    let reply = tear_request(account, "GET", path, [], [])?
+    if reply.status != 200u64 {
+        return .Err(Failed { message: "reading start-from returned ${reply.status}" })
+    }
+    tear_json_u64(tear_reply_text(reply), "start_from")
+}
+
+fn orders_trial_check(mut trial: OrdersTrial) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    let position = orders_read_start(trial.account)?
+    trial.requests += 1u64
+    if !trial.positions.contains(position) {
+        return .Err(Failed { message: "position $position" })
+    }
+    let logged = tear_log_len(trial.account)?
+    if logged != trial.requests {
+        return .Err(Failed { message: "the log has $logged requests, expected ${trial.requests}" })
+    }
+    .Ok(())
+}
+
+fn orders_trial_reset(mut trial: OrdersTrial) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    orders_trial_check(mut trial)?
+    tear_reset(trial.account)?
+    let begun = std.mem.replace(mut trial.begun, [])
+    for item in begun {
+        let status = tear_wire_status(mut trial.wires[item.wire])?
+        if status != 503u64 {
+            return .Err(Failed { message: "a write that began before the reset returned $status" })
+        }
+    }
+    let held = std.mem.replace(mut trial.held, [])
+    for item in held {
+        let status = tear_wire_status(mut trial.wires[item.wire])?
+        if status != 503u64 {
+            return .Err(Failed { message: "a write held before the reset returned $status" })
+        }
+    }
+    let videos = std.mem.replace(mut trial.videos, [])
+    for index in videos {
+        let bytes = tear_wire_rest(mut trial.wires[index])?
+        if bytes.len() != 0u64 {
+            return .Err(Failed { message: "a stalled video sent ${bytes.len()} bytes after reset" })
+        }
+    }
+    trial.fault = .None
+    trial.positions = [0u64]
+    trial.requests = 0u64
+    .Ok(())
+}
+
+fn orders_trial_step(mut trial: OrdersTrial, step: str) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock, std.sys.Fs } {
+    match step {
+        "Write" => orders_trial_write(mut trial),
+        "BeginWrite" => orders_trial_begin_write(mut trial),
+        "EndWrite" => orders_trial_end_oldest(mut trial),
+        "Leave" => orders_trial_leave(mut trial),
+        "OpenStalledVideo" => orders_trial_open_stalled_video(mut trial),
+        "Hold" => orders_trial_hold(mut trial),
+        "FailOnce" => orders_trial_fail_once(mut trial),
+        "Release" => orders_trial_release(mut trial),
+        "ClearFaults" => orders_trial_clear_faults(mut trial),
+        "Reset" => orders_trial_reset(mut trial),
+        _ => .Err(Failed { message: "unknown order step $step" }),
+    }
+}
+
+pub fn orders_cleanup_result(body: Result<(), Failed>, close: Result<(), Failed>) -> Result<(), Failed> {
+    match body {
+        .Err(Failed { message }) => .Err(Failed { message: message.clone() }),
+        .Ok(_) => match close {
+            .Ok(_) => .Ok(()),
+            .Err(Failed { message }) => .Err(Failed { message: message.clone() }),
+        },
+    }
+}
+
+fn orders_view(account: TearAccount) -> Result<str, Failed> needs { std.sys.Net, std.sys.Clock } {
+    let log_reply = tear_control(account, "GET", "log", "")?
+    let fault_reply = tear_control(account, "GET", "fault", "")?
+    let parts: Vec<str> = [tear_reply_text(log_reply), tear_reply_text(fault_reply)]
+    let paths: Vec<str> = [
+        "/v2/account/info?download_token=1",
+        "/v2/config",
+        "/v2/trash/list",
+        "/v2/files/list?parent_id=0",
+        "/v2/files/list?parent_id=101",
+        "/v2/files/list?parent_id=102",
+        "/v2/files/list?parent_id=103",
+    ]
+    for path in paths {
+        let reply = tear_get_authed(account, path)?
+        let text = tear_reply_text(reply)
+        let is_json = try {
+            let _ = std.json.Value.parse(text)?
+            true
+        } catch {
+            std.json.Bad { .. } => false,
+        }
+        if is_json { parts.push(text) } else { parts.push("null") }
+    }
+    if !account.token.ends_with("-token") {
+        return .Err(Failed { message: "the account token has an unexpected shape" })
+    }
+    let name = account.token[0..account.token.len() - 6u64].clone()
+    let combined = std.json.encode<Vec<str>>(parts)
+    let replaced = combined.replace(account.url, "URL")
+    .Ok(replaced.replace(name, "NAME"))
+}
+
+fn orders_fresh_view(root: TearAccount) -> Result<str, Failed> needs { std.sys.Net, std.sys.Clock } {
+    let account = tear_world_open(root, "{}")?
+    let viewed = orders_view(account)
+    let closed = tear_world_close(account)
+    match viewed {
+        .Ok(value) => match closed {
+            .Ok(_) => .Ok(value),
+            .Err(err) => .Err(err),
+        },
+        .Err(err) => .Err(err),
+    }
+}
+
+fn orders_trial_play(
+    mut trial: OrdersTrial,
+    steps: Vec<str>,
+    fresh: str,
+    mut collect: TearCollector,
+) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock, std.sys.Fs } {
+    let all_steps = steps.clone()
+    all_steps.push("Reset")
+    for step in all_steps {
+        if step == "Reset" {
+            if !trial.begun.is_empty() { collect.add("began") }
+            if !trial.held.is_empty() { collect.add("held") }
+            if !trial.videos.is_empty() { collect.add("video") }
+        }
+        orders_trial_step(mut trial, step)?
+    }
+    let after = orders_view(trial.account)?
+    if after != fresh {
+        return .Err(Failed { message: "the view after reset differs from a fresh world" })
+    }
+    .Ok(())
+}
+
+fn orders_run_trial(
+    account: TearAccount,
+    steps: Vec<str>,
+    fresh: str,
+    mut collect: TearCollector,
+) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock, std.sys.Fs } {
+    let trial = OrdersTrial { account: account.clone(), positions: [0u64] }
+    let outcome = orders_trial_play(mut trial, steps, fresh, mut collect)
+    orders_trial_leave_all(mut trial)
+    outcome
+}
+
+fn orders_property_body(root: TearAccount, settings: TearSettings) -> Result<(), Failed>
+    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.tasks.Tasks } {
+    let fresh = orders_fresh_view(root)?
+    let prop = TearProperty {
+        name: "orders::any_order_of_events_ends_in_a_new_world",
+        file: "tests/native/orders_tests.blood",
+        identity_file: "crates/putemu/tests/api/orders.rs",
+        cover: [("began", 10u64), ("held", 3u64), ("video", 10u64)],
+        parallel: 4u64,
+    }
+    let report = tear_check_property(
+        prop,
+        tear_draw_orders,
+        { steps, mut collect => {
+            let account = match tear_world_open(root, "{}") {
+                .Ok(value) => value,
+                .Err(Failed { message }) => return .Err(TearBodyFailure { kind: .Assertion, message }),
+            }
+            let trial = orders_run_trial(account, steps, fresh.clone(), mut collect)
+            let closed = tear_world_close(account)
+            match orders_cleanup_result(trial, closed) {
+                .Ok(_) => .Ok(()),
+                .Err(Failed { message }) => .Err(TearBodyFailure { kind: .Assertion, message }),
+            }
+        } },
+        settings,
+        { text: str => std.sys.Stdio.eprintln(text) },
+    )
+    match report {
+        .Ok(_) => .Ok(()),
+        .Err(err) => .Err(Failed { message: "${err.label}: ${err.message}" }),
+    }
+}
+
+pub fn orders_test_property() -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Random, std.tasks.Tasks } {
+    let binary = try { binary_from_env()? } catch {
+        Failed { message } => return .Err(Failed { message })
+    }
+    let folder = try { std.r#test.TempDir.with_prefix("putilator-native-orders")? } catch {
+        std.sys.IoError { kind, .. } => return .Err(Failed { message: "cannot make a temporary directory: $kind" }),
+    }
+    let world = try { start(binary, folder.path())? } catch {
+        Failed { message } => {
+            std.r#test.TempDir.close_quiet(move folder)
+            return .Err(Failed { message })
+        },
+    }
+    let root = tear_account_of(world)
+    let settings = match tear_settings_from_env() {
+        .Ok(value) => value,
+        .Err(Failed { message }) => {
+            stop(move world)
+            std.r#test.TempDir.close_quiet(move folder)
+            return .Err(Failed { message })
+        },
+    }
+    let outcome = orders_property_body(root, settings)
+    stop(move world)
+    std.r#test.TempDir.close_quiet(move folder)
+    outcome
+}
+
+pub fn orders_test_cleanup_guard() -> Result<(), Failed> {
+    let first = orders_cleanup_result(
+        .Err(Failed { message: "trial failed" }),
+        .Err(Failed { message: "close failed" }),
+    )
+    match first {
+        .Err(Failed { message }) => if message != "trial failed" {
+            return .Err(Failed { message: "cleanup replaced the trial failure with '$message'" })
+        },
+        .Ok(_) => return .Err(Failed { message: "the trial failure disappeared" }),
+    }
+    let second = orders_cleanup_result(.Ok(()), .Err(Failed { message: "close failed" }))
+    match second {
+        .Err(Failed { message }) => if message != "close failed" {
+            return .Err(Failed { message: "cleanup changed the close failure to '$message'" })
+        },
+        .Ok(_) => return .Err(Failed { message: "the close failure disappeared" }),
+    }
+    .Ok(())
+}

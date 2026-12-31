@@ -61,7 +61,6 @@ export PUTILATOR_ARCHIVE="$work/archive" PUTILATOR_ARCHIVE_FIXTURE="$work/archiv
 )
 sh tools/release/finish-test.sh
 node --test npm/pack/verify.mjs
-PUTILATOR="$work/putemu" node --test --test-concurrency=1 tests/contracts/*.test.mjs
 npm --prefix npm ci --ignore-scripts --no-audit --no-fund
 npm --prefix npm run check
 npm --prefix npm run build

@@ -29,5 +29,3 @@ cmp "$work/expected" "$dir/LIBRARY-LICENSES.txt"
   (cd ../wire_fixture && "${BLOOD:-blood}" build wire_fixture.main --release --offline --frozen -o "$PUTILATOR_WIRE_FIXTURE")
   PUTILATOR_VERSION="$version" PUTILATOR="$dir/putilator" "${BLOOD:-blood}" test --release --offline --frozen
 )
-PUTILATOR_VERSION="$version" PUTILATOR="$dir/putemu" node --test --test-concurrency=1 \
-  tests/contracts/*.test.mjs
