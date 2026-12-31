@@ -1,0 +1,1453 @@
+/// Support for the native files and guest contract suites.
+///
+/// Process startup, loopback sockets and controls come from harness.blood. The
+/// helpers here add only the files/guest contract readers and the case runner.
+namespace putilator_native
+
+pub const FILES_VIDEO: u64 = 1001
+pub const FILES_FILMS: u64 = 101
+pub const FILES_SHOWS: u64 = 102
+pub const FILES_LOW_TIDE: u64 = 103
+pub const FILES_EPISODE: u64 = 1003
+
+pub struct FwLink {
+    pub raw: str
+    pub id: u64
+    pub token: str
+    pub created_at: str
+    pub expiration_date: str
+    pub push_token: str
+    pub owner_name: str
+    pub file_type: str
+    pub file_id: u64
+    pub file_name: str
+}
+
+priv struct FwStarted {
+    url: str
+    token: str
+    secret: str
+    video: str
+    port: u16
+}
+
+// Test case runner
+
+pub fn files_case(run: (mut World) -> Result<(), Failed>) -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    files_case_args([], run)
+}
+
+pub fn files_case_args(
+    args: Vec<str>,
+    run: (mut World) -> Result<(), Failed>,
+) -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let binary = try { binary_from_env()? } catch {
+        Failed { message } => return .Err(Failed { message }),
+    }
+    let folder = try { std.r#test.TempDir.with_prefix("putilator-native-contract")? } catch {
+        std.sys.IoError { kind, .. } => return .Err(Failed { message: "cannot make a temporary directory: $kind" }),
+    }
+    let path = folder.path().clone()
+    let world = try { start_with_args(binary, path, args)? } catch {
+        Failed { message } => {
+            std.r#test.TempDir.close_quiet(move folder)
+            return .Err(Failed { message })
+        },
+    }
+    let outcome = run(mut world)
+    stop(move world)
+    std.r#test.TempDir.close_quiet(move folder)
+    outcome
+}
+
+/// Makes another world in the same emulator process the current world.
+pub fn fw_next(mut world: World, options: str) -> ()
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = control(world, "POST", "world", options)?
+    let started = fw_parse_started(reply_text(reply))?
+    world.url = started.url
+    world.port = started.port
+    world.token = started.token
+    world.secret = started.secret
+    world.video = started.video
+}
+
+priv fn fw_parse_started(text: str) -> FwStarted fails { Failed } {
+    let c = std.json.Cursor.new(text)
+    let url = fw_get_str(c, "url")?
+    let token = fw_get_str(c, "token")?
+    let secret = fw_get_str(c, "secret")?
+    let video_field = fw_opt_field(c, "video")?
+    let video = match video_field {
+        .Some(field) => {
+            if fw_kind(field)? is .Null { "" } else { fw_str_c(field)? }
+        },
+        .None => "",
+    }
+    let prefix = "http://127.0.0.1:"
+    if !url.starts_with(prefix) {
+        fail Failed { message: "the emulator names a host other than 127.0.0.1" }
+    }
+    let digits = url[prefix.len()..].clone()
+    if digits.is_empty() {
+        fail Failed { message: "the emulator start line has no port" }
+    }
+    for i in 0..digits.len() {
+        let b = digits.byte(i)
+        if b < '0' || b > '9' {
+            fail Failed { message: "the emulator start line has a port that is not a number" }
+        }
+    }
+    let port = try { std.num.parse_u16(digits)? } catch {
+        std.Malformed { .. } => fail Failed { message: "the emulator start line has a malformed port" },
+        std.Overflow { .. } => fail Failed { message: "the emulator start line has an out-of-range port" },
+    }
+    if port == 0 {
+        fail Failed { message: "the emulator start line has port 0" }
+    }
+    if token.is_empty() {
+        fail Failed { message: "the emulator start line has an empty token" }
+    }
+    if secret.len() < 32 {
+        fail Failed { message: "the control secret is too short" }
+    }
+    FwStarted { url, token, secret, video, port }
+}
+
+// JSON
+
+pub fn fw_check(ok: bool, message: str) fails { Failed } {
+    if !ok { fail Failed { message: message.clone() } }
+}
+
+pub fn fw_field(c: std.json.Cursor, key: str) -> std.json.Cursor fails { Failed } {
+    try { c.field(key)? } catch {
+        std.json.Bad { at, .. } => fail Failed { message: "the reply has no $key (JSON error at byte $at)" },
+    }
+}
+
+pub fn fw_opt_field(c: std.json.Cursor, key: str) -> Option<std.json.Cursor> fails { Failed } {
+    try { c.get_field(key)? } catch {
+        std.json.Bad { at, .. } => fail Failed { message: "the reply is not JSON (error at byte $at)" },
+    }
+}
+
+pub fn fw_kind(c: std.json.Cursor) -> std.json.Kind fails { Failed } {
+    try { c.kind()? } catch {
+        std.json.Bad { at, .. } => fail Failed { message: "the reply is not JSON (error at byte $at)" },
+    }
+}
+
+pub fn fw_str_c(c: std.json.Cursor) -> str fails { Failed } {
+    try { c.as_str()? } catch {
+        std.json.Bad { at, .. } => fail Failed { message: "the reply is not text (JSON error at byte $at)" },
+    }
+}
+
+pub fn fw_bool_c(c: std.json.Cursor) -> bool fails { Failed } {
+    try { c.as_bool()? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the reply is not true or false" },
+    }
+}
+
+pub fn fw_u64_c(c: std.json.Cursor) -> u64 fails { Failed } {
+    let raw = try { c.raw()? } catch {
+        std.json.Bad { at, .. } => fail Failed { message: "the reply is not JSON (error at byte $at)" },
+    }
+    if raw.len() == 0 { fail Failed { message: "a whole number is empty" } }
+    for b in raw {
+        if b < '0' || b > '9' { fail Failed { message: "a number is not an integer: ${std.text.from_utf8_lossy(raw)}" } }
+    }
+    try { c.as_u64()? } catch {
+        std.json.Bad { at, .. } => fail Failed { message: "the reply has no whole number (JSON error at byte $at)" },
+    }
+}
+
+pub fn fw_null_c(c: std.json.Cursor) fails { Failed } {
+    try { c.as_null()? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the reply is not null" },
+    }
+}
+
+pub fn fw_get_str(c: std.json.Cursor, key: str) -> str fails { Failed } {
+    fw_str_c(fw_field(c, key))?
+}
+
+pub fn fw_get_u64(c: std.json.Cursor, key: str) -> u64 fails { Failed } {
+    fw_u64_c(fw_field(c, key))?
+}
+
+pub fn fw_get_bool(c: std.json.Cursor, key: str) -> bool fails { Failed } {
+    fw_bool_c(fw_field(c, key))?
+}
+
+pub fn fw_raw_c(c: std.json.Cursor) -> str fails { Failed } {
+    let raw = try { c.raw()? } catch {
+        std.json.Bad { at, .. } => fail Failed { message: "the reply is not JSON (error at byte $at)" },
+    }
+    try { std.text.from_utf8_slice(raw)? } catch {
+        std.Malformed { .. } => fail Failed { message: "the reply is not UTF-8" },
+    }
+}
+
+pub fn fw_index(c: std.json.Cursor, i: u64) -> std.json.Cursor fails { Failed } {
+    try { c.index(i)? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the reply has no item $i" },
+    }
+}
+
+pub fn fw_array_len(c: std.json.Cursor) -> u64 fails { Failed } {
+    let count: u64 = 0
+    let items = c
+    loop {
+        let next = try { items.next_elem()? } catch {
+            std.json.Bad { at, .. } => fail Failed { message: "the reply is not a JSON array (error at byte $at)" },
+        }
+        let .Some(_) = next else { break }
+        count += 1
+    }
+    count
+}
+
+pub fn fw_str_array(c: std.json.Cursor) -> Vec<str> fails { Failed } {
+    let out: Vec<str> = []
+    let items = c
+    loop {
+        let next = try { items.next_elem()? } catch {
+            std.json.Bad { at, .. } => fail Failed { message: "the reply is not a JSON array (error at byte $at)" },
+        }
+        let .Some(item) = next else { break }
+        out.push(fw_str_c(item)?)
+    }
+    out
+}
+
+pub fn fw_has_field(text: str, key: str) -> bool fails { Failed } {
+    let c = std.json.Cursor.new(text)
+    let fields = c
+    loop {
+        let next = try { fields.next_field()? } catch {
+            std.json.Bad { at, .. } => fail Failed { message: "the reply is not a JSON object (error at byte $at)" },
+        }
+        let .Some(member) = next else { return false }
+        let name = try { member.key_str()? } catch {
+            std.json.Bad { .. } => fail Failed { message: "the reply has a field with no name" },
+        }
+        if name == key { return true }
+    }
+    false
+}
+
+pub fn fw_names_from_text(text: str) -> Vec<str> fails { Failed } {
+    let root = std.json.Cursor.new(text)
+    let files = fw_field(root, "files")?
+    let out: Vec<str> = []
+    let items = files
+    loop {
+        let next = try { items.next_elem()? } catch {
+            std.json.Bad { at, .. } => fail Failed { message: "the files are not a JSON array (error at byte $at)" },
+        }
+        let .Some(item) = next else { break }
+        out.push(fw_get_str(item, "name")?)
+    }
+    out
+}
+
+pub fn fw_vec_eq(a: Vec<str>, b: Vec<str>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != b[i] { return false }
+    }
+    true
+}
+
+pub fn fw_show_names(names: Vec<str>) -> str {
+    let out = "["
+    for i in 0..names.len() {
+        if i > 0 { out.push(", ") }
+        out.push("\"${names[i]}\"")
+    }
+    out.push("]")
+    out
+}
+
+pub fn fw_expect_names(actual: Vec<str>, expected: Vec<str>, what: str) fails { Failed } {
+    if !fw_vec_eq(actual, expected) {
+        fail Failed { message: "$what: expected ${fw_show_names(expected)}, got ${fw_show_names(actual)}" }
+    }
+}
+
+pub fn fw_field_raw(text: str, key: str) -> str fails { Failed } {
+    let root = std.json.Cursor.new(text)
+    let field = fw_field(root, key)?
+    fw_raw_c(field)?
+}
+
+// HTTP convenience over the shared harness
+
+priv fn fw_has_header(headers: Vec<(str, str)>, name: str) -> bool {
+    for pair in headers {
+        if std.text.ascii_lower_str(pair.0) == name { return true }
+    }
+    false
+}
+
+priv fn fw_headers(headers: Vec<(str, str)>, body: str) -> Vec<(str, str)> {
+    let all: Vec<(str, str)> = []
+    let has_type = fw_has_header(headers, "content-type")
+    for pair in headers {
+        all.push((pair.0.clone(), pair.1.clone()))
+    }
+    if body.len() > 0 && !has_type {
+        all.push(("content-type", "application/json"))
+    }
+    all
+}
+
+pub fn fw_bearer(token: str) -> Vec<(str, str)> {
+    [("authorization", "Bearer $token")]
+}
+
+pub fn fw_send(
+    world: World,
+    method: str,
+    path: str,
+    headers: Vec<(str, str)>,
+    body: str,
+) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let all = fw_headers(headers, body)
+    let bytes = std.bytes.of_str(body)
+    request(world, method, path, all, bytes.view_of())?
+}
+
+pub fn fw_begin(
+    world: World,
+    method: str,
+    path: str,
+    headers: Vec<(str, str)>,
+    body: str,
+) -> Connection needs { std.sys.Net } fails { Failed } {
+    let all = fw_headers(headers, body)
+    let bytes = std.bytes.of_str(body)
+    begin(world, method, path, all, bytes.view_of())?
+}
+
+pub fn fw_get(world: World, path: str) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    fw_send(world, "GET", path, [], "")?
+}
+
+pub fn fw_signed(world: World, path: str) -> str {
+    let separator = if path.contains("?") { "&" } else { "?" }
+    "$path${separator}oauth_token=${world.token}"
+}
+
+pub fn fw_read(world: World, path: str) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    fw_get(world, fw_signed(world, path))?
+}
+
+pub fn fw_post(world: World, path: str, body: str) -> Reply
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    fw_send(world, "POST", path, fw_bearer(world.token), body)?
+}
+
+pub fn fw_ok(reply: Reply, want: u64, what: str) fails { Failed } {
+    if reply.status != want {
+        fail Failed { message: "$what returned ${reply.status}: ${reply_text(reply)}" }
+    }
+}
+
+pub fn fw_accepted(world: World, path: str, body: str) -> str
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = fw_post(world, path, body)?
+    if reply.status != 200 {
+        fail Failed { message: "POST $path returned ${reply.status}: ${reply_text(reply)}" }
+    }
+    reply_text(reply)
+}
+
+pub fn fw_names_at(world: World, path: str) -> Vec<str>
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = fw_read(world, path)?
+    fw_ok(reply, 200, "GET $path")?
+    let text = reply_text(reply)
+    fw_names_from_text(text)?
+}
+
+pub fn fw_names_in(world: World, folder: u64) -> Vec<str>
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    fw_names_at(world, "/v2/files/list?parent_id=$folder")?
+}
+
+pub fn fw_id_of(created: str) -> u64 fails { Failed } {
+    let root = std.json.Cursor.new(created)
+    let file = fw_field(root, "file")?
+    fw_get_u64(file, "id")?
+}
+
+pub fn fw_read_text(world: World, path: str) -> str
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = fw_read(world, path)?
+    fw_ok(reply, 200, "GET $path")?
+    reply_text(reply)
+}
+
+pub fn fw_open(world: World, link: str) -> Reply
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let path = fw_path(world, link)?
+    fw_get(world, path)?
+}
+
+pub fn fw_bytes_of(world: World, link: str) -> std.bytes.Bytes
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = fw_open(world, link)?
+    fw_ok(reply, 200, "opening $link")?
+    reply.body
+}
+
+pub fn fw_statuses(world: World, urls: Vec<str>) -> Vec<u64>
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let found: Vec<u64> = []
+    for url in urls {
+        let reply = fw_open(world, url)?
+        found.push(reply.status)
+    }
+    found
+}
+
+pub fn fw_statuses_eq(actual: Vec<u64>, expected: Vec<u64>, what: str) fails { Failed } {
+    if actual.len() != expected.len() {
+        fail Failed { message: "$what: expected ${expected.len()} statuses, got ${actual.len()}" }
+    }
+    for i in 0..actual.len() {
+        if actual[i] != expected[i] {
+            fail Failed { message: "$what: item $i expected ${expected[i]}, got ${actual[i]}" }
+        }
+    }
+}
+
+pub fn fw_all(status: u64) -> Vec<u64> {
+    [status, status, status, status]
+}
+
+pub fn fw_body_has(reply: Reply, needle: str) -> bool {
+    reply_text(reply).contains(needle)
+}
+
+pub fn fw_connection_buffered(conn: Connection) -> u64 {
+    conn.buffer.len()
+}
+
+pub fn fw_connection_silent(mut conn: Connection) -> bool
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    !connection_has_bytes(mut conn, 0)?
+}
+
+pub fn fw_log_command(world: World, args: Vec<str>) -> Vec<str>
+    needs { std.sys.Env, std.sys.Process } fails { Failed } {
+    let binary = binary_from_env()?
+    let cmd = std.sys.command(binary)
+    std.sys.arg(mut cmd, "--json")
+    std.sys.arg(mut cmd, "--port")
+    std.sys.arg(mut cmd, "${world.port}")
+    std.sys.arg(mut cmd, "log")
+    for arg in args {
+        std.sys.arg(mut cmd, arg)
+    }
+    std.sys.in_dir(mut cmd, world.folder)
+    cmd.env = .Some(["HOME=${world.folder}", "XDG_CACHE_HOME=${world.folder}/cache", "TMPDIR=${world.folder}"])
+    std.sys.timeout(mut cmd, DEADLINE_NS)
+    let output = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "running the log command: $kind" },
+        std.sys.Nonzero { .. } => fail Failed { message: "the log command failed" },
+    }
+    let lines: Vec<str> = []
+    for line in output.stdout.split("\n") {
+        if !line.is_empty() { lines.push(line.trim().clone()) }
+    }
+    lines
+}
+
+pub fn fw_position(world: World) -> u64
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = fw_send(world, "GET", "/v2/files/${FILES_VIDEO}/start-from", fw_bearer(world.token), "")?
+    fw_ok(reply, 200, "GET /v2/files/${FILES_VIDEO}/start-from")?
+    let text = reply_text(reply)
+    json_u64_field(text, "start_from")?
+}
+
+pub fn fw_video_text(world: World) -> str {
+    world.video.clone()
+}
+
+pub fn fw_query_param(url: str, key: str) -> Option<str> {
+    let marker = "$key="
+    let at = url.find(marker) ?? { return .None }
+    let start = at + marker.len()
+    let rest = url[start..].clone()
+    let end = rest.find("&") ?? { return .Some(rest) }
+    .Some(rest[0..end].clone())
+}
+
+pub fn fw_counter() -> Vec<u8> needs { std.sys.Fs } fails { Failed } {
+    try { std.sys.Fs.read("../../assets/counter.mp4")? } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "cannot read assets/counter.mp4: $kind" },
+    }
+}
+
+pub fn fw_bytes_eq(a: [u8], b: [u8]) -> bool {
+    std.bytes.eq(a, b)
+}
+
+// Controls over the shared harness
+
+pub fn fw_fault(world: World, operation: str, effect_json: str, extra_json: str) -> Reply
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let body = "{\"operation\":\"$operation\",\"effect\":$effect_json$extra_json}"
+    control(world, "POST", "fault", body)?
+}
+
+pub fn fw_reset(world: World) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    reset(world)?
+}
+
+pub fn fw_at(world: World, now: str) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    control(world, "POST", "clock", "{\"now\":\"$now\"}")?
+}
+
+pub fn fw_records(world: World) -> str needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = control(world, "GET", "records", "")?
+    reply_text(reply)
+}
+
+pub fn fw_wait_waiting(world: World, operation: str, count: u64) -> ()
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    wait_fault_waiting(world, operation, count)?
+}
+
+pub fn fw_scope(world: World, token: str) -> Option<str>
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let validated = fw_send(world, "GET", "/v2/oauth2/validate", fw_bearer(token), "")?
+    fw_ok(validated, 200, "GET /v2/oauth2/validate")?
+    let text = reply_text(validated)
+    let root = std.json.Cursor.new(text)
+    if fw_get_bool(root, "result")? {
+        let scope = fw_opt_field(root, "token_scope")?
+        match scope {
+            .Some(field) => {
+                if fw_kind(field)? is .Null { return .None }
+                return .Some(fw_str_c(field)?)
+            },
+            .None => return .None,
+        }
+    }
+    .None
+}
+
+// Paths and links
+
+pub fn fw_path(world: World, link: str) -> str fails { Failed } {
+    if link.starts_with("/") { return link.clone() }
+    let prefix = world.url.clone()
+    if !link.starts_with(prefix) {
+        fail Failed { message: "a reply links to another host: $link" }
+    }
+    let rest = link[prefix.len()..].clone()
+    if rest.is_empty() { return "/" }
+    if rest.starts_with("?") { return "/$rest" }
+    if rest.starts_with("/") { return rest }
+    fail Failed { message: "a reply links to another host: $link" }
+}
+
+pub fn fw_link_from_cursor(c: std.json.Cursor) -> FwLink fails { Failed } {
+    let raw_bytes = try { c.raw()? } catch {
+        std.json.Bad { .. } => fail Failed { message: "a link is not JSON" },
+    }
+    let raw = try { std.text.from_utf8_slice(raw_bytes)? } catch {
+        std.Malformed { .. } => fail Failed { message: "a link is not UTF-8" },
+    }
+    let owner = fw_field(c, "owner")?
+    let user_file = fw_field(c, "user_file")?
+    FwLink {
+        raw: raw.clone(),
+        id: fw_get_u64(c, "id")?,
+        token: fw_get_str(c, "token")?,
+        created_at: fw_get_str(c, "created_at")?,
+        expiration_date: fw_get_str(c, "expiration_date")?,
+        push_token: fw_get_str(c, "push_token")?,
+        owner_name: fw_get_str(owner, "name")?,
+        file_type: fw_get_str(user_file, "file_type")?,
+        file_id: fw_get_u64(user_file, "id")?,
+        file_name: fw_get_str(user_file, "name")?,
+    }
+}
+
+pub fn fw_share_reply(world: World, file: u64) -> Reply
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let path = fw_signed(world, "/v2/public_share/$file")
+    fw_send(world, "POST", path, [], "")?
+}
+
+pub fn fw_share(world: World, file: u64) -> FwLink
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = fw_share_reply(world, file)?
+    fw_ok(reply, 200, "POST /v2/public_share/$file")?
+    let text = reply_text(reply)
+    let root = std.json.Cursor.new(text)
+    let share = fw_field(root, "public_share")?
+    fw_link_from_cursor(share)?
+}
+
+pub fn fw_revoke_reply(world: World, link_id: u64) -> Reply
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let path = fw_signed(world, "/v2/public_share/$link_id")
+    fw_send(world, "DELETE", path, [], "")?
+}
+
+pub fn fw_revoke(world: World, link_id: u64) -> u64
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = fw_revoke_reply(world, link_id)?
+    reply.status
+}
+
+pub fn fw_links_from_text(text: str) -> Vec<FwLink> fails { Failed } {
+    let root = std.json.Cursor.new(text)
+    let shares = fw_field(root, "public_shares")?
+    let out: Vec<FwLink> = []
+    let items = shares
+    loop {
+        let next = try { items.next_elem()? } catch {
+            std.json.Bad { at, .. } => fail Failed { message: "public_shares is not an array (error at byte $at)" },
+        }
+        let .Some(item) = next else { break }
+        out.push(fw_link_from_cursor(item)?)
+    }
+    out
+}
+
+pub fn fw_links(world: World) -> Vec<FwLink>
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = fw_read(world, "/v2/public_share/list")?
+    fw_ok(reply, 200, "GET /v2/public_share/list")?
+    let text = reply_text(reply)
+    fw_links_from_text(text)?
+}
+
+pub fn fw_links_match(actual: Vec<FwLink>, expected: Vec<FwLink>) -> bool {
+    if actual.len() != expected.len() { return false }
+    for i in 0..actual.len() {
+        if !same_json(actual[i].raw, expected[i].raw) { return false }
+    }
+    true
+}
+
+pub fn fw_expect_link_raws(actual: Vec<FwLink>, expected: Vec<str>, what: str) fails { Failed } {
+    if actual.len() != expected.len() {
+        fail Failed { message: "$what: expected ${expected.len()} links, got ${actual.len()}" }
+    }
+    for i in 0..actual.len() {
+        if !same_json(actual[i].raw, expected[i]) {
+            fail Failed { message: "$what: link $i expected ${expected[i]}, got ${actual[i].raw}" }
+        }
+    }
+}
+
+pub fn fw_refused(reply: Reply, status: u64, kind: str) fails { Failed } {
+    let text = reply_text(reply)
+    if reply.status != status {
+        fail Failed { message: "expected status $status, got ${reply.status}: $text" }
+    }
+    let root = std.json.Cursor.new(text)
+    fw_check(fw_get_str(root, "status")? == "ERROR", "the error has no ERROR status: $text")?
+    fw_check(fw_get_u64(root, "status_code")? == status, "the error has the wrong status_code: $text")?
+    fw_check(fw_get_str(root, "error_type")? == kind, "the error has the wrong error_type: $text")?
+}
+
+pub fn fw_expect_shared_with_empty(text: str) fails { Failed } {
+    let root = std.json.Cursor.new(text)
+    let fields = root
+    let count: u64 = 0
+    loop {
+        let next = try { fields.next_field()? } catch {
+            std.json.Bad { at, .. } => fail Failed { message: "shared-with-v2 is not JSON (error at byte $at)" },
+        }
+        let .Some(_) = next else { break }
+        count += 1
+    }
+    fw_check(count == 3, "shared-with-v2 has $count fields: $text")?
+    fw_check(fw_get_str(root, "status")? == "OK", "shared-with-v2 status is wrong: $text")?
+    fw_check(fw_get_str(root, "share_type")? == "friends", "shared-with-v2 share_type is wrong: $text")?
+    let shares = fw_field(root, "shares")?
+    fw_check(fw_array_len(shares)? == 0, "shared-with-v2 shares is not empty: $text")?
+}
+
+// Files scenarios
+
+pub fn files_situation_json() -> str {
+    r#"{"situation":{"files":[{"id":10,"name":"Films","sort_by":"DATE_DESC","files":[{"id":11,"name":"Dunes.mp4","start_from":30,"created_at":"2026-01-02T12:00:00"},{"id":12,"name":"Dunes.en.srt","text":"1\n00:00:00,000 --> 00:00:09,000\nSand\n","language":{"code":"en","name":"English"}},{"id":14,"name":"Dunes.zu.srt","language":{"code":"zu","name":"Zulu","default":true}},{"id":13,"name":"Dunes.tr.srt","text":"1\n00:00:00,000 --> 00:00:09,000\nKum\n","language":{"code":"tr","name":"Turkish","default":true}}]},{"id":9000,"name":"Tide.mp4","shared_by":"kim","created_at":"2026-01-02T12:00:00","updated_at":"2026-01-03T12:00:00"}]}}"#
+}
+
+pub fn files_scenario_folder_never_moves_into_itself(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        for target in [FILES_SHOWS, FILES_LOW_TIDE] {
+            let body = fw_accepted(world, "/v2/files/move", "{\"file_ids\":\"${FILES_SHOWS}\",\"parent_id\":$target}")?
+            let root = std.json.Cursor.new(body)
+            let errors = fw_field(root, "errors")?
+            let first = fw_index(errors, 0)?
+            if fw_get_u64(first, "id")? != FILES_SHOWS {
+                fail Failed { message: "$target: $body" }
+            }
+            let list = "/v2/files/list?breadcrumbs=1&parent_id=${FILES_LOW_TIDE}"
+            let inside = fw_names_at(world, list)?
+            if inside.len() != 2 {
+                fail Failed { message: "the folder below moved: ${fw_show_names(inside)}" }
+            }
+            let root_names = fw_names_in(world, 0)?
+            if root_names.len() != 2 {
+                fail Failed { message: "the root changed: ${fw_show_names(root_names)}" }
+            }
+        }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn files_scenario_cursor_selects_all_except_some(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let _ = fw_accepted(world, "/v2/files/create-folder", "{\"name\":\"Zulu\",\"parent_id\":${FILES_FILMS}}")?
+        let page = fw_read_text(world, "/v2/files/list?parent_id=${FILES_FILMS}&per_page=1")?
+        let page_root = std.json.Cursor.new(page)
+        let page_names = fw_names_from_text(page)?
+        fw_expect_names(page_names, ["Northbound (2019).en.srt"], "the first page")?
+        let cursor = fw_get_str(page_root, "cursor")?
+        let moved_body = "{\"cursor\":${std.json.encode(cursor)},\"exclude_ids\":\"${FILES_VIDEO}\",\"parent_id\":${FILES_SHOWS}}"
+        let moved = fw_post(world, "/v2/files/move", moved_body)?
+        fw_ok(moved, 200, "POST /v2/files/move")?
+        let moved_text = reply_text(moved)
+        let moved_root = std.json.Cursor.new(moved_text)
+        let errors = fw_field(moved_root, "errors")?
+        fw_check(fw_array_len(errors)? == 0, "the move had errors: $moved_text")?
+        fw_expect_names(fw_names_in(world, FILES_FILMS)?, ["Northbound (2019).mp4"], "Films")?
+        fw_expect_names(fw_names_in(world, FILES_SHOWS)?, ["Low Tide", "Northbound (2019).en.srt", "Zulu"], "Shows")?
+        fw_expect_names(fw_names_in(world, FILES_LOW_TIDE)?, ["Low Tide – Episode 1.mp4", "Low Tide – Episode 2.mp4"], "Low Tide")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn files_scenario_file_trash_and_back(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let films = "{\"file_ids\":\"${FILES_FILMS}\"}"
+        let trash = "/v2/trash/list?per_page=50"
+        let _ = fw_accepted(world, "/v2/files/delete", films)?
+        fw_expect_names(fw_names_at(world, trash)?, ["Films"], "trash after delete")?
+        fw_expect_names(fw_names_in(world, 0)?, ["Shows"], "root after delete")?
+        let _ = fw_accepted(world, "/v2/trash/restore", films)?
+        fw_expect_names(fw_names_in(world, 0)?, ["Films", "Shows"], "root after restore")?
+        fw_check(fw_names_in(world, FILES_FILMS)?.len() == 2, "the restored folder has its files")?
+        let _ = fw_accepted(world, "/v2/files/delete", films)?
+        let _ = fw_accepted(world, "/v2/trash/empty", "{}")?
+        fw_expect_names(fw_names_at(world, trash)?, [], "trash after empty")?
+        let _ = fw_accepted(world, "/v2/account/settings", "{\"trash_enabled\":false}")?
+        let _ = fw_accepted(world, "/v2/files/delete", "{\"file_ids\":\"${FILES_SHOWS}\"}")?
+        fw_expect_names(fw_names_at(world, trash)?, [], "trash with trash disabled")?
+        fw_expect_names(fw_names_in(world, 0)?, [], "root with trash disabled")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn files_scenario_trash_keeps_excluded(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let created = fw_accepted(world, "/v2/files/create-folder", "{\"name\":\"Zulu\",\"parent_id\":0}")?
+        let extra = fw_id_of(created)?
+        for id in [FILES_FILMS, FILES_SHOWS, extra] {
+            let _ = fw_accepted(world, "/v2/files/delete", "{\"file_ids\":\"$id\"}")?
+        }
+        let page = fw_read_text(world, "/v2/trash/list?per_page=1")?
+        fw_expect_names(fw_names_from_text(page)?, ["Zulu"], "the trash page")?
+        let page_root = std.json.Cursor.new(page)
+        let cursor = fw_get_str(page_root, "cursor")?
+        let body = "{\"cursor\":${std.json.encode(cursor)},\"exclude_ids\":\"${FILES_SHOWS}\"}"
+        let _ = fw_accepted(world, "/v2/trash/delete", body)?
+        fw_expect_names(fw_names_at(world, "/v2/trash/list?per_page=50")?, ["Shows"], "trash after delete")?
+        fw_expect_names(fw_names_in(world, 0)?, [], "root after trash delete")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn files_scenario_folder_restores_with_parent(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        for id in [FILES_LOW_TIDE, FILES_SHOWS] {
+            let _ = fw_post(world, "/v2/files/delete", "{\"file_ids\":\"$id\"}")?
+        }
+        let _ = fw_accepted(world, "/v2/trash/restore", "{\"file_ids\":\"${FILES_LOW_TIDE},${FILES_SHOWS}\"}")?
+        fw_expect_names(fw_names_in(world, FILES_SHOWS)?, ["Low Tide"], "Shows after restore")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn files_scenario_form_subtitle_languages(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let headers: Vec<(str, str)> = [
+            ("authorization", "Bearer putemu-token"),
+            ("content-type", "application/x-www-form-urlencoded"),
+        ]
+        let sent = fw_send(world, "POST", "/v2/account/settings", headers, "subtitle_languages=eng,tur")?
+        fw_ok(sent, 200, "POST /v2/account/settings")?
+        let text = fw_read_text(world, "/v2/account/settings")?
+        let root = std.json.Cursor.new(text)
+        let settings = fw_field(root, "settings")?
+        let languages = fw_field(settings, "subtitle_languages")?
+        fw_expect_names(fw_str_array(languages)?, ["eng", "tur"], "subtitle languages")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+priv fn files_restore_next_to_another(world: World, films: str, folder_name: str) -> (u64, str)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let _ = fw_post(world, "/v2/files/delete", films)?
+    let other_body = "{\"name\":${std.json.encode(folder_name)},\"parent_id\":0}"
+    let other = fw_id_of(fw_accepted(world, "/v2/files/create-folder", other_body)?)?
+    let _ = fw_post(world, "/v2/trash/restore", films)?
+    let text = fw_read_text(world, "/v2/files/${FILES_FILMS}")?
+    let root = std.json.Cursor.new(text)
+    let file = fw_field(root, "file")?
+    let name = fw_get_str(file, "name")?
+    (other, name)
+}
+
+pub fn files_scenario_restored_folder_unique_name(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let films = "{\"file_ids\":\"${FILES_FILMS}\"}"
+        let (other, first) = files_restore_next_to_another(world, films, "Films")?
+        fw_check(first.starts_with("Films "), "the restored folder did not get a new name: $first")?
+        let _ = fw_post(world, "/v2/files/delete", "{\"file_ids\":\"$other\"}")?
+        let _ = fw_accepted(world, "/v2/files/rename", "{\"file_id\":${FILES_FILMS},\"name\":\"Films\"}")?
+        let _ = fw_accepted(world, "/v2/files/create-folder", "{\"name\":${std.json.encode(first)},\"parent_id\":0}")?
+        let (_, second) = files_restore_next_to_another(world, films, "Films")?
+        fw_check(second.starts_with("Films "), "the second restored folder did not get a new name: $second")?
+        fw_check(first != second, "both restored folders share the name $first")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+// Own files scenarios
+
+pub fn own_files_scenario_only_explicit_pages_have_cursors(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let files = ""
+        for index in 0..778 {
+            if index > 0 { files.push(",") }
+            let id = index + 1
+            let name = "Tide $id.mp4"
+            files.push("{\"id\":$id,\"name\":${std.json.encode(name)}}")
+        }
+        let options = "{\"situation\":{\"files\":[$files]}}"
+        fw_next(mut world, options)?
+        for path in ["/v2/files/list?parent_id=0", "/v2/files/search?query=tide"] {
+            let text = fw_read_text(world, path)?
+            let root = std.json.Cursor.new(text)
+            fw_check(fw_get_u64(root, "total")? == 778, "the total of $path is not 778: $text")?
+            let cursor = fw_field(root, "cursor")?
+            fw_check(fw_kind(cursor)? is .Null, "the cursor of $path is not null: $text")?
+            let first = fw_read_text(world, "${path}&per_page=1")?
+            let first_root = std.json.Cursor.new(first)
+            let first_cursor = fw_field(first_root, "cursor")?
+            fw_check(fw_kind(first_cursor)? is .Str, "the explicit page has no cursor: $first")?
+        }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn own_files_scenario_replace_sample_and_reset(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        fw_next(mut world, files_situation_json())?
+        for _ in 0..2 {
+            fw_expect_names(fw_names_in(world, 0)?, ["Films", "Tide.mp4"], "root")?
+            fw_expect_names(fw_names_in(world, 10)?, ["Dunes.en.srt", "Dunes.tr.srt", "Dunes.zu.srt", "Dunes.mp4"], "Films")?
+            let missing = fw_read(world, "/v2/files/1001")?
+            fw_check(missing.status == 404, "the sample file still exists")?
+            let dunes_text = fw_read_text(world, "/v2/files/11")?
+            let dunes_root = std.json.Cursor.new(dunes_text)
+            let dunes = fw_field(dunes_root, "file")?
+            fw_check(fw_get_u64(dunes, "start_from")? == 30, "Dunes.mp4 start_from is wrong: $dunes_text")?
+            fw_check(!fw_get_bool(dunes, "is_shared")?, "Dunes.mp4 is shared")?
+            fw_check(fw_get_str(dunes, "updated_at")? == "2026-01-02T12:00:00", "Dunes.mp4 updated_at is wrong: $dunes_text")?
+            let tide_text = fw_read_text(world, "/v2/files/9000")?
+            let tide_root = std.json.Cursor.new(tide_text)
+            let tide = fw_field(tide_root, "file")?
+            fw_check(fw_get_bool(tide, "is_shared")?, "Tide.mp4 is not shared")?
+            fw_check(fw_get_str(tide, "updated_at")? == "2026-01-03T12:00:00", "Tide.mp4 updated_at is wrong: $tide_text")?
+            let made = fw_post(world, "/v2/files/create-folder", "{\"name\":\"New\",\"parent_id\":0}")?
+            fw_ok(made, 200, "POST /v2/files/create-folder")?
+            let made_text = reply_text(made)
+            let made_root = std.json.Cursor.new(made_text)
+            let made_file = fw_field(made_root, "file")?
+            fw_check(fw_get_u64(made_file, "id")? == 9001, "the new folder ID is wrong: $made_text")?
+            let _ = fw_reset(world)?
+        }
+        let video = fw_video_text(world)
+        fw_check(!video.is_empty() && video.starts_with(world.url), "the world world has no video URL: $video")?
+        let opened = fw_open(world, video)?
+        fw_check(opened.status == 200, "the world video URL did not open")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+
+pub fn own_files_scenario_shared_with_new_and_missing(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Env } {
+    try {
+        let made = fw_post(world, "/v2/files/create-folder", "{\"name\":\"Archive\",\"parent_id\":0}")?
+        fw_ok(made, 200, "POST /v2/files/create-folder")?
+        let id = fw_id_of(reply_text(made))?
+        let path = "/v2/files/$id/shared-with-v2"
+        let empty = fw_read(world, path)?
+        fw_ok(empty, 200, "GET $path")?
+        fw_expect_shared_with_empty(reply_text(empty))?
+        let unauth = fw_get(world, path)?
+        fw_check(unauth.status == 401, "an unsigned shared-with-v2 returned ${unauth.status}")?
+        let _ = fw_read(world, "${path}?invented=1")?
+        let lines = fw_log_command(world, ["--unknown"])?
+        fw_check(lines.len() == 1, "the unknown log has ${lines.len()} lines")?
+        let line_root = std.json.Cursor.new(lines[0])
+        let options = fw_field(line_root, "unknown_options")?
+        fw_expect_names(fw_str_array(options)?, ["invented"], "unknown_options")?
+        let _ = fw_fault(world, "sharing.shared-with-v2", "{\"status\":503}", ",\"file\":$id,\"times\":1")?
+        let broken = fw_read(world, path)?
+        fw_check(broken.status == 503, "the fault returned ${broken.status}")?
+        let again = fw_read(world, path)?
+        fw_ok(again, 200, "GET $path after the fault")?
+        fw_expect_shared_with_empty(reply_text(again))?
+        let _ = fw_accepted(world, "/v2/files/delete?skip_trash=true", "{\"file_ids\":\"$id\"}")?
+        let missing = fw_read(world, path)?
+        fw_check(missing.status == 404, "a missing folder returned ${missing.status}")?
+        let missing_text = reply_text(missing)
+        let missing_root = std.json.Cursor.new(missing_text)
+        fw_check(fw_get_str(missing_root, "status")? == "ERROR", "the missing error has no ERROR status: $missing_text")?
+        fw_check(fw_get_str(missing_root, "error_type")? == "NotFound", "the missing error has the wrong type: $missing_text")?
+        let extra = fw_field(missing_root, "extra")?
+        fw_check(fw_raw_c(extra)? == "{}", "the missing error has extra: $missing_text")?
+        fw_check(!fw_has_field(missing_text, "shares")?, "the missing error has shares: $missing_text")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn own_files_scenario_shared_with_owned_folders_only(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let options = "{\"situation\":{\"files\":[{\"id\":1,\"name\":\"Notes.txt\"},{\"id\":2,\"name\":\"Albums\",\"shared_by\":\"kim\",\"files\":[{\"id\":3,\"name\":\"Summer\",\"files\":[]}]}]}}"
+        fw_next(mut world, options)?
+        for id in [0u64, 1, 2, 3] {
+            let reply = fw_read(world, "/v2/files/$id/shared-with-v2")?
+            fw_check(reply.status == 501, "folder $id returned ${reply.status}")?
+            let text = reply_text(reply)
+            let root = std.json.Cursor.new(text)
+            fw_check(fw_get_str(root, "error_type")? == "PUTEMU_UNKNOWN_REQUEST", "folder $id: $text")?
+        }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn own_files_scenario_shared_file_in_shared_list(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        for path in ["/v2/files/list?parent_id=-2", "/v2/files/list/items-shared-with-you"] {
+            fw_expect_names(fw_names_at(world, path)?, [], "the sample shared list")?
+        }
+        fw_next(mut world, files_situation_json())?
+        for path in ["/v2/files/list?parent_id=-2", "/v2/files/list/items-shared-with-you"] {
+            let text = fw_read_text(world, path)?
+            fw_expect_names(fw_names_from_text(text)?, ["Tide.mp4"], "shared list")?
+            let root = std.json.Cursor.new(text)
+            fw_check(fw_get_u64(root, "total")? == 1, "the shared total is not 1: $text")?
+        }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn own_files_scenario_shared_list_options(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let options = "{\"situation\":{\"files\":[{\"id\":1,\"name\":\"Alpha.srt\",\"shared_by\":\"kim\"},{\"id\":2,\"name\":\"Tide.mp4\",\"shared_by\":\"kim\"}]}}"
+        fw_next(mut world, options)?
+        let base = "/v2/files/list/items-shared-with-you"
+        fw_expect_names(fw_names_from_text(fw_read_text(world, "$base?sort_by=NAME_DESC")?)?, ["Tide.mp4", "Alpha.srt"], "NAME_DESC")?
+        fw_expect_names(fw_names_from_text(fw_read_text(world, "$base?content_type=video/mp4")?)?, ["Tide.mp4"], "content_type")?
+        fw_expect_names(fw_names_from_text(fw_read_text(world, "$base?file_type=TEXT")?)?, ["Alpha.srt"], "file_type")?
+        let no_cursor = fw_read_text(world, "$base?per_page=1&no_cursor=1")?
+        let no_cursor_root = std.json.Cursor.new(no_cursor)
+        let no_cursor_field = fw_field(no_cursor_root, "cursor")?
+        fw_check(fw_kind(no_cursor_field)? is .Null, "no_cursor still has a cursor: $no_cursor")?
+        let page = fw_read_text(world, "$base?per_page=1")?
+        let page_root = std.json.Cursor.new(page)
+        let cursor = fw_get_str(page_root, "cursor")?
+        let rest = fw_post(world, "/v2/files/list/continue", "{\"cursor\":${std.json.encode(cursor)}}")?
+        fw_ok(rest, 200, "POST /v2/files/list/continue")?
+        let rest_text = reply_text(rest)
+        fw_expect_names(fw_names_from_text(rest_text)?, ["Tide.mp4"], "continue")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn own_files_scenario_world_with_no_files(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        fw_next(mut world, "{\"situation\":{\"files\":[]}}")?
+        fw_expect_names(fw_names_in(world, 0)?, [], "the empty root")?
+        fw_check(fw_video_text(world) == "", "a world with no files has a video")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn own_files_scenario_history_friend_shared(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        fw_next(mut world, files_situation_json())?
+        let text = fw_read_text(world, "/v2/events/list")?
+        let root = std.json.Cursor.new(text)
+        let events = fw_field(root, "events")?
+        fw_check(fw_array_len(events)? == 2, "the event count is wrong: $text")?
+        let first = fw_index(events, 0)?
+        fw_check(fw_get_str(first, "type")? == "file_shared", "event 0 type: $text")?
+        fw_check(fw_get_str(first, "file_name")? == "Tide.mp4", "event 0 file_name: $text")?
+        fw_check(fw_get_str(first, "sharing_user_name")? == "kim", "event 0 sharing_user_name: $text")?
+        let second = fw_index(events, 1)?
+        fw_check(fw_get_str(second, "type")? == "transfer_completed", "event 1 type: $text")?
+        fw_check(fw_get_str(second, "transfer_name")? == "Dunes.mp4", "event 1 transfer_name: $text")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn own_files_scenario_subtitles_language_text(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        fw_next(mut world, files_situation_json())?
+        let text = fw_read_text(world, "/v2/files/11/subtitles")?
+        let root = std.json.Cursor.new(text)
+        let tracks = fw_field(root, "subtitles")?
+        let first = fw_index(tracks, 0)?
+        fw_check(fw_get_str(first, "language")? == "English", "track 0 language: $text")?
+        let second = fw_index(tracks, 1)?
+        fw_check(fw_get_str(second, "language_code")? == "tr", "track 1 language_code: $text")?
+        let key_field = fw_opt_field(second, "key")?
+        let key = match key_field {
+            .Some(field) => {
+                fw_check(!(fw_kind(field)? is .Null), "track 1 key is null: $text")?
+                fw_str_c(field)?
+            },
+            .None => fail Failed { message: "track 1 has no key: $text" },
+        }
+        fw_check(fw_get_str(root, "default")? == key, "the default subtitle is wrong: $text")?
+        let playlist = fw_read_text(world, "/v2/files/11/hls/media.m3u8?subtitle_key=all")?
+        for line in [
+            "LANGUAGE=\"en\",NAME=\"English - Dunes.en\",AUTOSELECT=NO,DEFAULT=NO",
+            "LANGUAGE=\"tr\",NAME=\"Turkish - Dunes.tr\",AUTOSELECT=YES,DEFAULT=YES",
+            "LANGUAGE=\"zu\",NAME=\"Zulu - Dunes.zu\",AUTOSELECT=NO,DEFAULT=NO",
+        ] {
+            fw_check(playlist.contains(line), "the playlist has no $line: $playlist")?
+        }
+        let track = fw_read_text(world, "/v2/files/11/subtitles/download-13?format=webvtt")?
+        fw_check(track.contains("Kum"), "the subtitle download has no Kum: $track")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+// Link scenarios
+
+pub fn links_scenario_stays_until_revoked(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let _ = fw_at(world, "2030-01-01T12:00:00Z")?
+        fw_expect_link_raws(fw_links(world)?, [], "the first links")?
+        let created = fw_share_reply(world, FILES_VIDEO)?
+        fw_ok(created, 200, "POST /v2/public_share/1001")?
+        let created_text = reply_text(created)
+        let created_root = std.json.Cursor.new(created_text)
+        let share = fw_field(created_root, "public_share")?
+        let video = fw_link_from_cursor(share)?
+        let expected = "{\"created_at\":\"2030-01-01T12:00:00\",\"expiration_date\":\"2030-01-03T12:00:00\",\"id\":1,\"owner\":{\"name\":\"robin\"},\"push_token\":\"putemu-link-push-1\",\"token\":\"putemu-link-1\",\"user_file\":{\"file_type\":\"VIDEO\",\"id\":1001,\"name\":\"Northbound (2019).mp4\"}}"
+        fw_check(same_json(video.raw, expected), "the first link is wrong: ${video.raw}")?
+        let folder = fw_share(world, FILES_FILMS)?
+        fw_check(folder.file_type == "FOLDER", "the folder link has type ${folder.file_type}")?
+        fw_expect_link_raws(fw_links(world)?, [video.raw.clone(), folder.raw.clone()], "both links")?
+        fw_check(fw_revoke(world, video.id)? == 200, "revoking the video link failed")?
+        fw_check(fw_revoke(world, video.id)? == 404, "revoking the video link twice did not return 404")?
+        let again = fw_share(world, FILES_VIDEO)?
+        fw_check(again.token != video.token, "the new link repeats the old token")?
+        fw_expect_link_raws(fw_links(world)?, [folder.raw.clone(), again.raw.clone()], "the links after the new link")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn links_scenario_held_reply_never_came(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let _ = fw_fault(world, "sharing.links.create", "\"hold_reply\"", "")?
+        let held = fw_begin(world, "POST", "/v2/public_share/${FILES_VIDEO}", fw_bearer(world.token), "")?
+        let outcome: Result<(), Failed> = try {
+            fw_wait_waiting(world, "sharing.links.create", 1)?
+            let early = connection_has_bytes(mut held, 100_000_000)?
+            fw_check(!early, "the held reply sent bytes")?
+            .Ok(())
+        } catch {
+            Failed { message } => .Err(Failed { message }),
+        }
+        connection_close(move held)
+        match outcome {
+            .Ok(_) => {},
+            .Err(Failed { message }) => fail Failed { message },
+        }
+        let found = fw_links(world)?
+        fw_check(found.len() == 1, "the held link was not kept: ${found.len()} links")?
+        fw_check(found[0].file_id == FILES_VIDEO, "the held link names another file")?
+        fw_check(fw_revoke(world, found[0].id)? == 200, "revoking the held link failed")?
+        fw_expect_link_raws(fw_links(world)?, [], "the links after revoking")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn links_scenario_follows_file(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let _ = fw_share(world, FILES_VIDEO)?
+        let _ = fw_accepted(world, "/v2/files/rename", "{\"file_id\":${FILES_VIDEO},\"name\":\"New.mp4\"}")?
+        let links = fw_links(world)?
+        fw_check(links.len() == 1 && links[0].file_name == "New.mp4", "the link did not follow the rename")?
+        let _ = fw_accepted(world, "/v2/files/delete", "{\"file_ids\":\"${FILES_VIDEO}\"}")?
+        fw_expect_link_raws(fw_links(world)?, [], "the links after delete")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn links_scenario_only_account_files_get_link(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let root = fw_share_reply(world, 0)?
+        fw_check(root.status == 400, "the root link returned ${root.status}")?
+        let root_text = reply_text(root)
+        let root_json = std.json.Cursor.new(root_text)
+        fw_check(fw_get_str(root_json, "error_type")? == "PUBLIC_SHARE_FOLDER_ROOT_NOT_ALLOWED", "the root error is wrong: $root_text")?
+        let missing = fw_share_reply(world, 999_999)?
+        fw_check(missing.status == 404, "a missing file link returned ${missing.status}")?
+        fw_expect_link_raws(fw_links(world)?, [], "the failed links")?
+        let other = fw_share(world, FILES_VIDEO)?
+        let other_token = other.token.clone()
+        let other_count = fw_links(world)?.len()
+        fw_next(mut world, "{}")?
+        let own = fw_share(world, FILES_VIDEO)?
+        fw_check(own.token != other_token, "two worlds share a link token")?
+        fw_check(other_count == 1, "the first world has the wrong link count")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn links_scenario_fault_breaks_one_file(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let _ = fw_fault(world, "sharing.links.create", "{\"status\":503}", ",\"file\":${FILES_VIDEO}")?
+        let films = fw_share_reply(world, FILES_FILMS)?
+        fw_check(films.status == 200, "the folder link returned ${films.status}")?
+        let video = fw_share_reply(world, FILES_VIDEO)?
+        fw_check(video.status == 503, "the broken file link returned ${video.status}")?
+        let refusal = fw_send(world, "POST", "/_putemu/fault", fw_bearer(world.secret), "{\"operation\":\"sharing.links.revoke\",\"file\":${FILES_VIDEO},\"effect\":{\"status\":503}}")?
+        fw_check(refusal.status == 400, "a revoke fault was accepted: ${refusal.status}")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn links_scenario_guest_sees_only_folder(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock, std.sys.Fs } {
+    try {
+        let _ = fw_at(world, "2030-01-01T12:00:00Z")?
+        let link = fw_share(world, FILES_SHOWS)?
+        let token = link.token.clone()
+        let page = fw_get(world, "/v2/public_share?id=$token")?
+        fw_ok(page, 200, "GET /v2/public_share")?
+        let page_text = reply_text(page)
+        let page_root = std.json.Cursor.new(page_text)
+        let page_share = fw_field(page_root, "public_share")?
+        fw_check(same_json(fw_raw_c(page_share)?, link.raw), "the page link differs from the created link")?
+        for secret in ["putemu-token", "putemu-download-token"] {
+            fw_check(!page_text.contains(secret), "the guest page has $secret")?
+        }
+        let top = fw_get(world, "/v2/public_share/files/list?oauth_token=$token")?
+        fw_ok(top, 200, "GET the guest list")?
+        let top_text = reply_text(top)
+        fw_expect_names(fw_names_from_text(top_text)?, ["Low Tide"], "the guest top")?
+        let top_root = std.json.Cursor.new(top_text)
+        let top_parent = fw_field(top_root, "parent")?
+        fw_check(fw_get_u64(top_parent, "id")? == FILES_SHOWS, "the guest top parent is wrong: $top_text")?
+        let top_parent_id = fw_field(top_parent, "parent_id")?
+        fw_check(fw_kind(top_parent_id)? is .Null, "the guest top parent has a parent: $top_text")?
+        let below = fw_get(world, "/v2/public_share/files/list?parent_id=${FILES_LOW_TIDE}&breadcrumbs=1&oauth_token=$token")?
+        fw_ok(below, 200, "GET the guest folder")?
+        let below_text = reply_text(below)
+        fw_expect_names(fw_names_from_text(below_text)?, ["Low Tide – Episode 1.mp4", "Low Tide – Episode 2.mp4"], "the guest folder")?
+        let below_root = std.json.Cursor.new(below_text)
+        let breadcrumbs = fw_field(below_root, "breadcrumbs")?
+        fw_check(fw_array_len(breadcrumbs)? == 1, "the breadcrumbs are wrong: $below_text")?
+        let crumb = fw_index(breadcrumbs, 0)?
+        fw_check(fw_array_len(crumb)? == 2, "the breadcrumb is wrong: $below_text")?
+        fw_check(fw_u64_c(fw_index(crumb, 0)?)? == FILES_SHOWS, "the breadcrumb ID is wrong: $below_text")?
+        fw_check(fw_str_c(fw_index(crumb, 1)?)? == "Shows", "the breadcrumb name is wrong: $below_text")?
+        fw_check(!below_text.contains("Your Files"), "the guest breadcrumb has Your Files")?
+        let owner_text = fw_read_text(world, "/v2/files/list?parent_id=${FILES_LOW_TIDE}")?
+        fw_check(same_json(fw_field_raw(below_text, "files")?, fw_field_raw(owner_text, "files")?), "the guest files differ from the owner files")?
+        let url_reply = fw_get(world, "/v2/public_share/files/${FILES_EPISODE}/url?oauth_token=$token")?
+        fw_ok(url_reply, 200, "GET the guest file URL")?
+        let url_text = reply_text(url_reply)
+        let url_root = std.json.Cursor.new(url_text)
+        let url = fw_get_str(url_root, "url")?
+        let bytes = fw_bytes_of(world, url)?
+        let counter = fw_counter()?
+        fw_check(fw_bytes_eq(bytes.view_of(), counter.view_of()), "the guest download bytes differ")?
+        let folder_reply = fw_get(world, "/v2/public_share/files/${FILES_SHOWS}/url?oauth_token=$token")?
+        fw_check(folder_reply.status == 400, "a folder URL returned ${folder_reply.status}")?
+        let file_reply = fw_get(world, "/v2/public_share/files/list?parent_id=${FILES_EPISODE}&oauth_token=$token")?
+        fw_ok(file_reply, 200, "GET the guest file list")?
+        let file_text = reply_text(file_reply)
+        let file_root = std.json.Cursor.new(file_text)
+        let files = fw_field(file_root, "files")?
+        fw_check(fw_array_len(files)? == 0, "the guest file list is not empty: $file_text")?
+        let file_parent = fw_field(file_root, "parent")?
+        fw_check(fw_get_u64(file_parent, "id")? == FILES_EPISODE, "the guest file parent is wrong: $file_text")?
+        for parent in [0u64, FILES_FILMS, FILES_VIDEO, 999_999] {
+            let reply = fw_get(world, "/v2/public_share/files/list?parent_id=$parent&oauth_token=$token")?
+            fw_check(reply.status == 404, "parent $parent returned ${reply.status}")?
+        }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn links_scenario_guest_plays_file(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock, std.sys.Fs } {
+    try {
+        let _ = fw_at(world, "2030-01-01T12:00:00Z")?
+        let token = fw_share(world, FILES_VIDEO)?.token
+        let query = "parent_id=${FILES_VIDEO}&breadcrumbs=1&codecs_parent=1&media_info_parent=1&mp4_status_parent=1&video_metadata_parent=1&stream_url_parent=1"
+        let reply = fw_get(world, "/v2/public_share/files/list?$query&oauth_token=$token")?
+        fw_ok(reply, 200, "GET the guest video list")?
+        let text = reply_text(reply)
+        let root = std.json.Cursor.new(text)
+        let files = fw_field(root, "files")?
+        fw_check(fw_array_len(files)? == 0, "the guest video list has files: $text")?
+        let parent = fw_field(root, "parent")?
+        fw_check(fw_get_u64(parent, "id")? == FILES_VIDEO, "the guest video parent is wrong: $text")?
+        let parent_id = fw_field(parent, "parent_id")?
+        fw_check(fw_kind(parent_id)? is .Null, "the guest video parent has a parent: $text")?
+        let breadcrumbs = fw_field(root, "breadcrumbs")?
+        fw_check(fw_array_len(breadcrumbs)? == 0, "the guest video breadcrumbs are not empty: $text")?
+        fw_check(fw_get_str(parent, "content_type_and_codecs")? == "video/mp4; codecs=\"avc1.64001F, mp4a.40.2\"", "the codecs are wrong: $text")?
+        let metadata = fw_field(parent, "video_metadata")?
+        fw_check(fw_get_u64(metadata, "width")? == 640, "the video width is wrong: $text")?
+        let media_info = fw_field(parent, "media_info")?
+        let streams = fw_field(media_info, "streams")?
+        fw_check(fw_kind(streams)? is .Array, "media_info.streams is not an array: $text")?
+        fw_check(!fw_get_bool(parent, "need_convert")?, "the video needs a conversion: $text")?
+        let mp4_size = fw_field(parent, "mp4_size")?
+        fw_check(fw_kind(mp4_size)? is .Null, "the mp4_size is not null: $text")?
+        let stream = fw_get_str(parent, "stream_url")?
+        fw_check(stream.starts_with(world.url), "the stream URL is on another host: $stream")?
+        fw_check(!text.contains("download-token"), "the guest video list has download-token")?
+        fw_check(!text.contains("putemu-token"), "the guest video list has putemu-token")?
+        let url_reply = fw_get(world, "/v2/public_share/files/${FILES_VIDEO}/url?oauth_token=$token")?
+        fw_ok(url_reply, 200, "GET the guest video URL")?
+        let url_text = reply_text(url_reply)
+        let url_root = std.json.Cursor.new(url_text)
+        fw_check(fw_get_str(url_root, "url")? == stream, "the guest URL differs from the stream URL")?
+        let bytes = fw_bytes_of(world, stream)?
+        let counter = fw_counter()?
+        fw_check(fw_bytes_eq(bytes.view_of(), counter.view_of()), "the guest video bytes differ")?
+        for id in [FILES_FILMS, FILES_EPISODE] {
+            let reply = fw_get(world, "/v2/public_share/files/$id/url?oauth_token=$token")?
+            fw_check(reply.status == 404, "$id is not under the file but returned ${reply.status}")?
+        }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn links_scenario_record_identifies_guest(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let token = fw_share(world, FILES_FILMS)?.token
+        let _ = fw_get(world, "/v2/public_share?id=$token")?
+        let _ = fw_get(world, "/v2/public_share/files/list?oauth_token=$token")?
+        let records = fw_records(world)?
+        let root = std.json.Cursor.new(records)
+        let requests = fw_field(root, "requests")?
+        let first = fw_index(requests, 1)?
+        let first_query = fw_field(first, "query")?
+        fw_check(fw_get_str(first_query, "id")? == token, "record 1 has the wrong id: $records")?
+        let second = fw_index(requests, 2)?
+        let second_query = fw_field(second, "query")?
+        fw_check(fw_get_str(second_query, "oauth_token")? == token, "record 2 has the wrong oauth_token: $records")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn links_scenario_guest_fault_one_file(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let token = fw_share(world, FILES_FILMS)?.token
+        for operation in ["sharing.public.url", "sharing.public.stream"] {
+            let _ = fw_fault(world, operation, "{\"status\":503}", ",\"file\":${FILES_VIDEO},\"times\":1")?
+        }
+        let other_reply = fw_get(world, "/v2/public_share/files/1002/url?oauth_token=$token")?
+        let other_text = reply_text(other_reply)
+        let other_root = std.json.Cursor.new(other_text)
+        let other_url = fw_get_str(other_root, "url")?
+        fw_check(fw_open(world, other_url)?.status == 200, "the other file's URL did not open")?
+        let broken = fw_get(world, "/v2/public_share/files/${FILES_VIDEO}/url?oauth_token=$token")?
+        fw_check(broken.status == 503, "the broken guest URL returned ${broken.status}")?
+        let again = fw_get(world, "/v2/public_share/files/${FILES_VIDEO}/url?oauth_token=$token")?
+        fw_ok(again, 200, "GET the guest URL after the fault")?
+        let again_text = reply_text(again)
+        let again_root = std.json.Cursor.new(again_text)
+        let stream = fw_get_str(again_root, "url")?
+        fw_check(fw_open(world, stream)?.status == 503, "the broken stream did not return 503")?
+        fw_check(fw_open(world, stream)?.status == 200, "the stream did not work after the fault")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn links_scenario_guest_cannot_download_lost(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let token = fw_share(world, FILES_VIDEO)?.token
+        let reply = fw_get(world, "/v2/public_share/files/${FILES_VIDEO}/url?oauth_token=$token")?
+        fw_check(reply.status == 410, "a lost file returned ${reply.status}")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+priv fn links_endpoints(world: World, link: FwLink) -> Vec<str>     needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let token = link.token.clone()
+    let file = "/v2/public_share/files/${FILES_VIDEO}/url?oauth_token=$token"
+    let url_reply = fw_get(world, file)?
+    let url_text = reply_text(url_reply)
+    let url_root = std.json.Cursor.new(url_text)
+    let download = fw_get_str(url_root, "url")?
+    [
+        "/v2/public_share?id=$token",
+        "/v2/public_share/files/list?oauth_token=$token",
+        file,
+        download,
+    ]
+}
+
+pub fn links_scenario_expiry_and_revocation(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let _ = fw_at(world, "2030-01-01T12:00:00Z")?
+        let link = fw_share(world, FILES_FILMS)?
+        let first = links_endpoints(world, link)?
+        let _ = fw_at(world, "2030-01-03T11:59:59Z")?
+        fw_statuses_eq(fw_statuses(world, first)?, fw_all(200), "just before expiry")?
+        let _ = fw_at(world, "2030-01-03T12:00:00Z")?
+        fw_statuses_eq(fw_statuses(world, first)?, fw_all(401), "at expiry")?
+        fw_expect_link_raws(fw_links(world)?, [link.raw.clone()], "links at expiry")?
+        fw_check(fw_revoke(world, link.id)? == 200, "revoking the expired link failed")?
+        let other = fw_share(world, FILES_FILMS)?
+        let other_urls = links_endpoints(world, other)?
+        let again = fw_share(world, FILES_FILMS)?
+        let urls = links_endpoints(world, again)?
+        fw_statuses_eq(fw_statuses(world, urls)?, fw_all(200), "the new link")?
+        fw_check(fw_revoke(world, again.id)? == 200, "revoking the new link failed")?
+        fw_statuses_eq(fw_statuses(world, urls)?, fw_all(401), "the revoked new link")?
+        fw_expect_link_raws(fw_links(world)?, [other.raw.clone()], "the remaining link")?
+        fw_statuses_eq(fw_statuses(world, other_urls)?, fw_all(200), "the other link")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn links_scenario_guest_token_opens_only_link(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let token = fw_share(world, FILES_VIDEO)?.token
+        for path in [
+            "/v2/public_share/list?oauth_token=$token",
+            "/v2/public_share/list?id=$token",
+            "/v2/files/list?oauth_token=$token",
+            "/v2/account/info?oauth_token=$token",
+        ] {
+            let reply = fw_get(world, path)?
+            fw_check(reply.status == 401, "$path returned ${reply.status}")?
+        }
+        for path in ["/v2/public_share", "/v2/public_share/files/list?parent_id=${FILES_VIDEO}"] {
+            let reply = fw_read(world, path)?
+            fw_check(reply.status == 401, "$path returned ${reply.status}")?
+        }
+        let url_reply = fw_send(world, "GET", "/v2/public_share/files/${FILES_VIDEO}/url", fw_bearer(token), "")?
+        fw_ok(url_reply, 200, "GET the guest URL with a bearer token")?
+        let url_text = reply_text(url_reply)
+        let url_root = std.json.Cursor.new(url_text)
+        let url = fw_get_str(url_root, "url")?
+        fw_check(url.contains(token), "the guest URL has no token: $url")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}

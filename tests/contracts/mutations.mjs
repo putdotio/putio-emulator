@@ -14,8 +14,6 @@ const defects = [
     'faults::a_fault_names_only_what_a_request_can_name'],
   ['http', 'else { inclusive + 1 }', 'else { inclusive }',
     'faults::a_part_of_a_file_is_only_that_part'],
-  ['sharing', 'link.id != id', 'link.id != id + 1',
-    'links::a_link_stays_until_its_owner_revokes_it'],
   ['history', '"application/x-bittorrent"', '"application/octet-stream"',
     'uploads::same_named_torrents_keep_their_own_bytes_in_history'],
   ['socket', '255u8 - q.output.byte(index)', 'q.output.byte(index)',

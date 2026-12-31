@@ -1,0 +1,11 @@
+namespace putilator_native
+
+test "JSON contracts ignore field order but preserve values and array order" {
+    assert same_json("{\"a\":[1,2],\"b\":true}", "{ \"b\":true,\"a\":[1,2] }")
+    assert !same_json("[1,2]", "[2,1]")
+    assert !same_json("9007199254740992", "9007199254740993")
+    assert !same_json("{\"a\":1}", "{\"a\":1,\"b\":null}")
+    assert !same_json("{\"a\":1,\"a\":1}", "{\"a\":1,\"b\":1}")
+    assert !same_json("null", "false")
+    assert !same_json("{", "{")
+}

@@ -1,0 +1,434 @@
+/// Guest-link scenarios for the native contract suite.
+namespace putilator_native
+
+const GUEST_LIST: str = "/v2/public_share/files/list"
+
+pub fn guest_bearer(world: World, path: str, token: str) -> Reply
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    fw_send(world, "GET", path, fw_bearer(token), "")?
+}
+
+pub fn guest_share(world: World, file: u64) -> FwLink
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = fw_send(world, "POST", "/v2/public_share/$file", fw_bearer(world.token), "")?
+    fw_ok(reply, 200, "POST /v2/public_share/$file")?
+    let text = reply_text(reply)
+    let root = std.json.Cursor.new(text)
+    let share = fw_field(root, "public_share")?
+    fw_link_from_cursor(share)?
+}
+
+pub fn guest_revoke_reply(world: World, link_id: u64) -> Reply
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    fw_send(world, "DELETE", "/v2/public_share/$link_id", fw_bearer(world.token), "")?
+}
+
+pub fn guest_revoke(world: World, link_id: u64) -> u64
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = guest_revoke_reply(world, link_id)?
+    reply.status
+}
+
+pub fn guest_links(world: World) -> Vec<FwLink>
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = fw_send(world, "GET", "/v2/public_share/list", fw_bearer(world.token), "")?
+    fw_ok(reply, 200, "GET /v2/public_share/list")?
+    let text = reply_text(reply)
+    fw_links_from_text(text)?
+}
+
+pub fn guest_saved(world: World, link: FwLink, file: u64) -> Vec<str>
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let token = link.token.clone()
+    let url = "/v2/public_share/files/$file/url?oauth_token=$token"
+    let reply = fw_get(world, url)?
+    fw_ok(reply, 200, "GET $url")?
+    let text = reply_text(reply)
+    let root = std.json.Cursor.new(text)
+    let download = fw_get_str(root, "url")?
+    [
+        "/v2/public_share?id=$token",
+        "$GUEST_LIST?oauth_token=$token",
+        url,
+        fw_path(world, download)?,
+    ]
+}
+
+pub fn guest_statuses(world: World, paths: Vec<str>) -> Vec<u64>
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let found: Vec<u64> = []
+    for path in paths {
+        let reply = fw_get(world, path)?
+        found.push(reply.status)
+    }
+    found
+}
+
+pub fn guest_ids_from_files(text: str) -> Vec<u64> fails { Failed } {
+    let root = std.json.Cursor.new(text)
+    let files = fw_field(root, "files")?
+    let out: Vec<u64> = []
+    let items = files
+    loop {
+        let next = try { items.next_elem()? } catch {
+            std.json.Bad { at, .. } => fail Failed { message: "files is not an array (error at byte $at)" },
+        }
+        let .Some(item) = next else { break }
+        out.push(fw_get_u64(item, "id")?)
+    }
+    out
+}
+
+pub fn guest_files_have_id(text: str, id: u64) -> bool fails { Failed } {
+    let ids = guest_ids_from_files(text)?
+    ids.contains(id)
+}
+
+pub fn guest_scenario_sees_only_link(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let link = guest_share(world, FILES_SHOWS)?
+        let token = link.token.clone()
+        let page = guest_bearer(world, "/v2/public_share", token)?
+        fw_ok(page, 200, "GET /v2/public_share")?
+        let page_text = reply_text(page)
+        let page_root = std.json.Cursor.new(page_text)
+        let share = fw_field(page_root, "public_share")?
+        let user_file = fw_field(share, "user_file")?
+        fw_check(fw_get_u64(user_file, "id")? == FILES_SHOWS, "the guest page names another file: $page_text")?
+        let top = guest_bearer(world, GUEST_LIST, token)?
+        fw_ok(top, 200, "GET the guest list")?
+        let top_text = reply_text(top)
+        let top_ids = guest_ids_from_files(top_text)?
+        fw_check(top_ids.len() == 1 && top_ids[0] == FILES_LOW_TIDE, "the guest top is wrong: $top_text")?
+        let top_root = std.json.Cursor.new(top_text)
+        let top_parent = fw_field(top_root, "parent")?
+        let parent_id = fw_field(top_parent, "parent_id")?
+        fw_check(fw_kind(parent_id)? is .Null, "the folder above stays unknown: $top_text")?
+        let below = guest_bearer(world, "${GUEST_LIST}?parent_id=${FILES_LOW_TIDE}&breadcrumbs=1", token)?
+        fw_ok(below, 200, "GET the guest folder")?
+        let below_text = reply_text(below)
+        let below_root = std.json.Cursor.new(below_text)
+        let breadcrumbs = fw_field(below_root, "breadcrumbs")?
+        fw_check(fw_array_len(breadcrumbs)? == 1, "the guest breadcrumbs are wrong: $below_text")?
+        let crumb = fw_index(breadcrumbs, 0)?
+        fw_check(fw_u64_c(fw_index(crumb, 0)?)? == FILES_SHOWS, "the guest breadcrumb ID is wrong: $below_text")?
+        let url_reply = guest_bearer(world, "/v2/public_share/files/${FILES_EPISODE}/url", token)?
+        fw_ok(url_reply, 200, "GET the guest file URL")?
+        let url_text = reply_text(url_reply)
+        let url_root = std.json.Cursor.new(url_text)
+        let url = fw_get_str(url_root, "url")?
+        fw_check(fw_open(world, url)?.status == 200, "the guest download URL did not open")?
+        let download_token = fw_query_param(fw_video_text(world), "oauth_token") ?? ""
+        let replies: Vec<Reply> = [page, top, below, url_reply]
+        for reply in replies {
+            for hidden in [world.token.clone(), download_token.clone(), world.secret.clone()] {
+                fw_check(!fw_body_has(reply, hidden), "a guest sees a token of the owner: $hidden")?
+            }
+        }
+        for outside in [0u64, FILES_FILMS, FILES_VIDEO, 999_999] {
+            let list = guest_bearer(world, "${GUEST_LIST}?parent_id=$outside", token)?
+            fw_refused(list, 404, "NotFound")?
+            for way in ["url", "stream", "mp4/stream"] {
+                let reply = guest_bearer(world, "/v2/public_share/files/$outside/$way", token)?
+                fw_refused(reply, 404, "NotFound")?
+            }
+        }
+        let negative = guest_bearer(world, "${GUEST_LIST}?parent_id=-1", token)?
+        fw_refused(negative, 404, "NotFound")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn guest_scenario_one_file_not_folder(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let link = guest_share(world, FILES_VIDEO)?
+        let token = link.token.clone()
+        let own = guest_bearer(world, "/v2/public_share/files/${FILES_VIDEO}/url", token)?
+        fw_check(own.status == 200, "the linked file URL returned ${own.status}")?
+        for outside in [FILES_FILMS, 1002u64, FILES_EPISODE] {
+            let reply = guest_bearer(world, "/v2/public_share/files/$outside/url", token)?
+            fw_refused(reply, 404, "NotFound")?
+        }
+        let folder = guest_bearer(world, "${GUEST_LIST}?parent_id=${FILES_FILMS}", token)?
+        fw_refused(folder, 404, "NotFound")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn guest_scenario_token_cannot_change_account(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let link = guest_share(world, FILES_FILMS)?
+        let token = link.token.clone()
+        let cases: Vec<(str, str, str)> = [
+            ("GET", "/v2/account/info?download_token=1", ""),
+            ("GET", "/v2/files/list", ""),
+            ("GET", "/v2/public_share/list", ""),
+            ("GET", "/v2/oauth/clients", ""),
+            ("GET", "/v2/files/${FILES_VIDEO}/stream", ""),
+            ("GET", "/v2/files/${FILES_VIDEO}/start-from", ""),
+            ("POST", "/v2/files/${FILES_VIDEO}/start-from/set", "{\"time\":30}"),
+            ("POST", "/v2/files/delete", "{\"file_ids\":\"${FILES_VIDEO}\"}"),
+            ("POST", "/v2/public_share/${FILES_VIDEO}", ""),
+            ("DELETE", "/v2/public_share/${link.id}", ""),
+            ("POST", "/v2/oauth/clients/delete-all", ""),
+        ]
+        for case in cases {
+            let reply = fw_send(world, case.0, case.1, fw_bearer(token), case.2)?
+            fw_refused(reply, 401, "invalid_scope")?
+        }
+        let scope = fw_scope(world, token)?
+        fw_check(scope is .None, "the guest token has a scope")?
+        let list_by_id = fw_get(world, "/v2/public_share/list?id=$token")?
+        fw_refused(list_by_id, 401, "Unauthorized")?
+        let files_by_id = fw_get(world, "${GUEST_LIST}?id=$token")?
+        fw_refused(files_by_id, 401, "Unauthorized")?
+        fw_check(fw_position(world)? == 0, "the guest changed the position")?
+        fw_expect_link_raws(guest_links(world)?, [link.raw.clone()], "the links after guest attempts")?
+        let files_reply = fw_send(world, "GET", "/v2/files/list?parent_id=${FILES_FILMS}", fw_bearer(world.token), "")?
+        fw_check(files_reply.status == 200, "the owner file list returned ${files_reply.status}")?
+        let files_text = reply_text(files_reply)
+        fw_check(guest_files_have_id(files_text, FILES_VIDEO)?, "the owner file list lost the video: $files_text")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn guest_scenario_owner_not_guest_other_world(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let link = guest_share(world, FILES_VIDEO)?
+        let link_token = link.token.clone()
+        for path in ["/v2/public_share", GUEST_LIST, "/v2/public_share/files/${FILES_VIDEO}/url"] {
+            let owner = fw_send(world, "GET", path, fw_bearer(world.token), "")?
+            fw_refused(owner, 401, "invalid_scope")?
+            let none = fw_get(world, path)?
+            fw_refused(none, 401, "Unauthorized")?
+            let nope = fw_send(world, "GET", path, fw_bearer("nope"), "")?
+            fw_refused(nope, 401, "Unauthorized")?
+        }
+        fw_next(mut world, "{}")?
+        let other_link = guest_share(world, FILES_VIDEO)?
+        fw_check(other_link.token != link_token, "two worlds share a link token")?
+        let crossed = guest_bearer(world, "/v2/public_share", link_token)?
+        fw_refused(crossed, 401, "Unauthorized")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn guest_scenario_link_expires_48_hours(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let _ = fw_at(world, "2030-01-01T12:00:00Z")?
+        let link = guest_share(world, FILES_FILMS)?
+        fw_check(link.expiration_date == "2030-01-03T12:00:00", "the expiration date is ${link.expiration_date}")?
+        let paths = guest_saved(world, link, FILES_VIDEO)?
+        let _ = fw_at(world, "2030-01-03T11:59:59Z")?
+        fw_statuses_eq(guest_statuses(world, paths)?, fw_all(200), "just before expiry")?
+        let _ = fw_at(world, "2030-01-03T12:00:00Z")?
+        for path in paths {
+            let reply = fw_get(world, path)?
+            fw_refused(reply, 401, "Unauthorized")?
+        }
+        fw_expect_link_raws(guest_links(world)?, [link.raw.clone()], "links after expiry")?
+        let revoked = guest_revoke_reply(world, link.id)?
+        fw_check(revoked.status == 200, "revoking the expired link returned ${revoked.status}")?
+        fw_expect_link_raws(guest_links(world)?, [], "links after revoking the expired link")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn guest_scenario_revocation_ends_one_link(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let one = guest_share(world, FILES_FILMS)?
+        let two = guest_share(world, FILES_FILMS)?
+        fw_check(one.token != two.token, "two links share a token")?
+        let first = guest_saved(world, one, FILES_VIDEO)?
+        let second = guest_saved(world, two, FILES_VIDEO)?
+        fw_check(guest_revoke(world, one.id)? == 200, "revoking the first link failed")?
+        for path in first.clone() {
+            let reply = fw_get(world, path)?
+            fw_refused(reply, 401, "Unauthorized")?
+        }
+        fw_statuses_eq(guest_statuses(world, second)?, fw_all(200), "the second link")?
+        let again = guest_revoke_reply(world, one.id)?
+        fw_refused(again, 404, "NotFound")?
+        fw_expect_link_raws(guest_links(world)?, [two.raw.clone()], "the links after revoking one")?
+        fw_check(guest_revoke(world, two.id)? == 200, "revoking the second link failed")?
+        let three = guest_share(world, FILES_FILMS)?
+        fw_check(three.token != one.token && three.token != two.token, "the new link repeats a revoked token")?
+        let all_paths: Vec<str> = []
+        for path in first { all_paths.push(path.clone()) }
+        for path in second { all_paths.push(path.clone()) }
+        let expected: Vec<u64> = []
+        for _ in 0..8 { expected.push(401) }
+        fw_statuses_eq(guest_statuses(world, all_paths)?, expected, "both revoked links")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn guest_scenario_link_ends_with_file_and_reset(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let link = guest_share(world, FILES_VIDEO)?
+        let paths = guest_saved(world, link, FILES_VIDEO)?
+        let deleted = fw_post(world, "/v2/files/delete", "{\"file_ids\":\"${FILES_VIDEO}\"}")?
+        fw_check(deleted.status == 200, "deleting the shared file returned ${deleted.status}")?
+        fw_statuses_eq(guest_statuses(world, paths)?, fw_all(401), "the deleted file link")?
+        fw_expect_link_raws(guest_links(world)?, [], "the links after deleting the file")?
+        let _ = fw_reset(world)?
+        fw_expect_link_raws(guest_links(world)?, [], "the links after reset")?
+        fw_statuses_eq(guest_statuses(world, paths)?, fw_all(401), "the old paths after reset")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn guest_scenario_file_leaves_shared_folder(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let link = guest_share(world, FILES_FILMS)?
+        let paths = guest_saved(world, link, FILES_VIDEO)?
+        let moved = fw_post(world, "/v2/files/move", "{\"file_ids\":\"${FILES_VIDEO}\",\"parent_id\":${FILES_SHOWS}}")?
+        fw_check(moved.status == 200, "moving the shared file returned ${moved.status}")?
+        for path in [paths[2].clone(), paths[3].clone()] {
+            let reply = fw_get(world, path)?
+            fw_refused(reply, 404, "NotFound")?
+        }
+        let kept = guest_statuses(world, [paths[0].clone(), paths[1].clone()])?
+        fw_statuses_eq(kept, [200u64, 200], "the folder page and list")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn guest_scenario_held_loses_access(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let operation = "sharing.public.files"
+        for round in 0..2 {
+            let _ = fw_reset(world)?
+            let _ = fw_at(world, "2030-01-01T12:00:00Z")?
+            let link = guest_share(world, FILES_FILMS)?
+            let _ = fw_fault(world, operation, "\"hold\"", ",\"times\":1")?
+            let held = fw_begin(world, "GET", GUEST_LIST, fw_bearer(link.token), "")?
+            let outcome: Result<(), Failed> = try {
+                fw_wait_waiting(world, operation, 1)?
+                if round == 0 {
+                    let _ = guest_revoke(world, link.id)?
+                } else {
+                    let _ = fw_at(world, "2030-01-03T12:00:00Z")?
+                }
+                fw_check(fw_connection_silent(mut held)?, "the held request settled before release")?
+                let released = release(world, operation)?
+                fw_check(released == 1, "release returned $released")?
+                let reply = connection_finish(mut held, DEADLINE_NS)?
+                fw_refused(reply, 401, "Unauthorized")?
+                .Ok(())
+            } catch {
+                Failed { message } => .Err(Failed { message }),
+            }
+            connection_close(move held)
+            match outcome {
+                .Ok(_) => {},
+                .Err(Failed { message }) => fail Failed { message },
+            }
+        }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn guest_scenario_ready_reply_arrives_once(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let operation = "sharing.public.files"
+        let link = guest_share(world, FILES_FILMS)?
+        let token = link.token.clone()
+        let _ = fw_fault(world, operation, "\"hold_reply\"", ",\"times\":1")?
+        let held = fw_begin(world, "GET", GUEST_LIST, fw_bearer(token), "")?
+        let outcome: Result<(), Failed> = try {
+            fw_wait_waiting(world, operation, 1)?
+            let revoked = guest_revoke_reply(world, link.id)?
+            fw_check(revoked.status == 200, "revoking the link returned ${revoked.status}")?
+            let after = guest_bearer(world, GUEST_LIST, token)?
+            fw_refused(after, 401, "Unauthorized")?
+            fw_check(fw_connection_silent(mut held)?, "the held reply settled before release")?
+            let _ = release(world, operation)?
+            let reply = connection_finish(mut held, DEADLINE_NS)?
+            fw_check(reply.status == 200, "the ready reply returned ${reply.status}")?
+            let text = reply_text(reply)
+            fw_check(guest_files_have_id(text, FILES_VIDEO)?, "the ready reply lost the video: $text")?
+            .Ok(())
+        } catch {
+            Failed { message } => .Err(Failed { message }),
+        }
+        connection_close(move held)
+        match outcome {
+            .Ok(_) => {},
+            .Err(Failed { message }) => fail Failed { message },
+        }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+pub fn guest_scenario_revocation_blocks_new_download(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let link = guest_share(world, FILES_FILMS)?
+        let paths = guest_saved(world, link, FILES_VIDEO)?
+        let download = paths[3].clone()
+        let expected = fw_get(world, download)?
+        fw_check(expected.status == 200, "the expected download returned ${expected.status}")?
+        let _ = fw_fault(world, "sharing.public.stream", "{\"bytes_per_second\":250000}", ",\"times\":1")?
+        let stream = fw_begin(world, "GET", download, [], "")?
+        let outcome: Result<(), Failed> = try {
+            let end = std.sys.Clock.now() + DEADLINE_NS
+            while true {
+                if connection_has_bytes(mut stream, 25_000_000)? { break }
+                if std.sys.Clock.now() >= end {
+                    fail Failed { message: "the first guest bytes never arrived" }
+                }
+            }
+            let revoked = guest_revoke_reply(world, link.id)?
+            fw_check(revoked.status == 200, "revoking the link returned ${revoked.status}")?
+            let denied = fw_get(world, download)?
+            fw_refused(denied, 401, "Unauthorized")?
+            let received = fw_connection_buffered(stream)
+            fw_check(received < expected.body.len(), "the whole stream arrived before revocation: $received of ${expected.body.len()}")?
+            let reply = connection_finish(mut stream, DEADLINE_NS)?
+            fw_check(reply.status == 200, "the started stream returned ${reply.status}")?
+            fw_check(fw_bytes_eq(reply.body.view_of(), expected.body.view_of()), "the started stream bytes differ")?
+            .Ok(())
+        } catch {
+            Failed { message } => .Err(Failed { message }),
+        }
+        connection_close(move stream)
+        match outcome {
+            .Ok(_) => {},
+            .Err(Failed { message }) => fail Failed { message },
+        }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}

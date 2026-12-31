@@ -1,0 +1,68 @@
+namespace putilator_native
+
+test "a zero-timeout probe detects a guest reply and preserves it" {
+    provide { ContractHost } { check_scenario(files_case(probe_guest_reply)) }
+}
+
+priv fn probe_guest_reply(mut world: World) -> Result<(), Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let link = guest_share(world, FILES_FILMS)?
+        let conn = fw_begin(world, "GET", GUEST_LIST, fw_bearer(link.token), "")?
+        defer connection_close(move conn)
+        let end = std.sys.Clock.now() + DEADLINE_NS
+        while fw_connection_silent(mut conn)? {
+            fw_check(std.sys.Clock.now() < end, "the probe missed the guest reply")?
+            std.sys.Clock.sleep(std.time.nanos(1_000_000))
+        }
+        let reply = connection_finish(mut conn, DEADLINE_NS)?
+        fw_check(reply.status == 200, "the probe lost the guest reply")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+test "a guest sees only what the link opens" {
+    provide { ContractHost } { check_scenario(files_case(guest_scenario_sees_only_link)) }
+}
+
+test "a link to one file does not open its folder" {
+    provide { ContractHost } { check_scenario(files_case(guest_scenario_one_file_not_folder)) }
+}
+
+test "a guest token cannot read or change the account" {
+    provide { ContractHost } { check_scenario(files_case(guest_scenario_token_cannot_change_account)) }
+}
+
+test "the owner is not a guest, and a link opens only its own world" {
+    provide { ContractHost } { check_scenario(files_case(guest_scenario_owner_not_guest_other_world)) }
+}
+
+test "a link ends after exactly 48 hours and stays listed" {
+    provide { ContractHost } { check_scenario(files_case(guest_scenario_link_expires_48_hours)) }
+}
+
+test "revocation ends one link for good" {
+    provide { ContractHost } { check_scenario(files_case(guest_scenario_revocation_ends_one_link)) }
+}
+
+test "a link ends with its file and with a reset" {
+    provide { ContractHost } { check_scenario(files_case(guest_scenario_link_ends_with_file_and_reset)) }
+}
+
+test "a file that leaves the shared folder leaves the link too" {
+    provide { ContractHost } { check_scenario(files_case(guest_scenario_file_leaves_shared_folder)) }
+}
+
+test "a guest request that was held loses access that ended meanwhile" {
+    provide { ContractHost } { check_scenario(files_case(guest_scenario_held_loses_access)) }
+}
+
+test "a guest reply that was ready before revocation still arrives, once" {
+    provide { ContractHost } { check_scenario(files_case(guest_scenario_ready_reply_arrives_once)) }
+}
+
+test "revocation blocks a new download while the started guest stream finishes" {
+    provide { ContractHost } { check_scenario(files_case(guest_scenario_revocation_blocks_new_download)) }
+}

@@ -384,17 +384,11 @@ priv fn pump(mut conn: Connection, timeout_ns: u64) -> bool needs { std.sys.Net,
     }
 }
 
-/// True when a reply byte or a close has arrived within `timeout_ns`.
+/// Zero still tries one nonblocking read. A close also ends the silence.
 pub fn connection_has_bytes(mut conn: Connection, timeout_ns: u64) -> bool needs { std.sys.Net, std.sys.Clock } fails { Failed } {
     if conn.buffer.len() > 0 || conn.eof { return true }
-    let end = std.sys.Clock.now() + timeout_ns
-    while std.sys.Clock.now() < end {
-        let remain = end - std.sys.Clock.now()
-        let slice = std.num.min(remain, SLICE_NS)
-        if pump(mut conn, slice)? { return true }
-        if conn.eof { return true }
-    }
-    false
+    let received = pump(mut conn, timeout_ns)?
+    received || conn.eof
 }
 
 priv fn drain_to_eof(mut conn: Connection, deadline_ns: u64) -> () needs { std.sys.Net, std.sys.Clock } fails { Failed } {
