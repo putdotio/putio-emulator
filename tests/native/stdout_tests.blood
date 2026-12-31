@@ -1,0 +1,37 @@
+namespace putilator_native
+
+test "stdout::a_shared_pipe_still_blocks_after_the_emulator" {
+    provide { ContractHost } { check_scenario(stdout_test_stays_blocking("pipe")) }
+}
+
+test "stdout::a_shared_socket_still_blocks_after_the_emulator" {
+    provide { ContractHost } { check_scenario(stdout_test_stays_blocking("socket")) }
+}
+
+test "stdout::a_shared_terminal_still_blocks_after_the_emulator" {
+    provide { ContractHost } { check_scenario(stdout_test_stays_blocking("terminal")) }
+}
+
+test "stdout::a_shared_file_gets_every_line" {
+    provide { ContractHost } { check_scenario(stdout_test_stays_blocking("file")) }
+}
+
+test "stdout::answers_while_another_program_fills_the_pipe" {
+    provide { ContractHost } { check_scenario(stdout_test_answers_while_full("pipe")) }
+}
+
+test "stdout::answers_while_another_program_fills_the_socket" {
+    provide { ContractHost } { check_scenario(stdout_test_answers_while_full("socket")) }
+}
+
+test "stdout::answers_while_another_program_fills_the_terminal" {
+    provide { ContractHost } { check_scenario(stdout_test_answers_while_full("terminal")) }
+}
+
+test "stdout::ends_when_the_reader_of_a_pipe_leaves" {
+    provide { ContractHost } { check_scenario(stdout_test_ends_without_its_reader("leaves")) }
+}
+
+test "stdout::ends_when_the_reader_of_a_socket_leaves" {
+    provide { ContractHost } { check_scenario(stdout_test_ends_without_its_reader("socket")) }
+}
