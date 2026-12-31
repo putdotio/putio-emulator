@@ -1179,14 +1179,28 @@ async function view(world) {
 }
 
 /** Runs `body` in a fresh isolated world, then closes it. */
-async function withFreshWorld(emulator, body) {
-  const world = await emulator.world({})
+async function withFreshWorld(root, body) {
+  const world = await root.world({})
+  let result
   try {
-    return await body(world)
-  } finally {
-    await world.control('POST', 'close')
+    result = await body(world)
+  } catch (error) {
+    // A dead server can also reject close. Keep the failure that caused the replay.
+    await world.control('POST', 'close').catch(() => {})
+    throw error
   }
+  await world.control('POST', 'close')
+  // Trials inspect their own request logs. Retaining the process transcript across
+  // thousands of trials would exhaust the harness's bounded output buffer.
+  root.emulator.stdout = ''
+  return result
 }
+
+test('orders::cleanup_preserves_the_original_failure', async () => {
+  const root = { world: async () => ({ control: async () => { throw new Error('close failed') } }) }
+  await assert.rejects(withFreshWorld(root, async () => assert.fail('trial failed')), /trial failed/)
+  await assert.rejects(withFreshWorld(root, async () => {}), /close failed/)
+})
 
 test('orders::any_order_of_events_ends_in_a_new_world', async (t) => {
   const settings = settingsFrom(process.env)

@@ -256,6 +256,12 @@ priv fn service_clients(mut s: Server, mut listeners: Vec<std.os.Fd>, mut socket
     progress
 }
 
+// With 2>&1 the log reader may already be gone. Keep cleaning up even if
+// the diagnostic cannot be delivered.
+priv fn server_error(message: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_err_bytes_no_sigpipe("$message\n") ?? ()
+}
+
 priv fn serve(port: u16, json: bool, options: str) -> u8
     needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Random, std.sys.Signals, std.sys.Poll } {
         let poller = std.sys.Poll.open() ?? { return 1 }
@@ -301,11 +307,11 @@ priv fn serve(port: u16, json: bool, options: str) -> u8
             }
             0
         } catch {
-            CliError { message } => { std.sys.Stdio.eprintln(message); 1 },
+            CliError { message } => { server_error(message); 1 },
         }
         for w in s.worlds {
             try { remove_running(w.port, s.secret)? } catch {
-                CliError { message } => { std.sys.Stdio.eprintln(message); result = 1 },
+                CliError { message } => { server_error(message); result = 1 },
             }
         }
         for listener in move listeners { std.sys.Net.close_quiet(move listener) }
