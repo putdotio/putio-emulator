@@ -308,7 +308,8 @@ priv fn faults_case_held_request(mut world: World, view: AccountView) -> Result<
             let after = account_position(mut world, view)?
             faults_check(after == 30, "the held write did not land")?
             let no_headers_after: Vec<(str, str)> = []
-            let _ = account_send(mut world, view, "POST", FAULTS_SET_POSITION_PATH, no_headers_after, .Some("{\"time\":30}"))?
+            let next = account_send(mut world, view, "POST", FAULTS_SET_POSITION_PATH, no_headers_after, .Some("{\"time\":30}"))?
+            faults_check(next.status == 200, "the write after the used-up hold answered ${next.status}")?
         }
     }
 }
