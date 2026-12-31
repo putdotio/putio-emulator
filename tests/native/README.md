@@ -20,6 +20,11 @@ CLI tests exercise the installed name, isolated cache files, port reuse and
 request records. They also start commands with closed output and send 1,500
 requests while the emulator's output goes unread.
 
+Output tests share a pipe, socket, terminal or file between the emulator and other
+programs in a `bash` script. They fill it while nobody reads, count the log lines and
+check that a large write after the emulator arrives whole. The terminal comes from
+`script`.
+
 Wire tests check resumable uploads on raw sockets. The same scenarios also run
 against [`wire_fixture`](../wire_fixture/main.blood), a made-up program with one defect at a time. Each
 defect has to fail its scenario with the expected message.

@@ -21,8 +21,13 @@ priv struct Server {
     lines: std.bytes.Bytes = std.bytes.Bytes.new(),
 }
 
+/// How standard output takes lines. `File` never makes a writer wait, so nothing can watch it.
 @derive(Copy)
-priv enum OutputMode { Unknown, Socket, Stream, Terminal }
+priv enum OutputMode { Unknown, Socket, Stream, Terminal, File }
+
+/// A pipe or socket that is ready has room for this many bytes. It is the smallest `PIPE_BUF`
+/// that POSIX allows: macOS calls a pipe ready with at least 512 free bytes, Linux with a free page.
+priv const OUTPUT_PART: u64 = 512
 
 @derive(Copy)
 priv enum OutputStep {
@@ -33,24 +38,14 @@ priv enum OutputStep {
     NotSocket,
 }
 
-/// Switches standard output to non-blocking so a full pipe cannot stall an API reply.
-priv fn set_stdout_nonblocking() -> bool needs { std.sys.Net } {
-    let out = std.os.from_raw(1)
-    let ok: bool = try {
-        std.sys.Net.set_nonblocking(out, true)?
-        true
-    } catch {
-        std.sys.IoError { .. } => false,
-    }
-    let _ = std.os.into_raw(move out)
-    ok
-}
-
 /// One write to a socket stdout. The count lets a partial write resume without losing bytes.
+/// It sends at most `OUTPUT_PART` bytes, because a longer one can wait for room.
 priv fn send_socket(lines: std.bytes.Bytes) -> OutputStep needs { std.sys.Net } {
     let out = std.os.from_raw(1)
     let step: OutputStep = try {
-        let count = std.sys.Net.send_from(out, lines, 0)?
+        let part = std.bytes.Bytes.new()
+        part.push_bytes(lines.view_range(0, std.num.min(lines.len(), OUTPUT_PART)))
+        let count = std.sys.Net.send_from(out, part, 0)?
         .Wrote { count }
     } catch {
         std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. } => .Busy,
@@ -62,8 +57,8 @@ priv fn send_socket(lines: std.bytes.Bytes) -> OutputStep needs { std.sys.Net } 
     step
 }
 
-/// One write to a pipe or file. The chunk is at most POSIX PIPE_BUF's minimum so a
-/// non-blocking pipe either takes all of it or reports WouldBlock.
+/// One write to a pipe or file. A ready pipe takes `OUTPUT_PART` bytes as a whole. One that
+/// was already non-blocking takes all of them or reports WouldBlock.
 priv fn write_stream(lines: std.bytes.Bytes, limit: u64) -> OutputStep needs { std.sys.Stdio } {
     let count = std.num.min(lines.len(), limit)
     let step: OutputStep = try {
@@ -82,12 +77,12 @@ priv fn stdout_step(lines: std.bytes.Bytes, mut mode: OutputMode) -> OutputStep
     if mode is .Socket { return send_socket(lines) }
     // A writable terminal may only have room for one byte.
     if mode is .Terminal { return write_stream(lines, 1) }
-    if mode is .Stream { return write_stream(lines, 512) }
+    if mode is .Stream || mode is .File { return write_stream(lines, OUTPUT_PART) }
     let step = send_socket(lines)
     match step {
         .NotSocket => {
             mode = .Stream
-            write_stream(lines, 512)
+            write_stream(lines, OUTPUT_PART)
         },
         .Wrote { count } => {
             mode = .Socket
@@ -103,13 +98,14 @@ priv fn stdout_step(lines: std.bytes.Bytes, mut mode: OutputMode) -> OutputStep
 }
 
 /// A full output pipe must not block an API reply. Leave the rest for the next turn.
+/// Other programs can share this output, so it asks for room and never changes its flags.
 priv fn print_ready(mut lines: std.bytes.Bytes, mut mode: OutputMode, mut poller: std.sys.Poller) -> bool
     needs { std.sys.Net, std.sys.Stdio, std.sys.Poll } {
     let events: Vec<std.sys.PollEvent> = []
     let budget = if mode is .Terminal { 512u64 } else { 16u64 }
     for _ in 0..budget {
         if lines.len() == 0 { break }
-        if mode is .Terminal && (std.sys.Poll.wait(mut poller, mut events, .Some(0)) ?? 0) == 0 { break }
+        if !(mode is .File) && (std.sys.Poll.wait(mut poller, mut events, .Some(0)) ?? 0) == 0 { break }
         let step = stdout_step(lines, mut mode)
         if step is .Wrote { count } {
             if count == 0 { break }
@@ -265,12 +261,15 @@ priv fn serve(port: u16, json: bool, options: str) -> u8
     needs { std.sys.Net, std.sys.Clock, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Random, std.sys.Signals, std.sys.Poll } {
         let poller = std.sys.Poll.open() ?? { return 1 }
         defer std.sys.Poll.close(mut poller) ?? ()
-        // A terminal may share its file status flags with the parent shell.
         let mode = OutputMode.Unknown
+        let is_watched: bool = try {
+            std.sys.Poll.register(mut poller, 1, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Writable))?
+            true
+        } catch { std.sys.IoError { .. } => false }
         if std.sys.Stdio.is_tty(1) {
-            std.sys.Poll.register(mut poller, 1, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Writable)) ?? { return 1 }
+            if !is_watched { return 1 }
             mode = .Terminal
-        }
+        } else if !is_watched { mode = .File }
         let signals = std.sys.Signals.open([.Int, .Term]) ?? { return 1 }
         defer std.sys.Signals.close(move signals) ?? ()
         let bytes = std.sys.Random.bytes(32) ?? { return 1 }
@@ -285,9 +284,6 @@ priv fn serve(port: u16, json: bool, options: str) -> u8
                 text.push("Sign in a device with: putemu approve CODE --port ${s.worlds[0].port}\n")
             }
             if cli_write(text)? {
-                if !(mode is .Terminal) && !set_stdout_nonblocking() {
-                    fail CliError { message: "cannot make the output non-blocking" }
-                }
                 let end: Option<u64> = .None
                 let reader = true
                 loop {

@@ -1,0 +1,304 @@
+/// Checks of a standard output that the emulator shares with other programs.
+///
+/// Bash starts the emulator in the background and writes to the same output when it has ended,
+/// like a script or a CI step does. Each kind of output runs the same steps.
+namespace putilator_native
+
+/// Enough log lines to fill a pipe many times.
+const STDOUT_REQUESTS: u64 = 1500
+/// More than the buffers of a loopback connection hold.
+const STDOUT_LATE_SOCKET: u64 = 20_000_000
+const STDOUT_LATE: u64 = 300_000
+const STDOUT_READ_LIMIT: u64 = 33_554_432
+
+/// `$1` is the kind of output, `$2` the emulator, `$3` where the output goes and `$4` how much
+/// comes after it. `flood` and `stop` are files that the test makes.
+const STDOUT_SCRIPT: str = r#"
+case $1 in
+  file) exec >"$3" ;;
+  socket) exec >"/dev/tcp/127.0.0.1/$3" ;;
+esac
+if [ "$1" = leaves ]; then
+  "$2" --json --port 0 start </dev/null | head -n 1 >first
+  echo "server ${PIPESTATUS[0]}" >ended
+  exit
+fi
+"$2" --json --port 0 start </dev/null &
+server=$!
+flood=
+until [ -e stop ]; do
+  if [ -e flood ] && [ -z "$flood" ]; then
+    tr '\0' x </dev/zero &
+    flood=$!
+  fi
+  sleep 0.05
+done
+kill -TERM "$server"
+wait "$server"
+echo "server $?" >ended
+[ -z "$flood" ] || { kill "$flood"; exit; }
+echo "server is gone"
+head -c "$4" /dev/zero | tr '\0' x
+echo "
+late ${PIPESTATUS[1]}"
+"#
+
+/// One run of the script. `sockets` has the connection when the output is a socket.
+struct StdoutRun {
+    child: std.sys.IoChild
+    sockets: Vec<std.os.Fd>
+    text: std.bytes.Bytes
+    ended: bool
+}
+
+fn stdout_run_close(move run: StdoutRun) needs { std.sys.Net, std.sys.Process } {
+    for fd in move run.sockets { std.sys.Net.close_quiet(move fd) }
+    run.child.abort()
+}
+
+fn stdout_write(path: str, text: str) needs { std.sys.Fs } fails { Failed } {
+    let bytes: Vec<u8> = []
+    bytes.push_bytes(std.bytes.of_str(text).view_of())
+    try { std.sys.Fs.write(path, bytes)? } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "cannot write $path: $kind" },
+    }
+}
+
+fn stdout_start(binary: str, folder: str, kind: str, target: str, late: u64) -> std.sys.IoChild
+    needs { std.sys.Fs, std.sys.Process } fails { Failed } {
+    let path = std.path.join(folder, "run.sh")
+    stdout_write(path, STDOUT_SCRIPT)?
+    let words: Vec<str> = ["bash", path.clone(), kind.clone(), binary.clone(), target.clone(), "$late"]
+    // `script` gives its command a terminal, and copies that to its own output.
+    if kind == "terminal" {
+        let inner = std.mem.replace(mut words, ["script", "-q"])
+        if std.os.target() is .Linux {
+            for word in ["-e", "-c", std.text.join(inner, " "), "/dev/null"] { words.push(word.clone()) }
+        } else {
+            words.push("/dev/null")
+            for word in inner { words.push(word.clone()) }
+        }
+    }
+    let cmd = std.sys.command(words[0])
+    for i in 1..words.len() { std.sys.arg(mut cmd, words[i]) }
+    std.sys.in_dir(mut cmd, folder)
+    cmd.env = .Some(["HOME=$folder", "XDG_CACHE_HOME=$folder/cache", "TMPDIR=$folder", "PATH=/usr/bin:/bin", "TERM=dumb"])
+    std.sys.timeout(mut cmd, CLI_CHILD_NS)
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Pipe
+    options.stdout = .Capture
+    options.stderr = .Capture
+    try { std.sys.spawn_io(cmd, options)? } catch {
+        std.sys.IoError { kind: why, .. } => fail Failed { message: "cannot start ${words[0]}: $why" },
+    }
+}
+
+fn stdout_accept(listener: std.os.Fd) -> std.os.Fd needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let end = std.sys.Clock.now() + START_NS
+    loop {
+        let got: Result<std.os.Fd, std.sys.IoError> = try std.sys.Net.accept_nonblocking(listener)
+        match move got {
+            .Ok(fd) => return fd,
+            .Err(error) => {
+                if std.sys.Clock.now() >= end { fail Failed { message: "nothing connected its output: ${error.kind}" } }
+            },
+        }
+        std.sys.Clock.sleep(std.time.nanos(CLI_POLL))
+    }
+}
+
+/// Reads what is there, and waits a little when nothing is.
+fn stdout_read(mut run: StdoutRun) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    if run.text.len() > STDOUT_READ_LIMIT { fail Failed { message: "the output is too large" } }
+    let got: Option<u64> = try {
+        if run.sockets.len() == 0 {
+            Option.Some(run.child.read_stdout_within(mut run.text, 20_000_000)?)
+        } else {
+            Option.Some(std.sys.Net.recv_upto(run.sockets.view_linear()[0], mut run.text, CLI_READ_CHUNK)?)
+        }
+    } catch {
+        std.sys.IoError { kind: std.sys.IoKind.TimedOut, .. } => Option.None,
+        std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. } => Option.None,
+        std.sys.IoError { kind, .. } => fail Failed { message: "reading the output: $kind" },
+    }
+    if got == .Some(0) { run.ended = true }
+    if got is .None { std.sys.Clock.sleep(std.time.nanos(CLI_POLL_NS)) }
+}
+
+fn stdout_count_lines(text: std.bytes.Bytes) -> u64 {
+    let count: u64 = 0
+    for i in 0..text.len() { if text.byte(i) == '\n' { count += 1 } }
+    count
+}
+
+fn stdout_text(folder: str, kind: str, run: StdoutRun) -> str needs { std.sys.Fs } fails { Failed } {
+    if kind == "file" { return stdout_file(std.path.join(folder, "out"))? }
+    // A terminal ends its lines with a carriage return too.
+    try { std.text.from_utf8_slice(run.text.view_of())?.replace("\r", "") } catch {
+        std.Malformed { .. } => fail Failed { message: "the output is not UTF-8" },
+    }
+}
+
+fn stdout_file(path: str) -> str needs { std.sys.Fs } fails { Failed } {
+    if !cli_fs_exists(path)? { return "" }
+    try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "cannot read $path: $kind" },
+        std.Malformed { .. } => fail Failed { message: "$path is not UTF-8" },
+    }
+}
+
+/// Waits until the output has `lines` lines.
+fn stdout_wait_lines(folder: str, kind: str, mut run: StdoutRun, lines: u64) -> str
+    needs { std.sys.Fs, std.sys.Net, std.sys.Clock } fails { Failed } {
+    let end = std.sys.Clock.now() + DEADLINE_NS
+    loop {
+        if kind == "file" {
+            let text = stdout_text(folder, kind, run)?
+            if text.split("\n").len() > lines { return text }
+            std.sys.Clock.sleep(std.time.nanos(CLI_POLL))
+        } else {
+            if stdout_count_lines(run.text) >= lines { return stdout_text(folder, kind, run)? }
+            stdout_read(mut run)?
+        }
+        if run.ended || std.sys.Clock.now() >= end {
+            let text = stdout_text(folder, kind, run)?
+            fail Failed { message: "$kind: only ${text.split("\n").len() - 1} of $lines lines arrived" }
+        }
+    }
+}
+
+fn stdout_wait_file(path: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { Failed } {
+    let end = std.sys.Clock.now() + DEADLINE_NS
+    loop {
+        let text = stdout_file(path)?
+        if text.ends_with("\n") { return text }
+        if std.sys.Clock.now() >= end { fail Failed { message: "$path did not appear" } }
+        std.sys.Clock.sleep(std.time.nanos(CLI_POLL))
+    }
+}
+
+fn stdout_open(binary: str, folder: str, kind: str, late: u64) -> StdoutRun
+    needs { std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } fails { Failed } {
+    if kind != "socket" {
+        let child = stdout_start(binary, folder, kind, std.path.join(folder, "out"), late)?
+        return StdoutRun { child, sockets: Vec.new_linear<std.os.Fd>(), text: std.bytes.Bytes.new(), ended: false }
+    }
+    let listener = try { std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})? } catch {
+        std.sys.IoError { kind: why, .. } => fail Failed { message: "cannot listen: $why" },
+    }
+    defer std.sys.Net.close_quiet(move listener)
+    let port = try {
+        std.sys.Net.set_nonblocking(listener, true)?
+        std.sys.Net.local_port(listener)?
+    } catch {
+        std.sys.IoError { kind: why, .. } => fail Failed { message: "cannot listen: $why" },
+    }
+    let child = stdout_start(binary, folder, kind, "$port", late)?
+    errdefer std.sys.IoChild.abort(move child)
+    let socket = stdout_accept(listener)?
+    std.sys.Net.set_nonblocking(socket, true) ?? ()
+    let sockets = Vec.new_linear<std.os.Fd>()
+    sockets.push_linear(move socket)
+    StdoutRun { child, sockets, text: std.bytes.Bytes.new(), ended: false }
+}
+
+fn stdout_ask_many(world: CliWorld, count: u64) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    for _ in 0..count {
+        let reply = cli_ask(world, "/v2/config")?
+        cli_check(reply.status == 401, "a request with no reader returned ${reply.status}")?
+    }
+}
+
+/// Every request has its line, also when nobody read for a while. When the emulator ends, the
+/// output still waits for its reader, so a later large write arrives whole.
+pub fn stdout_test_stays_blocking(kind: str) -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    try {
+        let binary = cli_binary()?
+        let temp = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let folder = temp.path().clone()
+        let late = if kind == "socket" { STDOUT_LATE_SOCKET } else { STDOUT_LATE }
+        let run = stdout_open(binary.path, folder, kind, late)?
+        defer stdout_run_close(move run)
+
+        let first = stdout_wait_lines(folder, kind, mut run, 1)?
+        let world = cli_started_from_text(folder, first.split("\n")[0])?
+        stdout_ask_many(world, STDOUT_REQUESTS)?
+        let text = stdout_wait_lines(folder, kind, mut run, STDOUT_REQUESTS + 1)?
+        let lines = text.split("\n")
+        for i in 1..STDOUT_REQUESTS + 1 {
+            cli_check(cli_json_field_u64(lines[i], "number")? == i, "$kind: line $i is ${lines[i]}")?
+        }
+
+        stdout_write(std.path.join(folder, "stop"), "")?
+        let ended = stdout_wait_file(std.path.join(folder, "ended"))?
+        cli_check(ended == "server 0\n", "$kind: the emulator ended with $ended")?
+        // Let the later write meet a full output before anyone reads.
+        std.sys.Clock.sleep(std.time.millis(300))
+        let end = std.sys.Clock.now() + DEADLINE_NS
+        while !run.ended && std.sys.Clock.now() < end { stdout_read(mut run)? }
+        let rest = stdout_text(folder, kind, run)?.split("server is gone\n")
+        cli_check(rest.len() == 2, "$kind: the script did not go on")?
+        let tail = rest[1].split("\n")
+        cli_check(tail[0].len() == late, "$kind: ${tail[0].len()} of $late later bytes arrived")?
+        cli_check(tail.len() > 1 && tail[1] == "late 0", "$kind: the later write failed")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+/// Another program fills the output and nobody reads it.
+pub fn stdout_test_answers_while_full(kind: str) -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    try {
+        let binary = cli_binary()?
+        let temp = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let folder = temp.path().clone()
+        let run = stdout_open(binary.path, folder, kind, 0)?
+        defer stdout_run_close(move run)
+        let first = stdout_wait_lines(folder, kind, mut run, 1)?
+        let world = cli_started_from_text(folder, first.split("\n")[0])?
+        stdout_write(std.path.join(folder, "flood"), "")?
+        // The requests start while the output fills, and go on when it is full.
+        stdout_ask_many(world, STDOUT_REQUESTS)?
+        stdout_write(std.path.join(folder, "stop"), "")?
+        let ended = stdout_wait_file(std.path.join(folder, "ended"))?
+        cli_check(ended == "server 0\n", "$kind: the emulator ended with $ended")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+/// The reader takes the first line and leaves. The next request ends the emulator.
+pub fn stdout_test_ends_without_its_reader(kind: str) -> Result<(), Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    try {
+        let binary = cli_binary()?
+        let temp = cli_temp()?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let folder = temp.path().clone()
+        let run = stdout_open(binary.path, folder, kind, 0)?
+        defer stdout_run_close(move run)
+        let first = if kind == "leaves" {
+            stdout_wait_file(std.path.join(folder, "first"))?
+        } else { stdout_wait_lines(folder, kind, mut run, 1)? }
+        let world = cli_started_from_text(folder, first.split("\n")[0])?
+        let left = std.mem.replace(mut run.sockets, Vec.new_linear<std.os.Fd>())
+        for fd in move left { std.sys.Net.close_quiet(move fd) }
+        let end = std.sys.Clock.now() + DEADLINE_NS
+        while !cli_is_refused(world) {
+            cli_check(std.sys.Clock.now() < end, "$kind: the emulator went on without a reader")?
+            let _ = cli_ask(world, "/v2/config")
+        }
+        stdout_write(std.path.join(folder, "stop"), "")?
+        let ended = stdout_wait_file(std.path.join(folder, "ended"))?
+        cli_check(ended == "server 0\n", "$kind: the emulator ended with $ended")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
