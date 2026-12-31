@@ -1,0 +1,113 @@
+namespace putilator_native
+
+test "files::a_folder_never_moves_into_itself" {
+    provide { ContractHost } { check_scenario(files_case(files_scenario_folder_never_moves_into_itself)) }
+}
+
+test "files::a_cursor_selects_all_files_except_some" {
+    provide { ContractHost } { check_scenario(files_case(files_scenario_cursor_selects_all_except_some)) }
+}
+
+test "files::a_file_goes_to_the_trash_and_comes_back" {
+    provide { ContractHost } { check_scenario(files_case(files_scenario_file_trash_and_back)) }
+}
+
+test "files::the_trash_keeps_what_a_client_excludes" {
+    provide { ContractHost } { check_scenario(files_case(files_scenario_trash_keeps_excluded)) }
+}
+
+test "files::a_folder_comes_back_into_a_parent_that_comes_back_later" {
+    provide { ContractHost } { check_scenario(files_case(files_scenario_folder_restores_with_parent)) }
+}
+
+test "files::a_form_saves_subtitle_languages_as_a_list" {
+    provide { ContractHost } { check_scenario(files_case(files_scenario_form_subtitle_languages)) }
+}
+
+test "files::a_restored_folder_never_shares_its_name" {
+    provide { ContractHost } { check_scenario(files_case(files_scenario_restored_folder_unique_name)) }
+}
+
+test "own_files::only_explicit_pages_have_cursors" {
+    provide { ContractHost } { check_scenario(files_case(own_files_scenario_only_explicit_pages_have_cursors)) }
+}
+
+test "own_files::own_files_replace_the_sample_and_come_back_after_a_reset" {
+    provide { ContractHost } { check_scenario(files_case(own_files_scenario_replace_sample_and_reset)) }
+}
+
+test "own_files::shared_with_distinguishes_a_new_folder_from_a_missing_one" {
+    provide { ContractHost } { check_scenario(files_case(own_files_scenario_shared_with_new_and_missing)) }
+}
+
+test "own_files::shared_with_only_answers_for_owned_folders_below_the_root" {
+    provide { ContractHost } { check_scenario(files_case(own_files_scenario_shared_with_owned_folders_only)) }
+}
+
+test "own_files::a_shared_file_is_in_the_shared_list" {
+    provide { ContractHost } { check_scenario(files_case(own_files_scenario_shared_file_in_shared_list)) }
+}
+
+test "own_files::the_shared_list_takes_the_options_of_a_folder" {
+    provide { ContractHost } { check_scenario(files_case(own_files_scenario_shared_list_options)) }
+}
+
+test "own_files::a_world_can_have_no_files" {
+    provide { ContractHost } { check_scenario(files_case(own_files_scenario_world_with_no_files)) }
+}
+
+test "own_files::history_knows_what_a_friend_shared" {
+    provide { ContractHost } { check_scenario(files_case(own_files_scenario_history_friend_shared)) }
+}
+
+test "own_files::own_subtitles_have_a_language_and_a_text" {
+    provide { ContractHost } { check_scenario(files_case(own_files_scenario_subtitles_language_text)) }
+}
+
+test "links::a_link_stays_until_its_owner_revokes_it" {
+    provide { ContractHost } { check_scenario(files_case(links_scenario_stays_until_revoked)) }
+}
+
+test "links::an_app_finds_the_link_whose_reply_never_came" {
+    provide { ContractHost } { check_scenario(files_case(links_scenario_held_reply_never_came)) }
+}
+
+test "links::a_link_follows_its_file" {
+    provide { ContractHost } { check_scenario(files_case(links_scenario_follows_file)) }
+}
+
+test "links::only_a_file_or_folder_of_the_account_gets_a_link" {
+    provide { ContractHost } { check_scenario(files_case(links_scenario_only_account_files_get_link)) }
+}
+
+test "links::a_fault_can_break_the_link_of_one_file" {
+    provide { ContractHost } { check_scenario(files_case(links_scenario_fault_breaks_one_file)) }
+}
+
+test "links::a_guest_sees_only_the_folder_that_the_link_opens" {
+    provide { ContractHost } { check_scenario(files_case(links_scenario_guest_sees_only_folder)) }
+}
+
+test "links::a_guest_plays_the_file_that_the_link_opens" {
+    provide { ContractHost } { check_scenario(files_case(links_scenario_guest_plays_file)) }
+}
+
+test "links::a_record_identifies_the_guest_link" {
+    provide { ContractHost } { check_scenario(files_case_args(["--record"], links_scenario_record_identifies_guest)) }
+}
+
+test "links::a_guest_fault_can_target_one_file_in_a_folder" {
+    provide { ContractHost } { check_scenario(files_case(links_scenario_guest_fault_one_file)) }
+}
+
+test "links::a_guest_cannot_download_a_lost_file" {
+    provide { ContractHost } { check_scenario(files_case_args(["--situation", "lost-file"], links_scenario_guest_cannot_download_lost)) }
+}
+
+test "links::expiry_and_revocation_end_guest_access_to_existing_urls" {
+    provide { ContractHost } { check_scenario(files_case(links_scenario_expiry_and_revocation)) }
+}
+
+test "links::a_guest_token_opens_only_the_link" {
+    provide { ContractHost } { check_scenario(files_case(links_scenario_guest_token_opens_only_link)) }
+}

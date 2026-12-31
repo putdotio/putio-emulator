@@ -57,6 +57,8 @@ checks. Nothing is searched on `PATH`, built or downloaded.
 - Account tokens have no expiry in the emulator. The tests cover revocation
   and reset.
 - Whether a password reset ends other sessions is unverified against put.io.
+- Guest access scopes and 401 replies remain assumed. The 48-hour link
+  lifetime is a test fixture. Neither has been compared with put.io.
 - The harness speaks a small hand-written HTTP subset. It does not implement
   `100-continue` request bodies, chunked request bodies, binary reply
   fixtures, redirects, or a general `World.begin(..., late)` body pump.

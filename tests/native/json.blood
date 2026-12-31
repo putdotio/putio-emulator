@@ -1,0 +1,34 @@
+namespace putilator_native
+
+/// Object order can vary across endpoints. Keep list order and exact numbers.
+pub fn same_value(a: std.json.Value, b: std.json.Value) -> bool {
+    if a.kind() != b.kind() || a.len() != b.len() { return false }
+    match a {
+        .List { items } => {
+            for i in 0..items.len() {
+                let .Some(other) = b.at_view(i) else { return false }
+                if !same_value(items.get(i), other) { return false }
+            }
+            true
+        },
+        .Object { keys, values } => {
+            let seen: Set<str> = Set.new()
+            for i in 0..keys.len() {
+                let key = keys.get(i)
+                if !seen.insert(key.clone()) { return false }
+                let .Some(other) = b.get_view(key) else { return false }
+                if !same_value(values.get(i), other) { return false }
+            }
+            true
+        },
+        _ => a.encode() == b.encode(),
+    }
+}
+
+pub fn same_json(left: str, right: str) -> bool {
+    try {
+        same_value(std.json.Value.parse(left)?, std.json.Value.parse(right)?)
+    } catch {
+        std.json.Bad { .. } => false,
+    }
+}

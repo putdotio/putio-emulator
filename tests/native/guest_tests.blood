@@ -1,0 +1,45 @@
+namespace putilator_native
+
+test "a guest sees only what the link opens" {
+    provide { ContractHost } { check_scenario(files_case(guest_scenario_sees_only_link)) }
+}
+
+test "a link to one file does not open its folder" {
+    provide { ContractHost } { check_scenario(files_case(guest_scenario_one_file_not_folder)) }
+}
+
+test "a guest token cannot read or change the account" {
+    provide { ContractHost } { check_scenario(files_case(guest_scenario_token_cannot_change_account)) }
+}
+
+test "the owner is not a guest, and a link opens only its own world" {
+    provide { ContractHost } { check_scenario(files_case(guest_scenario_owner_not_guest_other_world)) }
+}
+
+test "a link ends after exactly 48 hours and stays listed" {
+    provide { ContractHost } { check_scenario(files_case(guest_scenario_link_expires_48_hours)) }
+}
+
+test "revocation ends one link for good" {
+    provide { ContractHost } { check_scenario(files_case(guest_scenario_revocation_ends_one_link)) }
+}
+
+test "a link ends with its file and with a reset" {
+    provide { ContractHost } { check_scenario(files_case(guest_scenario_link_ends_with_file_and_reset)) }
+}
+
+test "a file that leaves the shared folder leaves the link too" {
+    provide { ContractHost } { check_scenario(files_case(guest_scenario_file_leaves_shared_folder)) }
+}
+
+test "a guest request that was held loses access that ended meanwhile" {
+    provide { ContractHost } { check_scenario(files_case(guest_scenario_held_loses_access)) }
+}
+
+test "a guest reply that was ready before revocation still arrives, once" {
+    provide { ContractHost } { check_scenario(files_case(guest_scenario_ready_reply_arrives_once)) }
+}
+
+test "revocation blocks a new download while the started guest stream finishes" {
+    provide { ContractHost } { check_scenario(files_case(guest_scenario_revocation_blocks_new_download)) }
+}

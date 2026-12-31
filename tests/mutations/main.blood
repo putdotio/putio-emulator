@@ -12,6 +12,9 @@ priv struct Defect {
 
 priv fn contracts() -> Vec<Defect> {
     [
+        Defect { area: "sharing", before: "link.id != id", after: "link.id != id + 1",
+            name: "links::a_link_stays_until_its_owner_revokes_it",
+            diagnostic: "the links after the new link: link 0 expected" },
         Defect { area: "api", before: "api_error(503, \"PUTEMU_RESET\"", after: "api_error(500, \"PUTEMU_RESET\"",
             name: "native contract: a held write loses to reset and does not touch the next world" },
         Defect { area: "auth", before: "let _ = try w.auth.codes.remove(index)", after: "let _ = index",
