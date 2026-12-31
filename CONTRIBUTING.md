@@ -131,7 +131,9 @@ This packs the archives of a release and uses the packages in an empty folder:
 
 ```sh
 npm --prefix npm ci && npm --prefix npm run build
-node tools/release/main.mjs npm <version> <folder>
+mkdir -p target
+(cd tools/package/scan && blood build archive.main --release --offline --frozen -o ../../../target/archive)
+PUTILATOR_ARCHIVE="$PWD/target/archive" node npm/pack/main.mjs <version> <folder>
 ```
 
 ## Sample files

@@ -1,0 +1,57 @@
+/// Writes the Homebrew formula. The tap keeps its old name.
+namespace planner
+
+pub const RELEASES: str = "https://github.com/putdotio/homebrew-tap/releases/download"
+pub const TAG: str = "putemu-v"
+
+@derive(Copy, Eq)
+pub enum System {
+    MacosArm64
+    LinuxArm64
+    LinuxX64
+}
+
+pub const MAC: System = System.MacosArm64
+pub const LINUX_ARM: System = System.LinuxArm64
+pub const LINUX_X64: System = System.LinuxX64
+pub const SYSTEMS: [System; 3] = [MAC, LINUX_ARM, LINUX_X64]
+
+pub fn System.name(system: System) -> str {
+    match system {
+        .MacosArm64 => "macos-arm64",
+        .LinuxArm64 => "linux-arm64",
+        .LinuxX64 => "linux-x64",
+    }
+}
+
+// Clients download archives by the old name.
+pub fn folder_of(system: System, version: str) -> str {
+    "putemu-$version-${system.name()}"
+}
+
+pub fn archive_of(system: System, version: str) -> str {
+    "${folder_of(system, version)}.tar.gz"
+}
+
+pub fn formula(version: str, folder: str, template: str) -> str
+    needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    // Homebrew reads the 64 of arm64 as the version of the archive.
+    let text = template.replace("<version>", version)
+    for system in SYSTEMS {
+        let archive = std.sys.Fs.read(std.path.join(folder, archive_of(system, version)))?
+        let hash = std.enc.hex_str(std.crypto.sha256(archive))
+        text = fill(text, system, version, hash)?
+    }
+    text
+}
+
+pub fn fill(text: str, system: System, version: str, hash: str) -> str fails { Refused } {
+    let name = system.name()
+    let url_place = "<url $name>"
+    let sha_place = "<sha256 $name>"
+    if !text.contains(url_place) || !text.contains(sha_place) {
+        fail Refused { why: "the formula has no place for $name" }
+    }
+    let url = "${RELEASES}/${TAG}${version}/${archive_of(system, version)}"
+    text.replace(url_place, url).replace(sha_place, hash)
+}

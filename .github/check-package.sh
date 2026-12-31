@@ -17,7 +17,10 @@ dir="$work/$name"
 test "$("$dir/putilator" --version)" = "putilator $version"
 test "$("$dir/putemu" --version)" = "putemu $version"
 if [ "$system" = macos-arm64 ]; then codesign --verify --strict "$dir/putilator"; fi
-node tools/release/main.mjs licenses "$system" >"$work/expected"
+(
+  cd tools/package/scan
+  "${BLOOD:-blood}" run archive.main --release --offline --frozen -- licenses "$system"
+) >"$work/expected"
 cmp "$work/expected" "$dir/LIBRARY-LICENSES.txt"
 (
   cd tests/native

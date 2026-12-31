@@ -1,0 +1,880 @@
+/// Made-up checkouts, programs and archives for the tests.
+namespace archive
+
+const TEST_VERSION: str = "0.0.1"
+
+struct Workspace {
+    base: str
+    next: u64 = 0
+}
+
+struct Packed {
+    root: str
+    file: str
+}
+
+priv fn workspace(base: str) -> Workspace {
+    Workspace { base: base.clone(), next: 0 }
+}
+
+priv fn fresh(mut w: Workspace, label: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.path.join(w.base, "${label}-${w.next}")
+    w.next += 1
+    std.sys.Fs.make_dir_all(dir)?
+    dir
+}
+
+priv fn checkout(mut w: Workspace, label: str) -> str needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    let root = fresh(mut w, label)?
+    write_checkout(root)?
+    root
+}
+
+priv fn packed_with(
+    mut w: Workspace,
+    system: System,
+    content: Vec<u8>,
+    traces: Vec<str>,
+) -> Packed needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    let root = checkout(mut w, "case")?
+    let built = std.path.join(root, "built")
+    std.sys.Fs.write(built, content)?
+    let file = pack(root, system, TEST_VERSION, built, std.path.join(root, "out"), traces)?
+    Packed { root: root, file: file }
+}
+
+priv fn packed(mut w: Workspace, system: System, content: Vec<u8>) -> Packed needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    packed_with(mut w, system, content, [])?
+}
+
+priv fn why_pack(
+    mut w: Workspace,
+    system: System,
+    content: Vec<u8>,
+    traces: Vec<str>,
+) -> str needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    let root = checkout(mut w, "refuse")?
+    let built = std.path.join(root, "built")
+    std.sys.Fs.write(built, content)?
+    try {
+        let _ = pack(root, system, TEST_VERSION, built, std.path.join(root, "out"), traces)?
+        "not refused"
+    } catch {
+        Refused { why } => why.clone(),
+        _ => ?,
+    }
+}
+
+priv fn why_archive(
+    root: str,
+    system: System,
+    archive: [u8],
+    traces: Vec<str>,
+) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    try {
+        let _ = check_archive(root, system, TEST_VERSION, archive, traces)?
+        "not refused"
+    } catch {
+        Refused { why } => why.clone(),
+        _ => ?,
+    }
+}
+
+priv fn why_bytes(name: str, content: [u8], is_program: bool = false) -> str {
+    try {
+        check_bytes(name, content, is_program)?
+        "not refused"
+    } catch {
+        Refused { why } => why.clone(),
+    }
+}
+
+priv fn check_machine(name: str, content: [u8], traces: Vec<str>) fails { Refused } {
+    try {
+        putilator_scan.check_machine(name, content, traces)?
+    } catch {
+        putilator_scan.Refused { why } => fail refused(why.clone()),
+    }
+}
+
+priv fn why_machine(name: str, content: [u8], traces: Vec<str>) -> str {
+    try {
+        check_machine(name, content, traces)?
+        "not refused"
+    } catch {
+        Refused { why } => why.clone(),
+    }
+}
+
+priv fn why_libraries(root: str, system: System) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    try {
+        let _ = libraries(root, system)?
+        "not refused"
+    } catch {
+        Refused { why } => why.clone(),
+        _ => ?,
+    }
+}
+
+// Archive and member helpers.
+
+priv fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.read(path)?
+}
+
+priv fn write_file(path: str, content: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write(path, content)?
+}
+
+priv fn write_text(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text(path, text)?
+}
+
+priv fn archive_members(file: str) -> Vec<Member> needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+    let archive = read_file(file)?
+    let tar = decompress_archive(archive)?
+    read_tar(tar)?
+}
+
+priv fn member_named(members: [Member], name: str) -> Member fails { Refused } {
+    for m in members {
+        if m.path.ends_with("/${name}") { return Member { path: m.path.clone(), kind: m.kind, mode: m.mode, link: m.link.clone(), content: m.content.clone() } }
+    }
+    fail Refused { why: "no member $name" }
+}
+
+priv fn clone_member(m: Member) -> Member {
+    Member { path: m.path.clone(), kind: m.kind, mode: m.mode, link: m.link.clone(), content: m.content.clone() }
+}
+
+priv fn without_member(members: Vec<Member>, name: str) -> Vec<Member> {
+    let out: Vec<Member> = []
+    for m in members {
+        if !m.path.ends_with("/${name}") { out.push(clone_member(m)) }
+    }
+    out
+}
+
+priv fn with_member_content(members: Vec<Member>, name: str, content: Vec<u8>) -> Vec<Member> {
+    let out: Vec<Member> = []
+    for m in members {
+        if m.path.ends_with("/${name}") {
+            out.push(Member { path: m.path.clone(), kind: m.kind, mode: m.mode, link: m.link.clone(), content: content.clone() })
+        } else {
+            out.push(clone_member(m))
+        }
+    }
+    out
+}
+
+priv fn with_member_link(members: Vec<Member>, name: str, link: str) -> Vec<Member> {
+    let out: Vec<Member> = []
+    for m in members {
+        if m.path.ends_with("/${name}") {
+            out.push(Member { path: m.path.clone(), kind: m.kind, mode: m.mode, link: link.clone(), content: m.content.clone() })
+        } else {
+            out.push(clone_member(m))
+        }
+    }
+    out
+}
+
+priv fn with_member_kind_link(members: Vec<Member>, name: str, kind: u8, link: str) -> Vec<Member> {
+    let out: Vec<Member> = []
+    for m in members {
+        if m.path.ends_with("/${name}") {
+            out.push(Member { path: m.path.clone(), kind: kind, mode: m.mode, link: link.clone(), content: m.content.clone() })
+        } else {
+            out.push(clone_member(m))
+        }
+    }
+    out
+}
+
+priv fn with_member_mode(members: Vec<Member>, name: str, mode: u64) -> Vec<Member> {
+    let out: Vec<Member> = []
+    for m in members {
+        if m.path.ends_with("/${name}") {
+            out.push(Member { path: m.path.clone(), kind: m.kind, mode: mode, link: m.link.clone(), content: m.content.clone() })
+        } else {
+            out.push(clone_member(m))
+        }
+    }
+    out
+}
+
+priv fn append_member(members: Vec<Member>, extra: Member) -> Vec<Member> {
+    let out: Vec<Member> = []
+    for m in members { out.push(clone_member(m)) }
+    out.push(clone_member(extra))
+    out
+}
+
+priv fn tar_archive(members: Vec<Member>) -> Vec<u8> fails { Refused } {
+    std.compress.gzip.compress(write_tar(members)?)
+}
+
+priv fn header_changed(tar: [u8], at: u64, text: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(tar.len())
+    b.push_bytes(tar)
+    put_ascii(mut b, at, text)
+    let sum: u64 = 0
+    for i in 0..BLOCK {
+        if i >= 148 && i < 156 { sum += 32 } else { sum += b.byte(i).to_u64() }
+    }
+    write_octal(mut b, sum, 148, 8)
+    b.into_vec()
+}
+
+priv fn run_command(program: str, args: Vec<str>, cwd: str) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command(program)
+    for arg in args {
+        std.sys.arg(mut cmd, arg)
+    }
+    std.sys.in_dir(mut cmd, cwd)
+    let out = std.sys.Process.run(cmd)?
+    out.stdout
+}
+
+// Tests.
+
+test "release::scan::stops_a_file_that_shows_its_machine" {
+    let traces: Vec<str> = ["/srv/build", "robins-mac", "", "abcd"]
+    check_machine("x", std.bytes.of_str("putemu/src/main.rs abcd"), traces)?
+    assert why_machine("x", std.bytes.of_str("\0/srv/build/src/main.rs"), traces).contains("shows the machine")
+    assert why_machine("x", std.bytes.of_str("built on robins-mac"), traces).contains("shows the machine")
+}
+
+test "passes what only looks private" {
+    for fine in [
+        "10.0.0", "172.32.0.1", "100.128.0.1", "192.169.1.1", "10.0.0.256", ".internal", "a.local.example",
+        "app.put.io", "ghp_short", "eyJ.one", "ABCDEFGHIJKLMNOPQRST", "01234567890123456789",
+        "ABCDEFGHIJ01234567890",
+    ] {
+        assert why_bytes("x", std.bytes.of_str(fine)) == "not refused"
+    }
+    for bad in ["10.0.0.1", "172.16.0.1", "172.31.9.9", "100.64.0.1", "nas.lan", "x.ts.net", ".nas.local."] {
+        let why = why_bytes("x", std.bytes.of_str("at ${bad} now"))
+        assert why.contains("a private host")
+    }
+}
+
+test "never shows a token and never excuses one by its place alone" {
+    // Joined here, because a whole one looks like a leak to the secret scan of this repository.
+    let token = "ABCDEFGHIJ${"0123456789"}"
+    let table = std.bytes.Bytes.new()
+    table.push_byte(0)
+    table.push_str(token)
+    while table.len() < 1854 { table.push_byte(' ') }
+    table.push_byte(0)
+    for is_program in [false, true] {
+        assert why_bytes("x", table.view_of(), is_program) == "x has a token"
+    }
+}
+
+priv fn section_names(text: str) -> Vec<str> {
+    let lines = text.lines()
+    let names: Vec<str> = []
+    for i in 0..lines.len() {
+        if lines[i] == RULE && i + 2 < lines.len() && lines[i + 1].is_empty() && lines[i + 2].starts_with("- ") {
+            names.push(lines[i + 2][2..lines[i + 2].len()].clone())
+        }
+    }
+    names
+}
+
+test "release::licenses::names_each_library_inside_the_program_and_no_test_library" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("putilator-release-")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let w = workspace(temp.path())
+        let root = checkout(mut w, "licenses")?
+        let linux = libraries(root, LINUX_X64)?
+        assert linux == libraries(root, LINUX_ARM)?
+        assert std.text.join(section_names(linux), ",") == "Blood,musl,Blood-third-party,Unicode,compiler-rt,libgcc"
+        assert std.text.join(section_names(libraries(root, MAC)?), ",") == "Blood,Blood-third-party,Unicode,compiler-rt"
+        for part in ["Rich Felker", "UNICODE LICENSE V3", "FDLIBM", "GCC RUNTIME LIBRARY EXCEPTION"] {
+            assert linux.contains(part)
+        }
+    }
+}
+
+test "the Linux texts have the order of the package script" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("putilator-release-")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let w = workspace(temp.path())
+        let root = checkout(mut w, "order")?
+        let extra = std.path.join(std.path.join(repository()?, "tools/release/licenses"), "extra")
+        let entries = std.sys.Fs.list(extra)?
+        let files: Vec<str> = []
+        for entry in entries { files.push(entry.name.clone()) }
+        files.sort()
+        let expected: Vec<str> = ["Blood", "musl"]
+        for file in files { expected.push(file.replace(".txt", "")) }
+        let names = section_names(libraries(root, LINUX_X64)?)
+        let tail: Vec<str> = []
+        for i in 2..names.len() { tail.push(names[i].clone()) }
+        assert std.text.join(tail, ",") == std.text.join(expected.slice(2, expected.len()), ",")
+    }
+}
+
+test "stops at a library or a compiler without its license here" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("putilator-release-")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let w = workspace(temp.path())
+        let root = checkout(mut w, "other")?
+        write_text(
+            std.path.join(std.path.join(root, "app"), "package.lock"),
+            "Lock {\n  deps: [\n    LockedDep {\n      name: \"other\"\n      url: \"https://example.com/other.git\"\n    }\n  ]\n}\n",
+        )?
+        assert why_libraries(root, MAC)?.contains("other has no license file")
+        let newer = checkout(mut w, "newer")?
+        write_text(
+            std.path.join(std.path.join(newer, "app"), "package.blood"),
+            "Package {\n    toolchain: \"0.0.29\"\n}\n",
+        )?
+        assert why_libraries(newer, MAC)?.contains("the program uses 0.0.29")
+    }
+}
+
+test "release::scan::stops_an_archive_that_shows_or_misses_something" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("putilator-release-")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let w = workspace(temp.path())
+        for system in [MAC, LINUX_ARM, LINUX_X64] {
+            let _ = packed(mut w, system, program(system))?
+        }
+        for pair in [
+            ("at /home/robin/putemu/src/main.rs", "a home folder"),
+            ("x\0/Users/robin/.cargo\0", "a home folder"),
+            ("/srv/_work/putemu/src/main.rs", "a home folder"),
+            ("http://build.example.internal/", "a private host"),
+            ("connect to 192.168.1.20:80", "a private host"),
+            ("https://secret.put.io", "a private host"),
+            ("ghp_abcdefghijklmnopqrstuvwxyz0123456789", "a token"),
+            ("token=ABCDEFGHIJ0123456789&x", "a token"),
+            ("build.example.internalfailed", "a private host"),
+            ("closedABCDEFGHIJ0123456789failed", "a token"),
+            ("xeyJhbGciOi.eyJzdWIi.c2lnbmF0dXJl", "a token"),
+            ("\0__RNvCs1234_4core\0", "symbols"),
+            ("\0.symtab\0.strtab\0", "symbols"),
+            ("/lib64/ld-linux-x86-64.so.2", "a system library"),
+        ] {
+            let why = why_pack(mut w, LINUX_X64, program(LINUX_X64, pair.0), [])?
+            assert why.contains(pair.1)
+        }
+        let p = packed(mut w, LINUX_X64, program(LINUX_X64))?
+        let members = archive_members(p.file)?
+        for part in ["- libgcc\n", "- musl\n"] {
+            let content = member_named(members, LIBRARIES)?
+            let text = std.text.from_utf8_lossy(content.content)
+            assert text.contains(part)
+            let changed = with_member_content(members, LIBRARIES, std.bytes.of_str(text.replace(part, "")))
+            let why = why_archive(p.root, LINUX_X64, tar_archive(changed)?, [])?
+            assert why.contains("the license of a library")
+        }
+        let license = member_named(members, LICENSE)?
+        let license_text = std.text.from_utf8_lossy(license.content)
+        let changed = with_member_content(members, LICENSE, std.bytes.of_str(license_text.replace("MIT License", "")))
+        assert why_archive(p.root, LINUX_X64, tar_archive(changed)?, [])?.contains("another license")
+        let original = member_named(members, LICENSE)?
+        let extra = Member {
+            path: "${folder_of(LINUX_X64, TEST_VERSION)}/notes.txt",
+            kind: original.kind,
+            mode: original.mode,
+            link: original.link.clone(),
+            content: original.content,
+        }
+        let changed = append_member(members, extra)
+        assert why_archive(p.root, LINUX_X64, tar_archive(changed)?, [])?.contains("holds")
+    }
+}
+
+test "release::gate::the_program_has_the_license_of_the_repository" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("putilator-release-")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let w = workspace(temp.path())
+        let p = packed(mut w, LINUX_X64, program(LINUX_X64))?
+        let files = open_archive(p.root, LINUX_X64, TEST_VERSION, std.path.join(p.root, "out"))?
+        assert std.bytes.eq(files.license, read_file(std.path.join(repository()?, LICENSE))?)
+    }
+}
+
+test "other programs open the archive, and putemu is putilator" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("putilator-release-")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let w = workspace(temp.path())
+        for system in [MAC, LINUX_ARM, LINUX_X64] {
+            let p = packed(mut w, system, program(system))?
+            let name = "putemu-${TEST_VERSION}-${system_name(system)}"
+            assert p.file == std.path.join(std.path.join(p.root, "out"), "${name}.tar.gz")
+            let listed = run_command("tar", ["-tzf", p.file.clone()], p.root)?
+            let lines: Vec<str> = []
+            for line in listed.trim().split("\n") { lines.push(line.clone()) }
+            lines.sort()
+            let expected: Vec<str> = [
+                "${name}/",
+                "${name}/LIBRARY-LICENSES.txt",
+                "${name}/LICENSE",
+                "${name}/putemu",
+                "${name}/putilator",
+            ]
+            assert std.text.join(lines, "\n") == std.text.join(expected, "\n")
+            let open = fresh(mut w, "open")?
+            let _ = run_command("tar", ["-xzf", p.file.clone()], open)?
+            assert std.sys.Fs.read_link(std.path.join(std.path.join(open, name), "putemu"))? == "putilator"
+            assert std.bytes.eq(
+                read_file(std.path.join(std.path.join(open, name), "putemu"))?,
+                program(system),
+            )
+            assert (std.sys.Fs.lstat(std.path.join(std.path.join(open, name), "putilator"))?.mode & 0o777) == 0o755
+        }
+    }
+}
+
+test "two packs are equal, and a pack never replaces or leaves an archive" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("putilator-release-")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let w = workspace(temp.path())
+        let p = packed(mut w, MAC, program(MAC))?
+        let second = packed(mut w, MAC, program(MAC))?
+        assert std.bytes.eq(read_file(p.file)?, read_file(second.file)?)
+        let why = try {
+            let _ = pack(p.root, MAC, TEST_VERSION, std.path.join(p.root, "built"), std.path.join(p.root, "out"))?
+            "not refused"
+        } catch {
+            Refused { why } => why.clone(),
+            _ => ?,
+        }
+        assert why.contains("exists already")
+        std.sys.Fs.symlink("built", std.path.join(p.root, "link"))?
+        let why = try {
+            let _ = pack(p.root, MAC, TEST_VERSION, std.path.join(p.root, "link"), std.path.join(p.root, "other"))?
+            "not refused"
+        } catch {
+            Refused { why } => why.clone(),
+            _ => ?,
+        }
+        assert why.contains("is not a file")
+        let why = try {
+            let _ = pack(
+                p.root,
+                MAC,
+                TEST_VERSION,
+                std.path.join(p.root, "built"),
+                std.path.join(p.root, "other"),
+                ["127.0.0.1"],
+            )?
+            "not refused"
+        } catch {
+            Refused { why } => why.clone(),
+            _ => ?,
+        }
+        assert why.contains("shows the machine")
+        assert !std.sys.Fs.exists(std.path.join(p.root, "other"))?
+        let entries = std.sys.Fs.list(std.path.join(p.root, "out"))?
+        assert entries.len() == 1
+        assert entries[0].name == "putemu-${TEST_VERSION}-macos-arm64.tar.gz"
+    }
+}
+
+test "stops a member that is missing, repeated or of another kind, target, owner or mode" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("putilator-release-")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let w = workspace(temp.path())
+        let p = packed(mut w, LINUX_X64, program(LINUX_X64))?
+        let members = archive_members(p.file)?
+        let missing = without_member(members, "putemu")
+        assert why_archive(p.root, LINUX_X64, tar_archive(missing)?, [])?.contains("misses")
+        let original = member_named(members, "putemu")?
+        let repeated = append_member(
+            members,
+            Member {
+                path: original.path,
+                kind: original.kind,
+                mode: original.mode,
+                link: original.link,
+                content: original.content,
+            },
+        )
+        assert why_archive(p.root, LINUX_X64, tar_archive(repeated)?, [])?.contains("twice")
+        let changed = with_member_link(members, "putemu", "/bin/sh")
+        assert why_archive(p.root, LINUX_X64, tar_archive(changed)?, [])?.contains("another kind or target")
+        let changed = with_member_kind_link(members, "putemu", '0', "")
+        assert why_archive(p.root, LINUX_X64, tar_archive(changed)?, [])?.contains("another kind or target")
+        let changed = with_member_mode(members, "putilator", 0o644)
+        assert why_archive(p.root, LINUX_X64, tar_archive(changed)?, [])?.contains("other permissions")
+        let changed = with_member_mode(members, LICENSE, 0o4644)
+        assert why_archive(p.root, LINUX_X64, tar_archive(changed)?, [])?.contains("other permissions")
+
+        let archive = read_file(p.file)?
+        let tar = decompress_archive(archive)?
+        let changes: Vec<(u64, str, str)> = [
+            (265, "robin\0", "names the user"),
+            (108, "0001750", "names the user"),
+            (345, "long", "a long name"),
+            (257, "ustar  \0", "not plain ustar"),
+        ]
+        for pair in changes {
+            let changed = std.compress.gzip.compress(header_changed(tar, pair.0, pair.1))
+            assert why_archive(p.root, LINUX_X64, changed, [])?.contains(pair.2)
+        }
+    }
+}
+
+test "stops a broken archive or one that hides something" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("putilator-release-")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let w = workspace(temp.path())
+        let p = packed(mut w, LINUX_X64, program(LINUX_X64))?
+        let archive = read_file(p.file)?
+        let tar = decompress_archive(archive)?
+        let _ = check_archive(p.root, LINUX_X64, TEST_VERSION, archive, [])?
+        let named = std.bytes.Bytes.with_capacity(archive.len())
+        named.push_bytes(archive)
+        named.set(3, 8)
+        let corrupt = std.bytes.Bytes.with_capacity(archive.len())
+        corrupt.push_bytes(archive)
+        let last = corrupt.len() - 8
+        corrupt.set(last, corrupt.byte(last) ^ 1)
+        let wrong = std.bytes.Bytes.with_capacity(tar.len())
+        wrong.push_bytes(tar)
+        wrong.set(148, wrong.byte(148) ^ 1)
+        let after = std.bytes.Bytes.new()
+        after.push_bytes(archive)
+        after.push_bytes(std.bytes.of_str("more"))
+        let second = std.bytes.Bytes.new()
+        second.push_bytes(archive)
+        second.push_bytes(std.compress.gzip.compress(std.bytes.of_str("more")))
+        let cut_tar = std.bytes.Bytes.new()
+        cut_tar.push_bytes(tar[0..tar.len() - 1024])
+        let long_tar = std.bytes.Bytes.new()
+        long_tar.push_bytes(tar)
+        long_tar.push_bytes(std.bytes.of_str("more"))
+        let small = std.bytes.of_str("x")
+        let cases: Vec<(Vec<u8>, str)> = [
+            (small, "not plain gzip"),
+            (named.into_vec(), "not plain gzip"),
+            (archive[0..100].to_vec(), "cannot be opened"),
+            (corrupt.into_vec(), "cannot be opened"),
+            (after.into_vec(), "something after its end"),
+            (second.into_vec(), "something after its end"),
+            (std.compress.gzip.compress(wrong.into_vec()), "checksum|broken number"),
+            (std.compress.gzip.compress(cut_tar.into_vec()), "no clean end"),
+            (std.compress.gzip.compress(long_tar.into_vec()), "no clean end"),
+        ]
+        for pair in cases {
+            let why = why_archive(p.root, LINUX_X64, pair.0, [])?
+            if pair.1.contains("|") {
+                assert why.contains("checksum") || why.contains("broken number")
+            } else {
+                assert why.contains(pair.1)
+            }
+        }
+    }
+}
+
+test "each system takes only its own programs" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("putilator-release-")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let w = workspace(temp.path())
+        for system in [MAC, LINUX_ARM, LINUX_X64] {
+            for other in [MAC, LINUX_ARM, LINUX_X64] {
+                if other != system {
+                    let why = why_pack(mut w, system, program(other), [])?
+                    assert why.contains("another machine") || why.contains("is not a")
+                }
+            }
+        }
+    }
+}
+
+test "stops a Linux program that is not static" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("putilator-release-")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let w = workspace(temp.path())
+        let _ = packed(
+            mut w,
+            LINUX_ARM,
+            elf(LINUX_ARM, ElfShape {
+                kind: 3,
+                segments: [1, 2],
+                dynamic: [(0x6ffffffb, 0x08000000), (0, 0)],
+            }),
+        )?
+        for pair in [
+            (ElfShape { segments: [1, 3] }, "a loader"),
+            (ElfShape { segments: [1, 2], dynamic: [(1, 5), (0, 0)] }, "NEEDED"),
+            (ElfShape { segments: [1, 2], dynamic: [(29, 5), (0, 0)] }, "a path to libraries"),
+            (ElfShape { segments: [1, 2], dynamic: [(5, 5)] }, "without an end"),
+            (ElfShape { kind: 3, segments: [1, 2], dynamic: [(0, 0)] }, "is a library"),
+            (ElfShape { kind: 3 }, "broken program table"),
+            (ElfShape { kind: 1 }, "is not a program"),
+            (ElfShape { segments: [] }, "broken program table"),
+            (ElfShape { segments: [6] }, "loads nothing"),
+            (ElfShape { section: 2 }, "has symbols"),
+        ] {
+            let why = why_pack(mut w, LINUX_X64, elf(LINUX_X64, pair.0), [])?
+            assert why.contains(pair.1)
+        }
+        let _ = packed(mut w, LINUX_X64, elf(LINUX_X64, ElfShape { section: 1 }))?
+    }
+}
+
+test "stops a Mac program that does not start on another Mac" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("putilator-release-")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let w = workspace(temp.path())
+        let rpath = std.bytes.Bytes.new()
+        rpath.push_u32_le(0x8000001c)
+        rpath.push_u32_le(16)
+        rpath.push_u64_le(0)
+        let endless = std.bytes.Bytes.new()
+        endless.push_u64_le(0)
+        let _ = packed(
+            mut w,
+            MAC,
+            mach_o(MachShape {
+                libraries: ["/usr/lib/libSystem.B.dylib", "/System/Library/Frameworks/Security.framework/Security"],
+            }),
+        )?
+        for pair in [
+            (MachShape { libraries: ["/opt/homebrew/lib/libx.dylib"] }, "a library that macOS does not have"),
+            (MachShape { libraries: ["@rpath/libx.dylib"] }, "a library that macOS does not have"),
+            (MachShape { libraries: ["/usr/lib/../../opt/libx.dylib"] }, "a library that macOS does not have"),
+            (MachShape { commands: [rpath.clone().into_vec()] }, "a path to libraries"),
+            (MachShape { commands: [endless.clone().into_vec()] }, "a broken load command"),
+            (MachShape { is_signed: false }, "no signature"),
+            (MachShape { minimum: 0x000f0000 }, "target macOS 26"),
+            (MachShape { minimum: 0x001a0001 }, "target macOS 26"),
+            (MachShape { cpu: 0x01000007 }, "another machine"),
+            (MachShape { kind: 6 }, "is not a program"),
+            (MachShape { text: "${FINE}\0__RNvCs1234_4core" }, "symbols"),
+        ] {
+            let why = why_pack(mut w, MAC, mach_o(pair.0), [])?
+            assert why.contains(pair.1)
+        }
+    }
+}
+
+test "a cut program is refused and does not break the check" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("putilator-release-")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let w = workspace(temp.path())
+        for system in [LINUX_X64, MAC] {
+            let content = program(system)
+            let limit = content.len() - FINE.len() - 2
+            for size in 0..limit {
+                let why = why_pack(mut w, system, content[0..size].to_vec(), [])?
+                assert why.starts_with("putilator ")
+            }
+        }
+    }
+}
+
+test "boundary::each locked dependency is checked" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("putilator-release-")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let w = workspace(temp.path())
+        let root = checkout(mut w, "locked")?
+        write_text(
+            std.path.join(std.path.join(root, "app"), "package.lock"),
+            "Lock {\n  deps: [\n    LockedDep {\n      name: \"http\"\n      url: \"https://github.com/anomalyco/blood.git\"\n    }\n    LockedDep {\n      name: \"other\"\n      url: \"https://example.com/other.git\"\n    }\n  ]\n}\n",
+        )?
+        assert why_libraries(root, MAC)?.contains("other has no license file")
+        write_text(
+            std.path.join(std.path.join(root, "app"), "package.lock"),
+            "Lock {\n  deps: [\n    LockedDep {\n      name: \"http\"\n      url: \"https://github.com/anomalyco/blood.git\"\n    }\n    LockedDep {\n      name: \"html\"\n      url: \"https://github.com/anomalyco/blood.git\"\n    }\n  ]\n}\n",
+        )?
+        assert why_libraries(root, MAC)? == "not refused"
+    }
+}
+
+test "boundary::a link takes the mode of the system" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("putilator-release-")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let w = workspace(temp.path())
+        let p = packed(mut w, LINUX_X64, program(LINUX_X64))?
+        let members = archive_members(p.file)?
+        let changed = with_member_mode(members, "putemu", 0o644)
+        assert why_archive(p.root, LINUX_X64, tar_archive(changed)?, [])? == "not refused"
+    }
+}
+
+test "boundary::gzip refuses bytes before its trailer" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("putilator-release-")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let w = workspace(temp.path())
+        let p = packed(mut w, LINUX_X64, program(LINUX_X64))?
+        let archive = read_file(p.file)?
+        let changed = std.bytes.Bytes.with_capacity(archive.len() + 4)
+        changed.push_bytes(archive[0..archive.len() - 8])
+        changed.push_bytes(std.bytes.of_str("more"))
+        changed.push_bytes(archive[archive.len() - 8..archive.len()])
+        let why = why_archive(p.root, LINUX_X64, changed.into_vec(), [])?
+        assert why.contains("something after its end")
+    }
+}
+
+test "boundary::the command lists licenses and checks archives" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("putilator-release-")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let w = workspace(temp.path())
+        let root = checkout(mut w, "command")?
+        let out = std.path.join(root, "cli-out")
+        assert dispatch(["licenses", "macos-arm64", root.clone()])? == libraries(root, MAC)?
+        for system in [MAC, LINUX_ARM, LINUX_X64] {
+            let built = std.path.join(root, "built-${system_name(system)}")
+            write_file(built, program(system))?
+            let _ = pack(root, system, TEST_VERSION, built, out, [])?
+        }
+        assert dispatch(["check", TEST_VERSION, out.clone(), root.clone()])? == "The archives are fine\n"
+        let why = try {
+            let _ = dispatch(["check", "1.2", out.clone(), root.clone()])?
+            "not refused"
+        } catch {
+            Refused { why } => why.clone(),
+            _ => ?,
+        }
+        assert why.contains("is not a version")
+        assert !known(["nope"])
+        assert !known(["licenses"])
+        assert !known(["check", TEST_VERSION])
+    }
+}
+
+test "unpack writes only the verified regular files" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("putilator-release-")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let w = workspace(temp.path())
+        let p = packed(mut w, LINUX_X64, program(LINUX_X64))?
+        let out = std.path.join(p.root, "out")
+        let destination = std.path.join(p.root, "unpacked")
+        let _ = dispatch(["unpack", "linux-x64", TEST_VERSION, out.clone(), destination.clone(), p.root.clone()])?
+        let files = open_archive(p.root, LINUX_X64, TEST_VERSION, out)?
+        assert std.bytes.eq(read_file(std.path.join(destination, PROGRAM))?, files.program)
+        assert std.bytes.eq(read_file(std.path.join(destination, LICENSE))?, files.license)
+        assert std.bytes.eq(read_file(std.path.join(destination, LIBRARIES))?, files.libraries)
+        assert !std.sys.Fs.exists(std.path.join(destination, ALIAS))?
+        assert (std.sys.Fs.lstat(std.path.join(destination, PROGRAM))?.mode & 0o777) == 0o755
+        let entries = std.sys.Fs.list(destination)?
+        let names: Vec<str> = []
+        for entry in entries { names.push(entry.name.clone()) }
+        names.sort()
+        assert std.text.join(names, ",") == "LIBRARY-LICENSES.txt,LICENSE,putilator"
+    }
+}
+
+test "unpack refuses a bad archive before writing and a non-empty destination" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("putilator-release-")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let w = workspace(temp.path())
+        let p = packed(mut w, LINUX_X64, program(LINUX_X64))?
+        let bad_folder = std.path.join(p.root, "bad-out")
+        std.sys.Fs.make_dir_all(bad_folder)?
+        write_file(std.path.join(bad_folder, archive_of(LINUX_X64, TEST_VERSION)), std.bytes.of_str("bad"))?
+        let missing = std.path.join(p.root, "never-made")
+        let why = try {
+            let _ = dispatch(["unpack", "linux-x64", TEST_VERSION, bad_folder, missing.clone(), p.root.clone()])?
+            "not refused"
+        } catch {
+            Refused { why } => why.clone(),
+            _ => ?,
+        }
+        assert why.contains("not plain gzip")
+        assert !std.sys.Fs.exists(missing)?
+
+        let destination = std.path.join(p.root, "occupied")
+        std.sys.Fs.make_dir_all(destination)?
+        write_text(std.path.join(destination, "keep.txt"), "keep")?
+        let why = try {
+            let _ = dispatch(["unpack", "linux-x64", TEST_VERSION, std.path.join(p.root, "out"), destination.clone(), p.root.clone()])?
+            "not refused"
+        } catch {
+            Refused { why } => why.clone(),
+            _ => ?,
+        }
+        assert why.contains("not empty")
+        assert std.sys.Fs.exists(std.path.join(destination, "keep.txt"))?
+        assert !std.sys.Fs.exists(std.path.join(destination, PROGRAM))?
+
+        let file_destination = std.path.join(p.root, "plain-file")
+        write_text(file_destination, "file")?
+        let why = try {
+            let _ = dispatch(["unpack", "linux-x64", TEST_VERSION, std.path.join(p.root, "out"), file_destination.clone(), p.root.clone()])?
+            "not refused"
+        } catch {
+            Refused { why } => why.clone(),
+            _ => ?,
+        }
+        assert why.contains("not a folder")
+        assert read_file(file_destination)? == std.bytes.of_str("file")
+    }
+}
+
+test "scan checks a file like bytes" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("putilator-release-")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let file = std.path.join(temp.path(), "content.bin")
+        write_text(file, FINE)?
+        assert dispatch(["scan", "x", file.clone()])? == ""
+        write_text(file, "at /home/robin/x")?
+        let why = try {
+            let _ = dispatch(["scan", "it", file.clone()])?
+            "not refused"
+        } catch {
+            Refused { why } => why.clone(),
+            _ => ?,
+        }
+        assert why == "it has a home folder"
+        write_text(file, "ghp_abcdefghijklmnopqrstuvwxyz0123456789")?
+        let why = try {
+            let _ = dispatch(["scan", "it", file])?
+            "not refused"
+        } catch {
+            Refused { why } => why.clone(),
+            _ => ?,
+        }
+        assert why == "it has a token"
+        assert known(["scan", "x", "file"])
+        assert !known(["scan", "x"])
+        assert known(["unpack", "linux-x64", "1.2.3", "folder", "destination", "root"])
+        assert !known(["unpack", "linux-x64", "1.2.3", "folder", "destination"])
+    }
+}
+
+test "the fixture entry builds three synthetic archives" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("putilator-release-")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let root = std.path.join(temp.path(), "fixture-root")
+        let folder = std.path.join(temp.path(), "fixture-out")
+        assert fixture_run([root.clone(), TEST_VERSION, folder.clone()]) == 0
+        assert std.sys.Fs.exists(std.path.join(root, LICENSE))?
+        assert std.sys.Fs.exists(std.path.join(std.path.join(root, "app"), "package.blood"))?
+        assert std.sys.Fs.exists(std.path.join(std.path.join(root, "app"), "package.lock"))?
+        for system in [MAC, LINUX_ARM, LINUX_X64] {
+            let files = open_archive(root, system, TEST_VERSION, folder)?
+            assert std.bytes.eq(files.program, program(system))
+        }
+    }
+}

@@ -15,7 +15,7 @@ export PUTILATOR="$work/putilator" PUTILATOR_WIRE_FIXTURE="$work/wire-fixture"
 # No started program may see this.
 export PUTEMU_WIRE_LEAK=1
 (cd tools/embed && "$BLOOD" run embed.main --release --offline --frozen -- 0.0.0)
-for project in tools/embed app tools/compare tools/package/scan tools/release/gate tools/clips; do
+for project in tools/embed app tools/compare tools/package/scan tools/release/gate tools/release/planner tools/clips; do
     (
         cd "$project"
         "$BLOOD" check --offline --frozen
@@ -53,7 +53,14 @@ done
 )
 COMPARE="$work/compare" node --test --test-concurrency=1 tools/compare/capture/*.test.mjs
 tools/package/test.sh
-node --test --test-concurrency=1 tools/release/*.test.mjs
+export PUTILATOR_ARCHIVE="$work/archive" PUTILATOR_ARCHIVE_FIXTURE="$work/archive-fixture"
+(
+    cd tools/package/scan
+    "$BLOOD" build archive.main --release --offline --frozen -o "$PUTILATOR_ARCHIVE"
+    "$BLOOD" build archive.fixture.main --release --offline --frozen -o "$PUTILATOR_ARCHIVE_FIXTURE"
+)
+sh tools/release/finish-test.sh
+node --test npm/pack/verify.mjs
 PUTILATOR="$work/putemu" node --test --test-concurrency=1 tests/contracts/*.test.mjs
 npm --prefix npm ci --ignore-scripts --no-audit --no-fund
 npm --prefix npm run check

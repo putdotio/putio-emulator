@@ -1,0 +1,28 @@
+namespace planner
+
+test "public text is checked before writing the formula" {
+    provide { std.sys.Env.Test, std.sys.SystemProcess, std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/checkout/release")?
+        std.sys.Fs.make_dir_all("/checkout/tools/release")?
+        let template = "/checkout/tools/release/putemu.rb"
+        let output = "/checkout/release/putemu.rb"
+        let notes = "/checkout/release/notes.md"
+        let args: Vec<str> = ["check-text", "1.2.3", "release"]
+        for system in SYSTEMS {
+            std.sys.write_text("/checkout/release/${archive_of(system, "1.2.3")}", system.name())?
+        }
+        std.sys.write_text(template, TEST_TEMPLATE)?
+        std.sys.write_text(notes, "- Play in putio-secret\n")?
+        assert run_error("/checkout", args) == "the notes has the name of a private repository"
+        assert !std.sys.Fs.exists(output)?
+        std.sys.write_text(notes, "- Play a video\n")?
+        std.sys.write_text(template, "$TEST_TEMPLATE\n# putio-secret\n")?
+        assert run_error("/checkout", args) == "the formula has the name of a private repository"
+        assert !std.sys.Fs.exists(output)?
+        std.sys.write_text(template, TEST_TEMPLATE)?
+        let result = run("/checkout", args)? ?? ""
+        assert result == "The formula and the notes are fine\n"
+        let printed = run("/checkout", ["formula", "1.2.3", "release"])? ?? ""
+        assert std.sys.Fs.read_text(output)? == printed
+    }
+}

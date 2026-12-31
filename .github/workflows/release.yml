@@ -33,10 +33,11 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26
-          package-manager-cache: false
+      - run: sh .github/blood.sh
+      - run: sh .github/llvm.sh
+      - run: |
+          cd tools/release/planner
+          blood build planner.main --release --offline --frozen -o "$RUNNER_TEMP/planner"
       - name: Find the last release
         id: last
         env:
@@ -60,7 +61,7 @@ jobs:
           set -- notes
           if [ -n "$TAG" ]; then set -- "$@" "${TAG#putemu-v}" "$(cat last/SOURCE_COMMIT)"; fi
           if [ "$GITHUB_REF" != refs/heads/main ]; then set -- "$@" --rehearse; fi
-          node tools/release/main.mjs plan "$@" >>"$GITHUB_OUTPUT"
+          "$RUNNER_TEMP/planner" plan "$@" >>"$GITHUB_OUTPUT"
           cat notes/notes.md || echo "nothing to release"
       - name: Make the formula of the last release again
         id: again
@@ -76,11 +77,7 @@ jobs:
           git merge-base --is-ancestor "$source" HEAD
           git show "$source:tools/release/putemu.rb" >template.rb ||
             git show "$source:xtask/src/release/putemu.rb" >template.rb
-          node --input-type=module - "${TAG#putemu-v}" <<'JS' >putemu.rb
-          import { readFileSync } from 'node:fs'
-          import { formula } from './tools/release/formula.mjs'
-          process.stdout.write(formula(process.argv[2], 'published', readFileSync('template.rb', 'utf8')))
-          JS
+          "$RUNNER_TEMP/planner" formula "${TAG#putemu-v}" published template.rb >putemu.rb
           cmp putemu.rb last/putemu.rb
           echo "hash=$(sha256sum putemu.rb | cut -d ' ' -f 1)" >>"$GITHUB_OUTPUT"
       - if: steps.next.outputs.version != ''
@@ -165,10 +162,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: 26
-          package-manager-cache: false
+      - run: sh .github/blood.sh
+      - run: sh .github/llvm.sh
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: release
@@ -178,7 +173,7 @@ jobs:
         env:
           VERSION: ${{ needs.plan.outputs.version }}
         run: |
-          node tools/release/main.mjs finish "$VERSION" release
+          sh tools/release/finish.sh "$VERSION" release
           cat release/putemu.rb
           for file in putemu.rb:formula notes.md:notes; do
             echo "${file#*:}=$(sha256sum "release/${file%:*}" | cut -d ' ' -f 1)" >>"$GITHUB_OUTPUT"

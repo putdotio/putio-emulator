@@ -1,0 +1,259 @@
+namespace planner
+
+priv fn test_git(root: str, args: [str]) -> str
+    needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    let cmd = std.sys.command("git")
+    std.sys.in_dir(mut cmd, root)
+    for arg in args { std.sys.arg(mut cmd, arg) }
+    let output = std.sys.Process.run(cmd)?
+    output.stdout.trim().clone()
+}
+
+priv fn test_write(root: str, file: str, content: str) -> ()
+    needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = std.path.join(root, file)
+    let parent = std.path.parent(path) ?? root
+    std.sys.Fs.make_dir_all(parent)?
+    std.sys.write_text(path, content)?
+}
+
+priv fn test_commit(root: str, file: str, title: str) -> str
+    needs { std.sys.Process, std.sys.Fs } fails { std.sys.IoError, std.sys.Nonzero } {
+    test_write(root, file, title)?
+    let _ = test_git(root, ["add", "-A"])?
+    let _ = test_git(root, [
+        "-c", "user.name=Robin",
+        "-c", "user.email=robin@example.com",
+        "-c", "commit.gpgsign=false",
+        "commit", "-qm", title.clone(),
+    ])?
+    test_git(root, ["rev-parse", "HEAD"])?
+}
+
+priv fn notes_of(titles: [str]) -> str needs { std.sys.Stdio } fails { Refused } {
+    let changes: Vec<Change> = []
+    for title in titles {
+        let found = change(title)
+        assert found.is_some()
+        changes.push(found ?? Change { kind: FIX, text: "" })
+    }
+    let written = notes(changes)
+    text("the notes", written)?
+    written
+}
+
+priv fn version_error(text: str) -> str {
+    try {
+        let _ = parse_version(text)?
+        ""
+    } catch {
+        Refused { why } => why.clone(),
+    }
+}
+
+priv fn release_of(value: Option<Release>) -> Release {
+    match value {
+        .Some(release) => Release { version: release.version.clone(), notes: release.notes.clone() },
+        .None => Release { version: "", notes: "" },
+    }
+}
+
+priv fn next_error(root: str, last: Last) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Stdio } {
+    try {
+        let copy = Last { version: last.version.clone(), commit: last.commit.clone() }
+        let _ = next(root, Option.Some(copy), false)?
+        ""
+    } catch {
+        Refused { why } => why.clone(),
+        std.sys.IoError { .. } => "io error",
+    }
+}
+
+test "release::plan::the_type_of_a_title_decides_the_version" {
+    let cases: [(str, str); 11] = [
+        ("feat: play a video (#4)", "0.3.0"),
+        ("fix(auth): refuse an old code (#5)", "0.2.6"),
+        ("feat!: rename a command", "0.3.0"),
+        ("refactor(cli)!: rename a command", "0.3.0"),
+        ("fix(deps): update rust crate axum to v1 (#6)", ""),
+        ("fix(deps)!: update rust crate axum to v1 (#6)", ""),
+        ("chore(deps): update rust crate axum", ""),
+        ("test: ask more (#7)", ""),
+        ("Merge a branch", ""),
+        ("fix(auth: refuse an old code", ""),
+        ("fix(auth) : refuse an old code", ""),
+    ]
+    for case in cases {
+        let actual = match change(case.0) {
+            .Some(found) => after("0.2.5", found.kind)?,
+            .None => "",
+        }
+        assert actual == case.1
+    }
+    let breaking = change("feat!: x") ?? Change { kind: FIX, text: "" }
+    assert after("1.2.3", breaking.kind)? == "2.0.0"
+    let parsed = parse_version("0.12.0")?
+    assert parsed[0] == 0 && parsed[1] == 12 && parsed[2] == 0
+    for bad in ["1.2", "01.2.3", "1.2.3-rc.1", "v1.2.3", "", "1.2.3\n", "1.2.3.4"] {
+        assert version_error(bad).contains("is not a version")
+    }
+}
+
+test "release::plan::the_notes_hold_no_number_of_an_issue" {
+    provide { std.sys.Stdio.Capture } {
+        let written = notes_of([
+            "fix: keep (#1) here (#12)",
+            "fix: show error #404 again",
+            "fix: stop two crashes (#12, #13)",
+            "fix: end a reply (fixes #12)",
+            "fix: show the color #1a2b3c",
+            "fix: read #tags in putio-cli",
+            "feat: play a video (#4)",
+        ])?
+        let expected = "## New\n\n- Play a video\n\n## Fixed\n\n- Keep here\n- Show error again\n- Stop two crashes\n- End a reply\n- Show the color #1a2b3c\n- Read #tags in putio-cli\n"
+        assert written == expected
+    }
+}
+
+test "release::plan::a_title_that_is_not_fit_for_the_public_blocks_nothing" {
+    provide { std.sys.Stdio.Capture } {
+        for bad in [
+            "fix: follow https://example.com/page",
+            "fix: follow www.example.com",
+            "fix: follow WWW.example.com",
+            "fix: show a hint <a href=\"//example.com\">here</a>",
+            "fix: follow https&colon;//example.com",
+            "fix: follow [this][1]",
+            "fix: follow [this](page)",
+            "fix: thank @robin",
+            "fix: write to robin@example.com",
+            "fix: play in putio-secret",
+            "fix: play in putio-cli-something",
+            "fix: play in putdotio/secret",
+            "fix: ask secret.put.io",
+            "fix: ask build.example.internal error pages",
+            "fix: read /home/robin/file",
+            "fix: (#12)",
+            "fix: (#12, #13)",
+        ] {
+            assert notes_of([bad.clone()])? == "Other changes\n"
+            assert notes_of([bad.clone(), "feat: play a video"])? == "## New\n\n- Play a video\n"
+        }
+    }
+}
+
+test "release::plan::first_notes_come_from_the_checkout" {
+    provide { std.sys.Env.Test, std.sys.SystemProcess, std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Fs.make_dir_all("/checkout/tools/release")?
+        std.sys.write_text("/checkout/tools/release/first.md", "Synthetic first notes.\n")?
+        let first = release_of(next("/checkout", Option.None, false)?)
+        assert first.version == "0.1.0"
+        assert first.notes == "Synthetic first notes.\n"
+        std.sys.write_text("/checkout/tools/release/first.md", "Changed first notes.\n")?
+        let changed = release_of(next("/checkout", Option.None, false)?)
+        assert changed.version == "0.1.0"
+        assert changed.notes == "Changed first notes.\n"
+        let missing = try {
+            let _ = next("/missing", Option.None, false)?
+            ""
+        } catch {
+            std.sys.IoError { .. } => "missing",
+            Refused { why } => why.clone(),
+        }
+        assert missing == "missing"
+    }
+}
+
+test "release::plan::the_first_notes_are_fit_for_the_public" {
+    provide { std.sys.Host } {
+        let cwd = std.path.resolve(".")?
+        let root = root_of(cwd)
+        let first_notes = std.sys.Fs.read_text(std.path.join(root, "tools/release/first.md"))?
+        text("the first notes", first_notes)?
+        let first = release_of(next(root, Option.None, false)?)
+        assert first.version == "0.1.0"
+        assert first.notes == first_notes
+    }
+}
+
+test "release::plan::only_a_change_of_the_program_makes_a_release" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("putilator-planner-")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = std.r#test.TempDir.path(folder)
+        let _ = test_git(root, ["init", "-q"])?
+        let start = test_commit(root, "app/main.blood", "feat: start")?
+        let last = Last { version: "0.1.0", commit: start.clone() }
+        let _ = test_commit(root, "tools/compare/tool.blood", "feat: compare more")?
+        let _ = test_commit(root, "tools/embed/main.blood", "feat: generate embedded assets")?
+        let _ = test_commit(root, "tools/embed/unicode.blood", "build: pin the existing case tables")?
+        let _ = test_commit(root, "app/main.blood", "refactor: move code")?
+        let _ = test_commit(root, "app/files_tests.blood", "fix: ask more")?
+        let _ = test_commit(root, "app/package.lock", "fix: pin again")?
+        assert next(root, Option.Some(last.clone()), false)?.is_none()
+        let rehearsal = release_of(next(root, Option.Some(last.clone()), true)?)
+        assert rehearsal.version == "0.1.1"
+        assert rehearsal.notes == "A rehearsal.\n"
+        let _ = test_commit(root, "app/main.blood", "fix: end a reply")?
+        let fixed = release_of(next(root, Option.Some(last.clone()), false)?)
+        assert fixed.version == "0.1.1"
+        assert fixed.notes == "## Fixed\n\n- End a reply\n"
+        let _ = test_commit(root, "app/package.blood", "feat: ask @robin for a smaller program")?
+        let featured = release_of(next(root, Option.Some(last.clone()), false)?)
+        assert featured.version == "0.2.0"
+        assert featured.notes == "## Fixed\n\n- End a reply\n"
+        for unknown in ["0000000", "--all", ""] {
+            assert next_error(root, Last { version: "0.1.0", commit: unknown.clone() }).contains("last release")
+        }
+    }
+}
+
+test "a filename casing fix in the embedded tables makes a patch release" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("putilator-planner-")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = std.r#test.TempDir.path(folder)
+        let _ = test_git(root, ["init", "-q"])?
+        let start = test_commit(root, "README.md", "docs: start")?
+        let last = Last { version: "1.0.0", commit: start }
+        let _ = test_commit(root, "tools/embed/unicode.blood", "fix: correct filename casing")?
+        let found = release_of(next(root, Option.Some(last), false)?)
+        assert found.version == "1.0.1"
+        assert found.notes == "## Fixed\n\n- Correct filename casing\n"
+    }
+}
+
+test "each part of the program makes a release" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("putilator-planner-")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = std.r#test.TempDir.path(folder)
+        let _ = test_git(root, ["init", "-q"])?
+        let start = test_commit(root, "README.md", "docs: start")?
+        let last = Last { version: "1.0.0", commit: start }
+        for file in ["app/api.blood", "assets/icon.png", "situations/one.json", "tools/release/putemu.rb"] {
+            let now = test_commit(root, file, "fix: end a reply")?
+            let found = release_of(next(root, Option.Some(last.clone()), false)?)
+            assert found.version == "1.0.1"
+            last = Last { version: "1.0.0", commit: now }
+        }
+    }
+}
+
+test "a release follows one from before the program moved" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("putilator-planner-")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let root = std.r#test.TempDir.path(folder)
+        let _ = test_git(root, ["init", "-q"])?
+        let start = test_commit(root, "crates/putemu/src/main.rs", "feat: start")?
+        let last = Last { version: "0.12.0", commit: start }
+        let _ = test_commit(root, "crates/putemu/src/main.rs", "fix: end a reply")?
+        let _ = test_git(root, ["rm", "-q", "crates/putemu/src/main.rs"])?
+        let _ = test_commit(root, "app/main.blood", "feat: answer to putilator")?
+        let found = release_of(next(root, Option.Some(last), false)?)
+        assert found.version == "0.13.0"
+        assert found.notes == "## New\n\n- Answer to putilator\n\n## Fixed\n\n- End a reply\n"
+    }
+}
