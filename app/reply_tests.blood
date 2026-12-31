@@ -1,0 +1,167 @@
+namespace putilator
+
+/// The server sends a body in parts of this size.
+const REPLY_TEST_PART: u64 = 65536
+
+/// What the client got, and what the server did to send it.
+priv struct ReplySent {
+    head: str = "",
+    body: std.bytes.Bytes = std.bytes.Bytes.new(),
+    /// Turns without progress. The server sleeps after each one.
+    idle: u64 = 0,
+    /// Bytes of the body that changed their place, because a part before them left.
+    moved: u64 = 0,
+    ended: bool = false,
+}
+
+priv fn reply_test_bytes(count: u64) -> std.bytes.Bytes {
+    let bytes = std.bytes.Bytes.with_capacity(count)
+    for i in 0..count { bytes.push_byte((i % 251).to_u8()) }
+    bytes
+}
+
+/// Answers one request and reads after every turn. It gives up after `turns` turns.
+priv fn reply_test_send(mut server: Server, move q: Request, turns: u64, step_ms: u64 = 1) -> ReplySent
+    needs { std.sys.Net, std.sys.Fs, std.sys.Env, std.sys.Random, std.sys.Clock } fails { std.sys.IoError, std.Malformed } {
+    let (client, socket) = std.sim.SimNet.pair()?
+    defer std.sys.Net.close_quiet(move client)
+    std.sys.Net.set_nonblocking(client, true) ?? ()
+    std.sys.Net.set_nonblocking(socket, true) ?? ()
+    let listeners = Vec.new_linear<std.os.Fd>()
+    let sockets = Vec.new_linear<std.os.Fd>()
+    sockets.push_linear(move socket)
+    server.requests.push(move q)
+    let result = ReplySent {}
+    let wire = std.bytes.Bytes.new()
+    for _ in 0..turns {
+        let before = server.requests[0].reply.body.len()
+        if !service_clients(mut server, mut listeners, mut sockets) { result.idle += 1 }
+        let _ = try std.sys.Net.recv_upto(client, mut wire, 1048576)
+        if server.requests.is_empty() { result.ended = true; break }
+        let after = server.requests[0].reply.body.len()
+        if after < before { result.moved += after }
+        std.sys.Clock.sleep(std.time.millis(step_ms.to_i64()))
+    }
+    for fd in move listeners { std.sys.Net.close_quiet(move fd) }
+    for fd in move sockets { std.sys.Net.close_quiet(move fd) }
+    let end: u64 = 0
+    while end + 4 < wire.len() && wire.view_range(end, end + 4) != std.bytes.of_str("\r\n\r\n").view_of() { end += 1 }
+    result.head = std.text.from_utf8_slice(wire.view_range(0, end))?
+    if end + 4 <= wire.len() { result.body.push_bytes(wire.view_range(end + 4, wire.len())) }
+    result
+}
+
+priv fn reply_test_server() -> Server {
+    let server = Server { secret: "synthetic", json: true }
+    server.worlds.push(World { port: 1 })
+    server
+}
+
+priv fn reply_test_request(method: str, size: u64) -> Request {
+    let q = Request { world: 1, generation: 0 }
+    q.call.method = method.clone()
+    begin_write(mut q, Reply { body: reply_test_bytes(size) })
+    q
+}
+
+test "a large reply neither sleeps between its parts nor moves the rest" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Random.Fixed, CliTestNet } {
+        let size = 20 * REPLY_TEST_PART + 7
+        let sent = reply_test_send(mut reply_test_server(), reply_test_request("GET", size), 100)?
+        assert sent.ended
+        assert sent.body.view_of() == reply_test_bytes(size).view_of()
+        assert sent.head.contains("Content-Length: $size")
+        std.test.assert_eq("idle turns", sent.idle, 0)
+        std.test.assert_eq("bytes moved", sent.moved, 0)
+    }
+}
+
+test "every size of a reply arrives whole" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Random.Fixed, CliTestNet } {
+        for size in [0u64, 1, REPLY_TEST_PART - 1, REPLY_TEST_PART, REPLY_TEST_PART + 1, 3 * REPLY_TEST_PART] {
+            let sent = reply_test_send(mut reply_test_server(), reply_test_request("GET", size), 20)?
+            assert sent.ended
+            assert sent.body.view_of() == reply_test_bytes(size).view_of()
+        }
+        let head = reply_test_send(mut reply_test_server(), reply_test_request("HEAD", 3 * REPLY_TEST_PART), 20)?
+        assert head.ended && head.body.len() == 0
+        assert head.head.contains("Content-Length: ${3 * REPLY_TEST_PART}")
+    }
+}
+
+test "a cut and a changed byte keep their place in a large reply" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Random.Fixed, CliTestNet } {
+        let size = 3 * REPLY_TEST_PART
+        let whole = reply_test_bytes(size)
+        for at in [0u64, 1, REPLY_TEST_PART - 1, REPLY_TEST_PART, REPLY_TEST_PART + 1, 2 * REPLY_TEST_PART + 9] {
+            let cut = reply_test_request("GET", size)
+            cut.fault = Chosen { kind: "cut_after", value: at, is_under_way: true }
+            let short = reply_test_send(mut reply_test_server(), move cut, 200)?
+            assert short.ended
+            assert short.body.view_of() == whole.view_range(0, at)
+
+            let change = reply_test_request("GET", size)
+            change.fault = Chosen { kind: "change_byte", value: at, is_under_way: true }
+            let changed = reply_test_send(mut reply_test_server(), move change, 200)?
+            assert changed.ended && changed.body.len() == size
+            assert changed.body.byte(at) == 255 - whole.byte(at)
+            changed.body.set(at, whole.byte(at))
+            assert changed.body.view_of() == whole.view_of()
+        }
+    }
+}
+
+test "a slow reply keeps its order and still waits between parts" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Random.Fixed, CliTestNet } {
+        let slow = reply_test_request("GET", 100)
+        slow.fault = Chosen { kind: "bytes_per_second", value: 1000, is_under_way: true }
+        let sent = reply_test_send(mut reply_test_server(), move slow, 1000)?
+        assert sent.ended
+        assert sent.body.view_of() == reply_test_bytes(100).view_of()
+        assert sent.idle >= 50
+    }
+}
+
+test "a reply that outlives its reset ends without the rest" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Random.Fixed, CliTestNet } {
+        let q = reply_test_request("GET", 3 * REPLY_TEST_PART)
+        let server = reply_test_server()
+        server.worlds[0].generation = 1
+        let sent = reply_test_send(mut server, move q, 20)?
+        assert sent.ended && sent.head == ""
+    }
+}
+
+test "an updates stream sends every chunk once" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Random.Fixed, CliTestNet } {
+        let server = reply_test_server()
+        let q = Request { world: 1, generation: 0 }
+        q.call.method = "POST"
+        begin_write(mut q, updates_reply(mut server.worlds[0], updates_test_call("updates.open", "one", "xhr_streaming", "")))
+        let sent = reply_test_send(mut server, move q, 600, 100)?
+        assert !sent.ended
+        // One minute has the opening, `o` and a heartbeat about every five seconds.
+        let opening = "${std.text.repeat("h", 2048)}\no\n"
+        let text = sent.body.to_str()?
+        assert text.starts_with(opening)
+        let beats = (text.len() - opening.len()) / 2
+        assert beats >= 10 && beats <= 12
+        assert text == "$opening${std.text.repeat("h\n", beats)}"
+    }
+}
+
+test "a closed world still sends its whole reply" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Random.Fixed, CliTestNet } {
+        let server = reply_test_server()
+        std.sys.Env.Test.set("XDG_CACHE_HOME", "/cache")
+        server.worlds.push(World { number: 2, port: 2 })
+        let _ = save_running(2, server.secret)?
+        let q = Request { world: 2, generation: 0, phase: .Control }
+        q.call.method = "POST"
+        q.call.path = "/_putemu/close"
+        q.call.headers.insert("authorization", "Bearer synthetic")
+        let sent = reply_test_send(mut server, move q, 20)?
+        assert sent.ended && sent.head.starts_with("HTTP/1.1 200 ")
+        assert sent.head.contains("Content-Length: ${sent.body.len()}") && sent.body.len() > 0
+    }
+}

@@ -209,6 +209,7 @@ priv fn service_clients(mut s: Server, mut listeners: Vec<std.os.Fd>, mut socket
         let q = std.mem.replace(mut pending[index], Request { world: 0, generation: 0 })
         let queued = q.output.len() - q.offset
         let received = q.received
+        let sent = q.sent
         index += 1
         let keep = false
         if find_world(s, q.world) is .Some(i) {
@@ -234,7 +235,8 @@ priv fn service_clients(mut s: Server, mut listeners: Vec<std.os.Fd>, mut socket
             s.lines.push_str("${q.line}\n")
             q.line = ""
         }
-        if !keep || q.output.len() - q.offset != queued || q.received != received { progress = true }
+        // A turn can send one part and queue the next of the same size.
+        if !keep || q.output.len() - q.offset != queued || q.received != received || q.sent != sent { progress = true }
         if keep {
             sockets.push_linear(move fd)
             s.requests.push(move q)
