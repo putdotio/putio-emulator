@@ -13,18 +13,21 @@ case "$(dpkg --print-architecture)" in
   arm64) arch=aarch64-linux-gnu ;;
   *) echo 'Expected a Linux x64 or ARM64 runner' >&2; exit 1 ;;
 esac
-if ! apt-cache show clang >/dev/null 2>&1; then
+select_toolchain() {
+  for version in 21 20 19 18 17 16; do
+    if apt-get -s --no-install-recommends install "clang-$version" "lld-$version" >plan 2>diagnostic; then
+      return 0
+    fi
+  done
+  return 1
+}
+if ! select_toolchain; then
   mkdir -p lists/partial
   echo "Dir::State::lists \"$root/lists\";" >apt.conf
   export APT_CONFIG="$root/apt.conf"
   apt-get update
+  select_toolchain || { cat plan diagnostic >&2; exit 1; }
 fi
-for version in 21 20 19 18 17 16; do
-  if apt-cache show "clang-$version" >/dev/null 2>&1 && apt-cache show "lld-$version" >/dev/null 2>&1; then
-    break
-  fi
-done
-apt-get -s --no-install-recommends install "clang-$version" "lld-$version" >plan
 awk '/^Inst / {print $2}' plan >packages
 printf '%s\n' "clang-$version" "lld-$version" "libclang-common-$version-dev" >>packages
 sort -u packages | xargs apt-get download

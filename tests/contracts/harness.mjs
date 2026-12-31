@@ -3,7 +3,7 @@
 //   PUTEMU=/absolute/path/to/frozen-0.12.0/putemu node --test tests/contracts/*.test.mjs
 //   PUTILATOR=/absolute/path/to/putilator node --test tests/contracts/*.test.mjs
 //
-// PUTILATOR also accepts the local putemu alias. PUTILATOR_VERSION overrides either default.
+// PUTILATOR_VERSION applies only to PUTILATOR. PUTEMU selects the frozen baseline.
 // Set exactly one binary. Nothing is searched on PATH, built or downloaded.
 
 import assert from 'node:assert/strict'

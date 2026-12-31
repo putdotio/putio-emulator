@@ -18,14 +18,14 @@ const FORM = { 'content-type': 'application/x-www-form-urlencoded' }
 const TOKEN = 'oauth_token=putemu-token'
 const SITE = { origin: 'https://example.com' }
 /** The version that each binary under test prints. */
-const VERSIONS = { PUTEMU: '0.12.0', PUTILATOR: '0.0.0' }
+const VERSIONS = { PUTEMU: '0.12.0', PUTILATOR: process.env.PUTILATOR_VERSION ?? '0.0.0' }
 
 function binary() {
   const chosen = Object.keys(VERSIONS).filter((name) => process.env[name])
   assert.equal(chosen.length, 1, 'set exactly one of PUTILATOR or PUTEMU')
   const path = process.env[chosen[0]]
   assert.ok(isAbsolute(path), `${chosen[0]} must be an absolute path`)
-  return { path, name: basename(path), version: process.env.PUTILATOR_VERSION ?? VERSIONS[chosen[0]] }
+  return { path, name: basename(path), version: VERSIONS[chosen[0]] }
 }
 
 const utf8 = (bytes) => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes)
