@@ -1,4 +1,5 @@
 /// Stops public release text that shows something private.
+/// The host and token rules are also in tools/package/scan/scan.blood. Change both.
 namespace planner
 
 pub struct Refused {

@@ -1,4 +1,5 @@
 /// Stops a package that shows something private, needs a library it should not or misses a license.
+/// The host and token rules are also in tools/release/planner/scan.blood. Change both.
 namespace putilator_scan
 
 pub struct Refused {
