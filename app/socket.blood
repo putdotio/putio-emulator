@@ -32,7 +32,9 @@ priv fn next_output(mut w: World, mut q: Request, ms: u64) -> bool {
         }
         return q.fault.kind == "stall_after"
     }
-    if q.reply.body.len() == 0 {
+    if q.taken == q.reply.body.len() {
+        q.taken = 0
+        q.reply.body.clear()
         if q.stream_done { return false }
         let .Some(connection) = std.mem.replace(mut q.reply.updates, .None) else { return false }
         settle_transfers(mut w, q.call.now, q.call.micros)
@@ -43,7 +45,7 @@ priv fn next_output(mut w: World, mut q: Request, ms: u64) -> bool {
         if chunk.text.is_empty() { q.wake = ms + 100; return !chunk.close }
         q.reply.body.push_str(chunk.text)
     }
-    let n = std.num.min(65536u64, q.reply.body.len())
+    let n = std.num.min(65536u64, q.reply.body.len() - q.taken)
     if bounded {
         n = std.num.min(n, limit - q.sent)
     } else if q.fault.kind == "bytes_per_second" && limit != 0 {
@@ -56,8 +58,8 @@ priv fn next_output(mut w: World, mut q: Request, ms: u64) -> bool {
         q.wake = ms + size * 1000 / limit
         n = std.num.min(n, size)
     }
-    q.output.push_bytes(q.reply.body.view_range(0, n))
-    q.reply.body.consume(n)
+    q.output.push_bytes(q.reply.body.view_range(q.taken, q.taken + n))
+    q.taken += n
     if q.fault.kind == "change_byte" && limit >= q.sent && limit - q.sent < n {
         acted(mut w, mut q)
         let index = limit - q.sent
