@@ -19,8 +19,9 @@ test a put.io client without an account or a network connection.
 [Build Putilator locally](CONTRIBUTING.md#run-locally) and run `putilator start`.
 To putilate a test, point the client at the address it prints.
 
-The last published version is 0.12.0. It has the old name `putemu` everywhere:
-in the command, in `/_putemu/`, in `putemu-token` and in the error codes.
+The last published version is 0.12.0, and its name is still `putemu`. Wherever
+this page says `putilator`, use `putemu` with it: in commands, addresses, the
+token, the password and the reset key. Its error codes start with `PUTEMU`.
 
 ```bash
 brew install putdotio/tap/putemu
