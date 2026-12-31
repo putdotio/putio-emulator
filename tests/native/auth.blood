@@ -1,0 +1,312 @@
+/// Authentication and token contract cases ported from tests/contracts/auth.test.mjs.
+namespace putilator_native
+
+pub const AUTH_LIST_PATH: str = "/v2/files/list"
+pub const AUTH_LOGIN_PATH: str = "/v2/oauth2/authorizations/clients/7?client_name=Contract"
+
+pub fn auth_login_reply(mut world: World, view: AccountView, user: str, password: str) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    account_send(mut world, view, "PUT", AUTH_LOGIN_PATH, [("authorization", account_basic(user, password))], .None)?
+}
+
+pub fn auth_login_token(mut world: World, view: AccountView, user: str, password: str) -> str needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let value = account_ok_value(auth_login_reply(mut world, view, user, password)?, "login")?
+    account_string(account_field(value, "access_token")?)?
+}
+
+pub fn auth_device_code(mut world: World, view: AccountView) -> str needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let value = account_ok_value(account_get(mut world, view, "/v2/oauth2/oob/code?app_id=7&client_name=TV", .None)?, "device code")?
+    let code = account_string(account_field(value, "code")?)?
+    if code.len() != 6 { fail Failed { message: "a device code is not six letters: $code" } }
+    for i in 0..code.len() {
+        let b = code.byte(i)
+        if b < 'A' || b > 'Z' { fail Failed { message: "a device code has a non-letter: $code" } }
+    }
+    code
+}
+
+pub fn auth_check_code(mut world: World, view: AccountView, code: str) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    account_get(mut world, view, "/v2/oauth2/oob/code/${code}", .None)?
+}
+
+pub fn auth_oauth_token_is_null(reply: Reply) -> bool fails { Failed } {
+    account_field(account_reply_value(reply)?, "oauth_token")?.is_null()
+}
+
+pub fn auth_sessions_count(mut world: World, view: AccountView) -> u64 needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let clients = account_field(account_ok_value(account_get(mut world, view, "/v2/oauth/clients", .Some(view.token.clone()))?, "sessions")?, "clients")?
+    if !clients.is_array() { fail Failed { message: "clients is not an array" } }
+    clients.len()
+}
+
+priv fn auth_wait_media_content_401(mut world: World, view: AccountView) -> () needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let end = std.sys.Clock.now() + DEADLINE_NS
+    while true {
+        let requests = account_field(account_ok_value(account_control_ok(mut world, view, "GET", "log", .None)?, "log")?, "requests")?
+        for i in 0..requests.len() {
+            let entry = account_index(requests, i)?
+            match account_optional_string_value(entry, "operation")? {
+                .Some(name) if name == "media.content" => {
+                    let status = entry.get("status") ?? std.json.Value.Null
+                    if !status.is_null() && account_u64(status)? == 401 { return }
+                },
+                _ => {},
+            }
+        }
+        if std.sys.Clock.now() >= end { fail Failed { message: "the log entry never happened" } }
+        std.sys.Clock.sleep(std.time.nanos(5_000_000))
+    }
+}
+
+priv fn auth_case_only_a_known_token_opens_the_account(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    try {
+        if view.token != "putemu-token" { fail Failed { message: "the default token changed" } }
+        account_expect_refused(account_get(mut world, view, AUTH_LIST_PATH, .None)?, 401, "Unauthorized")?
+        let bad: Vec<str> = ["nope", "", "${view.token}x", std.text.ascii_upper_str(view.token), view.secret.clone()]
+        for token in bad {
+            account_expect_refused(account_get(mut world, view, AUTH_LIST_PATH, .Some(token.clone()))?, 401, "Unauthorized")?
+            if account_scope(mut world, view, token)?.is_some() { fail Failed { message: "a bad token validated" } }
+        }
+        account_expect_refused(account_post(mut world, view, "/v2/files/${ACCOUNT_VIDEO}/start-from/set", .Some(r#"{"time":30}"#), .Some("nope"))?, 401, "Unauthorized")?
+        if account_position(mut world, view)? != 0 { fail Failed { message: "a bad token changed the position" } }
+        for scheme in ["Bearer", "bearer", "token"] {
+            let reply = account_send(mut world, view, "GET", AUTH_LIST_PATH, [("authorization", "${scheme} ${view.token}")], .None)?
+            if reply.status != 200 { fail Failed { message: "the $scheme scheme returned ${reply.status}" } }
+        }
+        account_expect_status(account_get(mut world, view, "${AUTH_LIST_PATH}?oauth_token=${view.token}", .None)?, 200, "query token")?
+        account_expect_refused(account_get(mut world, view, "${AUTH_LIST_PATH}?oauth_token=${view.token}", .Some("nope"))?, 401, "Unauthorized")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+priv fn auth_case_a_token_opens_only_its_own_world(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let second = account_world(mut world, view, "{}")?
+        if second.token == view.token { fail Failed { message: "two worlds share a token" } }
+        account_expect_status(account_get(mut world, view, AUTH_LIST_PATH, .Some(view.token.clone()))?, 200, "first world token")?
+        account_expect_refused(account_get(mut world, view, AUTH_LIST_PATH, .Some(second.token.clone()))?, 401, "Unauthorized")?
+        account_expect_status(account_get(mut world, second, AUTH_LIST_PATH, .Some(second.token.clone()))?, 200, "second world token")?
+        account_expect_refused(account_get(mut world, second, AUTH_LIST_PATH, .Some(view.token.clone()))?, 401, "Unauthorized")?
+        let _ = account_post(mut world, second, "/v2/files/${ACCOUNT_VIDEO}/start-from/set", .Some(r#"{"time":30}"#), .Some(second.token.clone()))?
+        if account_position(mut world, view)? != 0 || account_position(mut world, second)? != 30 { fail Failed { message: "the positions are wrong" } }
+        account_reset(mut world, view)?
+        if account_position(mut world, second)? != 30 { fail Failed { message: "resetting the first world changed the second" } }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+priv fn auth_case_a_download_token_opens_content_and_nothing_else(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let info = account_field(account_ok_value(account_get(mut world, view, "/v2/account/info?download_token=1", .Some(view.token.clone()))?, "account info")?, "info")?
+        let token = account_string(account_field(info, "download_token")?)?
+        if token == view.token { fail Failed { message: "the download token equals the account token" } }
+        let stream = account_get(mut world, view, "/v2/files/${ACCOUNT_VIDEO}/stream", .Some(token.clone()))?
+        account_expect_status(stream, 302, "stream")?
+        account_expect_status(account_get(mut world, view, account_path(view, reply_header(stream, "location"))?, .None)?, 200, "content")?
+        account_expect_refused(account_get(mut world, view, AUTH_LIST_PATH, .Some(token.clone()))?, 401, "invalid_scope")?
+        account_expect_refused(account_get(mut world, view, "/v2/account/info", .Some(token.clone()))?, 401, "invalid_scope")?
+        account_expect_refused(account_post(mut world, view, "/v2/files/${ACCOUNT_VIDEO}/start-from/set", .Some(r#"{"time":30}"#), .Some(token.clone()))?, 401, "invalid_scope")?
+        account_expect_refused(account_get(mut world, view, "/v2/public_share", .Some(token.clone()))?, 401, "invalid_scope")?
+        if account_scope(mut world, view, token)?.is_some() { fail Failed { message: "the download token validated as an account token" } }
+        if account_position(mut world, view)? != 0 { fail Failed { message: "the download token changed the position" } }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+priv fn auth_case_a_device_code_gives_one_token_once_and_only_after_approval(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let code = auth_device_code(mut world, view)?
+        let other = auth_device_code(mut world, view)?
+        if code == other { fail Failed { message: "two device codes are equal" } }
+        if !auth_oauth_token_is_null(auth_check_code(mut world, view, code)?)? { fail Failed { message: "an unapproved code has a token" } }
+        account_expect_refused(account_post(mut world, view, "/v2/oauth2/oob/code", .Some("{\"code\":\"$code\"}"), .None)?, 401, "Unauthorized")?
+        if !auth_oauth_token_is_null(auth_check_code(mut world, view, code)?)? { fail Failed { message: "nobody approved it, yet it has a token" } }
+        let _ = account_control_ok(mut world, view, "POST", "approve", .Some("{\"code\":\"$code\"}"))?
+        let approved = account_reply_value(auth_check_code(mut world, view, code)?)?
+        let token = account_string(account_field(approved, "oauth_token")?)?
+        if !account_scope_is(account_scope(mut world, view, token)?, "default") { fail Failed { message: "the approved device token has the wrong scope" } }
+        account_expect_status(account_get(mut world, view, AUTH_LIST_PATH, .Some(token.clone()))?, 200, "approved list")?
+        account_expect_refused(auth_check_code(mut world, view, code)?, 404, "NotFound")?
+        if !auth_oauth_token_is_null(auth_check_code(mut world, view, other)?)? { fail Failed { message: "the other device did not stay waiting" } }
+        account_reset(mut world, view)?
+        account_expect_refused(account_get(mut world, view, AUTH_LIST_PATH, .Some(token))?, 401, "Unauthorized")?
+        account_expect_refused(auth_check_code(mut world, view, other)?, 404, "NotFound")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+priv fn auth_case_a_device_code_ends_after_exactly_one_hour(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    try {
+        account_clock(mut world, view, "2030-01-01T12:00:00Z")?
+        let early = auth_device_code(mut world, view)?
+        let late = auth_device_code(mut world, view)?
+        let approved = auth_device_code(mut world, view)?
+        let _ = account_control_ok(mut world, view, "POST", "approve", .Some("{\"code\":\"$approved\"}"))?
+        account_clock(mut world, view, "2030-01-01T12:59:59Z")?
+        let _ = account_control_ok(mut world, view, "POST", "approve", .Some("{\"code\":\"$early\"}"))?
+        let token = account_string(account_field(account_reply_value(auth_check_code(mut world, view, early)?)?, "oauth_token")?)?
+        if !account_scope_is(account_scope(mut world, view, token)?, "default") { fail Failed { message: "a code approved before an hour did not sign in" } }
+        account_clock(mut world, view, "2030-01-01T13:00:00Z")?
+        account_expect_refused(auth_check_code(mut world, view, late)?, 404, "NotFound")?
+        account_expect_refused(auth_check_code(mut world, view, approved)?, 404, "NotFound")?
+        let control = account_send(mut world, view, "POST", "/_putemu/approve", account_bearer(view.secret), .Some("{\"code\":\"$late\"}"))?
+        if control.status != 400 { fail Failed { message: "approving an expired code returned ${control.status}" } }
+        account_expect_refused(account_post(mut world, view, "/v2/oauth2/oob/code", .Some("{\"code\":\"$late\"}"), .Some(view.token.clone()))?, 404, "NotFound")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+priv fn auth_case_a_password_signs_in_only_when_both_parts_are_right(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    try {
+        for pair in [("robin", "nope"), ("kim", ACCOUNT_PASSWORD), ("", ACCOUNT_PASSWORD), ("robin", "")] {
+            let reply = auth_login_reply(mut world, view, pair.0, pair.1)?
+            account_expect_refused(reply, 401, "Unauthorized")?
+            if !account_field_is_absent(reply_text(reply), "access_token")? { fail Failed { message: "a refused login returned an access_token" } }
+        }
+        account_expect_refused(account_send(mut world, view, "PUT", "/v2/oauth2/authorizations/clients/7", [], .None)?, 401, "Unauthorized")?
+        account_expect_refused(account_send(mut world, view, "PUT", "/v2/oauth2/authorizations/clients/7", [("authorization", "Basic !")], .None)?, 401, "Unauthorized")?
+        account_expect_refused(account_send(mut world, view, "PUT", "/v2/oauth2/authorizations/clients/7", account_bearer(view.token), .None)?, 401, "Unauthorized")?
+        if auth_sessions_count(mut world, view)? != 1 { fail Failed { message: "a refused login left a session" } }
+        for user in ["robin", "robin@example.com"] {
+            let token = auth_login_token(mut world, view, user, ACCOUNT_PASSWORD)?
+            if !account_scope_is(account_scope(mut world, view, token)?, "default") { fail Failed { message: "a password login has the wrong scope" } }
+        }
+        if auth_sessions_count(mut world, view)? != 3 { fail Failed { message: "the successful logins did not add two sessions" } }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+priv fn auth_case_a_password_alone_opens_nothing_when_two_factor_is_on(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    try {
+        account_expect_refused(account_post(mut world, view, ACCOUNT_SETTINGS_PATH, .Some(r#"{"two_factor_enabled":{"enable":true,"code":"000000"}}"#), .Some(view.token.clone()))?, 400, "invalid_code")?
+        account_expect_status(account_post(mut world, view, ACCOUNT_SETTINGS_PATH, .Some(r#"{"two_factor_enabled":{"enable":true,"code":"123456"}}"#), .Some(view.token.clone()))?, 200, "enable two-factor")?
+        let half = auth_login_token(mut world, view, "robin", ACCOUNT_PASSWORD)?
+        if !account_scope_is(account_scope(mut world, view, half)?, "two_factor") { fail Failed { message: "the half token does not have the two_factor scope" } }
+        for path in [AUTH_LIST_PATH, "/v2/account/info", "/v2/two_factor/recovery_codes", "/v2/files/${ACCOUNT_VIDEO}/stream"] {
+            account_expect_refused(account_get(mut world, view, path, .Some(half.clone()))?, 401, "invalid_scope")?
+        }
+        account_expect_refused(account_post(mut world, view, "/v2/files/${ACCOUNT_VIDEO}/start-from/set", .Some(r#"{"time":30}"#), .Some(half.clone()))?, 401, "invalid_scope")?
+        if account_position(mut world, view)? != 0 { fail Failed { message: "a half token changed the position" } }
+        account_expect_refused(account_verify_code(mut world, view, .Some(half.clone()), "000000")?, 400, "invalid_code")?
+        account_expect_refused(account_verify_code(mut world, view, .Some(half.clone()), "")?, 400, "invalid_code")?
+        account_expect_refused(account_verify_code(mut world, view, .None, "123456")?, 401, "invalid_scope")?
+        if !account_scope_is(account_scope(mut world, view, half)?, "two_factor") { fail Failed { message: "a failed verify changed the half token" } }
+        let whole = account_string(account_field(account_ok_value(account_verify_code(mut world, view, .Some(half.clone()), "123456")?, "verify")?, "token")?)?
+        if whole == half { fail Failed { message: "verifying returned the same half token" } }
+        if !account_scope_is(account_scope(mut world, view, whole)?, "default") { fail Failed { message: "the whole token has the wrong scope" } }
+        if account_scope(mut world, view, half)?.is_some() { fail Failed { message: "the first token is still valid" } }
+        account_expect_refused(account_verify_code(mut world, view, .Some(half), "123456")?, 401, "invalid_scope")?
+        let codes = account_recovery_codes(mut world, view, "GET", "")?
+        if codes.len() == 0 { fail Failed { message: "there are no recovery codes" } }
+        let second = auth_login_token(mut world, view, "robin", ACCOUNT_PASSWORD)?
+        account_expect_status(account_verify_code(mut world, view, .Some(second), codes[0].code.clone())?, 200, "recovery code")?
+        let third = auth_login_token(mut world, view, "robin", ACCOUNT_PASSWORD)?
+        account_expect_refused(account_verify_code(mut world, view, .Some(third.clone()), codes[0].code.clone())?, 400, "code_not_found")?
+        if !account_scope_is(account_scope(mut world, view, third)?, "two_factor") { fail Failed { message: "the third half token lost its scope" } }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+priv fn auth_case_signing_out_ends_that_token_and_leaves_the_others(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let one = auth_login_token(mut world, view, "robin", ACCOUNT_PASSWORD)?
+        let two = auth_login_token(mut world, view, "robin", ACCOUNT_PASSWORD)?
+        let three = auth_login_token(mut world, view, "robin", ACCOUNT_PASSWORD)?
+        account_expect_status(account_post(mut world, view, "/v2/oauth/grants/logout", .None, .Some(one.clone()))?, 200, "logout")?
+        account_expect_refused(account_get(mut world, view, AUTH_LIST_PATH, .Some(one.clone()))?, 401, "Unauthorized")?
+        account_expect_status(account_get(mut world, view, AUTH_LIST_PATH, .Some(two.clone()))?, 200, "other token")?
+        let clients = account_field(account_ok_value(account_get(mut world, view, "/v2/oauth/clients", .Some(two.clone()))?, "clients")?, "clients")?
+        let active_count: u64 = 0
+        let own_id: u64 = 0
+        for i in 0..clients.len() {
+            let item = account_index(clients, i)?
+            if account_bool(account_field(item, "active")?)? {
+                active_count += 1
+                own_id = account_u64(account_field(item, "id")?)?
+            }
+        }
+        if active_count != 1 { fail Failed { message: "the active client count is $active_count" } }
+        account_expect_status(account_post(mut world, view, "/v2/oauth/clients/${own_id}/delete", .None, .Some(view.token.clone()))?, 200, "delete own client")?
+        account_expect_refused(account_get(mut world, view, AUTH_LIST_PATH, .Some(two.clone()))?, 401, "Unauthorized")?
+        account_expect_status(account_post(mut world, view, "/v2/oauth/clients/delete-all", .None, .Some(three.clone()))?, 200, "delete-all")?
+        if !account_scope_is(account_scope(mut world, view, three)?, "default") { fail Failed { message: "delete-all ended the current token" } }
+        if account_scope(mut world, view, view.token)?.is_some() { fail Failed { message: "delete-all kept the original token" } }
+        let next = auth_login_token(mut world, view, "robin", ACCOUNT_PASSWORD)?
+        if next == one || next == two || next == three { fail Failed { message: "a new login repeated an old token" } }
+        account_reset(mut world, view)?
+        if !account_scope_is(account_scope(mut world, view, view.token)?, "default") { fail Failed { message: "reset did not restore the original token" } }
+        if account_scope(mut world, view, three)?.is_some() { fail Failed { message: "a login token survived reset" } }
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+priv fn auth_case_expired_download_links_stay_refused_until_a_reset(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let video_path = account_path(view, view.video)?
+        account_expect_status(account_get(mut world, view, video_path, .None)?, 200, "initial video")?
+        let tokens: Vec<str> = []
+        let info = account_field(account_ok_value(account_get(mut world, view, "/v2/account/info?download_token=1", .Some(view.token.clone()))?, "info")?, "info")?
+        tokens.push(account_string(account_field(info, "download_token")?)?)
+        for _ in 0..2 {
+            let _ = account_control_ok(mut world, view, "POST", "links/expire", .None)?
+            let reply = account_field(account_ok_value(account_get(mut world, view, "/v2/account/info?download_token=1", .Some(view.token.clone()))?, "info")?, "info")?
+            tokens.push(account_string(account_field(reply, "download_token")?)?)
+        }
+        if tokens.len() != 3 || tokens[0] == tokens[1] || tokens[0] == tokens[2] || tokens[1] == tokens[2] {
+            fail Failed { message: "expiring links did not make three different tokens" }
+        }
+        account_expect_refused(account_get(mut world, view, video_path, .None)?, 401, "Unauthorized")?
+        account_expect_refused(account_get(mut world, view, "/v2/files/${ACCOUNT_VIDEO}/stream", .Some(tokens[0].clone()))?, 401, "Unauthorized")?
+        account_expect_refused(account_get(mut world, view, "/v2/files/${ACCOUNT_VIDEO}/stream", .Some(tokens[1].clone()))?, 401, "Unauthorized")?
+        account_expect_status(account_get(mut world, view, "/v2/files/${ACCOUNT_VIDEO}/stream", .Some(tokens[2].clone()))?, 302, "current token")?
+        account_expect_status(account_get(mut world, view, AUTH_LIST_PATH, .Some(view.token.clone()))?, 200, "account stays signed in")?
+        account_reset(mut world, view)?
+        account_expect_status(account_get(mut world, view, video_path, .None)?, 200, "video after reset")?
+        account_expect_refused(account_get(mut world, view, "/v2/files/${ACCOUNT_VIDEO}/stream", .Some(tokens[2].clone()))?, 401, "Unauthorized")?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}
+
+priv fn auth_case_links_that_expire_while_a_content_request_is_held_are_refused(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let _ = account_control_ok(mut world, view, "POST", "fault", .Some(r#"{"operation":"media.content","effect":"hold","times":1}"#))?
+        let held = begin(world, "GET", account_path(view, view.video)?, [], [])?
+        let outcome: Result<Reply, Failed> = try {
+            wait_fault_waiting(world, "media.content", 1)?
+            let _ = account_control_ok(mut world, view, "POST", "links/expire", .None)?
+            if connection_has_bytes(mut held, 25_000_000)? { fail Failed { message: "the held request replied before release" } }
+            if release(world, "media.content")? == 0 { fail Failed { message: "the held request was not released" } }
+            .Ok(connection_finish(mut held, DEADLINE_NS)?)
+        } catch {
+            Failed { message } => .Err(Failed { message }),
+        }
+        connection_close(move held)
+        match outcome {
+            .Ok(reply) => {
+                account_expect_refused(reply, 401, "Unauthorized")?
+                auth_wait_media_content_401(mut world, view)?
+                .Ok(())
+            },
+            .Err(Failed { message }) => .Err(Failed { message }),
+        }
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+}

@@ -1,0 +1,69 @@
+namespace putilator_native
+
+test "account::rejects_an_invalid_callback_without_changing_settings" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-account", [], { mut world, view => account_case_rejects_an_invalid_callback(mut world, view) }) }
+}
+
+test "account::signs_in_with_the_one_password" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-account", [], { mut world, view => account_case_signs_in_with_the_one_password(mut world, view) }) }
+}
+
+test "account::asks_for_a_code_after_two_factor_is_on" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-account", [], { mut world, view => account_case_asks_for_a_code_after_two_factor_is_on(mut world, view) }) }
+}
+
+test "account::a_new_password_signs_in_and_signs_others_out" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-account", [], { mut world, view => account_case_a_new_password_signs_in_and_signs_others_out(mut world, view) }) }
+}
+
+test "account::lists_and_ends_sessions" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-account", [], { mut world, view => account_case_lists_and_ends_sessions(mut world, view) }) }
+}
+
+test "account::an_invalid_history_flag_does_not_erase_events" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-account", [], { mut world, view => account_case_an_invalid_history_flag_does_not_erase_events(mut world, view) }) }
+}
+
+test "account::history_pages_survive_removing_the_boundary_event" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-account", [], { mut world, view => account_case_history_pages_survive_removing_the_boundary_event(mut world, view) }) }
+}
+
+test "account::clears_only_what_the_client_names" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-account", [], { mut world, view => account_case_clears_only_what_the_client_names(mut world, view) }) }
+}
+
+test "account::refuses_a_setting_that_it_would_drop" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-account", [], { mut world, view => account_case_refuses_a_setting_that_it_would_drop(mut world, view) }) }
+}
+
+test "account::a_code_gives_its_token_once_also_when_the_reply_gets_lost" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-account", ["--approve-codes"], { mut world, view => account_case_a_code_gives_its_token_once_also_when_the_reply_gets_lost(mut world, view) }) }
+}
+
+test "account::a_code_ends_after_an_hour" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-account", [], { mut world, view => account_case_a_code_ends_after_an_hour(mut world, view) }) }
+}
+
+test "account::a_code_needs_an_app" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-account", [], { mut world, view => account_case_a_code_needs_an_app(mut world, view) }) }
+}
+
+test "config::saves_the_whole_config" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-account", [], { mut world, view => account_case_config_saves_the_whole_config(mut world, view) }) }
+}
+
+test "situations::an_expired_account_loses_its_files_soon" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-account", ["--situation", "expired-account"], { mut world, view => account_case_an_expired_account_loses_its_files_soon(mut world, view) }) }
+}
+
+test "situations::a_lost_file_shows_in_lists_but_has_no_content" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-account", [], { mut world, view => account_case_a_lost_file_shows_in_lists_but_has_no_content(mut world, view) }) }
+}
+
+test "situations::one_503_comes_back_after_a_reset" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-account", [], { mut world, view => account_case_one_503_comes_back_after_a_reset(mut world, view) }) }
+}
+
+test "situations::a_situation_comes_from_a_file_or_from_a_test" {
+    provide { ContractHost } { assert_account_scenario_plain({ => account_case_situation_comes_from_a_file_or_from_a_test() }) }
+}

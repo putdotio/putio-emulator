@@ -1,8 +1,8 @@
-# Native contract harness prototype
+# Native contract tests
 
-A Node-free Blood prototype for running a small black-box contract subset against
-a real loopback emulator. It is intentionally separate from `tests/contracts`
-and `tests/wire`; those suites stay unchanged.
+Blood runs these black-box tests against a real loopback emulator. The account
+and authentication tests use separate homes, multiple worlds and a controlled
+clock to check settings, history, sessions, device codes and download links.
 
 ## Run
 
@@ -50,10 +50,10 @@ checks. Nothing is searched on `PATH`, built or downloaded.
 
 ## Known blockers and gaps
 
-- Only the two journeys above are ported. The rest of `tests/contracts` and
-  `tests/wire` (Tear replay identity, seeds, shrinking, coverage, mutations,
-  multipart forms, WebSocket/SockJS updates, CLI child runs, wire scenarios)
-  is not part of this prototype.
+- The emulator does not model limits on repeated wrong passwords or codes.
+- Account tokens have no expiry in the emulator. The tests cover revocation
+  and reset.
+- Whether a password reset ends other sessions is unverified against put.io.
 - The harness speaks a small hand-written HTTP subset. It does not implement
   `100-continue` request bodies, chunked request bodies, binary reply
   fixtures, redirects, or a general `World.begin(..., late)` body pump.
@@ -61,9 +61,7 @@ checks. Nothing is searched on `PATH`, built or downloaded.
   and clean up before the test asserts. An unexpected trap inside the harness
   itself would still need the test runner or an external supervisor to kill a
   child that never reached cleanup.
-- The test assumes the sample world's video ID `1001` and the default folder
-  `101`; it does not parse file IDs from `started.video` or create a new world
-  with `POST /_putemu/world`.
+- The two journeys use the sample world's video ID `1001` and folder `101`.
 - It targets POSIX host layers (`SystemEnv`, `SystemFs`, `SystemStdio`,
   `SystemProcess`, `Clock.Live`, `Net.Live`) and uses SIGTERM; Windows process
   cleanup and non-loopback network behavior are not covered.

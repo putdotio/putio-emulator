@@ -27,6 +27,11 @@ done
     ln -s putilator "$work/putemu"
 )
 (
+    cd tests/mutations
+    "$BLOOD" check --offline --frozen
+    "$BLOOD" lint --frozen
+)
+(
     cd tests/native
     "$BLOOD" check --offline --frozen
     "$BLOOD" lint --frozen
