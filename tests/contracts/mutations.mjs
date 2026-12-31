@@ -8,8 +8,6 @@ import { join } from 'node:path'
 const defects = [
   ['updates', '\\"websocket\\":false', '\\"websocket\\":true',
     'updates::says_that_there_is_no_web_socket'],
-  ['request', '"it has more than 1048576 bytes"', '"unknown size"',
-    'records::a_record_says_why_its_body_is_missing'],
 ]
 const source = new URL('../../app/', import.meta.url)
 const folder = mkdtempSync(join(tmpdir(), 'putilator-contracts-'))

@@ -1,0 +1,129 @@
+namespace putilator_native
+
+test "cli::prints_its_version" {
+    provide { ContractHost } { check_scenario(cli_test_prints_its_version()) }
+}
+
+test "cli::starts_with_a_link_to_a_video" {
+    provide { ContractHost } { check_scenario(cli_test_starts_with_a_link_to_a_video()) }
+}
+
+test "cli::says_when_nothing_runs_on_the_port" {
+    provide { ContractHost } { check_scenario(cli_test_says_when_nothing_runs_on_the_port()) }
+}
+
+test "cli::a_device_signs_in_after_approval" {
+    provide { ContractHost } { check_scenario(cli_test_a_device_signs_in_after_approval()) }
+}
+
+test "cli::can_approve_every_device_by_itself" {
+    provide { ContractHost } { check_scenario(cli_test_can_approve_every_device_by_itself()) }
+}
+
+test "cli::reports_what_it_does_not_know" {
+    provide { ContractHost } { check_scenario(cli_test_reports_what_it_does_not_know()) }
+}
+
+test "cli::controls_need_the_secret_and_refuse_web_pages" {
+    provide { ContractHost } { check_scenario(cli_test_controls_need_the_secret_and_refuse_web_pages()) }
+}
+
+test "cli::changes_a_config_value_with_put_and_delete" {
+    provide { ContractHost } { check_scenario(cli_test_changes_a_config_value_with_put_and_delete()) }
+}
+
+test "cli::lists_the_options_of_the_address_and_the_form" {
+    provide { ContractHost } { check_scenario(cli_test_lists_the_options_of_the_address_and_the_form()) }
+}
+
+test "cli::reports_a_body_that_it_does_not_read" {
+    provide { ContractHost } { check_scenario(cli_test_reports_a_body_that_it_does_not_read()) }
+}
+
+test "cli::a_start_that_nobody_reads_leaves_nothing_behind" {
+    provide { ContractHost } { check_scenario(cli_test_a_start_that_nobody_reads_leaves_nothing_behind()) }
+}
+
+test "cli::every_command_ends_quietly_when_nobody_reads_its_output" {
+    provide { ContractHost } { check_scenario(cli_test_every_command_ends_quietly_when_nobody_reads_its_output()) }
+}
+
+test "cli::start_answers_and_ends_when_its_reader_leaves" {
+    provide { ContractHost } { check_scenario(cli_test_start_answers_and_ends_when_its_reader_leaves()) }
+}
+
+test "cli::answers_when_nobody_reads_its_output" {
+    provide { ContractHost } { check_scenario(cli_test_answers_when_nobody_reads_its_output()) }
+}
+
+test "worlds::a_world_has_its_own_address_token_and_data" {
+    provide { ContractHost } { check_scenario(cli_test_a_world_has_its_own_address_token_and_data()) }
+}
+
+test "worlds::a_code_works_only_in_its_own_world" {
+    provide { ContractHost } { check_scenario(cli_test_a_code_works_only_in_its_own_world()) }
+}
+
+test "worlds::a_fault_and_the_log_stay_in_their_world" {
+    provide { ContractHost } { check_scenario(cli_test_a_fault_and_the_log_stay_in_their_world()) }
+}
+
+test "worlds::the_command_makes_a_world" {
+    provide { ContractHost } { check_scenario(cli_test_the_command_makes_a_world()) }
+}
+
+test "worlds::a_closed_world_leaves_nothing_behind" {
+    provide { ContractHost } { check_scenario(cli_test_a_closed_world_leaves_nothing_behind()) }
+}
+
+test "worlds::a_close_that_began_before_a_reset_closes_nothing" {
+    provide { ContractHost } { check_scenario(cli_test_a_close_that_began_before_a_reset_closes_nothing()) }
+}
+
+test "worlds::a_port_is_free_as_soon_as_its_world_closes" {
+    provide { ContractHost } { check_scenario(cli_test_a_port_is_free_as_soon_as_its_world_closes()) }
+}
+
+test "worlds::stopping_ends_every_world_and_leaves_no_file" {
+    provide { ContractHost } { check_scenario(cli_test_stopping_ends_every_world_and_leaves_no_file()) }
+}
+
+test "records::a_world_records_only_when_a_test_asks" {
+    provide { ContractHost } { check_scenario(cli_test_a_world_records_only_when_a_test_asks()) }
+}
+
+test "records::a_token_from_elsewhere_stays_secret" {
+    provide { ContractHost } { check_scenario(cli_test_a_token_from_elsewhere_stays_secret()) }
+}
+
+test "records::a_record_shows_which_link_a_client_used" {
+    provide { ContractHost } { check_scenario(cli_test_a_record_shows_which_link_a_client_used()) }
+}
+
+test "records::a_record_says_why_its_body_is_missing" {
+    provide { ContractHost } { check_scenario(cli_test_a_record_says_why_its_body_is_missing()) }
+}
+
+test "records::records_have_a_limit" {
+    provide { ContractHost } { check_scenario(cli_test_records_have_a_limit()) }
+}
+
+test "visitors::another_website_changes_nothing_and_leaves_no_trace" {
+    provide { ContractHost } { check_scenario(cli_test_another_website_changes_nothing_and_leaves_no_trace()) }
+}
+
+test "visitors::another_website_gets_no_permission_to_read" {
+    provide { ContractHost } { check_scenario(cli_test_another_website_gets_no_permission_to_read()) }
+}
+
+test "visitors::large_requests_leave_a_small_log" {
+    provide { ContractHost } { check_scenario(cli_test_large_requests_leave_a_small_log()) }
+}
+
+test "visitors::a_config_has_an_end" {
+    provide { ContractHost } { check_scenario(cli_test_a_config_has_an_end()) }
+}
+
+test "visitors::a_request_cannot_write_to_the_terminal" {
+    provide { ContractHost } { check_scenario(cli_test_a_request_cannot_write_to_the_terminal()) }
+}
