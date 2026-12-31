@@ -103,6 +103,7 @@ test('release::plan::only_a_change_of_the_program_makes_a_release', t => {
   const { root, commit } = history(t)
   const last = { version: '0.1.0', commit: commit(['app/main.blood'], 'feat: start') }
   commit(['tools/compare/tool.blood'], 'feat: compare more')
+  commit(['tools/embed/main.blood', 'tools/embed/unicode.blood'], 'feat: generate embedded assets')
   commit(['app/main.blood'], 'refactor: move code')
   commit(['app/files_tests.blood'], 'fix: ask more')
   commit(['app/package.lock'], 'fix: pin again')
@@ -120,8 +121,7 @@ test('release::plan::only_a_change_of_the_program_makes_a_release', t => {
 test('each part of the program makes a release', t => {
   const { root, commit } = history(t)
   let last = commit(['README.md'], 'docs: start')
-  for (const file of ['app/api.blood', 'assets/icon.png', 'situations/one.json',
-    'tools/embed/main.blood', 'tools/embed/unicode.blood', 'tools/release/putemu.rb']) {
+  for (const file of ['app/api.blood', 'assets/icon.png', 'situations/one.json', 'tools/release/putemu.rb']) {
     const now = commit([file], 'fix: end a reply')
     assert.equal(next(root, { version: '1.0.0', commit: last })?.version, '1.0.1', file)
     last = now
