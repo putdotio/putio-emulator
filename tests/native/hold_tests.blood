@@ -1,0 +1,424 @@
+namespace putilator_native
+
+const HOLD_SET_POSITION: str = "files.start-from.set"
+const HOLD_CREATE_LINK: str = "sharing.links.create"
+
+priv fn hold_fault(
+    mut world: World,
+    view: AccountView,
+    operation: str,
+    effect: str,
+    times: Option<u64>,
+) -> () needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    faults_set_fault(mut world, view, operation, "\"$effect\"", times)?
+}
+
+priv fn hold_state(mut world: World, view: AccountView, operation: str) -> u64 needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    if operation == HOLD_SET_POSITION {
+        return account_position(mut world, view)?
+    }
+    faults_links_count(mut world, view)?
+}
+
+priv fn hold_begin(view: AccountView, operation: str) -> FaultsStream needs { std.sys.Net } fails { Failed } {
+    if operation == HOLD_SET_POSITION {
+        return faults_begin_position(view, 30)?
+    }
+    let headers = account_bearer(view.token)
+    let empty: [u8] = []
+    faults_stream_open(view, "POST", "/v2/public_share/1001", headers, empty)?
+}
+
+priv fn hold_run_end_case(
+    mut world: World,
+    view: AccountView,
+    operation: str,
+    effect: str,
+    end: str,
+) -> () needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let old: u64 = 0
+    let changed: u64 = if operation == HOLD_SET_POSITION { 30 } else { 1 }
+    let meanwhile = if effect == "hold" { old } else { changed }
+    account_reset(mut world, view)?
+    let before = hold_state(mut world, view, operation)?
+    faults_check(before == old, "${end}: the state before the write is $before")?
+    hold_fault(mut world, view, operation, effect, .Some(1))?
+    let held = hold_begin(view, operation)?
+    defer faults_stream_close(mut held)
+    faults_wait_waiting(mut world, view, operation, 1)?
+    let during = hold_state(mut world, view, operation)?
+    faults_check(during == meanwhile, "${end}: the state while it waits is $during")?
+    faults_check(!faults_stream_settled(held), "${end}: it has a reply too early")?
+    let fault = faults_fault_state(mut world, view, operation)?
+    faults_check(fault.acted == 1 && fault.waiting == 1 && fault.times == .Some(0), "${end}: the fault state is wrong")?
+    let entries = faults_entries(mut world, view, operation)?
+    faults_check(entries.len() == 0, "a request without a reply is not in the log")?
+
+    if end == "reset" {
+        account_reset(mut world, view)?
+        let reply = faults_stream_reply(mut held)?
+        account_expect_refused(reply, 503, "PUTEMU_RESET")?
+        let count = faults_fault_count(mut world, view)?
+        faults_check(count == 0, "the reset kept a fault")?
+        let released = faults_release(mut world, view, operation)?
+        faults_check(released == 0, "the reset kept a release")?
+        let after = hold_state(mut world, view, operation)?
+        faults_check(after == old, "the old write is in the new world")?
+        let old_entries = faults_entries(mut world, view, operation)?
+        faults_check(old_entries.len() == 0, "the old request is in the new log")?
+    } else {
+        let other = faults_release(mut world, view, "files.next")?
+        faults_check(other == 0, "the release of another operation released it")?
+        faults_check(!faults_stream_settled(held), "the release of another operation let it go")?
+        if end == "release" {
+            let released = faults_release(mut world, view, operation)?
+            faults_check(released == 1, "release released $released requests")?
+        } else {
+            faults_control_done(mut world, view, "fault/clear")?
+        }
+        let reply = faults_stream_reply(mut held)?
+        faults_check(reply.status == 200, "${end}: the held write answered ${reply.status}")?
+        let after = hold_state(mut world, view, operation)?
+        faults_check(after == changed, "${end}: the write did not land")?
+        let entries = faults_entries(mut world, view, operation)?
+        faults_check(entries.len() == 1, "${end}: the log has ${entries.len()} entries")?
+        faults_check(faults_log_status(entries[0])? == .Some(200), "${end}: the log status is wrong")?
+        faults_check(account_optional_string_value(entries[0], "fault")? == .Some(effect.clone()), "${end}: the log fault is wrong")?
+    }
+
+    let next = hold_begin(view, operation)?
+    defer faults_stream_close(mut next)
+    let next_reply = faults_stream_reply(mut next)?
+    faults_check(next_reply.status == 200, "${end}: the next write answered ${next_reply.status}")?
+}
+
+priv fn hold_end_flow(mut world: World, view: AccountView, operation: str, effect: str) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+    try {
+        for end in ["release", "clear", "reset"] {
+            hold_run_end_case(mut world, view, operation, effect, end)?
+        }
+    }
+}
+
+priv fn hold_leave_flow(mut world: World, view: AccountView, operation: str, effect: str) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+    try {
+        let old: u64 = 0
+        let changed: u64 = if operation == HOLD_SET_POSITION { 30 } else { 1 }
+        let meanwhile = if effect == "hold" { old } else { changed }
+        hold_fault(mut world, view, operation, effect, .Some(1))?
+        let held = hold_begin(view, operation)?
+        defer faults_stream_close(mut held)
+        faults_wait_waiting(mut world, view, operation, 1)?
+        faults_stream_leave(mut held)
+        faults_check(faults_stream_rejected(mut held), "a left client still got a reply")?
+        let entry = faults_wait_log_entry(mut world, view, operation)?
+        faults_check(faults_log_status(entry)?.is_none(), "the left request has a status")?
+        faults_check(account_optional_string_value(entry, "fault")? == .Some(effect.clone()), "the left request has the wrong fault")?
+        let state = hold_state(mut world, view, operation)?
+        faults_check(state == meanwhile, "the state after leaving is $state")?
+        let released = faults_release(mut world, view, operation)?
+        faults_check(released == 0, "the release brought the write back")?
+        let after = hold_state(mut world, view, operation)?
+        faults_check(after == meanwhile, "the release brought the write back")?
+    }
+}
+
+priv fn hold_release_all_flow(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+    try {
+        hold_fault(mut world, view, HOLD_SET_POSITION, "hold", .None)?
+        let one = faults_begin_position(view, 30)?
+        defer faults_stream_close(mut one)
+        let two = faults_begin_position(view, 30)?
+        defer faults_stream_close(mut two)
+        let three = faults_begin_position(view, 30)?
+        defer faults_stream_close(mut three)
+        faults_wait_waiting(mut world, view, HOLD_SET_POSITION, 3)?
+        let before = account_position(mut world, view)?
+        faults_check(before == 0, "a held write landed early")?
+        let released = faults_release(mut world, view, HOLD_SET_POSITION)?
+        faults_check(released == 3, "release released $released requests")?
+        let r1 = faults_stream_reply(mut one)?
+        let r2 = faults_stream_reply(mut two)?
+        let r3 = faults_stream_reply(mut three)?
+        faults_check(r1.status == 200 && r2.status == 200 && r3.status == 200, "a released write failed")?
+        let after = account_position(mut world, view)?
+        faults_check(after == 30, "the released writes did not land")?
+        let next = faults_begin_position(view, 45)?
+        defer faults_stream_close(mut next)
+        faults_wait_waiting(mut world, view, HOLD_SET_POSITION, 1)?
+        let during = account_position(mut world, view)?
+        faults_check(during == 30, "the endless hold did not hold")?
+        let _ = faults_release(mut world, view, HOLD_SET_POSITION)?
+        let reply = faults_stream_reply(mut next)?
+        faults_check(reply.status == 200, "the endless hold did not release")?
+        let last = account_position(mut world, view)?
+        faults_check(last == 45, "the endless hold did not land")?
+    }
+}
+
+priv fn hold_signed_out_flow(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+    try {
+        let code_reply = account_get(mut world, view, "/v2/oauth2/oob/code?app_id=7", .None)?
+        let code = match account_optional_string_field(reply_text(code_reply), "code")? {
+            .Some(value) => value,
+            .None => { fail Failed { message: "the code reply has no code" } },
+        }
+        let token_reply = account_get(mut world, view, "/v2/oauth2/oob/code/$code", .None)?
+        let token = match account_optional_string_field(reply_text(token_reply), "oauth_token")? {
+            .Some(value) => value,
+            .None => { fail Failed { message: "the token reply has no oauth_token" } },
+        }
+        hold_fault(mut world, view, HOLD_SET_POSITION, "hold", .Some(1))?
+        let headers = account_bearer(token)
+        let body = "{\"time\":30}"
+        let held = faults_stream_open(view, "POST", "/v2/files/1001/start-from/set", headers, std.bytes.of_str(body).view_of())?
+        defer faults_stream_close(mut held)
+        faults_wait_waiting(mut world, view, HOLD_SET_POSITION, 1)?
+        let logout = account_post(mut world, view, "/v2/oauth/grants/logout", .Some(""), .Some(token))?
+        faults_check(logout.status == 200, "logout answered ${logout.status}")?
+        let _ = faults_release(mut world, view, HOLD_SET_POSITION)?
+        let reply = faults_stream_reply(mut held)?
+        account_expect_refused(reply, 401, "Unauthorized")?
+        let pos = account_position(mut world, view)?
+        faults_check(pos == 0, "the signed-out write landed")?
+    }
+}
+
+priv fn hold_old_reply_flow(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+    try {
+        hold_fault(mut world, view, "files.start-from", "hold_reply", .Some(1))?
+        let headers = account_bearer(view.token)
+        let empty: [u8] = []
+        let old = faults_stream_open(view, "GET", "/v2/files/1001/start-from", headers, empty)?
+        defer faults_stream_close(mut old)
+        faults_wait_waiting(mut world, view, "files.start-from", 1)?
+        let write = account_post(mut world, view, "/v2/files/1001/start-from/set", .Some("{\"time\":30}"), .Some(view.token.clone()))?
+        faults_check(write.status == 200, "the newer write answered ${write.status}")?
+        let pos = account_position(mut world, view)?
+        faults_check(pos == 30, "the newer write did not land")?
+        faults_check(!faults_stream_settled(old), "the old reply arrived early")?
+        let released = faults_release(mut world, view, "files.start-from")?
+        faults_check(released == 1, "release released $released replies")?
+        let reply = faults_stream_reply(mut old)?
+        let old_start = faults_optional_u64_value(account_reply_value(reply)?, "start_from")?
+        faults_check(old_start == .Some(0), "the old reply did not keep its content")?
+    }
+}
+
+priv fn hold_two_worlds_flow(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+    try {
+        let second = account_world(mut world, view, "{}")?
+        hold_fault(mut world, view, HOLD_SET_POSITION, "hold", .Some(1))?
+        hold_fault(mut world, second, HOLD_SET_POSITION, "hold", .Some(1))?
+        let one = faults_begin_position(view, 30)?
+        defer faults_stream_close(mut one)
+        let two = faults_begin_position(second, 30)?
+        defer faults_stream_close(mut two)
+        faults_wait_waiting(mut world, view, HOLD_SET_POSITION, 1)?
+        faults_wait_waiting(mut world, second, HOLD_SET_POSITION, 1)?
+        account_reset(mut world, view)?
+        let one_reply = faults_stream_reply(mut one)?
+        account_expect_refused(one_reply, 503, "PUTEMU_RESET")?
+        faults_check(!faults_stream_settled(two), "the reset of one world released the other")?
+        faults_wait_waiting(mut world, second, HOLD_SET_POSITION, 1)?
+        let released = faults_release(mut world, second, HOLD_SET_POSITION)?
+        faults_check(released == 1, "release released $released requests")?
+        let two_reply = faults_stream_reply(mut two)?
+        faults_check(two_reply.status == 200, "the other world's write answered ${two_reply.status}")?
+        let first_pos = account_position(mut world, view)?
+        let second_pos = account_position(mut world, second)?
+        faults_check(first_pos == 0 && second_pos == 30, "the two worlds have positions $first_pos and $second_pos")?
+    }
+}
+
+priv fn hold_late_body_flow(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+    try {
+        let headers = account_bearer(view.token)
+        let late = faults_begin_late(view, "POST", "/v2/files/1001/start-from/set", headers, 11)?
+        defer faults_stream_close(mut late)
+        account_reset(mut world, view)?
+        let reply = faults_stream_reply(mut late)?
+        account_expect_refused(reply, 503, "PUTEMU_RESET")?
+        let pos = account_position(mut world, view)?
+        faults_check(pos == 0, "the late body write landed")?
+        let entries = faults_entries(mut world, view, HOLD_SET_POSITION)?
+        faults_check(entries.len() == 0, "the late body write is in the log")?
+    }
+}
+
+priv fn hold_control_before_reset_flow(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+    try {
+        let names: Vec<str> = ["fault/release", "fault/clear", "reset"]
+        let bodies: Vec<str> = [
+            "{\"operation\":\"files.start-from.set\"}",
+            "{}",
+            "{}",
+        ]
+        for i in 0..names.len() {
+            account_reset(mut world, view)?
+            let text = bodies[i].clone()
+            let headers = account_bearer(view.secret)
+            let late = faults_begin_late(view, "POST", "/_putemu/${names[i]}", headers, text.len())?
+            defer faults_stream_close(mut late)
+            account_reset(mut world, view)?
+            hold_fault(mut world, view, HOLD_SET_POSITION, "hold", .Some(1))?
+            let held = faults_begin_position(view, 30)?
+            defer faults_stream_close(mut held)
+            faults_wait_waiting(mut world, view, HOLD_SET_POSITION, 1)?
+            faults_stream_write(mut late, text)?
+            let reply = faults_stream_reply(mut late)?
+            faults_check(reply.status == 400, "${names[i]}: the late control answered ${reply.status}")?
+            faults_check(account_optional_string_field(reply_text(reply), "error")?.is_some(), "${names[i]}: the error is not a string")?
+            faults_wait_waiting(mut world, view, HOLD_SET_POSITION, 1)?
+            faults_check(!faults_stream_settled(held), "${names[i]}: the held write was released")?
+            let pos = account_position(mut world, view)?
+            faults_check(pos == 0, "${names[i]}: the held write landed")?
+            let released = faults_release(mut world, view, HOLD_SET_POSITION)?
+            faults_check(released == 1, "${names[i]}: release released $released requests")?
+            let held_reply = faults_stream_reply(mut held)?
+            faults_check(held_reply.status == 200, "${names[i]}: the held write answered ${held_reply.status}")?
+            let after = account_position(mut world, view)?
+            faults_check(after == 30, "${names[i]}: the held write did not land")?
+        }
+    }
+}
+
+priv fn hold_tus_headers(token: str) -> Vec<(str, str)> {
+    [("authorization", "Bearer $token"), ("tus-resumable", "1.0.0")]
+}
+
+priv fn hold_cancel_flow(mut world: World, view: AccountView, operation: str) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+    try {
+        let tus = hold_tus_headers(view.token)
+        let before = faults_file_ids(mut world, view)?
+        hold_fault(mut world, view, operation, "hold", .Some(1))?
+        let path = ""
+        let has_path = operation == "uploads.append"
+        let held = if operation == "files.upload" {
+            let headers: Vec<(str, str)> = [
+                ("authorization", "Bearer ${view.token}"),
+                ("content-type", "multipart/form-data; boundary=x"),
+            ]
+            let field = "--x\r\ncontent-disposition: form-data; name="
+            let body = "${field}\"file\"; filename=\"blob\"\r\n\r\nabc\r\n${field}\"filename\"\r\n\r\nTide.bin\r\n${field}\"parent_id\"\r\n\r\n101\r\n--x--\r\n"
+            faults_stream_open(view, "POST", "/v2/files/upload", headers, std.bytes.of_str(body).view_of())?
+        } else if operation == "uploads.append" {
+            let create_headers: Vec<(str, str)> = [
+                ("authorization", "Bearer ${view.token}"),
+                ("tus-resumable", "1.0.0"),
+                ("upload-length", "3"),
+                ("upload-metadata", "name VGlkZS5iaW4=,parent_id MTAx"),
+            ]
+            let created = account_send(mut world, view, "POST", "/files/", create_headers, .None)?
+            faults_check(created.status == 201, "creating the upload answered ${created.status}")?
+            let location = reply_header(created, "location")
+            path = account_path(view, location)?
+            let patch_headers: Vec<(str, str)> = [
+                ("authorization", "Bearer ${view.token}"),
+                ("tus-resumable", "1.0.0"),
+                ("upload-offset", "0"),
+                ("content-type", "application/offset+octet-stream"),
+            ]
+            let body = "abc"
+            faults_stream_open(view, "PATCH", path, patch_headers, std.bytes.of_str(body).view_of())?
+        } else {
+            let empty: [u8] = []
+            let headers: Vec<(str, str)> = []
+            faults_stream_open(view, "POST", "/socket/sockjs/000/tide/xhr_streaming", headers, empty)?
+        }
+        defer faults_stream_close(mut held)
+        faults_wait_waiting(mut world, view, operation, 1)?
+        faults_check(!faults_stream_settled(held), "the held upload answered early")?
+        account_reset(mut world, view)?
+        let reply = faults_stream_reply(mut held)?
+        account_expect_refused(reply, 503, "PUTEMU_RESET")?
+        let released = faults_release(mut world, view, operation)?
+        faults_check(released == 0, "release released $released requests")?
+        let entries = faults_entries(mut world, view, operation)?
+        faults_check(entries.len() == 0, "the old request is in the new log")?
+        let after = faults_file_ids(mut world, view)?
+        faults_check(account_u64s_equal(before, after), "the files changed")?
+        if has_path {
+            let head = account_send(mut world, view, "HEAD", path, tus, .None)?
+            faults_check(head.status == 404, "the old upload still answers ${head.status}")?
+        }
+        if operation == "updates.open" {
+            let empty: [u8] = []
+            let headers: Vec<(str, str)> = []
+            let fresh = faults_stream_open(view, "POST", "/socket/sockjs/000/tide/xhr_streaming", headers, empty)?
+            defer faults_stream_close(mut fresh)
+            let opened = faults_stream_body_received(mut fresh, 2051)?
+            faults_check(opened, "the fresh SockJS opening sent too little")?
+            faults_stream_leave(mut fresh)
+            faults_check(faults_stream_rejected(mut fresh), "a left SockJS stream still got a reply")?
+        }
+    }
+}
+
+test "hold of files.start-from.set ends with release, clear or reset" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-hold", [], { mut world, view => hold_end_flow(mut world, view, HOLD_SET_POSITION, "hold") }) }
+}
+
+test "hold_reply of files.start-from.set ends with release, clear or reset" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-hold", [], { mut world, view => hold_end_flow(mut world, view, HOLD_SET_POSITION, "hold_reply") }) }
+}
+
+test "hold of sharing.links.create ends with release, clear or reset" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-hold", [], { mut world, view => hold_end_flow(mut world, view, HOLD_CREATE_LINK, "hold") }) }
+}
+
+test "hold_reply of sharing.links.create ends with release, clear or reset" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-hold", [], { mut world, view => hold_end_flow(mut world, view, HOLD_CREATE_LINK, "hold_reply") }) }
+}
+
+test "a client that leaves during hold of files.start-from.set" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-hold", [], { mut world, view => hold_leave_flow(mut world, view, HOLD_SET_POSITION, "hold") }) }
+}
+
+test "a client that leaves during hold_reply of files.start-from.set" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-hold", [], { mut world, view => hold_leave_flow(mut world, view, HOLD_SET_POSITION, "hold_reply") }) }
+}
+
+test "a client that leaves during hold of sharing.links.create" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-hold", [], { mut world, view => hold_leave_flow(mut world, view, HOLD_CREATE_LINK, "hold") }) }
+}
+
+test "a client that leaves during hold_reply of sharing.links.create" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-hold", [], { mut world, view => hold_leave_flow(mut world, view, HOLD_CREATE_LINK, "hold_reply") }) }
+}
+
+test "a release lets every held write go and keeps an endless hold" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-hold", [], { mut world, view => hold_release_all_flow(mut world, view) }) }
+}
+
+test "a held write loses to a token that was signed out meanwhile" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-hold", ["--approve-codes"], { mut world, view => hold_signed_out_flow(mut world, view) }) }
+}
+
+test "a held reply keeps its old content while newer writes land" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-hold", [], { mut world, view => hold_old_reply_flow(mut world, view) }) }
+}
+
+test "a reset of one world leaves a held write in another" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-hold", [], { mut world, view => hold_two_worlds_flow(mut world, view) }) }
+}
+
+test "a write whose body was on its way changes nothing after a reset" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-hold", [], { mut world, view => hold_late_body_flow(mut world, view) }) }
+}
+
+test "a control that began before a reset does not touch the new world" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-hold", [], { mut world, view => hold_control_before_reset_flow(mut world, view) }) }
+}
+
+test "reset cancels a held files.upload before it reaches the next world" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-hold", [], { mut world, view => hold_cancel_flow(mut world, view, "files.upload") }) }
+}
+
+test "reset cancels a held uploads.append before it reaches the next world" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-hold", [], { mut world, view => hold_cancel_flow(mut world, view, "uploads.append") }) }
+}
+
+test "reset cancels a held updates.open before it reaches the next world" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-hold", [], { mut world, view => hold_cancel_flow(mut world, view, "updates.open") }) }
+}

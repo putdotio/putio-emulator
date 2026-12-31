@@ -1,0 +1,422 @@
+namespace putilator_native
+
+priv fn control_meta_view(mut world: World, view: AccountView) -> str needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let log = reply_text(account_control_ok(mut world, view, "GET", "log", .None)?)
+    let faults = reply_text(account_control_ok(mut world, view, "GET", "fault", .None)?)
+    let records = reply_text(account_control_ok(mut world, view, "GET", "records", .None)?)
+    "${log}\n--\n${faults}\n--\n${records}"
+}
+
+priv fn control_denied_headers(view: AccountView, why: u64) -> Vec<(str, str)> {
+    let headers: Vec<(str, str)> = []
+    match why {
+        0 => {},
+        1 => {
+            let zeros = std.text.repeat("0", view.secret.len())
+            headers.push(("authorization", "Bearer $zeros"))
+        },
+        2 => {
+            let part = view.secret[0..view.secret.len() - 1].clone()
+            headers.push(("authorization", "Bearer $part"))
+        },
+        3 => headers.push(("authorization", "Bearer ${view.secret}0")),
+        4 => headers.push(("authorization", "Bearer ${view.token}")),
+        5 => headers.push(("authorization", view.secret.clone())),
+        6 => headers.push(("authorization", account_basic("putemu", view.secret))),
+        7 => {
+            headers.push(("authorization", "Bearer ${view.secret}"))
+            headers.push(("origin", "http://localhost:5173"))
+        },
+        8 => {
+            headers.push(("authorization", "Bearer ${view.secret}"))
+            headers.push(("origin", view.url.clone()))
+        },
+        _ => {},
+    }
+    headers
+}
+
+priv fn control_denied_flow(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+    try {
+        let second = account_world(mut world, view, "{\"record\":true}")?
+        account_clock(mut world, second, "2030-01-01T12:00:00Z")?
+        let position = faults_begin_position(second, 30)?
+        defer faults_stream_close(mut position)
+        let set = faults_stream_reply(mut position)?
+        faults_check(set.status == 200, "the position write answered ${set.status}")?
+        faults_set_fault(mut world, second, "files.next", "{\"status\":503}", .None)?
+        let before = control_meta_view(mut world, second)?
+
+        let methods: Vec<str> = [
+            "GET", "GET", "GET", "POST", "POST", "POST", "POST",
+            "POST", "POST", "POST", "POST", "POST", "GET",
+        ]
+        let names: Vec<str> = [
+            "log", "records", "fault", "world", "approve", "fault", "fault/release",
+            "fault/clear", "links/expire", "clock", "reset", "close", "nothing",
+        ]
+        let bodies: Vec<str> = [
+            "",
+            "",
+            "",
+            "{}",
+            "{\"code\":\"ABCDEF\"}",
+            "{\"operation\":\"files.list\",\"effect\":{\"status\":503}}",
+            "{\"operation\":\"files.list\"}",
+            "",
+            "",
+            "{\"now\":\"2031-01-01T00:00:00Z\"}",
+            "",
+            "",
+            "",
+        ]
+        for i in 0..methods.len() {
+            for why in 0..9 {
+                let headers = control_denied_headers(second, why)
+                let reply = account_send(mut world, second, methods[i], "/_putemu/${names[i]}", headers, .Some(bodies[i].clone()))?
+                faults_check(reply.status == 403, "${methods[i]} ${names[i]} with why $why answered ${reply.status}")?
+                let text = reply_text(reply)
+                faults_check(account_optional_string_field(text, "error")? == .Some("not allowed"), "${methods[i]} ${names[i]} with why $why did not say not allowed")?
+                faults_check(!reply.headers.contains("access-control-allow-origin"), "${methods[i]} ${names[i]} with why $why allowed an origin")?
+            }
+            let query = "/_putemu/${names[i]}?secret=${second.secret}&oauth_token=${second.secret}"
+            let no_headers: Vec<(str, str)> = []
+            let reply = account_send(mut world, second, methods[i], query, no_headers, .Some(bodies[i].clone()))?
+            faults_check(reply.status == 403, "${methods[i]} ${names[i]} by query answered ${reply.status}")?
+        }
+
+        let after = control_meta_view(mut world, second)?
+        faults_check(after == before, "a denied control changed the world")?
+        let pos = account_position(mut world, second)?
+        faults_check(pos == 30, "a denied control changed the position")?
+        let video = account_get(mut world, second, account_path(second, second.video)?, .None)?
+        faults_check(video.status == 200, "a denied control expired a link")?
+        let link = faults_share(mut world, second, 1001)?
+        faults_check(account_optional_string_value(link, "created_at")? == .Some("2030-01-01T12:00:00"), "a denied control moved the clock")?
+    }
+}
+
+priv fn control_foreign_flow(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+    try {
+        let position = faults_begin_position(view, 30)?
+        defer faults_stream_close(mut position)
+        let _ = faults_stream_reply(mut position)?
+
+        let methods: Vec<str> = ["POST", "GET", "OPTIONS"]
+        let names: Vec<str> = ["reset", "log", "reset"]
+        for foreign in 0..6 {
+            let headers = account_bearer(view.secret)
+            match foreign {
+                0 => headers.push(("origin", "https://example.com")),
+                1 => headers.push(("origin", "null")),
+                2 => headers.push(("referer", "https://example.com/")),
+                3 => headers.push(("host", "example.com")),
+                4 => headers.push(("host", "localhost.example.com")),
+                5 => headers.push(("sec-fetch-site", "cross-site")),
+                _ => {},
+            }
+            let empty: [u8] = []
+            for i in 0..3 {
+                let stream = faults_stream_open(view, methods[i], "/_putemu/${names[i]}", headers, empty)?
+                let reply = faults_stream_reply(mut stream)?
+                account_expect_refused(reply, 403, "PUTEMU_FOREIGN_REQUEST")?
+                faults_check(!reply.headers.contains("access-control-allow-origin"), "a foreign request allowed an origin")?
+            }
+        }
+        let preflight_headers: Vec<(str, str)> = [
+            ("origin", "http://localhost:5173"),
+            ("access-control-request-method", "POST"),
+        ]
+        let empty: [u8] = []
+        let preflight_stream = faults_stream_open(view, "OPTIONS", "/_putemu/reset", preflight_headers, empty)?
+        let preflight = faults_stream_reply(mut preflight_stream)?
+        faults_check(preflight.status == 403, "the preflight answered ${preflight.status}")?
+        faults_check(!preflight.headers.contains("access-control-allow-origin"), "the preflight allowed an origin")?
+        let pos = account_position(mut world, view)?
+        faults_check(pos == 30, "a foreign request changed the position")?
+    }
+}
+
+priv fn control_mistake_flow(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+    try {
+        let methods: Vec<str> = [
+            "GET", "GET", "GET", "POST", "POST", "POST", "POST",
+            "POST", "POST", "POST", "POST", "POST", "POST",
+        ]
+        let names: Vec<str> = [
+            "nothing", "reset", "records", "close", "clock", "clock", "approve",
+            "fault", "fault", "fault", "fault", "world", "world",
+        ]
+        let bodies: Vec<str> = [
+            "",
+            "",
+            "",
+            "",
+            "{\"now\":\"later\"}",
+            "{}",
+            "{\"code\":\"NOPE\"}",
+            "{",
+            "{\"operation\":\"files.nope\",\"effect\":{\"status\":503}}",
+            "{\"operation\":\"files.list\",\"effect\":{\"status\":200}}",
+            "{\"operation\":\"files.list\",\"effect\":{\"status\":503},\"tmies\":1}",
+            "{\"situation\":\"nope\"}",
+            "{\"nope\":true}",
+        ]
+        for i in 0..methods.len() {
+            let headers = account_bearer(view.secret)
+            let reply = account_send(mut world, view, methods[i], "/_putemu/${names[i]}", headers, .Some(bodies[i].clone()))?
+            let text = reply_text(reply)
+            faults_check(reply.status == 400, "${methods[i]} ${names[i]} answered ${reply.status}: $text")?
+            faults_check(account_optional_string_field(text, "error")?.is_some(), "${methods[i]} ${names[i]} has no error string")?
+            faults_check(!text.contains(view.secret), "${methods[i]} ${names[i]} shows the secret")?
+        }
+        let count = faults_fault_count(mut world, view)?
+        faults_check(count == 0, "a mistaken control left a fault")?
+        let list = account_get(mut world, view, "/v2/files/list", .Some(view.token.clone()))?
+        faults_check(list.status == 200, "a mistaken control broke the list")?
+    }
+}
+
+priv fn control_close_flow(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Fs, std.sys.Clock, std.sys.Net } {
+    try {
+        let second = account_world(mut world, view, "{}")?
+        let all = faults_files_under(world.folder)?
+        let holding = faults_filter_secret(all, view.secret)?
+        let _ = account_control_ok(mut world, second, "POST", "close", .None)?
+        faults_check(faults_connect_refused(second), "closing the second world did not refuse connections")?
+        let first_list = account_get(mut world, view, "/v2/files/list", .Some(view.token.clone()))?
+        faults_check(first_list.status == 200, "closing the second world ended the first")?
+        let remaining = faults_files_under(world.folder)?
+        let left = faults_filter_secret(remaining, view.secret)?
+        faults_check(holding.len() > 0 && left.len() + 1 == holding.len(), "closing left ${left.len()} of ${holding.len()} secret files")?
+    }
+}
+
+priv fn control_secret_flow() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net } {
+    try {
+        let binary = binary_from_env()?
+        let folder = std.r#test.TempDir.with_prefix("putilator-native-control") catch {
+            std.sys.IoError { kind, .. } => fail Failed { message: "cannot make a temporary directory: $kind" },
+        }
+        let root = folder.path().clone()
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let world = start_with_args(binary, root, [])?
+        let view = account_view(world)
+        let secret = view.secret.clone()
+        let path = world.folder.clone()
+        let pre: Result<(), Failed> = try {
+            let _ = account_world(mut world, view, "{}")?
+            let all = faults_files_under(path)?
+            let holding = faults_filter_secret(all, secret)?
+            faults_check(holding.len() == 2, "there are ${holding.len()} secret files for two worlds")?
+            for file in holding {
+                let stat = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file))? } catch {
+                    std.sys.IoError { kind, .. } => fail Failed { message: "cannot stat $file: $kind" },
+                }
+                faults_check((stat.mode & 0o777) == 0o600, "$file has mode ${stat.mode & 0o777}")?
+            }
+            .Ok(())
+        } catch {
+            Failed { message } => .Err(Failed { message }),
+        }
+        let child = world.child
+        let exit = stop_child_status(move child)
+        let post: Result<(), Failed> = try {
+            faults_check(exit is .Code { code: 0 }, "stopping did not exit with 0")?
+            let all = faults_files_under(path)?
+            let left = faults_filter_secret(all, secret)?
+            faults_check(left.len() == 0, "stopping left ${left.len()} secret files")?
+            .Ok(())
+        } catch {
+            Failed { message } => .Err(Failed { message }),
+        }
+        pre?
+        post?
+    }
+}
+
+priv fn control_records_flow(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+    try {
+        let real = "synthetic-foreign-token"
+        let list = "/v2/files/list"
+        let auths: Vec<str> = [
+            "Bearer $real",
+            "token $real",
+            "Basic $real",
+            "Digest $real",
+            "$real",
+            "$real x",
+            "Bearer ${view.secret}",
+        ]
+        let shown: Vec<str> = [
+            "Bearer unknown",
+            "token unknown",
+            "Basic unknown",
+            "unknown",
+            "unknown",
+            "unknown",
+            "Bearer unknown",
+        ]
+        for i in 0..auths.len() {
+            let headers: Vec<(str, str)> = [("authorization", auths[i].clone())]
+            let reply = account_send(mut world, view, "GET", "${list}?oauth_token=$real", headers, .None)?
+            let _ = reply
+        }
+        let body_json = "{\"oauth_token\":\"$real\",\"access_token\":[\"$real\"],\"deep\":[{\"oauth_token\":\"$real\",\"access_token\":\"${view.token}\"}],\"text\":\"{\\\"oauth_token\\\":\\\"$real\\\"}\",\"escaped\":\"{\\\"\\\\u006fauth_token\\\":\\\"$real\\\"}\",\"link\":\"https://example.com/?oauth_token=$real\"}"
+        let no_headers: Vec<(str, str)> = []
+        let _ = account_send(mut world, view, "POST", list, no_headers, .Some(body_json))?
+        let form_headers: Vec<(str, str)> = [("content-type", "application/x-www-form-urlencoded")]
+        let _ = account_send(mut world, view, "POST", list, form_headers, .Some("oauth_token=$real&access_token=${view.token}"))?
+        let _ = account_get(mut world, view, "/v2/public_share?id=$real", .None)?
+        let _ = account_get(mut world, view, "/v2/nothing?oauth_token=$real", .None)?
+
+        let records_reply = account_control_ok(mut world, view, "GET", "records", .None)?
+        let records_text = reply_text(records_reply)
+        let records = faults_record_values(records_reply)?
+        faults_check(records.len() == auths.len() + 4, "there are ${records.len()} records")?
+        faults_check(!records_text.contains(real), "a record shows a foreign token")?
+        faults_check(!records_text.contains(view.secret), "a record shows the control secret")?
+        for place in 0..auths.len() {
+            let entry = records[place]
+            let authorization = account_optional_string_value(entry, "authorization")? ?? ""
+            faults_check(authorization == shown[place], "record $place shows authorization $authorization")?
+            let query = account_field(entry, "query")?
+            let token = account_optional_string_value(query, "oauth_token")? ?? ""
+            faults_check(token == "unknown", "record $place shows oauth_token $token")?
+        }
+        let body_entry = records[auths.len()]
+        let json = account_field(body_entry, "json")?
+        let deep = account_field(json, "deep")?
+        faults_check(deep.len() == 1, "the recorded deep array has ${deep.len()} entries")?
+        let deep_entry = account_index(deep, 0)?
+        faults_check(account_optional_string_value(deep_entry, "oauth_token")? == .Some("unknown"), "the deep oauth_token is shown")?
+        faults_check(account_optional_string_value(deep_entry, "access_token")? == .Some(view.token.clone()), "the deep access_token is hidden")?
+
+        let form_entry = records[auths.len() + 1]
+        let form = account_field(form_entry, "form")?
+        let keys = faults_object_key_count(form)
+        faults_check(keys == 2, "the recorded form has $keys fields")?
+        faults_check(account_optional_string_value(form, "oauth_token")? == .Some("unknown"), "the form oauth_token is shown")?
+        faults_check(account_optional_string_value(form, "access_token")? == .Some(view.token.clone()), "the form access_token is hidden")?
+
+        let share_entry = records[auths.len() + 2]
+        let share_query = account_field(share_entry, "query")?
+        faults_check(account_optional_string_value(share_query, "id")? == .Some("unknown"), "the share id is shown")?
+    }
+}
+
+priv fn control_output_flow(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+    try {
+        let password = "synthetic-wrong-password"
+        let value = "synthetic-option-value"
+        let link = faults_share(mut world, view, 1001)?
+        let link_token = account_string(account_field(link, "token")?)?
+        let code_reply = account_get(mut world, view, "/v2/oauth2/oob/code?app_id=7", .None)?
+        let code = match account_optional_string_field(reply_text(code_reply), "code")? {
+            .Some(value) => value,
+            .None => { fail Failed { message: "the code reply has no code" } },
+        }
+        let _ = account_get(mut world, view, "/v2/files/list?oauth_token=${view.token}&nope=$value", .None)?
+        let basic_headers: Vec<(str, str)> = [("authorization", account_basic("robin", password))]
+        let _ = account_send(mut world, view, "PUT", "/v2/oauth2/authorizations/clients/7", basic_headers, .None)?
+        let _ = account_post(mut world, view, "/v2/registration/password/reset", .Some("{\"key\":\"$value\",\"password\":\"$password\"}"), .None)?
+        let _ = account_get(mut world, view, "/v2/oauth2/oob/code/$code", .None)?
+        let _ = account_get(mut world, view, "/v2/public_share?id=${link_token}", .None)?
+        let _ = account_get(mut world, view, "/v2/public_share/files/1001/url?oauth_token=${link_token}", .None)?
+        let video_path = account_path(view, view.video)?
+        let _ = account_get(mut world, view, video_path, .None)?
+        let _ = account_get(mut world, view, "/v2/files/list", .Some(view.secret.clone()))?
+
+        let log_reply = account_control_ok(mut world, view, "GET", "log", .None)?
+        let log_text = reply_text(log_reply)
+        let log = faults_record_values(log_reply)?
+        faults_check(log.len() == 10, "the log has ${log.len()} entries")?
+        let unknown = faults_log_unknown_options(log[2])?
+        faults_check(unknown.len() == 1 && unknown[0] == "nope", "the unknown option name is wrong")?
+        let stdout = std.bytes.Bytes.new()
+        let stderr = std.bytes.Bytes.new()
+        let lines = faults_wait_output_lines(mut world, mut stdout, mut stderr, log.len())?
+        faults_check(lines.len() == log.len(), "the output has ${lines.len()} lines for ${log.len()} requests")?
+        faults_pump_output(mut world, mut stdout, mut stderr, 50_000_000)
+        let download_token = faults_query_param(view.video, "oauth_token")
+        let encoded = faults_basic_value("robin", password)
+        let hidden: Vec<str> = [
+            view.token.clone(),
+            view.secret.clone(),
+            download_token,
+            link_token,
+            code.clone(),
+            password.clone(),
+            encoded,
+            value.clone(),
+        ]
+        let stdout_text = std.text.join(lines, "\n")
+        let stderr_text = std.text.from_utf8_lossy(stderr.view_of())
+        let places: Vec<str> = ["the log", "stdout", "stderr"]
+        let texts: Vec<str> = [log_text, stdout_text, stderr_text]
+        for i in 0..places.len() {
+            for j in 0..hidden.len() {
+                faults_check(!texts[i].contains(hidden[j]), "${places[i]} shows ${hidden[j]}")?
+            }
+        }
+        let records_reply = account_control_ok(mut world, view, "GET", "records", .None)?
+        let records = faults_record_values(records_reply)?
+        let found = false
+        for entry in records {
+            if account_optional_string_value(entry, "path")? == .Some("/v2/registration/password/reset") {
+                let form = account_field(entry, "form")?
+                faults_check(account_optional_string_value(form, "password")? == .Some(password.clone()), "the record hides the password")?
+                found = true
+            }
+        }
+        faults_check(found, "the password reset record is missing")?
+    }
+}
+
+priv fn control_reset_records_flow(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+    try {
+        let list = account_get(mut world, view, "/v2/files/list", .Some(view.token.clone()))?
+        let _ = list
+        let records = faults_records(mut world, view)?
+        faults_check(records.len() == 1, "there are ${records.len()} records before reset")?
+        account_reset(mut world, view)?
+        let after_records = faults_records(mut world, view)?
+        let after_log = faults_log_entries(mut world, view)?
+        faults_check(after_records.len() == 0 && after_log.len() == 0, "a reset kept records or log")?
+        let silent = account_world(mut world, view, "{}")?
+        let reply = account_get(mut world, silent, "/_putemu/records", .Some(silent.secret.clone()))?
+        faults_check(reply.status == 400, "a silent world records with status ${reply.status}")?
+    }
+}
+
+test "a control without the secret changes nothing and tells nothing" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-control", [], { mut world, view => control_denied_flow(mut world, view) }) }
+}
+
+test "a page or a host from elsewhere never reaches a control" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-control", [], { mut world, view => control_foreign_flow(mut world, view) }) }
+}
+
+test "a control with a mistake changes nothing" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-control", [], { mut world, view => control_mistake_flow(mut world, view) }) }
+}
+
+test "close ends one world and leaves the first" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-control", [], { mut world, view => control_close_flow(mut world, view) }) }
+}
+
+test "the secret stays in private files that go away" {
+    provide { ContractHost } { assert_account_scenario_plain({ => control_secret_flow() }) }
+}
+
+test "records and logs hide tokens from elsewhere" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-control", ["--record"], { mut world, view => control_records_flow(mut world, view) }) }
+}
+
+test "the log and the output show no token, password, code or option value" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-control", ["--record"], { mut world, view => control_output_flow(mut world, view) }) }
+}
+
+test "a reset ends records, and a world records only when asked" {
+    provide { ContractHost } { assert_account_scenario("putilator-native-control", ["--record"], { mut world, view => control_reset_records_flow(mut world, view) }) }
+}
