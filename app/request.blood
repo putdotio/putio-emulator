@@ -27,6 +27,8 @@ priv struct Request {
     output: std.bytes.Bytes = std.bytes.Bytes.new(),
     offset: u64 = 0,
     sent: u64 = 0,
+    /// How much of `reply.body` is in `output` or gone. The rest stays where it is.
+    taken: u64 = 0,
     stream_done: bool = false,
     line: str = "",
 }
@@ -34,6 +36,7 @@ priv struct Request {
 priv fn begin_write(mut q: Request, move r: Reply) {
     q.output.push_bytes(response_head(r).view_of())
     q.reply = move r
+    q.taken = 0
     if q.call.method == "HEAD" || q.reply.status == 204 || q.reply.status == 304 { q.reply.body.clear() }
     q.phase = .Write
 }
