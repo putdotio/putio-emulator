@@ -992,8 +992,9 @@ priv fn cap_stop_raw(move child: std.sys.IoChild) needs { std.sys.Process } {
 }
 
 /// Starts one emulator with a private home, no caller variables and no stdout pipe to block it.
-pub fn cap_start(program: str) -> CapWorld
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Failed } {
+/// `root` is the folder for temporary files.
+pub fn cap_start(program: str, root: str) -> CapWorld
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Failed } {
     if !std.path.OsPath.is_absolute(std.path.OsPath.from_str(program)) {
         fail Failed { message: "the path of putemu must be absolute" }
     }
@@ -1006,7 +1007,7 @@ pub fn cap_start(program: str) -> CapWorld
         fail Failed { message: "putemu is not a file" }
     }
     let temp = try {
-        std.r#test.TempDir.with_prefix("putemu-capture-")?
+        std.r#test.TempDir.new_in(root, "putemu-capture-")?
     } catch {
         std.sys.IoError { kind, .. } => fail Failed { message: "cannot make a temporary directory: $kind" },
     }
@@ -2279,15 +2280,47 @@ priv fn cap_write_exclusive(path: str, text: str) -> Result<(), Failed> needs { 
     closed
 }
 
-priv fn cap_try_start(program: str) -> Result<CapWorld, Failed>
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
-    try { .Ok(cap_start(program)?) } catch {
+priv fn cap_try_start(program: str, root: str) -> Result<CapWorld, Failed>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    try { .Ok(cap_start(program, root)?) } catch {
         Failed { message } => .Err(Failed { message: message.clone() }),
     }
 }
 
-priv fn cap_capture(program: str, folder: str) -> Result<u64, Failed>
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+/// The way from a signal to a capture that runs.
+pub struct CapRun {
+    /// The folder for temporary files.
+    root: str,
+    /// The processes to end.
+    pids: std.sync.Channel<u64>,
+    /// A signal asked for the end, so the capture writes nothing.
+    stopped: std.sync.Atomic<bool>,
+    done: std.sync.Atomic<bool>,
+}
+
+pub fn cap_run_new() -> CapRun needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    CapRun {
+        root: std.r#test.tmp_root()?,
+        pids: std.sync.Channel.new<u64>(0),
+        stopped: std.sync.Atomic.new(false),
+        done: std.sync.Atomic.new(false),
+    }
+}
+
+pub fn cap_run_close(move run: CapRun) {
+    let CapRun { pids, .. } = move run
+    std.sync.Channel.release(move pids)
+}
+
+/// Ends the emulators of the capture. Its next request fails, and it removes its folders.
+priv fn cap_end_processes(run: CapRun) needs { std.sys.Process } {
+    while run.pids.try_recv() is .Ok(pid) {
+        let _ = try { std.sys.Process.kill(pid, std.os.SIGTERM)?; true } catch { std.os.Errno { .. } => false }
+    }
+}
+
+pub fn cap_capture(run: CapRun, program: str, folder: str) -> Result<u64, Failed>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
     if !std.path.OsPath.is_absolute(std.path.OsPath.from_str(program)) {
         return .Err(Failed { message: "the path of putemu must be absolute" })
     }
@@ -2299,18 +2332,20 @@ priv fn cap_capture(program: str, folder: str) -> Result<u64, Failed>
     if !(stat.kind is .File) {
         return .Err(Failed { message: "putemu is not a file" })
     }
-    let w1 = match cap_try_start(program) {
+    let w1 = match cap_try_start(program, run.root) {
         .Ok(world) => world,
         .Err(error) => return .Err(error),
     }
-    let w2 = match cap_try_start(program) {
+    let _ = run.pids.try_send(w1.child.pid().to_u64())
+    let w2 = match cap_try_start(program, run.root) {
         .Ok(world) => world,
         .Err(error) => {
             cap_stop(move w1)
             return .Err(error)
         },
     }
-    let w3 = match cap_try_start(program) {
+    let _ = run.pids.try_send(w2.child.pid().to_u64())
+    let w3 = match cap_try_start(program, run.root) {
         .Ok(world) => world,
         .Err(error) => {
             cap_stop(move w2)
@@ -2318,6 +2353,7 @@ priv fn cap_capture(program: str, folder: str) -> Result<u64, Failed>
             return .Err(error)
         },
     }
+    let _ = run.pids.try_send(w3.child.pid().to_u64())
     let outcome: Result<(str, str, u64), Failed> = try {
         let live_side = cap_side_open(w1)?
         let source = cap_side_open(w2)?
@@ -2344,6 +2380,7 @@ priv fn cap_capture(program: str, folder: str) -> Result<u64, Failed>
         .Ok(values) => values,
         .Err(error) => return .Err(error),
     }
+    if run.stopped.load(.Acquire) { return .Err(Failed { message: "a signal stopped it" }) }
     try {
         std.sys.Fs.make_dir_all(folder)?
     } catch {
@@ -2363,7 +2400,7 @@ priv fn cap_capture(program: str, folder: str) -> Result<u64, Failed>
 }
 
 /// Runs the same command line as `tools/compare/capture/main.mjs`: PUTEMU FOLDER.
-pub fn capture(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Clock } {
+pub fn capture(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Signals, std.tasks.Tasks } {
     if args.len() != 2 {
         std.sys.Stdio.eprintln(CAP_USAGE)
         return 2
@@ -2373,8 +2410,38 @@ pub fn capture(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.St
 
 /// Asks two local emulators and writes `live.json` and `putemu.json` into `folder`.
 pub fn capture_with(program: str, folder: str) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Clock } {
-    match cap_capture(program, folder) {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Signals, std.tasks.Tasks } {
+    let signals = std.sys.Signals.open([.Int, .Term]) ?? {
+        std.sys.Stdio.eprintln("capture: cannot watch for signals")
+        return 1
+    }
+    let run = cap_run_new() ?? {
+        std.sys.Stdio.eprintln("capture: there is no folder for temporary files")
+        std.sys.Signals.close(move signals) ?? ()
+        return 1
+    }
+    let code: Option<u8> = .None
+    let result = scope {
+        let worker = fork {
+            let made = cap_capture(run, program, folder)
+            run.done.store(true, .Release)
+            made
+        }
+        while !run.done.load(.Acquire) {
+            let signal = std.sys.Signals.wait(signals, .Some(20_000_000)) ?? .None
+            if signal is .Some(one) {
+                code = .Some(if one is .Int { 130 } else { 143 })
+                run.stopped.store(true, .Release)
+            }
+            // An emulator can still start after the signal.
+            if run.stopped.load(.Acquire) { cap_end_processes(run) }
+        }
+        worker.join_ok()
+    }
+    cap_run_close(move run)
+    std.sys.Signals.close(move signals) ?? ()
+    if code is .Some(stopped) { return stopped }
+    match result {
         .Ok(count) => {
             try {
                 std.sys.Stdio.write_out("${count} questions to two local emulators. This proves nothing about put.io itself\n")?
@@ -2391,6 +2458,6 @@ pub fn capture_with(program: str, folder: str) -> u8
 }
 
 /// Standalone entry with the same command line as `tools/compare/capture/main.mjs`.
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Clock } {
-    capture(std.os.args())
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Signals } {
+    provide { std.tasks.PoolTasks } { capture(std.os.args()) }
 }

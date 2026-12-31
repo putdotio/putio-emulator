@@ -4,6 +4,6 @@ Package {
     toolchain: "0.0.28"
     deps: []
     // Capture talks only to local emulators and writes only into its own folder.
-    caps: [.Env, .Fs, .Stdio, .Net, .Process, .Clock]
+    caps: [.Env, .Fs, .Stdio, .Net, .Process, .Clock, .Scheduler]
     test_caps: [.Env, .Fs, .Stdio, .Net, .Process, .Clock, .Scheduler]
 }

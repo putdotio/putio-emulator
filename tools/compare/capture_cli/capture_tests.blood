@@ -127,8 +127,14 @@ priv fn cap_test_post_status(mut side: CapSide, path: str, form: str) -> str nee
     }
 }
 
+priv fn cap_test_start(program: str) -> CapWorld
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Failed } {
+    let root = std.r#test.tmp_root() ?? { fail Failed { message: "there is no folder for temporary files" } }
+    cap_start(program, root)?
+}
+
 priv fn cap_test_start_reason(program: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
-    let outcome: Result<CapWorld, Failed> = try { .Ok(cap_start(program)?) } catch {
+    let outcome: Result<CapWorld, Failed> = try { .Ok(cap_test_start(program)?) } catch {
         Failed { message } => .Err(Failed { message: message.clone() }),
     }
     match outcome {
@@ -478,7 +484,7 @@ priv fn cap_test_fake_env(folder: str) -> ()
     let local = std.path.join(folder, "local")
     let local_text = std.text.replace(CAP_TEST_FAKE, "FAKE_URL_PLACEHOLDER", "http://127.0.0.1:1")
     cap_test_write_exec(local, local_text)?
-    let world = cap_start(local)?
+    let world = cap_test_start(local)?
     let checked: Result<(), Failed> = try {
         assert world.token == "HOME,TMPDIR,XDG_CACHE_HOME"
         let lines = cap_lines(local, world.folder, world.port, "log")?
@@ -512,7 +518,7 @@ test "changes only files below its own folder" {
         std.sys.Net.Live,
     } {
         let binary = binary_from_env()?
-        let world = cap_start(binary)?
+        let world = cap_test_start(binary)?
         let outcome: Result<(), Failed> = try {
             let side = cap_side_open(world)?
             cap_name_files(mut side, 0)?
@@ -589,7 +595,7 @@ test "asks again where a restored file is" {
         std.sys.Net.Live,
     } {
         let binary = binary_from_env()?
-        let world = cap_start(binary)?
+        let world = cap_test_start(binary)?
         let outcome: Result<(), Failed> = try {
             let side = cap_side_open(world)?
             let other = cap_side_open(world)?
@@ -638,7 +644,7 @@ test "stops before it changes a folder with other files" {
         std.sys.Net.Live,
     } {
         let binary = binary_from_env()?
-        let world = cap_start(binary)?
+        let world = cap_test_start(binary)?
         let outcome: Result<(), Failed> = try {
             let side = cap_side_open(world)?
             let same = cap_side_open(world)?
@@ -674,7 +680,7 @@ test "leaves a file alone that appears after the check" {
         std.sys.Net.Live,
     } {
         let binary = binary_from_env()?
-        let world = cap_start(binary)?
+        let world = cap_test_start(binary)?
         let outcome: Result<(), Failed> = try {
             let side = cap_side_open(world)?
             let same = cap_side_open(world)?
@@ -794,7 +800,7 @@ test "native capture: two emulators answer every question with no value of the r
             },
         }
         let folder_path = folder.path()
-        let count = match cap_capture(binary, folder_path) {
+        let count = match cap_test_capture(binary, folder_path) {
             .Ok(count) => count,
             .Err(Failed { message }) => {
                 std.sys.Stdio.eprintln("native capture failed: $message")
@@ -1077,9 +1083,17 @@ priv fn cap_test_has_line(lines: Vec<str>, needle: str) -> bool {
     false
 }
 
+priv fn cap_test_capture(binary: str, folder: str) -> Result<u64, Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    let run = cap_run_new() ?? { return .Err(Failed { message: "there is no folder for temporary files" }) }
+    let made = cap_capture(run, binary, folder)
+    cap_run_close(move run)
+    made
+}
+
 priv fn cap_test_read_capture(binary: str, folder: str) -> (str, str, u64)
     needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } fails { Failed } {
-    let count = match cap_capture(binary, folder) {
+    let count = match cap_test_capture(binary, folder) {
         .Ok(value) => value,
         .Err(Failed { message }) => fail Failed { message },
     }
@@ -1470,6 +1484,44 @@ test "a known difference covers only its own fields" {
         match outcome {
             .Ok(_) => {},
             .Err(Failed { message }) => fail Failed { message },
+        }
+    }
+}
+
+test "a signal ends the emulators and writes nothing" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Net.Live,
+        std.tasks.PoolTasks,
+    } {
+        let binary = binary_from_env()?
+        let folder = std.r#test.TempDir.with_prefix("putemu-stop-")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let out = std.path.join(folder.path(), "out")
+        let run = cap_run_new()?
+        defer cap_run_close(move run)
+        let ended: Vec<u64> = []
+        let result = scope {
+            let worker = fork {
+                let made = cap_capture(run, binary, out)
+                run.pids.close()
+                made
+            }
+            // All three run before the first one ends.
+            while ended.len() < 3 { ended.push(run.pids.recv() ?? { break }) }
+            run.stopped.store(true, .Release)
+            // Hand them back, as if nobody had read them.
+            for pid in ended { let _ = run.pids.try_send(pid) }
+            cap_end_processes(run)
+            worker.join_ok()
+        }
+        let has_output = std.sys.Fs.exists(out)?
+        assert ended.len() == 3
+        // The capture ends at its next request, not after all of them.
+        assert result is .Err(error) && error.message != "a signal stopped it"
+        assert !has_output
+        for pid in ended {
+            let runs = try { std.sys.Process.kill(pid, 0)?; true } catch { std.os.Errno { .. } => false }
+            assert !runs
         }
     }
 }
