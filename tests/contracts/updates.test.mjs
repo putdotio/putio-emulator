@@ -20,7 +20,7 @@ import { dirname, join } from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { DEADLINE, SET_POSITION, VIDEO, bearer, start, waitFor } from './harness.mjs'
+import { DEADLINE, SET_POSITION, VIDEO, start, waitFor } from './harness.mjs'
 
 const ROOT = fileURLToPath(new URL('../../', import.meta.url))
 const COUNTER = readFileSync(join(ROOT, 'assets/counter.mp4'))
@@ -822,7 +822,7 @@ class PropertyError extends Error {
  * Checks `body(value, collect)` for many drawn values. `cover` has the least share in percent of
  * the runs that must collect each label. While a share is uncertain, more runs follow.
  */
-async function checkProperty({ name, file, identityFile = file, draw, cover = {}, body, settings, say = console.error }) {
+async function checkProperty({ name, file, identityFile = file, draw, cover = {}, body, settings, parallel = 1, say = console.error }) {
   const owner = { name, file: identityFile }
   const { seed, replay, profile, folder, stats } = settings
   const store = failureStore(folder, name)
@@ -880,25 +880,34 @@ async function checkProperty({ name, file, identityFile = file, draw, cover = {}
   let runs = 0
   let target = profile.runs
   let slow = 0
+  // Finish the batch before reporting a failure, then replay and shrink it alone.
+  // Consume results in draw order, even when later trials finish first.
+  const batch = []
   const began = performance.now()
   while (!failed) {
     while (!failed && runs < target) {
-      const own = trialSeed(seed, runs)
-      const from = performance.now()
-      const found = await run({ seed: own })
-      const now = performance.now()
+      if (!batch.length) {
+        const count = Math.min(parallel, target - runs)
+        batch.push(...await Promise.all(Array.from({ length: count }, async (_, index) => {
+          const own = trialSeed(seed, runs + index)
+          const from = performance.now()
+          const found = await run({ seed: own })
+          return { own, found, elapsed: performance.now() - from }
+        })))
+      }
+      const { own, found, elapsed } = batch.shift()
       if (found.failure) {
         failed = { found, seed: own }
         break
       }
       runs += 1
       for (const label of found.labels) hits[label] = (hits[label] ?? 0) + 1
-      if (now - from > profile.slowCase) {
+      if (elapsed > profile.slowCase) {
         slow += 1
-        if (slow === 1) say(`a slow run of ${name}: ${Math.round(now - from)} ms`)
+        if (slow === 1) say(`a slow run of ${name}: ${Math.round(elapsed)} ms`)
         if (slow === 3) throw new PropertyError('TooSlow', `3 runs took more than ${profile.slowCase} ms (PBT_SEED=${seed})`)
       }
-      if (now - began > profile.budget) {
+      if (performance.now() - began > profile.budget) {
         throw new PropertyError('TooSlow', `${runs} runs took more than ${profile.budget} ms (PBT_SEED=${seed})`)
       }
     }
@@ -1156,17 +1165,14 @@ class Trial {
 
 /** Everything that a client or a test can see, without what differs by design. */
 async function view(world) {
-  const parts = []
-  for (const [path, secret] of [
-    ['/_putemu/log', world.secret],
-    ['/_putemu/fault', world.secret],
-    ['/v2/account/info?download_token=1', world.token],
-    ['/v2/config', world.token],
-    ['/v2/trash/list', world.token],
-    ...[0, 101, 102, 103].map((folder) => [`/v2/files/list?parent_id=${folder}`, world.token]),
-  ]) {
-    parts.push((await world.send('GET', path, { headers: bearer(secret) })).json ?? null)
-  }
+  // Capture the log before the account reads add entries to it.
+  const log = await world.control('GET', 'log')
+  const faults = await world.control('GET', 'fault')
+  const reads = await Promise.all([
+    '/v2/account/info?download_token=1', '/v2/config', '/v2/trash/list',
+    ...[0, 101, 102, 103].map((folder) => `/v2/files/list?parent_id=${folder}`),
+  ].map(async (path) => (await world.get(path)).json ?? null))
+  const parts = [log, faults, ...reads]
   assert.ok(world.token.endsWith('-token'))
   const name = world.token.slice(0, -'-token'.length)
   return JSON.parse(JSON.stringify(parts).replaceAll(world.url, 'URL').replaceAll(name, 'NAME'))
@@ -1194,6 +1200,7 @@ test('orders::any_order_of_events_ends_in_a_new_world', async (t) => {
     identityFile: 'crates/putemu/tests/api/orders.rs',
     draw: listOf(STEPS, 1, 12),
     cover: { began: 10, held: 3, video: 10 },
+    parallel: 4,
     settings,
     say: (text) => t.diagnostic(text),
     body: (steps, collect) => withFreshWorld(emulator, async (world) => {
@@ -1246,6 +1253,24 @@ test('property::a_failure_shrinks_and_replays', async () => {
   await assert.rejects(checkProperty({ ...property, settings: cutOff }), /cut off or damaged/)
   const draw = listOf({ ...STEPS, More: 1 }, 1, 12)
   await assert.rejects(checkProperty({ ...property, draw, settings }), /doesn't match this property/)
+})
+
+test('property::parallel_runs_keep_the_first_drawn_failure_and_replay_token', async () => {
+  const fail = async () => assert.fail('deliberate failure')
+  const property = { ...example, settings: quick(), body: fail }
+  const serial = await checkProperty(property).catch((error) => error)
+  let calls = 0
+  const finished = []
+  const body = async () => {
+    const index = calls++
+    if (index === 0) await new Promise((resolve) => setImmediate(resolve))
+    finished.push(index)
+    await fail()
+  }
+  const concurrent = await checkProperty({ ...property, parallel: 4, body }).catch((error) => error)
+  assert.deepEqual(finished.slice(0, 4), [1, 2, 3, 0])
+  assert.ok(serial.token)
+  assert.equal(concurrent.token, serial.token)
 })
 
 test('property::a_label_that_is_too_rare_fails', async () => {
