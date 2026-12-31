@@ -1,0 +1,1248 @@
+/// A made-up stand-in for the emulator, only for the wire self-tests.
+///
+/// It answers just enough for the wire scenarios and breaks one rule when its
+/// first argument names a defect. It says nothing about how the real program
+/// works, and passing against it proves nothing about that program.
+///
+/// tests/native/README.md shows how to build it.
+namespace wire_fixture
+
+priv struct Failed { message: str }
+
+const FIX_READ_CHUNK: u64 = 65_536
+
+@derive(Copy)
+enum FixtureFaultKind {
+    None,
+    LoseReply,
+    Status,
+    StopAfter,
+}
+
+@derive(Copy)
+struct FixtureFault {
+    kind: FixtureFaultKind,
+    status: u64,
+    stop_after: u64,
+}
+
+@derive(Copy)
+enum FixtureBodyMode {
+    None,
+    Length,
+    Chunked,
+}
+
+@derive(Copy)
+enum FixtureChunkState {
+    Size,
+    Data,
+    DataCrlf,
+    Trailers,
+}
+
+struct FixtureFile {
+    id: u64
+    name: str
+    parent: u64
+    bytes: std.bytes.Bytes,
+}
+
+struct FixtureUpload {
+    path: str
+    name: str
+    parent: u64
+    length: u64
+    pieces: std.bytes.Bytes,
+    offset: u64,
+    shown: u64,
+    turn: u64,
+    file: Option<u64>,
+}
+
+struct FixtureWorld {
+    number: u64
+    port: u16
+    url: str
+    token: str
+    life: str
+    count: u64
+    generation: u64
+    files: Vec<FixtureFile>
+    uploads: Vec<FixtureUpload>
+    fault: FixtureFault
+}
+
+struct FixtureServer {
+    defect: str
+    secret: str
+    cache_dir: str
+    cached: Vec<str>
+    worlds: Vec<FixtureWorld>
+    listeners: Vec<std.os.Fd>
+}
+
+struct FixtureConn {
+    fd: std.os.Fd
+    world: u64
+    generation: u64 = 0
+    in_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    out_buf: std.bytes.Bytes = std.bytes.Bytes.new()
+    out_offset: u64 = 0
+    closing: bool = false
+    head_parsed: bool = false
+    method: str = ""
+    pathname: str = ""
+    query: str = ""
+    headers: Map<str, str> = Map.new()
+    body_mode: FixtureBodyMode = .None
+    body_left: u64 = 0
+    chunk_state: FixtureChunkState = .Size
+    chunk_left: u64 = 0
+    body_bytes: std.bytes.Bytes = std.bytes.Bytes.new()
+    tus: bool = false
+    control: bool = false
+    control_name: str = ""
+    refuse: Option<u64> = .None
+    append_active: bool = false
+    append_owner: u64 = 0
+    append_index: u64 = 0
+    append_turn: u64 = 0
+    append_arrived: u64 = 0
+    append_stops: Option<u64> = .None
+    append_too_long: bool = false
+    append_has_ended: bool = false
+    is_read: bool = false
+    is_create: bool = false
+    is_head: bool = false
+    request_done: bool = false
+}
+
+priv fn fixture_has(defect: str, name: str) -> bool {
+    defect == name
+}
+
+priv fn fixture_no_fault() -> FixtureFault {
+    FixtureFault { kind: .None, status: 0, stop_after: 0 }
+}
+
+priv fn fixture_random_hex(count: u64) -> str needs { std.sys.Random } fails { Failed } {
+    let bytes = std.sys.Random.bytes(count) ?? {
+        fail Failed { message: "cannot get random bytes" }
+    }
+    std.enc.hex_str(bytes.view_of())
+}
+
+priv fn fixture_quote(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_byte('"')
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b == '"' || b == '\\' {
+            out.push_byte('\\')
+            out.push_byte(b)
+        } else if b == '\n' {
+            out.push_str("\\n")
+        } else if b == '\r' {
+            out.push_str("\\r")
+        } else if b == '\t' {
+            out.push_str("\\t")
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.push_byte('"')
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+priv fn fixture_base64(value: str) -> str {
+    if value.is_empty() { return "" }
+    let bytes = std.bytes.of_str(value)
+    let out: buf<u8> = std.buf.new<u8>()
+    let count = std.enc.base64_decode(bytes.view_of(), std.enc.Base64.Standard, mut out) ?? {
+        return ""
+    }
+    std.text.from_utf8_lossy(std.buf.slice_u8(out, 0, count))
+}
+
+priv fn fixture_parse_u64(text: str) -> Option<u64> {
+    try { Option.Some(std.num.parse_u64(text)?) } catch {
+        std.Malformed { .. } => Option.None,
+        std.Overflow { .. } => Option.None,
+    }
+}
+
+priv fn fixture_write_out(text: str) -> () needs { std.sys.Stdio } fails { Failed } {
+    let bytes = std.bytes.of_str(text)
+    try { std.sys.Stdio.write_out(bytes.view_of())? } catch {
+        std.sys.IoError { .. } => fail Failed { message: "cannot write the start line" },
+    }
+}
+
+priv fn fixture_remove_cached(mut server: FixtureServer) needs { std.sys.Fs } {
+    for path in server.cached {
+        let _ = try {
+            std.sys.Fs.remove(path)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+    }
+}
+
+priv fn fixture_open_world(mut server: FixtureServer) needs { std.sys.Net, std.sys.Fs, std.sys.Random } fails { Failed } {
+    let number = server.worlds.len() + 1
+    let token = "made-up-$number"
+    let life = if fixture_has(server.defect, "addresses-repeat") {
+        "life"
+    } else {
+        fixture_random_hex(8)?
+    }
+    let fd = try {
+        std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "cannot listen: $kind" },
+    }
+    try {
+        std.sys.Net.set_nonblocking(fd, true)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Net.close_quiet(move fd)
+            fail Failed { message: "cannot listen: $kind" }
+        },
+    }
+    let port = try {
+        std.sys.Net.local_port(fd)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Net.close_quiet(move fd)
+            fail Failed { message: "cannot read the port: $kind" }
+        },
+    }
+    let url = "http://127.0.0.1:${port}"
+    try {
+        std.sys.Fs.make_dir_all(server.cache_dir)?
+        let path = "${server.cache_dir}/${port}.json"
+        std.sys.write_text(path, "{}")?
+        server.cached.push(path)
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Net.close_quiet(move fd)
+            fail Failed { message: "cannot write the cache: $kind" }
+        },
+    }
+    server.listeners.push_linear(move fd)
+    server.worlds.push(FixtureWorld {
+        number,
+        port,
+        url,
+        token,
+        life,
+        count: 0,
+        generation: 1,
+        files: Vec.new(),
+        uploads: Vec.new(),
+        fault: fixture_no_fault(),
+    })
+}
+
+priv fn fixture_reset_world(mut server: FixtureServer, index: u64) needs { std.sys.Random } {
+    let defect = server.defect.clone()
+    if !fixture_has(defect, "reset-keeps-files") {
+        server.worlds[index].files = Vec.new()
+    }
+    if !fixture_has(defect, "reset-keeps-uploads") {
+        server.worlds[index].uploads = Vec.new()
+        server.worlds[index].count = 0
+    }
+    server.worlds[index].life = if fixture_has(defect, "addresses-repeat") {
+        "life"
+    } else {
+        fixture_random_hex(8) ?? "life"
+    }
+    server.worlds[index].fault = fixture_no_fault()
+    server.worlds[index].generation += 1
+}
+
+// Request and reply plumbing
+
+priv fn fixture_queue_raw(
+    mut conn: FixtureConn,
+    status: u64,
+    headers: Vec<(str, str)>,
+    body: [u8],
+) {
+    conn.out_buf.push_str("HTTP/1.1 $status X\r\n")
+    conn.out_buf.push_str("content-length: ${body.len()}\r\n")
+    if conn.tus {
+        conn.out_buf.push_str("tus-resumable: 1.0.0\r\n")
+    }
+    for pair in headers {
+        conn.out_buf.push_str("${pair.0}: ${pair.1}\r\n")
+    }
+    conn.out_buf.push_str("\r\n")
+    conn.out_buf.push_bytes(body)
+}
+
+priv fn fixture_queue_text(mut conn: FixtureConn, status: u64, headers: Vec<(str, str)>, text: str) {
+    let body = std.bytes.of_str(text)
+    fixture_queue_raw(mut conn, status, headers, body.view_of())
+}
+
+priv fn fixture_queue_continue(mut conn: FixtureConn) {
+    conn.out_buf.push_str("HTTP/1.1 100 Continue\r\n\r\n")
+}
+
+priv fn fixture_flush(mut conn: FixtureConn) -> bool needs { std.sys.Net } {
+    if conn.out_buf.len() == 0 { return false }
+    let progress = false
+    while conn.out_offset < conn.out_buf.len() {
+        let sent: Option<u64> = try {
+            Option.Some(std.sys.Net.send_from(conn.fd, conn.out_buf, conn.out_offset)?)
+        } catch {
+            std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. } => Option.None,
+            std.sys.IoError { .. } => {
+                conn.out_buf.clear()
+                conn.out_offset = 0
+                conn.closing = true
+                return true
+            },
+        }
+        match sent {
+            .Some(0) => {
+                conn.out_buf.clear()
+                conn.out_offset = 0
+                conn.closing = true
+                return true
+            },
+            .Some(count) => {
+                conn.out_offset += count
+                progress = true
+            },
+            .None => return progress,
+        }
+    }
+    if conn.out_offset >= conn.out_buf.len() {
+        conn.out_buf.clear()
+        conn.out_offset = 0
+    }
+    progress
+}
+
+priv fn fixture_conn_close(move conn: FixtureConn) needs { std.sys.Net } {
+    std.sys.Net.close_quiet(move conn.fd)
+}
+
+priv fn fixture_find_header_end(raw: [u8]) -> Option<u64> {
+    if raw.len() < 4 { return .None }
+    for i in 0..(raw.len() - 3) {
+        if raw[i] == '\r' && raw[i + 1] == '\n' && raw[i + 2] == '\r' && raw[i + 3] == '\n' {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+priv fn fixture_split_query(full: str) -> (str, str) {
+    let found: Option<u64> = try {
+        Option.Some(full.find("?")?)
+    } catch {
+        std.NotFound { .. } => Option.None,
+    }
+    match found {
+        .Some(at) => (full[0..at].clone(), full[at + 1..].clone()),
+        .None => (full.clone(), ""),
+    }
+}
+
+priv fn fixture_query_value(query: str, key: str) -> Option<str> {
+    for pair in query.split("&") {
+        let parts = pair.split("=")
+        if parts.len() >= 2 && parts[0] == key {
+            return .Some(parts[1].clone())
+        }
+    }
+    .None
+}
+
+priv fn fixture_parse_head(raw: str, mut conn: FixtureConn) {
+    let lines = raw.split("\r\n")
+    if lines.len() == 0 { return }
+    let request = lines[0].split(" ")
+    if request.len() >= 2 {
+        conn.method = request[0].clone()
+        let (pathname, query) = fixture_split_query(request[1])
+        conn.pathname = pathname
+        conn.query = query
+    }
+    for i in 1..lines.len() {
+        let line = lines[i]
+        if line.is_empty() { continue }
+        let colon: u64 = try {
+            line.find(":")?
+        } catch {
+            std.NotFound { .. } => continue,
+        }
+        let name = std.text.ascii_lower_str(line[0..colon].clone())
+        let value = line[colon + 1..line.len()].trim()
+        conn.headers.insert(move name, value.clone())
+    }
+}
+
+priv fn fixture_header(conn: FixtureConn, name: str) -> str {
+    conn.headers.get(name.clone()) ?? ""
+}
+
+priv fn fixture_token(conn: FixtureConn) -> str {
+    let auth = fixture_header(conn, "authorization")
+    if !auth.is_empty() {
+        let space: Option<u64> = try {
+            Option.Some(auth.find(" ")?)
+        } catch {
+            std.NotFound { .. } => Option.None,
+        }
+        if space is .Some(at) {
+            return auth[at + 1..auth.len()].clone()
+        }
+    }
+    fixture_query_value(conn.query, "oauth_token") ?? ""
+}
+
+priv fn fixture_find_upload(
+    server: FixtureServer,
+    world: u64,
+    path: str,
+    defect: str,
+) -> Option<(u64, u64)> {
+    if fixture_has(defect, "worlds-share-uploads") {
+        for w in 0..server.worlds.len() {
+            for u in 0..server.worlds[w].uploads.len() {
+                if server.worlds[w].uploads[u].path == path {
+                    return .Some((w, u))
+                }
+            }
+        }
+        return .None
+    }
+    for u in 0..server.worlds[world].uploads.len() {
+        if server.worlds[world].uploads[u].path == path {
+            return .Some((world, u))
+        }
+    }
+    .None
+}
+
+priv fn fixture_find_file(server: FixtureServer, world: u64, id: u64) -> Option<u64> {
+    for i in 0..server.worlds[world].files.len() {
+        if server.worlds[world].files[i].id == id {
+            return .Some(i)
+        }
+    }
+    .None
+}
+
+// The made-up upload rules
+
+priv fn fixture_make(
+    mut server: FixtureServer,
+    current: u64,
+    owner: u64,
+    upload_index: u64,
+    defect: str,
+) {
+    if owner >= server.worlds.len() || upload_index >= server.worlds[owner].uploads.len() { return }
+    let name = server.worlds[owner].uploads[upload_index].name.clone()
+    let parent = server.worlds[owner].uploads[upload_index].parent
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(server.worlds[owner].uploads[upload_index].pieces.view_of())
+    if fixture_has(defect, "last-byte-is-wrong") && bytes.len() > 0 {
+        let at = bytes.len() - 1
+        let changed = bytes.byte(at) ^ 1u8
+        bytes.set(at, changed)
+    }
+    let id = 5000 + server.worlds[current].files.len()
+    server.worlds[current].files.push(FixtureFile {
+        id,
+        name,
+        parent,
+        bytes,
+    })
+    server.worlds[owner].uploads[upload_index].file = .Some(id)
+}
+
+priv fn fixture_complete(
+    mut server: FixtureServer,
+    current: u64,
+    owner: u64,
+    upload_index: u64,
+    defect: str,
+) {
+    if owner >= server.worlds.len() || upload_index >= server.worlds[owner].uploads.len() { return }
+    let has_file = server.worlds[owner].uploads[upload_index].file is .Some(_)
+    let offset = server.worlds[owner].uploads[upload_index].offset
+    let length = server.worlds[owner].uploads[upload_index].length
+    if !has_file && offset == length {
+        fixture_make(mut server, current, owner, upload_index, defect)
+    }
+}
+
+priv fn fixture_append_start(
+    mut server: FixtureServer,
+    mut conn: FixtureConn,
+    owner: u64,
+    upload_index: u64,
+) {
+    let defect = server.defect.clone()
+    let current = conn.world
+    let from = fixture_parse_u64(fixture_header(conn, "upload-offset")) ?? 0
+    let length = fixture_parse_u64(fixture_header(conn, "content-length"))
+    let fault = server.worlds[current].fault
+    if fault.kind is .Status {
+        server.worlds[current].fault = fixture_no_fault()
+        conn.refuse = .Some(fault.status)
+        return
+    }
+    let offset = server.worlds[owner].uploads[upload_index].offset
+    if from != offset {
+        if fixture_has(defect, "wrong-offset-takes-turn") {
+            server.worlds[owner].uploads[upload_index].turn += 1
+        }
+        if !fixture_has(defect, "repeat-is-accepted") || from != 0 {
+            conn.refuse = .Some(409)
+            return
+        }
+        server.worlds[owner].uploads[upload_index].offset = 0
+        server.worlds[owner].uploads[upload_index].pieces.clear()
+        server.worlds[owner].uploads[upload_index].file = .None
+    }
+    server.worlds[owner].uploads[upload_index].turn += 1
+    conn.append_turn = server.worlds[owner].uploads[upload_index].turn
+    conn.append_owner = owner
+    conn.append_index = upload_index
+    conn.append_active = true
+    conn.append_arrived = 0
+    conn.append_too_long = false
+    conn.append_has_ended = false
+    conn.append_stops = .None
+    if fault.kind is .StopAfter {
+        let within = match length {
+            .Some(total) => fault.stop_after < total,
+            .None => true,
+        }
+        if within {
+            conn.append_stops = .Some(fault.stop_after)
+        }
+    }
+    if !fixture_header(conn, "expect").is_empty() {
+        fixture_queue_continue(mut conn)
+    }
+}
+
+priv fn fixture_append_data(
+    mut server: FixtureServer,
+    mut conn: FixtureConn,
+    data: [u8],
+) {
+    if conn.append_has_ended || !conn.append_active { return }
+    let defect = server.defect.clone()
+    let owner = conn.append_owner
+    let index = conn.append_index
+    if owner >= server.worlds.len() || index >= server.worlds[owner].uploads.len() { return }
+    let piece_len = data.len()
+    let take = match conn.append_stops {
+        .Some(limit) => std.num.min(piece_len, limit - conn.append_arrived),
+        .None => piece_len,
+    }
+    let piece = data[0..take]
+    conn.append_arrived += take
+    let is_old = conn.append_turn != server.worlds[owner].uploads[index].turn
+    let current_offset = server.worlds[owner].uploads[index].offset
+    let upload_length = server.worlds[owner].uploads[index].length
+    if !is_old && current_offset + take > upload_length {
+        conn.append_too_long = true
+    }
+    if !conn.append_too_long && (!is_old || fixture_has(defect, "old-bytes-land")) {
+        server.worlds[owner].uploads[index].pieces.push_bytes(piece)
+        server.worlds[owner].uploads[index].offset += take
+    }
+    match conn.append_stops {
+        .Some(limit) => {
+            if conn.append_arrived == limit {
+                server.worlds[conn.world].fault = fixture_no_fault()
+                if fixture_has(defect, "interruption-loses-bytes") {
+                    server.worlds[owner].uploads[index].pieces.clear()
+                    server.worlds[owner].uploads[index].offset = 0
+                }
+                conn.append_has_ended = true
+                conn.append_active = false
+                conn.closing = true
+                conn.out_buf.clear()
+                conn.out_offset = 0
+            }
+        },
+        .None => {},
+    }
+}
+
+priv fn fixture_append_end(mut server: FixtureServer, mut conn: FixtureConn) {
+    if conn.append_has_ended || !conn.append_active { return }
+    conn.append_has_ended = true
+    conn.append_active = false
+    let defect = server.defect.clone()
+    let current = conn.world
+    let owner = conn.append_owner
+    let index = conn.append_index
+    if owner >= server.worlds.len() || index >= server.worlds[owner].uploads.len() {
+        conn.closing = true
+        return
+    }
+    if conn.append_too_long {
+        fixture_queue_raw(mut conn, 413, [], [])
+        conn.closing = true
+        return
+    }
+    let is_old = conn.append_turn != server.worlds[owner].uploads[index].turn
+    if is_old && !fixture_has(defect, "old-writer-hears-success") {
+        let headers: Vec<(str, str)> = Vec.new()
+        if fixture_has(defect, "old-writer-hears-file") {
+            if server.worlds[owner].uploads[index].file is .Some(id) {
+                headers.push(("putio-file-id", "$id"))
+            }
+        }
+        fixture_queue_raw(mut conn, 409, headers, [])
+        conn.closing = true
+        return
+    }
+    let is_lost = server.worlds[current].fault.kind is .LoseReply
+    server.worlds[owner].uploads[index].shown = server.worlds[owner].uploads[index].offset
+    if !is_lost || !fixture_has(defect, "lost-reply-makes-no-file") {
+        fixture_complete(mut server, current, owner, index, defect)
+    }
+    if is_lost {
+        server.worlds[current].fault = fixture_no_fault()
+        if fixture_has(defect, "lost-part-is-forgotten")
+            && server.worlds[owner].uploads[index].offset < server.worlds[owner].uploads[index].length {
+            server.worlds[owner].uploads[index].pieces.clear()
+            server.worlds[owner].uploads[index].offset = 0
+        }
+        conn.closing = true
+        conn.out_buf.clear()
+        conn.out_offset = 0
+        return
+    }
+    let headers: Vec<(str, str)> = [("upload-offset", "${server.worlds[owner].uploads[index].offset}")]
+    match server.worlds[owner].uploads[index].file {
+        .Some(id) => headers.push(("putio-file-id", "$id")),
+        .None => {},
+    }
+    fixture_queue_raw(mut conn, 204, headers, [])
+    conn.closing = true
+}
+
+priv fn fixture_offset(
+    mut server: FixtureServer,
+    mut conn: FixtureConn,
+    owner: u64,
+    index: u64,
+) {
+    let defect = server.defect.clone()
+    let current = conn.world
+    if !fixture_has(defect, "head-keeps-old-writer") {
+        server.worlds[owner].uploads[index].turn += 1
+    }
+    if fixture_has(defect, "head-hides-running-bytes") && server.worlds[owner].uploads[index].shown == 0 {
+        server.worlds[owner].uploads[index].pieces.clear()
+        server.worlds[owner].uploads[index].offset = 0
+    }
+    if fixture_has(defect, "head-makes-another-file") && server.worlds[owner].uploads[index].file is .Some(_) {
+        fixture_make(mut server, current, owner, index, defect)
+    }
+    fixture_complete(mut server, current, owner, index, defect)
+    let offset = server.worlds[owner].uploads[index].offset
+    let length = server.worlds[owner].uploads[index].length
+    let headers: Vec<(str, str)> = [
+        ("upload-offset", "$offset"),
+        ("upload-length", "$length"),
+        ("cache-control", "no-store"),
+    ]
+    match server.worlds[owner].uploads[index].file {
+        .Some(id) => headers.push(("putio-file-id", "$id")),
+        .None => {},
+    }
+    fixture_queue_raw(mut conn, 200, headers, [])
+    conn.closing = true
+}
+
+// Reads
+
+priv fn fixture_file_json(server: FixtureServer, world: u64, index: u64) -> str {
+    "{\"id\":${server.worlds[world].files[index].id},\"name\":${fixture_quote(server.worlds[world].files[index].name)},\"parent_id\":${server.worlds[world].files[index].parent},\"size\":${server.worlds[world].files[index].bytes.len()}}"
+}
+
+priv fn fixture_handle_read(mut server: FixtureServer, mut conn: FixtureConn) {
+    let world = conn.world
+    let pathname = conn.pathname.clone()
+    if pathname == "/v2/files/list" {
+        let parent = fixture_parse_u64(fixture_query_value(conn.query, "parent_id") ?? "0") ?? 0
+        let out = std.bytes.Bytes.new()
+        out.push_str("{\"files\":[")
+        let first = true
+        for i in 0..server.worlds[world].files.len() {
+            if server.worlds[world].files[i].parent == parent {
+                if !first { out.push_str(",") }
+                first = false
+                out.push_str("{\"id\":${server.worlds[world].files[i].id},\"name\":${fixture_quote(server.worlds[world].files[i].name)},\"parent_id\":${server.worlds[world].files[i].parent},\"size\":${server.worlds[world].files[i].bytes.len()}}")
+            }
+        }
+        out.push_str("]}")
+        fixture_queue_raw(mut conn, 200, [], out.view_of())
+        conn.closing = true
+        return
+    }
+    if pathname.starts_with("/v2/files/") && pathname.ends_with("/download") {
+        let rest = pathname["/v2/files/".len()..]
+        let id_text = rest[0..rest.len() - "/download".len()].clone()
+        let id = fixture_parse_u64(id_text)
+        match id {
+            .Some(number) => match fixture_find_file(server, world, number) {
+                .Some(_) => {
+                    let location = "${server.worlds[world].url}/download/${number}?oauth_token=${server.worlds[world].token}"
+                    fixture_queue_raw(mut conn, 302, [("location", location)], [])
+                },
+                .None => fixture_queue_text(mut conn, 404, [], "{}"),
+            },
+            .None => fixture_queue_text(mut conn, 404, [], "{}"),
+        }
+        conn.closing = true
+        return
+    }
+    if pathname.starts_with("/download/") {
+        let rest = pathname["/download/".len()..].clone()
+        let id = fixture_parse_u64(rest)
+        match id {
+            .Some(number) => match fixture_find_file(server, world, number) {
+                .Some(index) => {
+                    fixture_queue_raw(mut conn, 200, [], server.worlds[world].files[index].bytes.view_of())
+                },
+                .None => fixture_queue_text(mut conn, 404, [], "{}"),
+            },
+            .None => fixture_queue_text(mut conn, 404, [], "{}"),
+        }
+        conn.closing = true
+        return
+    }
+    if pathname.starts_with("/v2/files/") {
+        let rest = pathname["/v2/files/".len()..].clone()
+        let id = fixture_parse_u64(rest)
+        match id {
+            .Some(number) => match fixture_find_file(server, world, number) {
+                .Some(index) => {
+                    let text = "{\"file\":${fixture_file_json(server, world, index)}}"
+                    fixture_queue_text(mut conn, 200, [], text)
+                },
+                .None => fixture_queue_text(mut conn, 404, [], "{}"),
+            },
+            .None => fixture_queue_text(mut conn, 404, [], "{}"),
+        }
+        conn.closing = true
+        return
+    }
+    fixture_queue_text(mut conn, 404, [], "{}")
+    conn.closing = true
+}
+
+priv fn fixture_handle_create(mut server: FixtureServer, mut conn: FixtureConn) {
+    let world = conn.world
+    let metadata = fixture_header(conn, "upload-metadata")
+    let name = ""
+    let parent: u64 = 0
+    for field in metadata.split(",") {
+        let parts = field.split(" ")
+        if parts.len() >= 2 {
+            let key = parts[0].trim()
+            let value = fixture_base64(parts[1].trim())
+            if key == "name" {
+                name = value
+            } else if key == "parent_id" {
+                parent = fixture_parse_u64(value) ?? 0
+            }
+        }
+    }
+    let length = fixture_parse_u64(fixture_header(conn, "upload-length")) ?? 0
+    server.worlds[world].count += 1
+    let count = server.worlds[world].count
+    let path = "/files/${server.worlds[world].life}-${count}"
+    server.worlds[world].uploads.push(FixtureUpload {
+        path: path.clone(),
+        name,
+        parent,
+        length,
+        pieces: std.bytes.Bytes.new(),
+        offset: 0,
+        shown: 0,
+        turn: 0,
+        file: .None,
+    })
+    let location = "${server.worlds[world].url}${path}"
+    fixture_queue_raw(mut conn, 201, [("location", location)], [])
+    conn.closing = true
+}
+
+priv fn fixture_parse_fault(body: str) -> FixtureFault {
+    let c = std.json.Cursor.new(body)
+    let effect = c.field("effect") ?? { return fixture_no_fault() }
+    let text: Option<str> = try {
+        Option.Some(effect.as_str()?)
+    } catch {
+        std.json.Bad { .. } => Option.None,
+    }
+    match text {
+        .Some(text) => {
+            if text == "lose_reply" {
+                return FixtureFault { kind: .LoseReply, status: 0, stop_after: 0 }
+            }
+            return fixture_no_fault()
+        },
+        .None => {},
+    }
+    let status: Option<u64> = try {
+        Option.Some(effect.field("status")?.as_u64()?)
+    } catch {
+        std.json.Bad { .. } => Option.None,
+    }
+    if status is .Some(value) {
+        return FixtureFault { kind: .Status, status: value, stop_after: 0 }
+    }
+    let stop: Option<u64> = try {
+        Option.Some(effect.field("stop_upload_after")?.as_u64()?)
+    } catch {
+        std.json.Bad { .. } => Option.None,
+    }
+    if stop is .Some(value) {
+        return FixtureFault { kind: .StopAfter, status: 0, stop_after: value }
+    }
+    fixture_no_fault()
+}
+
+priv fn fixture_handle_control(mut server: FixtureServer, mut conn: FixtureConn) needs { std.sys.Net, std.sys.Fs, std.sys.Random } {
+    if fixture_header(conn, "authorization") != "Bearer ${server.secret}" {
+        fixture_queue_text(mut conn, 403, [], "{}")
+        conn.closing = true
+        return
+    }
+    let name = conn.control_name.clone()
+    if name == "world" {
+        let opened: Result<(), Failed> = try {
+            fixture_open_world(mut server)?
+            .Ok(())
+        } catch {
+            Failed { message } => .Err(Failed { message }),
+        }
+        match opened {
+            .Ok(_) => {
+                let last = server.worlds.len() - 1
+                let url = server.worlds[last].url.clone()
+                let token = server.worlds[last].token.clone()
+                let secret = server.secret.clone()
+                fixture_queue_text(mut conn, 200, [], "{\"url\":\"$url\",\"token\":\"$token\",\"secret\":\"$secret\"}")
+            },
+            .Err(Failed { message }) => {
+                fixture_queue_text(mut conn, 400, [], "{\"error\":${fixture_quote(message)}}")
+            },
+        }
+        conn.closing = true
+        return
+    }
+    if name == "reset" {
+        fixture_reset_world(mut server, conn.world)
+        fixture_queue_text(mut conn, 200, [], "{\"done\":true}")
+        conn.closing = true
+        return
+    }
+    let body = std.text.from_utf8_lossy(conn.body_bytes.view_of())
+    let fault = fixture_parse_fault(body)
+    if fixture_has(server.defect, "fault-breaks-every-world") {
+        for i in 0..server.worlds.len() {
+            server.worlds[i].fault = fault
+        }
+    } else {
+        server.worlds[conn.world].fault = fault
+    }
+    fixture_queue_text(mut conn, 200, [], "{\"done\":true}")
+    conn.closing = true
+}
+
+// Request lifecycle
+
+priv fn fixture_start_request(mut server: FixtureServer, mut conn: FixtureConn) {
+    let world = conn.world
+    conn.generation = server.worlds[world].generation
+    let defect = server.defect.clone()
+    if conn.pathname.starts_with("/_putemu/") {
+        conn.control = true
+        conn.control_name = conn.pathname["/_putemu/".len()..].clone()
+        return
+    }
+    if fixture_token(conn) != server.worlds[world].token && !fixture_has(defect, "any-token-works") {
+        conn.refuse = .Some(401)
+        return
+    }
+    if !conn.pathname.starts_with("/files/") {
+        conn.is_read = true
+        return
+    }
+    if conn.method == "POST" {
+        conn.is_create = true
+        return
+    }
+    match fixture_find_upload(server, world, conn.pathname, defect) {
+        .None => conn.refuse = .Some(404),
+        .Some((owner, index)) => {
+            if conn.method == "HEAD" {
+                conn.is_head = true
+                conn.append_owner = owner
+                conn.append_index = index
+            } else {
+                fixture_append_start(mut server, mut conn, owner, index)
+            }
+        },
+    }
+}
+
+priv fn fixture_request_end(mut server: FixtureServer, mut conn: FixtureConn) needs { std.sys.Net, std.sys.Fs, std.sys.Random } {
+    conn.request_done = true
+    match conn.refuse {
+        .Some(status) => {
+            fixture_queue_raw(mut conn, status, [], [])
+            conn.closing = true
+            return
+        },
+        .None => {},
+    }
+    if conn.control {
+        fixture_handle_control(mut server, mut conn)
+        return
+    }
+    if conn.is_read {
+        fixture_handle_read(mut server, mut conn)
+        return
+    }
+    if conn.is_create {
+        fixture_handle_create(mut server, mut conn)
+        return
+    }
+    if conn.is_head {
+        fixture_offset(mut server, mut conn, conn.append_owner, conn.append_index)
+        return
+    }
+    if conn.append_active {
+        fixture_append_end(mut server, mut conn)
+        return
+    }
+    fixture_queue_raw(mut conn, 404, [], [])
+    conn.closing = true
+}
+
+priv fn fixture_process_chunked(mut server: FixtureServer, mut conn: FixtureConn) needs { std.sys.Net, std.sys.Fs, std.sys.Random } {
+    let progressed = true
+    while progressed && !conn.request_done && !conn.closing {
+        match conn.chunk_state {
+            .Size => {
+                let end: u64 = try {
+                    std.text.from_utf8_lossy(conn.in_buf.view_of()).find("\r\n")?
+                } catch {
+                    std.NotFound { .. } => return,
+                }
+                let line = std.text.from_utf8_lossy(conn.in_buf.view_range(0, end))
+                let semicolon: Option<u64> = try {
+                    Option.Some(line.find(";")?)
+                } catch {
+                    std.NotFound { .. } => Option.None,
+                }
+                let size_text = match semicolon {
+                    .Some(at) => line[0..at].clone(),
+                    .None => line.clone(),
+                }
+                let size = fixture_parse_u64(size_text.trim()) ?? 0
+                conn.in_buf.consume(end + 2)
+                if size == 0 {
+                    conn.chunk_left = 0
+                    conn.chunk_state = .Trailers
+                } else {
+                    conn.chunk_left = size
+                    conn.chunk_state = .Data
+                }
+            },
+            .Data => {
+                if conn.in_buf.len() == 0 { return }
+                let take = std.num.min(conn.chunk_left, conn.in_buf.len())
+                let piece = std.bytes.Bytes.new()
+                piece.push_bytes(conn.in_buf.view_range(0, take))
+                if conn.append_active {
+                    fixture_append_data(mut server, mut conn, piece.view_of())
+                } else {
+                    conn.body_bytes.push_bytes(piece.view_of())
+                }
+                conn.in_buf.consume(take)
+                conn.chunk_left -= take
+                if conn.chunk_left == 0 {
+                    conn.chunk_state = .DataCrlf
+                }
+            },
+            .DataCrlf => {
+                if conn.in_buf.len() < 2 { return }
+                conn.in_buf.consume(2)
+                conn.chunk_state = .Size
+            },
+            .Trailers => {
+                if conn.in_buf.len() < 2 { return }
+                conn.in_buf.consume(2)
+                fixture_request_end(mut server, mut conn)
+            },
+        }
+    }
+}
+
+priv fn fixture_process_body(mut server: FixtureServer, mut conn: FixtureConn) needs { std.sys.Net, std.sys.Fs, std.sys.Random } {
+    if conn.request_done || conn.closing || conn.append_has_ended { return }
+    match conn.body_mode {
+        .None => fixture_request_end(mut server, mut conn),
+        .Length => {
+            while conn.body_left > 0 && conn.in_buf.len() > 0 && !conn.closing && !conn.append_has_ended {
+                let take = std.num.min(conn.body_left, conn.in_buf.len())
+                let piece = std.bytes.Bytes.new()
+                piece.push_bytes(conn.in_buf.view_range(0, take))
+                if conn.append_active {
+                    fixture_append_data(mut server, mut conn, piece.view_of())
+                } else {
+                    conn.body_bytes.push_bytes(piece.view_of())
+                }
+                conn.in_buf.consume(take)
+                conn.body_left -= take
+            }
+            if conn.body_left == 0 && !conn.closing && !conn.append_has_ended && !conn.request_done {
+                fixture_request_end(mut server, mut conn)
+            }
+        },
+        .Chunked => fixture_process_chunked(mut server, mut conn),
+    }
+}
+
+priv fn fixture_process(mut server: FixtureServer, mut conn: FixtureConn) needs { std.sys.Net, std.sys.Fs, std.sys.Random } {
+    if !conn.head_parsed {
+        let end = fixture_find_header_end(conn.in_buf.view_of())
+        match end {
+            .None => return,
+            .Some(at) => {
+                let text = std.text.from_utf8_lossy(conn.in_buf.view_range(0, at))
+                conn.in_buf.consume(at + 4)
+                conn.head_parsed = true
+                fixture_parse_head(text, mut conn)
+                conn.tus = conn.pathname.starts_with("/files/")
+                if fixture_header(conn, "transfer-encoding") == "chunked" {
+                    conn.body_mode = .Chunked
+                } else {
+                    let length_text = fixture_header(conn, "content-length")
+                    if length_text.is_empty() {
+                        conn.body_mode = .None
+                    } else {
+                        conn.body_mode = .Length
+                        conn.body_left = fixture_parse_u64(length_text) ?? 0
+                    }
+                }
+                fixture_start_request(mut server, mut conn)
+            },
+        }
+    }
+    if conn.head_parsed && !conn.request_done && !conn.closing && !conn.append_has_ended {
+        fixture_process_body(mut server, mut conn)
+    }
+}
+
+priv fn fixture_step(mut server: FixtureServer, mut conn: FixtureConn) -> (bool, bool) needs { std.sys.Net, std.sys.Fs, std.sys.Random } {
+    let changed = false
+    let world = conn.world
+    if conn.append_active && !conn.append_has_ended && conn.generation != server.worlds[world].generation {
+        if !fixture_has(server.defect, "reset-ignores-requests") {
+            conn.append_has_ended = true
+            conn.append_active = false
+            fixture_queue_text(mut conn, 503, [], "{\"error_type\":\"PUTEMU_RESET\"}")
+            conn.closing = true
+            changed = true
+        }
+    }
+    if fixture_flush(mut conn) { changed = true }
+    if conn.closing {
+        if conn.out_buf.len() == 0 {
+            return (false, changed)
+        }
+        return (true, changed)
+    }
+    if !conn.request_done {
+        let got: Option<u64> = try {
+            Option.Some(std.sys.Net.recv_upto(conn.fd, mut conn.in_buf, FIX_READ_CHUNK)?)
+        } catch {
+            std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. } => Option.None,
+            std.sys.IoError { .. } => Option.Some(0u64),
+        }
+        match got {
+            .Some(0) => {
+                conn.append_active = false
+                return (false, changed)
+            },
+            .Some(_) => {
+                changed = true
+                fixture_process(mut server, mut conn)
+            },
+            .None => {},
+        }
+    }
+    if fixture_flush(mut conn) { changed = true }
+    if conn.closing && conn.out_buf.len() == 0 {
+        return (false, changed)
+    }
+    (true, changed)
+}
+
+priv fn fixture_accept(mut server: FixtureServer, mut conns: Vec<FixtureConn>) needs { std.sys.Net } {
+    let listeners = server.listeners.view_linear()
+    for i in 0..listeners.len() {
+        loop {
+            let fd = std.sys.Net.accept_nonblocking(listeners[i]) ?? { break }
+            let ready: Result<(), Failed> = try {
+                std.sys.Net.set_nonblocking(fd, true)?
+                .Ok(())
+            } catch {
+                std.sys.IoError { kind, .. } => .Err(Failed { message: "cannot accept: $kind" }),
+            }
+            match ready {
+                .Ok(_) => conns.push_linear(FixtureConn {
+                    fd,
+                    world: i,
+                }),
+                .Err(_) => std.sys.Net.close_quiet(move fd),
+            }
+        }
+    }
+}
+
+priv fn fixture_close_all(move server: FixtureServer, move conns: Vec<FixtureConn>) needs { std.sys.Net } {
+    let FixtureServer { defect: _, secret: _, cache_dir: _, cached: _, worlds: _, listeners } = server
+    for conn in move conns {
+        fixture_conn_close(move conn)
+    }
+    for fd in move listeners {
+        std.sys.Net.close_quiet(move fd)
+    }
+}
+
+priv fn fixture_serve(move server: FixtureServer, signals: std.sys.SignalWatcher) -> u8
+    needs { std.sys.Net, std.sys.Fs, std.sys.Random, std.sys.Clock, std.sys.Signals } {
+    let conns = Vec.new_linear<FixtureConn>()
+    while true {
+        let signal = std.sys.Signals.try_recv(signals) ?? { break }
+        if signal is .Some(_) {
+            if fixture_has(server.defect, "stop-does-nothing") {
+                continue
+            }
+            let code = if fixture_has(server.defect, "stop-fails") { 7u8 } else { 0u8 }
+            fixture_remove_cached(mut server)
+            fixture_close_all(move server, move conns)
+            return code
+        }
+        fixture_accept(mut server, mut conns)
+        let active = std.mem.replace(mut conns, Vec.new_linear<FixtureConn>())
+        let progress = false
+        for conn in move active {
+            let (kept, changed) = fixture_step(mut server, mut conn)
+            if changed { progress = true }
+            if kept {
+                conns.push_linear(move conn)
+            } else {
+                fixture_conn_close(move conn)
+            }
+        }
+        if !progress {
+            std.sys.Clock.sleep(std.time.millis(1))
+        }
+    }
+    fixture_close_all(move server, move conns)
+    0
+}
+
+priv fn fixture_run() -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Random, std.sys.Net, std.sys.Signals } {
+    let args = std.os.args()
+    let defect = if args.len() > 0 {
+        let given = args[0].clone()
+        if given.starts_with("--") { "none" } else { given }
+    } else { "none" }
+    if std.sys.Env.var("PUTEMU_WIRE_LEAK") is .Some(_) {
+        std.sys.Stdio.eprintln("Error: the environment of the caller is here")
+        return 1
+    }
+    if fixture_has(defect, "start-fails") {
+        std.sys.Stdio.eprintln("a made-up reason")
+        return 4
+    }
+    let signals = std.sys.Signals.open([.Term]) ?? { return 1 }
+    defer std.sys.Signals.close(move signals) ?? ()
+    let secret = fixture_random_hex(8) catch {
+        Failed { .. } => return 1,
+    }
+    let cache_root = std.sys.Env.var("XDG_CACHE_HOME") ?? "."
+    let server = FixtureServer {
+        defect,
+        secret,
+        cache_dir: "${cache_root}/putemu",
+        cached: Vec.new(),
+        worlds: Vec.new(),
+        listeners: Vec.new_linear<std.os.Fd>(),
+    }
+    let opened: Result<(), Failed> = try {
+        fixture_open_world(mut server)?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    match opened {
+        .Err(Failed { message }) => {
+            std.sys.Stdio.eprintln("fixture: $message")
+            let empty_conns = Vec.new_linear<FixtureConn>()
+            fixture_close_all(move server, move empty_conns)
+            return 1
+        },
+        .Ok(_) => {},
+    }
+    let first_url = server.worlds[0].url.clone()
+    let first_token = server.worlds[0].token.clone()
+    let started_url = if fixture_has(server.defect, "start-leads-away") {
+        "http://192.0.2.1:80"
+    } else {
+        first_url
+    }
+    if !fixture_has(server.defect, "start-is-silent") {
+        if fixture_has(server.defect, "start-is-no-json") {
+            fixture_write_out("hello\n") ?? {}
+        } else {
+            fixture_write_out("{\"url\":\"${started_url}\",\"token\":\"${first_token}\",\"secret\":\"${server.secret}\"}\n") ?? {}
+        }
+    }
+    fixture_serve(move server, signals)
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemStdio,
+        std.sys.SystemProcess,
+        std.sys.Clock.Live,
+        std.sys.Random.Live,
+        std.sys.Net.Live,
+        std.sys.Signals.Live,
+        std.sys.Poll.Live,
+    } {
+        fixture_run()
+    }
+}

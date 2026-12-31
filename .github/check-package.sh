@@ -22,7 +22,9 @@ cmp "$work/expected" "$dir/LIBRARY-LICENSES.txt"
 (
   cd tests/native
   unset PUTEMU
+  export PUTILATOR_WIRE_FIXTURE="$work/wire-fixture" PUTEMU_WIRE_LEAK=1
+  (cd ../wire_fixture && "${BLOOD:-blood}" build wire_fixture.main --release --offline --frozen -o "$PUTILATOR_WIRE_FIXTURE")
   PUTILATOR_VERSION="$version" PUTILATOR="$dir/putilator" "${BLOOD:-blood}" test --release --offline --frozen
 )
 PUTILATOR_VERSION="$version" PUTILATOR="$dir/putemu" node --test --test-concurrency=1 \
-  tests/wire/tus.test.mjs tests/contracts/*.test.mjs
+  tests/contracts/*.test.mjs

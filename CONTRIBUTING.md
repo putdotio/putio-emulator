@@ -30,7 +30,9 @@ For a quick check without Node, build locally as above and run the
 [native contracts](tests/native/README.md) against the resulting binary:
 
 ```sh
-(cd tests/native && PUTILATOR="$PWD/../../target/putilator" blood test --release --offline --frozen)
+export PUTILATOR="$PWD/target/putilator" PUTILATOR_WIRE_FIXTURE="$PWD/target/wire-fixture" PUTEMU_WIRE_LEAK=1
+(cd tests/wire_fixture && blood build wire_fixture.main --release --offline --frozen -o "$PUTILATOR_WIRE_FIXTURE")
+(cd tests/native && blood test --release --offline --frozen)
 ```
 
 The [loopback benchmark](tools/bench/README.md) measures startup, world controls
@@ -56,7 +58,6 @@ To check that the tests catch specific regressions, run these after the gate:
 ```sh
 (cd tests/mutations && blood run mutations.main --release --offline --frozen)
 node tests/contracts/mutations.mjs
-node tests/wire/mutations.mjs
 ```
 
 Each command builds temporary copies offline. It checks a clean build before

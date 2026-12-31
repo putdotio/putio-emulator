@@ -1,0 +1,37 @@
+namespace putilator_native
+
+test "an interrupted upload goes on from the last byte that arrived" {
+    provide { ContractHost } { check_scenario(wire_real_scenario(WIRE_SCENARIO_INTERRUPTED)) }
+}
+
+test "HEAD shows the bytes of a request that still runs" {
+    provide { ContractHost } { check_scenario(wire_real_scenario(WIRE_SCENARIO_VISIBLE)) }
+}
+
+test "HEAD takes the upload away from the old writer" {
+    provide { ContractHost } { check_scenario(wire_real_scenario(WIRE_SCENARIO_HEAD_TAKES)) }
+}
+
+test "a newer PATCH takes the upload away from the old writer" {
+    provide { ContractHost } { check_scenario(wire_real_scenario(WIRE_SCENARIO_PATCH_TAKES)) }
+}
+
+test "a wrong offset does not take the upload away" {
+    provide { ContractHost } { check_scenario(wire_real_scenario(WIRE_SCENARIO_WRONG_OFFSET)) }
+}
+
+test "a lost final reply leaves one whole file before HEAD" {
+    provide { ContractHost } { check_scenario(wire_real_scenario(WIRE_SCENARIO_LOST)) }
+}
+
+test "a repeated part adds nothing" {
+    provide { ContractHost } { check_scenario(wire_real_scenario(WIRE_SCENARIO_REPEATED)) }
+}
+
+test "a reset forgets every upload" {
+    provide { ContractHost } { check_scenario(wire_real_scenario(WIRE_SCENARIO_RESET)) }
+}
+
+test "worlds and processes share no upload" {
+    provide { ContractHost } { check_scenario(wire_real_scenario(WIRE_SCENARIO_APART)) }
+}

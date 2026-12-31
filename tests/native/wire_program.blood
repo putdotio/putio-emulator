@@ -1,0 +1,479 @@
+/// Starts and stops one emulator-like program for the wire tests.
+///
+/// The child gets only HOME, TMPDIR and XDG_CACHE_HOME pointing into its own
+/// folder, and the first line of stdout says how to reach it.
+namespace putilator_native
+
+const WIRE_START_LINE_LIMIT: u64 = 65_536
+const WIRE_CHILD_BUDGET_NS: u64 = 30_000_000_000
+const WIRE_START_SLICE_NS: u64 = 50_000_000
+
+struct WireStarted {
+    url: str
+    token: str
+    secret: str
+    video: str
+    port: u16
+}
+
+priv fn wire_value_string(value: std.json.Value, key: str) -> str fails { Failed } {
+    let found = value.get_view(key)
+    match found {
+        .Some(field) => {
+            let text = field.as_str()
+            match text {
+                .Some(s) => s.clone(),
+                .None => fail Failed { message: "the program does not say its $key" },
+            }
+        },
+        .None => fail Failed { message: "the program does not say its $key" },
+    }
+}
+
+priv fn wire_parse_started(line: str) -> WireStarted fails { Failed } {
+    let parsed = try {
+        std.json.Value.parse(line)?
+    } catch {
+        std.json.Bad { .. } => fail Failed { message: "the first line of the program is not JSON" },
+    }
+    let url = wire_value_string(parsed, "url")?
+    let token = wire_value_string(parsed, "token")?
+    let secret = wire_value_string(parsed, "secret")?
+    let video = if parsed.get_view("video") is .Some(field) {
+        match field.as_str() {
+            .Some(s) => s.clone(),
+            .None => "",
+        }
+    } else { "" }
+    let port = wire_loopback_port(url)?
+    WireStarted { url, token, secret, video, port }
+}
+
+priv fn wire_collect_stderr(mut child: std.sys.IoChild, wait_ns: u64) -> str needs { std.sys.Clock } {
+    let err = std.bytes.Bytes.new()
+    let end = std.sys.Clock.now() + wait_ns
+    while std.sys.Clock.now() < end {
+        let got: Option<u64> = try {
+            Option.Some(child.read_stderr_within(mut err, 20_000_000)?)
+        } catch {
+            std.sys.IoError { .. } => Option.None,
+        }
+        match got {
+            .Some(0) => break,
+            .Some(_) => {},
+            .None => break,
+        }
+    }
+    std.text.from_utf8_lossy(err.view_of()).trim()
+}
+
+priv fn wire_exit_text(exit: std.sys.Exit) -> str {
+    match exit {
+        .Code { code } => "$code",
+        .Signal { number } => "signal $number",
+        .Unknown => "unknown",
+    }
+}
+
+priv fn wire_read_started(
+    mut child: std.sys.IoChild,
+    deadline_ns: u64,
+) -> WireStarted needs { std.sys.Clock } fails { Failed } {
+    let out = std.bytes.Bytes.new()
+    let end = std.sys.Clock.now() + deadline_ns
+    loop {
+        for i in 0..out.len() {
+            if out.byte(i) == '\n' {
+                let line = try { std.text.from_utf8_slice(out.view_range(0, i))? } catch {
+                    std.Malformed { .. } => fail Failed { message: "the first line of the program is not JSON" },
+                }
+                return wire_parse_started(line.trim())?
+            }
+        }
+        if out.len() > WIRE_START_LINE_LIMIT {
+            fail Failed { message: "the first line of the program has no end" }
+        }
+        let now = std.sys.Clock.now()
+        if now >= end {
+            let errors = wire_collect_stderr(mut child, 100_000_000)
+            let suffix = if errors.is_empty() { "" } else { "\n$errors" }
+            fail Failed { message: "waited ${deadline_ns / 1_000_000} ms for the first line of the program$suffix" }
+        }
+        let slice = std.num.min(end - now, WIRE_START_SLICE_NS)
+        let got: Option<u64> = try {
+            Option.Some(child.read_stdout_within(mut out, slice)?)
+        } catch {
+            std.sys.IoError { kind: std.sys.IoKind.TimedOut, .. } => Option.None,
+            std.sys.IoError { kind, .. } => fail Failed { message: "reading the first line of the program: $kind" },
+        }
+        match got {
+            .Some(0) => {
+                let exit = try { child.wait_within(1_000_000_000)? } catch {
+                    std.sys.IoError { .. } => .None,
+                }
+                let how = match exit {
+                    .Some(found) => wire_exit_text(found),
+                    .None => "the end",
+                }
+                let errors = wire_collect_stderr(mut child, 100_000_000)
+                let suffix = if errors.is_empty() { "" } else { "\n$errors" }
+                fail Failed { message: "the program ended at its start: $how$suffix" }
+            },
+            .Some(_) => {},
+            .None => {
+                let exited = try { child.try_wait()? } catch {
+                    std.sys.IoError { .. } => .None,
+                }
+                match exited {
+                    .Some(found) => {
+                        let errors = wire_collect_stderr(mut child, 100_000_000)
+                        let suffix = if errors.is_empty() { "" } else { "\n$errors" }
+                        fail Failed { message: "the program ended at its start: ${wire_exit_text(found)}$suffix" }
+                    },
+                    .None => {},
+                }
+            },
+        }
+    }
+}
+
+priv fn wire_choose_binary(first: Option<str>, second: Option<str>) -> str needs { std.sys.Fs } fails { Failed } {
+    let count: u64 = 0
+    if first is .Some(_) { count += 1 }
+    if second is .Some(_) { count += 1 }
+    if count != 1 {
+        fail Failed { message: "set either PUTILATOR or PUTEMU to the absolute path of the program" }
+    }
+    let name = if first is .Some(_) { "PUTILATOR" } else { "PUTEMU" }
+    let path = match first {
+        .Some(value) => value.clone(),
+        .None => match second {
+            .Some(value) => value.clone(),
+            .None => fail Failed { message: "set either PUTILATOR or PUTEMU to the absolute path of the program" },
+        },
+    }
+    if !std.path.OsPath.is_absolute(std.path.OsPath.from_str(path)) {
+        fail Failed { message: "${name} is not an absolute path: ${path}" }
+    }
+    let stat = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))? } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "${name} is not a file: ${path}: $kind" },
+    }
+    if !(stat.kind is .File) {
+        fail Failed { message: "${name} is not a file: ${path}" }
+    }
+    if (stat.mode & 0o111) == 0 {
+        fail Failed { message: "${name} is not executable: ${path}: EACCES" }
+    }
+    path
+}
+
+/// The one program named by PUTILATOR or PUTEMU, with the checks of the wire runner.
+priv fn wire_binary_from_env() -> str needs { std.sys.Env, std.sys.Fs } fails { Failed } {
+    wire_choose_binary(std.sys.Env.var("PUTILATOR"), std.sys.Env.var("PUTEMU"))?
+}
+
+/// The prebuilt fixture program named by `PUTILATOR_WIRE_FIXTURE`.
+/// Build it once from tests/native before running the wire tests:
+///   (cd tests/wire_fixture && blood build wire_fixture.main --release --offline --frozen -o /path/to/wire-fixture)
+priv fn wire_fixture_binary() -> str needs { std.sys.Env, std.sys.Fs } fails { Failed } {
+    let path = match std.sys.Env.var("PUTILATOR_WIRE_FIXTURE") {
+        .Some(value) => value,
+        .None => fail Failed { message: "set PUTILATOR_WIRE_FIXTURE to the absolute path of the prebuilt fixture program" },
+    }
+    if !std.path.OsPath.is_absolute(std.path.OsPath.from_str(path)) {
+        fail Failed { message: "PUTILATOR_WIRE_FIXTURE is not an absolute path: ${path}" }
+    }
+    let stat = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))? } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "PUTILATOR_WIRE_FIXTURE is not a file: ${path}: $kind" },
+    }
+    if !(stat.kind is .File) {
+        fail Failed { message: "PUTILATOR_WIRE_FIXTURE is not a file: ${path}" }
+    }
+    if (stat.mode & 0o111) == 0 {
+        fail Failed { message: "PUTILATOR_WIRE_FIXTURE is not executable: ${path}: EACCES" }
+    }
+    path
+}
+
+/// Starts one program in `folder` and reads its first JSON line within `deadline_ns`.
+priv fn wire_start(
+    binary: str,
+    extra: Option<str>,
+    folder: str,
+    deadline_ns: u64,
+) -> World needs { std.sys.Process, std.sys.Fs, std.sys.Clock } fails { Failed } {
+    let stat = try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(binary))? } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "cannot read the binary $binary: $kind" },
+    }
+    if !(stat.kind is .File) {
+        fail Failed { message: "$binary is not a file" }
+    }
+    let cmd = std.sys.command(binary)
+    match extra {
+        .Some(value) => std.sys.arg(mut cmd, value),
+        .None => {},
+    }
+    std.sys.arg(mut cmd, "--json")
+    std.sys.arg(mut cmd, "--port")
+    std.sys.arg(mut cmd, "0")
+    std.sys.arg(mut cmd, "start")
+    std.sys.in_dir(mut cmd, folder)
+    cmd.env = .Some(["HOME=$folder", "TMPDIR=$folder", "XDG_CACHE_HOME=$folder"])
+    std.sys.timeout(mut cmd, WIRE_CHILD_BUDGET_NS)
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    let child = try { std.sys.spawn_io(cmd, options)? } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "cannot start $binary: $kind" },
+    }
+    let outcome: Result<WireStarted, Failed> = try {
+        .Ok(wire_read_started(mut child, deadline_ns)?)
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    match outcome {
+        .Ok(started) => World {
+            folder: folder.clone(),
+            url: started.url,
+            port: started.port,
+            token: started.token,
+            secret: started.secret,
+            video: started.video,
+            child,
+        },
+        .Err(Failed { message }) => {
+            child.abort()
+            fail Failed { message }
+        },
+    }
+}
+
+priv fn wire_close_exit_safe(move child: std.sys.IoChild) -> Option<std.sys.Exit> needs { std.sys.Process } {
+    try { Option.Some(child.close_exit()?) } catch {
+        std.sys.IoError { .. } => Option.None,
+    }
+}
+
+/// Stops the program like a person does. The caller still owns the folder.
+priv fn wire_stop(move world: World, deadline_ns: u64) -> Result<(), Failed> needs { std.sys.Process } {
+    let child = world.child
+    let pid = child.pid()
+    if pid == 0 {
+        child.abort()
+        return .Ok(())
+    }
+    let _ = try {
+        std.sys.Process.kill(pid.to_u64(), std.os.SIGTERM)?
+        true
+    } catch {
+        std.os.Errno { .. } => false,
+    }
+    let waited: Option<std.sys.Exit> = try {
+        child.wait_within(deadline_ns)?
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    match waited {
+        .None => {
+            child.abort()
+            .Err(Failed { message: "waited ${deadline_ns / 1_000_000} ms for the program to stop" })
+        },
+        .Some(exit) => {
+            let closed = wire_close_exit_safe(move child)
+            let found = match closed {
+                .Some(value) => value,
+                .None => exit,
+            }
+            match found {
+                .Code { code } => {
+                    if code == 0 {
+                        .Ok(())
+                    } else {
+                        .Err(Failed { message: "the program ended with exit code $code" })
+                    }
+                },
+                .Signal { number } => .Err(Failed { message: "the program ended with signal $number" }),
+                .Unknown => .Err(Failed { message: "the program ended without an exit code" }),
+            }
+        },
+    }
+}
+
+/// Ends the program at once. The caller still owns the folder.
+priv fn wire_kill(move world: World) needs { std.sys.Process } {
+    world.child.abort()
+}
+
+/// The ports that the program wrote into its cache under `folder`.
+priv fn wire_cached_ports(folder: str) -> Vec<u16> needs { std.sys.Fs } fails { Failed } {
+    let dir = "${folder}/putemu"
+    let entries = try { std.sys.Fs.list(dir)? } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "cannot list $dir: $kind" },
+    }
+    let ports: Vec<u16> = Vec.new()
+    for entry in entries {
+        let name = entry.name.clone()
+        let dot = name.find(".") ?? name.len()
+        let stem = name[0..dot].clone()
+        if stem.is_empty() { continue }
+        let port = try { std.num.parse_u16(stem)? } catch {
+            std.Malformed { .. } => continue,
+            std.Overflow { .. } => continue,
+        }
+        ports.push(port)
+    }
+    ports.sort()
+    ports
+}
+
+/// Self-test helper for choosing the one program by its whole path.
+priv fn wire_self_binary_choice() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs } {
+    let made_folder: Result<std.r#test.TempDir, Failed> = try {
+        .Ok(std.r#test.TempDir.with_prefix("putilator-wire-binary")?)
+    } catch {
+        std.sys.IoError { kind, .. } => .Err(Failed { message: "cannot make a temporary directory: $kind" }),
+    }
+    let folder = match made_folder {
+        .Ok(found) => found,
+        .Err(Failed { message }) => return .Err(Failed { message }),
+    }
+    let path = folder.path().clone()
+    let file = "${path}/program"
+    let written: Result<(), Failed> = try {
+        std.sys.Fs.write(file, Vec.new())?
+        .Ok(())
+    } catch {
+        std.sys.IoError { kind, .. } => .Err(Failed { message: "cannot write the test program: $kind" }),
+    }
+    match written {
+        .Ok(_) => {},
+        .Err(Failed { message }) => {
+            std.r#test.TempDir.close_quiet(move folder)
+            return .Err(Failed { message })
+        },
+    }
+    let empty: Result<str, Failed> = try { .Ok(wire_choose_binary(.None, .None)?) } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    match empty {
+        .Err(Failed { message }) => {
+            if !message.contains("set either") {
+                std.r#test.TempDir.close_quiet(move folder)
+                return .Err(Failed { message: "the empty choice said $message" })
+            }
+        },
+        .Ok(_) => {
+            std.r#test.TempDir.close_quiet(move folder)
+            return .Err(Failed { message: "the empty choice passed" })
+        },
+    }
+    let both: Result<str, Failed> = try { .Ok(wire_choose_binary(.Some(file.clone()), .Some(file.clone()))?) } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    match both {
+        .Err(Failed { message }) => {
+            if !message.contains("set either") {
+                std.r#test.TempDir.close_quiet(move folder)
+                return .Err(Failed { message: "both names said $message" })
+            }
+        },
+        .Ok(_) => {
+            std.r#test.TempDir.close_quiet(move folder)
+            return .Err(Failed { message: "both names passed" })
+        },
+    }
+    let relative: Result<str, Failed> = try { .Ok(wire_choose_binary(.None, .Some("putemu"))?) } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    match relative {
+        .Err(Failed { message }) => {
+            if !message.contains("not an absolute path") {
+                std.r#test.TempDir.close_quiet(move folder)
+                return .Err(Failed { message: "a relative path said $message" })
+            }
+        },
+        .Ok(_) => {
+            std.r#test.TempDir.close_quiet(move folder)
+            return .Err(Failed { message: "a relative path passed" })
+        },
+    }
+    let directory: Result<str, Failed> = try { .Ok(wire_choose_binary(.Some(path), .None)?) } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    match directory {
+        .Err(Failed { message }) => {
+            if !message.contains("not a file") {
+                std.r#test.TempDir.close_quiet(move folder)
+                return .Err(Failed { message: "a folder said $message" })
+            }
+        },
+        .Ok(_) => {
+            std.r#test.TempDir.close_quiet(move folder)
+            return .Err(Failed { message: "a folder passed" })
+        },
+    }
+    let denied: Result<str, Failed> = try { .Ok(wire_choose_binary(.None, .Some(file))?) } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    match denied {
+        .Err(Failed { message }) => {
+            if !message.contains("EACCES") {
+                std.r#test.TempDir.close_quiet(move folder)
+                return .Err(Failed { message: "a plain file said $message" })
+            }
+        },
+        .Ok(_) => {
+            std.r#test.TempDir.close_quiet(move folder)
+            return .Err(Failed { message: "a plain file passed" })
+        },
+    }
+    let executable = "${folder.path()}/program2"
+    let made = try {
+        let fd = std.sys.Fs.open_mode_os(
+            std.path.OsPath.from_str(executable),
+            .CreateNew,
+            0o700,
+        )?
+        let closed = try {
+            std.sys.Fs.close(move fd)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+        closed
+    } catch {
+        std.sys.IoError { .. } => false,
+    }
+    if !made {
+        std.r#test.TempDir.close_quiet(move folder)
+        return .Err(Failed { message: "cannot make an executable test file" })
+    }
+    let by_putemu: Result<str, Failed> = try { .Ok(wire_choose_binary(.None, .Some(executable.clone()))?) } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    match by_putemu {
+        .Ok(found) => {
+            if found != executable {
+                std.r#test.TempDir.close_quiet(move folder)
+                return .Err(Failed { message: "PUTEMU chose $found" })
+            }
+        },
+        .Err(Failed { message }) => {
+            std.r#test.TempDir.close_quiet(move folder)
+            return .Err(Failed { message })
+        },
+    }
+    let by_putilator: Result<str, Failed> = try { .Ok(wire_choose_binary(.Some(executable.clone()), .None)?) } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    std.r#test.TempDir.close_quiet(move folder)
+    match by_putilator {
+        .Ok(found) => {
+            if found == executable {
+                .Ok(())
+            } else {
+                .Err(Failed { message: "PUTILATOR chose $found" })
+            }
+        },
+        .Err(Failed { message }) => .Err(Failed { message }),
+    }
+}

@@ -11,7 +11,9 @@ export BLOOD_OFFLINE=1
 unset PUTEMU PUTILATOR_VERSION
 work=$(mktemp -d "${TMPDIR:-/tmp}/putilator-verify.XXXXXX")
 trap 'rm -rf -- "$work"' EXIT
-export PUTILATOR="$work/putilator"
+export PUTILATOR="$work/putilator" PUTILATOR_WIRE_FIXTURE="$work/wire-fixture"
+# No started program may see this.
+export PUTEMU_WIRE_LEAK=1
 (cd tools/embed && "$BLOOD" run embed.main --release --offline --frozen -- 0.0.0)
 for project in tools/embed app tools/compare tools/package/scan tools/release/gate tools/clips; do
     (
@@ -32,6 +34,12 @@ done
     "$BLOOD" lint --frozen
 )
 (
+    cd tests/wire_fixture
+    "$BLOOD" check --offline --frozen
+    "$BLOOD" lint --frozen
+    "$BLOOD" build wire_fixture.main --release --offline --frozen -o "$PUTILATOR_WIRE_FIXTURE"
+)
+(
     cd tests/native
     "$BLOOD" check --offline --frozen
     "$BLOOD" lint --frozen
@@ -46,7 +54,6 @@ done
 COMPARE="$work/compare" node --test --test-concurrency=1 tools/compare/capture/*.test.mjs
 tools/package/test.sh
 node --test --test-concurrency=1 tools/release/*.test.mjs
-node --test --test-concurrency=1 tests/wire/*.test.mjs
 PUTILATOR="$work/putemu" node --test --test-concurrency=1 tests/contracts/*.test.mjs
 npm --prefix npm ci --ignore-scripts --no-audit --no-fund
 npm --prefix npm run check
