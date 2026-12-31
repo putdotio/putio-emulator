@@ -1,5 +1,29 @@
 namespace putilator
 
+priv const OP_TEST_UNAUTHORIZED: str = r#"{"error_id":null,"error_message":"The server could not verify that you are authorized to access the URL requested. You either supplied the wrong credentials (e.g. a bad password), or your browser doesn't understand how to supply the credentials required.","error_type":"Unauthorized","error_uri":"http://api.put.io/v2/docs","extra":{},"status":"ERROR","status_code":401}"#
+priv const OP_TEST_INVALID_SCOPE: str = r#"{"error_id":null,"error_message":"The browser (or proxy) sent a request that this server could not understand.","error_type":"invalid_scope","error_uri":"http://api.put.io/v2/docs","extra":{},"status":"ERROR","status_code":401}"#
+priv const OP_TEST_MEDIA_UNAUTHORIZED: str = r#"{"error_id":null,"error_message":"You have to login with proper credentials","error_type":"Unauthorized","error_uri":"http://api.put.io/v2/docs","extra":{},"status":"ERROR","status_code":401}"#
+
+priv fn op_test_closed() -> Vec<Access> {
+    [.Account, .Subtitle, .Torrent, .Guest]
+}
+
+priv fn op_test_body(reply: Reply) -> str { reply.body.to_str() ?? "" }
+
+priv fn op_test_identify(w: World, access: Access, token: str, now: i64) -> Option<Reply> {
+    let c = Call { token: token.clone(), now }
+    identify(w, mut c, access)
+}
+
+priv fn op_test_refused(w: World, access: Access, token: str, now: i64, expected: str) {
+    let .Some(reply) = op_test_identify(w, access, token, now) else {
+        assert false
+        return
+    }
+    assert reply.status == 401
+    assert op_test_body(reply) == expected
+}
+
 /// The name of the operation that answers, or an empty text.
 priv fn op_test_name(method: str, path: str) -> str {
     let ops = operations()
@@ -20,7 +44,7 @@ priv fn op_test_json(name: str) -> str {
     operations_json(found)
 }
 
-priv fn op_test_evidence(evidence: str) -> u64 {
+priv fn op_test_evidence(evidence: Evidence) -> u64 {
     let ops = operations()
     let count: u64 = 0
     for op in ops {
@@ -31,7 +55,7 @@ priv fn op_test_evidence(evidence: str) -> u64 {
     count
 }
 
-priv fn op_test_access(access: str) -> u64 {
+priv fn op_test_access(access: Access) -> u64 {
     let ops = operations()
     let count: u64 = 0
     for op in ops {
@@ -44,18 +68,128 @@ priv fn op_test_access(access: str) -> u64 {
 
 test "operations keep the evidence of every answer" {
     assert operations().len() == 122
-    assert op_test_evidence("live") == 58
-    assert op_test_evidence("documented") == 28
-    assert op_test_evidence("assumed") == 36
+    assert op_test_evidence(.Live) == 58
+    assert op_test_evidence(.Documented) == 28
+    assert op_test_evidence(.Assumed) == 36
 }
 
 test "operations keep who may use them" {
-    assert op_test_access("account") == 85
-    assert op_test_access("media") == 16
-    assert op_test_access("public") == 14
-    assert op_test_access("guest") == 5
-    assert op_test_access("subtitle") == 1
-    assert op_test_access("torrent") == 1
+    assert op_test_access(.Account) == 85
+    assert op_test_access(.Media) == 16
+    assert op_test_access(.Public) == 14
+    assert op_test_access(.Guest) == 5
+    assert op_test_access(.Subtitle) == 1
+    assert op_test_access(.Torrent) == 1
+}
+
+test "operations spell access and evidence the same way on the wire" {
+    assert access_wire(.Public) == "public"
+    assert access_wire(.Account) == "account"
+    assert access_wire(.Media) == "media"
+    assert access_wire(.Subtitle) == "subtitle"
+    assert access_wire(.Guest) == "guest"
+    assert access_wire(.Torrent) == "torrent"
+    assert evidence_wire(.Live) == "live"
+    assert evidence_wire(.Documented) == "documented"
+    assert evidence_wire(.Assumed) == "assumed"
+}
+
+test "missing credentials answer exact auth errors for every access rule" {
+    let w = World {}
+    assert op_test_identify(w, .Public, "", 0) is .None
+    for access in op_test_closed() {
+        op_test_refused(w, access, "", 0, OP_TEST_UNAUTHORIZED)
+    }
+    op_test_refused(w, .Media, "", 0, OP_TEST_MEDIA_UNAUTHORIZED)
+}
+
+test "each access rule accepts only its scope and refuses others with invalid_scope" {
+    let w = World { files: sample_files() }
+    w.sharing.links.push(ShareLink { id: 1, file: 1001, made_at: 0 })
+    w.auth.logins.push(AuthLogin { token: "putemu-token-2", state: .NeedsCode })
+
+    let account = w.token.clone()
+    assert op_test_identify(w, .Public, account, 0) is .None
+    assert op_test_identify(w, .Account, account, 0) is .None
+    assert op_test_identify(w, .Media, account, 0) is .None
+    assert op_test_identify(w, .Subtitle, account, 0) is .None
+    assert op_test_identify(w, .Torrent, account, 0) is .None
+    op_test_refused(w, .Guest, account, 0, OP_TEST_INVALID_SCOPE)
+
+    let download = w.download_token.clone()
+    assert op_test_identify(w, .Public, download, 0) is .None
+    assert op_test_identify(w, .Media, download, 0) is .None
+    assert op_test_identify(w, .Subtitle, download, 0) is .None
+    assert op_test_identify(w, .Torrent, download, 0) is .None
+    op_test_refused(w, .Account, download, 0, OP_TEST_INVALID_SCOPE)
+    op_test_refused(w, .Guest, download, 0, OP_TEST_INVALID_SCOPE)
+
+    let guest = "putemu-link-1"
+    assert op_test_identify(w, .Public, guest, 0) is .None
+    assert op_test_identify(w, .Guest, guest, 0) is .None
+    op_test_refused(w, .Account, guest, 0, OP_TEST_INVALID_SCOPE)
+    op_test_refused(w, .Media, guest, 0, OP_TEST_INVALID_SCOPE)
+    op_test_refused(w, .Subtitle, guest, 0, OP_TEST_INVALID_SCOPE)
+    op_test_refused(w, .Torrent, guest, 0, OP_TEST_INVALID_SCOPE)
+
+    let half = "putemu-token-2"
+    assert op_test_identify(w, .Public, half, 0) is .None
+    op_test_refused(w, .Account, half, 0, OP_TEST_INVALID_SCOPE)
+    op_test_refused(w, .Media, half, 0, OP_TEST_INVALID_SCOPE)
+    op_test_refused(w, .Subtitle, half, 0, OP_TEST_INVALID_SCOPE)
+    op_test_refused(w, .Torrent, half, 0, OP_TEST_INVALID_SCOPE)
+    op_test_refused(w, .Guest, half, 0, OP_TEST_INVALID_SCOPE)
+}
+
+test "expired identities answer as missing credentials with the exact body" {
+    let w = World { files: sample_files() }
+    w.sharing.links.push(ShareLink { id: 1, file: 1001, made_at: 0 })
+    let old_download = w.download_token.clone()
+    expire_links(mut w)
+
+    assert op_test_identify(w, .Public, old_download, 0) is .None
+    for access in op_test_closed() {
+        op_test_refused(w, access, old_download, 0, OP_TEST_UNAUTHORIZED)
+    }
+    op_test_refused(w, .Media, old_download, 0, OP_TEST_MEDIA_UNAUTHORIZED)
+
+    let guest = "putemu-link-1"
+    assert op_test_identify(w, .Public, guest, 0) is .None
+    assert op_test_identify(w, .Guest, guest, 0) is .None
+    let late = 172_800
+    assert op_test_identify(w, .Public, guest, late) is .None
+    for access in op_test_closed() {
+        op_test_refused(w, access, guest, late, OP_TEST_UNAUTHORIZED)
+    }
+    op_test_refused(w, .Media, guest, late, OP_TEST_MEDIA_UNAUTHORIZED)
+}
+
+test "revoked identities answer as missing credentials with the exact body" {
+    let w = World { files: sample_files() }
+    w.sharing.links.push(ShareLink { id: 1, file: 1001, made_at: 0 })
+    let guest = "putemu-link-1"
+    let revoke = Call { operation: "sharing.links.revoke", id: 1, scope: "account", now: 0 }
+    assert sharing_reply(mut w, revoke).status == 200
+    assert op_test_identify(w, .Public, guest, 0) is .None
+    for access in op_test_closed() {
+        op_test_refused(w, access, guest, 0, OP_TEST_UNAUTHORIZED)
+    }
+    op_test_refused(w, .Media, guest, 0, OP_TEST_MEDIA_UNAUTHORIZED)
+
+    let logout = Call {
+        operation: "auth.logout",
+        scope: "account",
+        session: 1,
+        token: w.token.clone(),
+        now: 0,
+    }
+    assert auth_reply(mut w, logout).status == 200
+    let account = w.token.clone()
+    assert op_test_identify(w, .Public, account, 0) is .None
+    for access in op_test_closed() {
+        op_test_refused(w, access, account, 0, OP_TEST_UNAUTHORIZED)
+    }
+    op_test_refused(w, .Media, account, 0, OP_TEST_MEDIA_UNAUTHORIZED)
 }
 
 test "every operation is reachable and has its own name" {
@@ -125,8 +259,8 @@ test "the torrent of an event follows the history list" {
         return
     }
     assert ops[index].name == "history.torrent"
-    assert ops[index].access == "torrent"
-    assert ops[index].evidence == "documented"
+    assert ops[index].access == .Torrent
+    assert ops[index].evidence == .Documented
     assert ops[index - 1].name == "history.list"
     assert ops[index + 1].name == "history.clear"
     assert op_test_name("GET", "/v2/events/first/torrent") == ""

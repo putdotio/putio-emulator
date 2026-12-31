@@ -114,13 +114,13 @@ test "visitor checks include the page when a browser names one" {
 test "guest, account and torrent routes distinguish token scopes" {
     let w = World {}
     let c = Call { token: w.token.clone() }
-    assert identify(w, mut c, "guest") is .Some(_)
-    assert identify(w, mut c, "torrent") is .None
+    assert identify(w, mut c, .Guest) is .Some(_)
+    assert identify(w, mut c, .Torrent) is .None
     c.token = w.download_token.clone()
-    assert identify(w, mut c, "torrent") is .None
-    assert identify(w, mut c, "account") is .Some(_)
+    assert identify(w, mut c, .Torrent) is .None
+    assert identify(w, mut c, .Account) is .Some(_)
     expire_links(mut w)
-    assert identify(w, mut c, "torrent") is .Some(_)
+    assert identify(w, mut c, .Torrent) is .Some(_)
 }
 
 test "a delayed control cannot reset a newer generation" {

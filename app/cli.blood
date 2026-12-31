@@ -307,7 +307,7 @@ priv fn cli_operations_text(json: bool) -> str fails { CliError } {
     let known = operations()
     if !json {
         for operation in known {
-            out.push(cli_pad(operation.evidence, 10))
+            out.push(cli_pad(evidence_wire(operation.evidence), 10))
             out.push(" ")
             out.push(cli_pad(operation.name, 28))
             out.push(" ")

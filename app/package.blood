@@ -2,6 +2,8 @@ Package {
     name: "putilator"
     entry: "putilator.main"
     toolchain: "0.0.28"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+    test_caps: []
     deps: [
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
