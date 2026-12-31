@@ -7,6 +7,9 @@ case $("$BLOOD" --version) in
     "blood 0.0.28"|"blood 0.0.28 "*) ;;
     *) echo 'Set BLOOD to Blood 0.0.28' >&2; exit 1 ;;
 esac
+for tool in node npm; do
+    command -v "$tool" >/dev/null || { echo "Install Node.js 24 or newer: this gate needs $tool" >&2; exit 1; }
+done
 export BLOOD_OFFLINE=1
 unset PUTEMU PUTILATOR_VERSION
 work=$(mktemp -d "${TMPDIR:-/tmp}/putilator-verify.XXXXXX")
