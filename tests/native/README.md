@@ -34,15 +34,19 @@ checks. Nothing is searched on `PATH`, built or downloaded.
   1. An interrupted resumable upload: create a 5-byte tus upload, set
      `uploads.append` `stop_upload_after: 2` for one request, observe the cut
      with no reply, read the accepted offset with an independent `HEAD`, resume
-     from offset 2 to a completed file, and check the final `HEAD`.
-  2. A held write across reset: hold one `files.start-from.set` request, read
+     from offset 2 to a completed file, check its name, parent, exact bytes and
+     the final `HEAD`, and check a PATCH past the end gets `413`.
+  2. A held write across reset: hold one `files.start-from.set` request, confirm
+     the fault acted once with no times left and one waiting request, read
      `files.start-from` independently while it waits, confirm no reply/log entry
-     yet, reset, expect the held request to receive `503 PUTEMU_RESET`, confirm
-     the new world has no fault/log/state from the old write, and write again.
+     yet, reset, expect the held request to receive `503` with JSON `status`
+     `ERROR`, `PUTEMU_RESET` and `status_code` 503, confirm the new world has no
+     fault/log/state from the old write, and write again.
 - Bounded cleanup: each request/read/wait has a 10-second deadline, the child
   has a 30-second run budget, stop sends SIGTERM and waits 3 seconds before
-  aborting, sockets are closed on every structured path, and the temporary
-  directory is removed after the child is gone.
+  aborting (including when the wait fails), sockets are closed on every
+  structured path, and the temporary directory is removed after the child is
+  gone.
 
 ## Known blockers and gaps
 

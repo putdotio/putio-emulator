@@ -14,19 +14,27 @@ pub struct UploadReport {
     pub resumed_status: u64
     pub resumed_offset: u64
     pub resumed_file_id: str
+    pub file_name: str
+    pub parent_id: u64
+    pub downloaded_length: u64
+    pub downloaded_exact: bool
     pub final_offset: u64
     pub final_length: u64
     pub final_file_id: str
+    pub overrun_status: u64
 }
 
 pub struct HeldResetReport {
     pub initial_start: u64
+    pub fault_acted: u64
     pub waiting: u64
+    pub fault_times: u64
     pub during_start: u64
     pub early_reply: bool
     pub log_before_reset: u64
     pub reset_status: u64
     pub held_status: u64
+    pub held_status_text: str
     pub held_error_type: str
     pub held_status_code: u64
     pub faults_after_reset: u64
@@ -141,7 +149,7 @@ priv fn run_interrupted_upload(world: World) -> UploadReport needs { std.sys.Net
     }
     let location = reply_header(created, "location")
     if !location.starts_with("${world.url}/") {
-        fail Failed { message: "the upload location names another host: $location" }
+        fail Failed { message: "the upload location names another host" }
     }
     let path = location[world.url.len()..].clone()
 
@@ -185,10 +193,58 @@ priv fn run_interrupted_upload(world: World) -> UploadReport needs { std.sys.Net
         fail Failed { message: "the resumed upload returned no putio-file-id" }
     }
 
+    let file_headers: Vec<(str, str)> = [("authorization", "Bearer ${world.token}")]
+    let file_reply = request(world, "GET", "/v2/files/${resumed_file_id}", file_headers, [])?
+    if file_reply.status != 200 {
+        fail Failed { message: "reading the resumed file returned ${file_reply.status}: ${reply_text(file_reply)}" }
+    }
+    let file_text = reply_text(file_reply)
+    let cursor = std.json.Cursor.new(file_text)
+    let file = try { cursor.field("file")? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the file reply has no file object" },
+    }
+    let name_view = try { file.field("name")?.as_str()? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the file reply has no name" },
+    }
+    let file_name = name_view.clone()
+    let parent_id = try { file.field("parent_id")?.as_u64()? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the file reply has no parent_id" },
+    }
+
+    let download_reply = request(world, "GET", "/v2/files/${resumed_file_id}/download?oauth_token=${world.token}", [], [])?
+    if download_reply.status != 302 {
+        fail Failed { message: "the file download returned ${download_reply.status}: ${reply_text(download_reply)}" }
+    }
+    let download_location = reply_header(download_reply, "location")
+    if !download_location.starts_with("${world.url}/") {
+        fail Failed { message: "the download location names another host" }
+    }
+    let download_path = download_location[world.url.len()..].clone()
+    let downloaded = request(world, "GET", download_path, [], [])?
+    if downloaded.status != 200 {
+        fail Failed { message: "downloading the resumed file returned ${downloaded.status}: ${reply_text(downloaded)}" }
+    }
+    let expected = std.bytes.of_str("abcde")
+    let downloaded_exact = std.bytes.eq(downloaded.body.view_of(), expected.view_of())
+    let downloaded_length = downloaded.body.len()
+
     let final_head = request(world, "HEAD", path, tus_headers(token), [])?
     if final_head.status != 200 {
         fail Failed { message: "the final HEAD returned ${final_head.status}: ${reply_text(final_head)}" }
     }
+    let final_offset = numeric_header(final_head, "upload-offset")?
+    let final_length = numeric_header(final_head, "upload-length")?
+    let final_file_id = reply_header(final_head, "putio-file-id")
+
+    let overrun_headers: Vec<(str, str)> = [
+        ("authorization", token.clone()),
+        ("origin", "http://localhost:3000"),
+        ("tus-resumable", "1.0.0"),
+        ("upload-offset", "5"),
+        ("content-type", PART_TYPE),
+    ]
+    let extra = std.bytes.of_str("x")
+    let overrun = request(world, "PATCH", path, overrun_headers, extra.view_of())?
     UploadReport {
         created_status: created.status,
         location,
@@ -198,9 +254,14 @@ priv fn run_interrupted_upload(world: World) -> UploadReport needs { std.sys.Net
         resumed_status: resumed.status,
         resumed_offset,
         resumed_file_id,
-        final_offset: numeric_header(final_head, "upload-offset")?,
-        final_length: numeric_header(final_head, "upload-length")?,
-        final_file_id: reply_header(final_head, "putio-file-id"),
+        file_name,
+        parent_id,
+        downloaded_length,
+        downloaded_exact,
+        final_offset,
+        final_length,
+        final_file_id,
+        overrun_status: overrun.status,
     }
 }
 
@@ -215,6 +276,7 @@ priv fn run_held_reset(world: World) -> HeldResetReport needs { std.sys.Net, std
     let held = begin(world, "POST", "/v2/files/${VIDEO_ID}/start-from/set", headers, body.view_of())?
     let outcome: Result<HeldResetReport, Failed> = try {
         wait_fault_waiting(world, SET_POSITION, 1)?
+        let fault = fault_state(world, SET_POSITION)?
         let waiting = fault_waiting_one(world)?
         let during_start = start_from(world)?
         let early_reply = connection_has_bytes(mut held, 25_000_000)?
@@ -223,6 +285,7 @@ priv fn run_held_reset(world: World) -> HeldResetReport needs { std.sys.Net, std
         let reset_status = reset_reply.status
         let held_reply = connection_finish(mut held, DEADLINE_NS)?
         let held_status = held_reply.status
+        let held_status_text = json_str_field(reply_text(held_reply), "status")?
         let held_error_type = json_str_field(reply_text(held_reply), "error_type")?
         let held_status_code = json_u64_field(reply_text(held_reply), "status_code")?
         let faults_after_reset = faults_count(world)?
@@ -234,12 +297,15 @@ priv fn run_held_reset(world: World) -> HeldResetReport needs { std.sys.Net, std
         let final_start = start_from(world)?
         .Ok(HeldResetReport {
             initial_start,
+            fault_acted: fault.acted,
             waiting,
+            fault_times: fault.times,
             during_start,
             early_reply,
             log_before_reset,
             reset_status,
             held_status,
+            held_status_text,
             held_error_type,
             held_status_code,
             faults_after_reset,

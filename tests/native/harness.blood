@@ -39,6 +39,12 @@ pub struct World {
     pub child: std.sys.IoChild
 }
 
+@derive(Copy) pub struct FaultState {
+    pub acted: u64
+    pub waiting: u64
+    pub times: u64
+}
+
 priv struct Started {
     url: str
     token: str
@@ -139,7 +145,7 @@ priv fn stop_child(move child: std.sys.IoChild) needs { std.sys.Process } {
         let waited = try {
             running.wait_within(STOP_NS)?
         } catch {
-            std.sys.IoError { .. } => .Some(std.sys.Exit.Unknown),
+            std.sys.IoError { .. } => .None,
         }
         if waited is .None {
             running.abort()
@@ -234,7 +240,7 @@ priv fn parse_started(text: str) -> Started fails { Failed } {
     }
     let prefix = "http://127.0.0.1:"
     if !url.starts_with(prefix) {
-        fail Failed { message: "the emulator names a host other than 127.0.0.1: $url" }
+        fail Failed { message: "the emulator names a host other than 127.0.0.1" }
     }
     let digits = url[prefix.len()..].clone()
     if digits.is_empty() {
@@ -542,6 +548,11 @@ pub fn faults_count(world: World) -> u64 needs { std.sys.Net, std.sys.Clock } fa
     json_fault_count(reply_text(reply))?
 }
 
+pub fn fault_state(world: World, operation: str) -> FaultState needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = control(world, "GET", "fault", "")?
+    json_fault_state(reply_text(reply), operation)?
+}
+
 /// Asks again until the named fault holds exactly `count` requests.
 pub fn wait_fault_waiting(world: World, operation: str, count: u64) -> () needs { std.sys.Net, std.sys.Clock } fails { Failed } {
     let end = std.sys.Clock.now() + DEADLINE_NS
@@ -591,6 +602,36 @@ priv fn json_fault_waiting(text: str, operation: str) -> u64 fails { Failed } {
         }
     }
     total
+}
+
+priv fn json_fault_state(text: str, operation: str) -> FaultState fails { Failed } {
+    let c = std.json.Cursor.new(text)
+    let faults = try { c.field("faults")? } catch {
+        std.json.Bad { .. } => fail Failed { message: "the fault reply has no faults array" },
+    }
+    let items = faults
+    loop {
+        let next = try { items.next_elem()? } catch {
+            std.json.Bad { .. } => fail Failed { message: "the faults array is not JSON" },
+        }
+        let .Some(item) = next else { break }
+        let name = try { item.field("operation")?.as_str()? } catch {
+            std.json.Bad { .. } => fail Failed { message: "a fault has no operation" },
+        }
+        if name == operation {
+            let acted = try { item.field("acted")?.as_u64()? } catch {
+                std.json.Bad { .. } => fail Failed { message: "a fault has no acted count" },
+            }
+            let waiting = try { item.field("waiting")?.as_u64()? } catch {
+                std.json.Bad { .. } => fail Failed { message: "a fault has no waiting count" },
+            }
+            let times = try { item.field("times")?.as_u64()? } catch {
+                std.json.Bad { .. } => fail Failed { message: "a fault has no times count" },
+            }
+            return FaultState { acted, waiting, times }
+        }
+    }
+    fail Failed { message: "no $operation fault is on" }
 }
 
 priv fn json_fault_count(text: str) -> u64 fails { Failed } {

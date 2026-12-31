@@ -19,9 +19,14 @@ test "native contract: an interrupted resumable upload resumes from an independe
                 assert report.resumed_status == 204
                 assert report.resumed_offset == 5
                 assert !report.resumed_file_id.is_empty()
+                assert report.file_name == "Tide.bin"
+                assert report.parent_id == 101
+                assert report.downloaded_length == 5
+                assert report.downloaded_exact
                 assert report.final_offset == 5
                 assert report.final_length == 5
                 assert report.final_file_id == report.resumed_file_id
+                assert report.overrun_status == 413
             },
             .Err(Failed { message }) => {
                 std.sys.Stdio.eprintln("interrupted upload journey failed: $message")
@@ -43,12 +48,15 @@ test "native contract: a held write loses to reset and does not touch the next w
         match held_write_reset() {
             .Ok(report) => {
                 assert report.initial_start == 0
+                assert report.fault_acted == 1
                 assert report.waiting == 1
+                assert report.fault_times == 0
                 assert report.during_start == 0
                 assert !report.early_reply
                 assert report.log_before_reset == 0
                 assert report.reset_status == 200
                 assert report.held_status == 503
+                assert report.held_status_text == "ERROR"
                 assert report.held_error_type == "PUTEMU_RESET"
                 assert report.held_status_code == 503
                 assert report.faults_after_reset == 0
