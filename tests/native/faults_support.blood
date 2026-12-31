@@ -148,8 +148,11 @@ pub fn faults_stream_leave(mut stream: FaultsStream) needs { std.sys.Net } {
     stream.left = true
 }
 
-pub fn faults_stream_settled(stream: FaultsStream) -> bool {
-    stream.ended || stream.error_code != 0 || stream.buffer.len() > 0 || stream.left
+/// Tries one read, so a reply that nobody has read yet counts too.
+pub fn faults_stream_settled(mut stream: FaultsStream) -> bool
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    if stream.left || stream.buffer.len() > 0 { return true }
+    faults_stream_wait_event(mut stream, 0)?
 }
 
 pub fn faults_stream_write(mut stream: FaultsStream, text: str) -> () needs { std.sys.Net } fails { Failed } {
