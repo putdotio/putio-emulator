@@ -67,19 +67,19 @@ priv fn compare_objects(field: str, shown: str, live: Vec<Member>, ours: Vec<Mem
         let inner_shown = below(shown, safe_name(one.name))
         match place_of(ours, one.name) {
             .Some(at) => compare_nodes(inner, inner_shown, one.value, ours[at].value, mut found)
-            .None => found.push(Field { field: move inner, shown: move inner_shown, what: "is missing in putemu" })
+            .None => found.push(Field { field: move inner, shown: move inner_shown, what: "is missing in putilator" })
         }
     }
     for one in ours {
         if place_of(live, one.name).is_none() {
-            found.push(Field { field: below(field, one.name), shown: below(shown, safe_name(one.name)), what: "is only in putemu" })
+            found.push(Field { field: below(field, one.name), shown: below(shown, safe_name(one.name)), what: "is only in putilator" })
         }
     }
 }
 
 priv fn compare_lists(field: str, shown: str, live: Vec<Node>, ours: Vec<Node>, mut found: Vec<Field>) {
     if live.len() != ours.len() {
-        let what = if live.len() > ours.len() { "has more items live than in putemu" } else { "has fewer items live than in putemu" }
+        let what = if live.len() > ours.len() { "has more items live than in putilator" } else { "has fewer items live than in putilator" }
         found.push(Field { field: field.clone(), shown: shown.clone(), what })
     }
     for index in 0..std.num.min(live.len(), ours.len()) {
@@ -93,7 +93,7 @@ priv fn compare_lists(field: str, shown: str, live: Vec<Node>, ours: Vec<Node>, 
 priv fn way(live: Node, ours: Node) -> str {
     let left = meaning(live)
     let right = meaning(ours)
-    if left != right { return "is $left live and $right in putemu" }
+    if left != right { return "is $left live and $right in putilator" }
     if left != "an address" { return "has another value" }
     let (path, query) = address_parts(live)
     let (other_path, other_query) = address_parts(ours)

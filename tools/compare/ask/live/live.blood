@@ -1,6 +1,6 @@
 /// The comparison with put.io, for an operator with a test account:
 ///
-///     live --ask-put.io PUTEMU COMPARE
+///     live --ask-put.io PUTILATOR COMPARE
 ///
 /// Nothing else starts it: no test and no check. This package adds only the way to put.io.
 namespace live

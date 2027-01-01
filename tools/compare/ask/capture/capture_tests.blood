@@ -1,25 +1,11 @@
 namespace capture
 
 priv fn binary_from_env() -> str needs { std.sys.Env } fails { Failed } {
-    let first = std.sys.Env.var("PUTILATOR")
-    let second = std.sys.Env.var("PUTEMU")
-    let count: u64 = 0
-    if first is .Some(_) { count += 1 }
-    if second is .Some(_) { count += 1 }
-    if count != 1 {
-        fail Failed { message: "set exactly one of PUTILATOR or PUTEMU to the absolute path of the binary to test" }
+    let path = std.sys.Env.var("PUTILATOR") ?? ""
+    if !std.path.OsPath.is_absolute(std.path.OsPath.from_str(path)) {
+        fail Failed { message: "set PUTILATOR to the absolute path of the binary to test" }
     }
-    let chosen = match first {
-        .Some(path) => path,
-        .None => match second {
-            .Some(path) => path,
-            .None => fail Failed { message: "set exactly one of PUTILATOR or PUTEMU to the absolute path of the binary to test" },
-        },
-    }
-    if !std.path.OsPath.is_absolute(std.path.OsPath.from_str(chosen)) {
-        fail Failed { message: "the binary path must be absolute" }
-    }
-    chosen
+    path
 }
 
 const CAP_TEST_FAKE: str = r#"#!/bin/sh
@@ -439,12 +425,12 @@ test "capture file writes only new private files" {
         }
         assert refused
         assert std.sys.Fs.read_text("/capture/live.json")? == "old"
-        let written = match cap_write_exclusive("/capture/putemu.json", "new") {
+        let written = match cap_write_exclusive("/capture/putilator.json", "new") {
             .Ok(_) => true,
             .Err(Failed { .. }) => false,
         }
         assert written
-        assert std.sys.Fs.read_text("/capture/putemu.json")? == "new"
+        assert std.sys.Fs.read_text("/capture/putilator.json")? == "new"
     }
 }
 
@@ -504,7 +490,7 @@ priv fn cap_test_fake_env(folder: str) -> ()
     cap_test_write_exec(other, other_text)?
     let reason = cap_test_start_reason(other)
     assert reason.contains("not this machine")
-    let relative = cap_test_start_reason("putemu")
+    let relative = cap_test_start_reason("putilator")
     assert relative.contains("must be absolute")
 }
 
@@ -745,7 +731,7 @@ test "no program gets a variable of the caller, and one that names another host 
     }
 }
 
-test "the values of an option come from putemu, and no capture is kept here" {
+test "the values of an option come from putilator, and no capture is kept here" {
     provide { std.sys.SystemFs } {
         let operations: Vec<str> = ["{\"name\":\"files.set-sort-by\",\"query\":{},\"form\":{\"sort_by\":{\"one_of\":[\"A\",\"B\"]}}}",].to_vec()
         let ask = CapAsk {
@@ -810,7 +796,7 @@ test "native capture: two emulators answer every question with no value of the r
             },
         }
         let live_path = std.path.join(folder_path, "live.json")
-        let putemu_path = std.path.join(folder_path, "putemu.json")
+        let putilator_path = std.path.join(folder_path, "putilator.json")
         let live_text = try {
             std.sys.Fs.read_text(live_path)?
         } catch {
@@ -826,11 +812,11 @@ test "native capture: two emulators answer every question with no value of the r
                 return
             },
         }
-        let putemu_text = try {
-            std.sys.Fs.read_text(putemu_path)?
+        let putilator_text = try {
+            std.sys.Fs.read_text(putilator_path)?
         } catch {
             std.sys.IoError { kind, .. } => {
-                std.sys.Stdio.eprintln("cannot read putemu.json: $kind")
+                std.sys.Stdio.eprintln("cannot read putilator.json: $kind")
                 std.r#test.TempDir.close_quiet(move folder)
                 assert false
                 return
@@ -846,8 +832,8 @@ test "native capture: two emulators answer every question with no value of the r
         } catch {
             std.sys.IoError { .. } => 0,
         }
-        let putemu_mode = try {
-            std.sys.Fs.stat(putemu_path)?.mode
+        let putilator_mode = try {
+            std.sys.Fs.stat(putilator_path)?.mode
         } catch {
             std.sys.IoError { .. } => 0,
         }
@@ -861,9 +847,9 @@ test "native capture: two emulators answer every question with no value of the r
         assert count == 572
         assert refused && unchanged == live_text
         assert (live_mode & 0o777) == 0o600
-        assert (putemu_mode & 0o777) == 0o600
+        assert (putilator_mode & 0o777) == 0o600
         let live = std.json.Value.parse(live_text) ?? std.json.Value.Null
-        let ours = std.json.Value.parse(putemu_text) ?? std.json.Value.Null
+        let ours = std.json.Value.parse(putilator_text) ?? std.json.Value.Null
         assert cap_test_count(live, "questions") == 572
         assert cap_test_count(ours, "questions") == 572
         assert cap_test_count(ours, "operations") == 122
@@ -875,20 +861,20 @@ test "native capture: two emulators answer every question with no value of the r
         assert cap_test_question_form(ours, "create a folder") == "name=Scratch&parent_id=0"
         assert cap_test_question_form(ours, "set the position") == "time=42"
         let page = cap_test_question_form(ours, "second page of a search")
-        // The frozen 0.12.0 still has the name of `putemu`.
-        assert page.starts_with("cursor=putilator%3A") || page.starts_with("cursor=putemu%3A")
+        // The frozen 0.12.0 still has the name of `putilator`.
+        assert page.starts_with("cursor=putilator%3A")
         assert cap_test_operation(ours, 0) == "auth.code.create"
         assert cap_test_operation(ours, 121) == "sharing.public.mp4"
         assert cap_test_account_names(live) == 54
         assert cap_test_account_names(ours) == 54
         assert live_text.contains("\"side\":\"live\"") && live_text.contains("\"side\":\"live\"")
-        assert putemu_text.contains("\"side\":\"putemu\"")
+        assert putilator_text.contains("\"side\":\"putilator\"")
         assert live_text.contains("\"token\":\"made-up-live-account\"")
-        assert putemu_text.contains("\"token\":\"made-up-putemu-account\"")
-        for token in ["putilator-token", "putilator-download-token", "putemu-token", "putemu-download-token"] {
-            assert !live_text.contains(token) && !putemu_text.contains(token)
+        assert putilator_text.contains("\"token\":\"made-up-putilator-account\"")
+        for token in ["putilator-token", "putilator-download-token"] {
+            assert !live_text.contains(token) && !putilator_text.contains(token)
         }
-        assert live_text.contains("127.0.0.1:7888") && putemu_text.contains("127.0.0.1:7888")
+        assert live_text.contains("127.0.0.1:7888") && putilator_text.contains("127.0.0.1:7888")
     }
 }
 
@@ -1045,15 +1031,15 @@ priv fn cap_test_build_compare(folder: str) -> str
     }
 }
 
-priv fn cap_test_run_compare(compare: str, folder: str, live_text: str, putemu_text: str) -> (u64, str, str)
+priv fn cap_test_run_compare(compare: str, folder: str, live_text: str, putilator_text: str) -> (u64, str, str)
     needs { std.sys.Fs, std.sys.Process } fails { Failed } {
     let live_path = std.path.join(folder, "live.json")
-    let putemu_path = std.path.join(folder, "putemu.json")
+    let putilator_path = std.path.join(folder, "putilator.json")
     cap_test_write(live_path, live_text)?
-    cap_test_write(putemu_path, putemu_text)?
+    cap_test_write(putilator_path, putilator_text)?
     let cmd = std.sys.command(compare)
     std.sys.arg(mut cmd, live_path)
-    std.sys.arg(mut cmd, putemu_path)
+    std.sys.arg(mut cmd, putilator_path)
     let empty: Vec<str> = []
     cmd.env = .Some(empty)
     let output = try {
@@ -1098,16 +1084,16 @@ priv fn cap_test_read_capture(binary: str, folder: str) -> (str, str, u64)
         .Err(Failed { message }) => fail Failed { message },
     }
     let live_path = std.path.join(folder, "live.json")
-    let putemu_path = std.path.join(folder, "putemu.json")
+    let putilator_path = std.path.join(folder, "putilator.json")
     let live_text = try { std.sys.Fs.read_text(live_path)? } catch {
         std.sys.IoError { .. } => fail Failed { message: "cannot read live.json" },
         std.Malformed { .. } => fail Failed { message: "live.json is not UTF-8" },
     }
-    let putemu_text = try { std.sys.Fs.read_text(putemu_path)? } catch {
-        std.sys.IoError { .. } => fail Failed { message: "cannot read putemu.json" },
-        std.Malformed { .. } => fail Failed { message: "putemu.json is not UTF-8" },
+    let putilator_text = try { std.sys.Fs.read_text(putilator_path)? } catch {
+        std.sys.IoError { .. } => fail Failed { message: "cannot read putilator.json" },
+        std.Malformed { .. } => fail Failed { message: "putilator.json is not UTF-8" },
     }
-    (live_text, putemu_text, count)
+    (live_text, putilator_text, count)
 }
 
 priv fn cap_test_parse(text: str) -> std.json.Value fails { Failed } {
@@ -1134,8 +1120,8 @@ test "two emulators do not differ and prove every live operation" {
         let folder_path = folder.path()
         let outcome: Result<(), Failed> = try {
             let compare = cap_test_build_compare(folder_path)?
-            let (live_text, putemu_text, count) = cap_test_read_capture(binary, folder_path)?
-            let (status, stdout, stderr) = cap_test_run_compare(compare, folder_path, live_text, putemu_text)?
+            let (live_text, putilator_text, count) = cap_test_read_capture(binary, folder_path)?
+            let (status, stdout, stderr) = cap_test_run_compare(compare, folder_path, live_text, putilator_text)?
             let news = cap_test_lines_starting(stdout, "NEW")
             assert news.len() == 0
             assert status == 0
@@ -1167,7 +1153,7 @@ test "every known difference is still a question" {
         let folder = std.r#test.TempDir.with_prefix("capture-compare-")?
         let folder_path = folder.path()
         let outcome: Result<(), Failed> = try {
-            let (_, putemu_text, _) = cap_test_read_capture(binary, folder_path)?
+            let (_, putilator_text, _) = cap_test_read_capture(binary, folder_path)?
             let tables = try { std.sys.Fs.read_text("../tables.blood")? } catch {
                 std.sys.IoError { .. } => fail Failed { message: "cannot read tables.blood" },
                 std.Malformed { .. } => fail Failed { message: "tables.blood is not UTF-8" },
@@ -1191,9 +1177,9 @@ test "every known difference is still a question" {
                 }
             }
             assert labels.len() >= 38
-            let putemu = cap_test_parse(putemu_text)?
+            let putilator = cap_test_parse(putilator_text)?
             for label in labels {
-                assert cap_test_question_index(putemu, label) is .Some(_)
+                assert cap_test_question_index(putilator, label) is .Some(_)
             }
             .Ok(())
         } catch {
@@ -1225,9 +1211,9 @@ priv fn cap_test_put_question(file: std.json.Value, label: str, value: std.json.
     cap_test_json_set(file, "questions", list)
 }
 
-priv fn cap_test_mutation(putemu: std.json.Value, which: u64) -> std.json.Value {
+priv fn cap_test_mutation(putilator: std.json.Value, which: u64) -> std.json.Value {
     if which == 1 {
-        let question = cap_test_question_value(putemu, "list a folder")
+        let question = cap_test_question_value(putilator, "list a folder")
         let body = cap_test_json_get(question, "body")
         let json = cap_test_json_get(body, "json")
         let files = cap_test_json_get(json, "files")
@@ -1237,10 +1223,10 @@ priv fn cap_test_mutation(putemu: std.json.Value, which: u64) -> std.json.Value 
         let json2 = cap_test_json_set(json, "files", files2)
         let body2 = cap_test_json_set(body, "json", json2)
         let question2 = cap_test_json_set(question, "body", body2)
-        return cap_test_put_question(putemu, "list a folder", question2)
+        return cap_test_put_question(putilator, "list a folder", question2)
     }
     if which == 2 {
-        let question = cap_test_question_value(putemu, "list a folder")
+        let question = cap_test_question_value(putilator, "list a folder")
         let body = cap_test_json_get(question, "body")
         let json = cap_test_json_get(body, "json")
         let files = cap_test_json_get(json, "files")
@@ -1250,15 +1236,15 @@ priv fn cap_test_mutation(putemu: std.json.Value, which: u64) -> std.json.Value 
         let json2 = cap_test_json_set(json, "files", files2)
         let body2 = cap_test_json_set(body, "json", json2)
         let question2 = cap_test_json_set(question, "body", body2)
-        return cap_test_put_question(putemu, "list a folder", question2)
+        return cap_test_put_question(putilator, "list a folder", question2)
     }
     if which == 3 {
-        let source = cap_test_question_value(putemu, "list a video")
+        let source = cap_test_question_value(putilator, "list a video")
         let body = cap_test_json_get(source, "body")
-        return cap_test_set_question(putemu, "list a video + stream_url_parent=1", "body", body)
+        return cap_test_set_question(putilator, "list a video + stream_url_parent=1", "body", body)
     }
     if which == 4 {
-        let question = cap_test_question_value(putemu, "list a folder")
+        let question = cap_test_question_value(putilator, "list a folder")
         let body = cap_test_json_get(question, "body")
         let json = cap_test_json_get(body, "json")
         let files = cap_test_json_get(json, "files")
@@ -1266,28 +1252,28 @@ priv fn cap_test_mutation(putemu: std.json.Value, which: u64) -> std.json.Value 
         let json2 = cap_test_json_set(json, "files", files2)
         let body2 = cap_test_json_set(body, "json", json2)
         let question2 = cap_test_json_set(question, "body", body2)
-        return cap_test_put_question(putemu, "list a folder", question2)
+        return cap_test_put_question(putilator, "list a folder", question2)
     }
     if which == 5 {
-        let questions = cap_test_json_get(putemu, "questions")
+        let questions = cap_test_json_get(putilator, "questions")
         let first = cap_test_json_at(questions, 0)
         let changed = cap_test_json_set(first, "question", std.json.Value.Str { value: "another question" })
         let list = cap_test_json_list_set(questions, 0, changed)
-        return cap_test_json_set(putemu, "questions", list)
+        return cap_test_json_set(putilator, "questions", list)
     }
     if which == 6 {
-        let questions = cap_test_json_get(putemu, "questions")
+        let questions = cap_test_json_get(putilator, "questions")
         let list = cap_test_json_list_pop(questions)
-        return cap_test_json_set(putemu, "questions", list)
+        return cap_test_json_set(putilator, "questions", list)
     }
     if which == 7 {
-        let log = cap_test_json_get(putemu, "log")
+        let log = cap_test_json_get(putilator, "log")
         let first = cap_test_json_at(log, 0)
         let changed = cap_test_json_set(first, "unknown", std.json.Value.Bool { value: true })
         let list = cap_test_json_list_set(log, 0, changed)
-        return cap_test_json_set(putemu, "log", list)
+        return cap_test_json_set(putilator, "log", list)
     }
-    putemu.clone()
+    putilator.clone()
 }
 
 test "finds a wrong answer" {
@@ -1304,20 +1290,20 @@ test "finds a wrong answer" {
         let folder_path = folder.path()
         let outcome: Result<(), Failed> = try {
             let compare = cap_test_build_compare(folder_path)?
-            let (live_text, putemu_text, _) = cap_test_read_capture(binary, folder_path)?
+            let (live_text, putilator_text, _) = cap_test_read_capture(binary, folder_path)?
             let patterns: [str; 7] = [
                 "(list a folder): body files 0 file_type has another value",
-                "(list a folder): body files 0 crc32 is missing in putemu",
-                "body parent stream_url is missing in putemu",
+                "(list a folder): body files 0 crc32 is missing in putilator",
+                "body parent stream_url is missing in putilator",
                 "(list a folder): body files 0 ",
                 "question is not the same on both sides",
                 "number is not the same on both sides",
-                "has a part that putemu does not know",
+                "has a part that putilator does not know",
             ]
             for which in 1u64..8u64 {
                 let live = cap_test_parse(live_text)?
-                let putemu = cap_test_mutation(cap_test_parse(putemu_text)?, which)
-                let (status, stdout, stderr) = cap_test_run_compare(compare, folder_path, live.encode(), putemu.encode())?
+                let putilator = cap_test_mutation(cap_test_parse(putilator_text)?, which)
+                let (status, stdout, stderr) = cap_test_run_compare(compare, folder_path, live.encode(), putilator.encode())?
                 assert status == 1
                 assert stderr == ""
                 let news = cap_test_lines_starting(stdout, "NEW")
@@ -1394,7 +1380,7 @@ test "a missing answer leaves its operation or option unproven" {
         let folder_path = folder.path()
         let outcome: Result<(), Failed> = try {
             let compare = cap_test_build_compare(folder_path)?
-            let (live_text, putemu_text, _) = cap_test_read_capture(binary, folder_path)?
+            let (live_text, putilator_text, _) = cap_test_read_capture(binary, folder_path)?
             let problems: [str; 5] = [
                 "files.list with breadcrumbs=yes",
                 "account.info without pas",
@@ -1404,11 +1390,11 @@ test "a missing answer leaves its operation or option unproven" {
             ]
             for mode in 0u64..5u64 {
                 let live = cap_test_parse(live_text)?
-                let putemu = cap_test_parse(putemu_text)?
+                let putilator = cap_test_parse(putilator_text)?
                 let (live2, live_count) = cap_test_fail_questions(live, mode)
-                let (putemu2, putemu_count) = cap_test_fail_questions(putemu, mode)
-                assert live_count > 0 && putemu_count > 0
-                let (status, stdout, stderr) = cap_test_run_compare(compare, folder_path, live2.encode(), putemu2.encode())?
+                let (putilator2, putilator_count) = cap_test_fail_questions(putilator, mode)
+                assert live_count > 0 && putilator_count > 0
+                let (status, stdout, stderr) = cap_test_run_compare(compare, folder_path, live2.encode(), putilator2.encode())?
                 assert status == 1
                 assert stderr == ""
                 let news = cap_test_lines_starting(stdout, "NEW")
@@ -1420,9 +1406,9 @@ test "a missing answer leaves its operation or option unproven" {
                 assert matched == 1
             }
             let live = cap_test_parse(live_text)?
-            let putemu = cap_test_parse(putemu_text)?
+            let putilator = cap_test_parse(putilator_text)?
             let (live2, _) = cap_test_fail_questions(live, 2)
-            let (status, stdout, _) = cap_test_run_compare(compare, folder_path, live2.encode(), putemu.encode())?
+            let (status, stdout, _) = cap_test_run_compare(compare, folder_path, live2.encode(), putilator.encode())?
             assert status == 1
             let news = cap_test_lines_starting(stdout, "NEW")
             assert cap_test_has_line(news, "no question covers config")
@@ -1452,13 +1438,13 @@ test "a known difference covers only its own fields" {
         let folder_path = folder.path()
         let outcome: Result<(), Failed> = try {
             let compare = cap_test_build_compare(folder_path)?
-            let (live_text, putemu_text, _) = cap_test_read_capture(binary, folder_path)?
+            let (live_text, putilator_text, _) = cap_test_read_capture(binary, folder_path)?
             let last = "next video after the last one"
             let body0 = cap_test_parse("{\"json\":{\"status\":\"OK\",\"next_file\":{}}}")?
             let live = cap_test_parse(live_text)?
             let live = cap_test_set_question(live, last, "status", std.json.Value.from_u64(200))
             let live = cap_test_set_question(live, last, "body", body0)
-            let (status, stdout, stderr) = cap_test_run_compare(compare, folder_path, live.encode(), putemu_text)?
+            let (status, stdout, stderr) = cap_test_run_compare(compare, folder_path, live.encode(), putilator_text)?
             assert status == 0
             assert stderr == ""
             let news = cap_test_lines_starting(stdout, "NEW")
@@ -1470,12 +1456,12 @@ test "a known difference covers only its own fields" {
             let live2 = cap_test_parse(live_text)?
             let live2 = cap_test_set_question(live2, last, "status", std.json.Value.from_u64(200))
             let live2 = cap_test_set_question(live2, last, "body", body1)
-            let (status2, stdout2, stderr2) = cap_test_run_compare(compare, folder_path, live2.encode(), putemu_text)?
+            let (status2, stdout2, stderr2) = cap_test_run_compare(compare, folder_path, live2.encode(), putilator_text)?
             assert status2 == 1
             assert stderr2 == ""
             let news2 = cap_test_lines_starting(stdout2, "NEW")
             assert news2.len() == 1
-            assert news2[0].contains("body more is missing in putemu")
+            assert news2[0].contains("body more is missing in putilator")
             .Ok(())
         } catch {
             Failed { message } => .Err(Failed { message: message.clone() }),
@@ -1494,7 +1480,7 @@ test "a signal ends the emulators and writes nothing" {
         std.tasks.PoolTasks,
     } {
         let binary = binary_from_env()?
-        let folder = std.r#test.TempDir.with_prefix("putemu-stop-")?
+        let folder = std.r#test.TempDir.with_prefix("putilator-stop-")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let out = std.path.join(folder.path(), "out")
         let run = cap_run_new()?

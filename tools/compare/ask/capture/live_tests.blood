@@ -227,7 +227,7 @@ priv fn live_with_fake(work: (FakeAccount, str, str) -> () fails E)
     let binary = binary_from_env()?
     let world = cap_test_start(binary)?
     defer cap_stop(move world)
-    let folder = std.r#test.TempDir.with_prefix("putemu-live-") ?? { fail Failed { message: "no folder" } }
+    let folder = std.r#test.TempDir.with_prefix("putilator-live-") ?? { fail Failed { message: "no folder" } }
     defer std.r#test.TempDir.close_quiet(move folder)
     let account = fake_account(world)?
     work(account, binary, folder.path())?
@@ -265,7 +265,7 @@ test "live is off: put.io gets nothing without the switch, a token and a clean s
                 ([binary.clone(), compare.clone()], [], "Usage"),
                 ([binary.clone(), compare.clone(), LIVE_SWITCH.clone()], [], "Usage"),
                 ([LIVE_SWITCH.clone(), binary.clone()], [], "Usage"),
-                ([LIVE_SWITCH.clone(), "putemu", compare.clone()], [], "must be absolute"),
+                ([LIVE_SWITCH.clone(), "putilator", compare.clone()], [], "must be absolute"),
                 ([LIVE_SWITCH.clone(), binary.clone(), "/missing"], [], "is not a program"),
                 ([LIVE_SWITCH.clone(), binary.clone(), folder.clone()], [], "is not a program"),
                 (good.clone(), [(LIVE_TOKEN.clone(), "")], "is not a token"),
@@ -340,7 +340,7 @@ test "live compares through a pipe, takes over the sort order and changes only i
             let count = cap_test_count(live_side, "questions")
             live_expect(count >= 572 && cap_test_count(ours, "questions") == count && cap_test_count(ours, "log") >= count, "$count questions")?
             let made = std.json.encode(cap_test_question_value(ours, "create a folder"))
-            live_expect(made.contains("\"sort_by\":\"SIZE_DESC\""), "putemu has another sort order")?
+            live_expect(made.contains("\"sort_by\":\"SIZE_DESC\""), "putilator has another sort order")?
 
             let hosts: Vec<str> = []
             for one in seen.asked {
@@ -369,7 +369,7 @@ test "live and the real comparison find no difference, also when the folder is t
             let compare = cap_test_build_compare(folder)?
             let seen = live_operate(account, .Plain, folder, [LIVE_SWITCH.clone(), binary.clone(), compare], [])?
             live_expect(seen.code == 0, live_seen_text(seen))?
-            live_expect(seen.out.contains("0 new differences, 0 unproven\nLive side put.io, putemu side synthetic"), seen.out)?
+            live_expect(seen.out.contains("0 new differences, 0 unproven\nLive side put.io, putilator side synthetic"), seen.out)?
             for one in seen.asked {
                 live_expect(!one.path.starts_with(CAP_CREATE_FOLDER) || one.form != "name=$CAP_FOLDER&parent_id=0", "it made the folder again")?
             }
@@ -389,7 +389,7 @@ test "live shows nothing that a broken comparison says" {
 
 test "only a reason of the comparison itself comes through, and only with its exit code" {
     provide { LiveHost } {
-        let folder = std.r#test.TempDir.with_prefix("putemu-live-")?
+        let folder = std.r#test.TempDir.with_prefix("putilator-live-")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let cases: Vec<(str, str)> = [
             ("echo 'compare: a reason' >&2; exit 2", "compare: a reason"),
@@ -411,7 +411,7 @@ test "only a reason of the comparison itself comes through, and only with its ex
 
 test "a comparison that says too much or never ends is stopped" {
     provide { LiveHost } {
-        let folder = std.r#test.TempDir.with_prefix("putemu-live-")?
+        let folder = std.r#test.TempDir.with_prefix("putilator-live-")?
         defer std.r#test.TempDir.close_quiet(move folder)
         // More than a pipe holds, so a program that does not read it blocks the writer.
         let large = "\"${"x".repeat(1_000_000)}\""
@@ -439,7 +439,7 @@ test "a comparison that says too much or never ends is stopped" {
 
 test "a signal also ends the comparison itself" {
     provide { LiveHost } {
-        let folder = std.r#test.TempDir.with_prefix("putemu-live-")?
+        let folder = std.r#test.TempDir.with_prefix("putilator-live-")?
         defer std.r#test.TempDir.close_quiet(move folder)
         let path = std.path.join(folder.path(), "compare")
         cap_test_write_exec(path, "#!/bin/sh\nexec /bin/sleep 60\n")?
@@ -491,7 +491,7 @@ test "live does not change a file any more that someone moved out of the folder"
             let elsewhere = fake_create(account, "Elsewhere", 0)?
             let compare = fake_compare(folder, "exit 0")?
             let seen = live_operate(account, .Takes { to: elsewhere }, folder, [LIVE_SWITCH.clone(), binary.clone(), compare], [])?
-            live_expect(seen.code == 2 && seen.err.contains("was refused: it names a file that is not below putemu-fixture"), live_seen_text(seen))?
+            live_expect(seen.code == 2 && seen.err.contains("was refused: it names a file that is not below putilator-fixture"), live_seen_text(seen))?
             let last: u64 = 0
             for i in 0..seen.asked.len() { if seen.asked[i].path.starts_with(CAP_CREATE_FOLDER) { last = i } }
             live_expect(last > 0 && last + 1 < seen.asked.len(), "nothing was asked after the move")?
@@ -563,7 +563,7 @@ test "live does not compare an account with an unknown sort order" {
             let compare = fake_compare(folder, "exit 0")?
             let plan = FakePlan.Answers { path: "/v2/account/settings", status: 200, body: "{\"settings\":{\"sort_by\":\"secret-person&theme=x\"}}" }
             let seen = live_operate(account, plan, folder, [LIVE_SWITCH.clone(), binary.clone(), compare], [])?
-            live_expect(live_seen_text(seen) == "2 live: the account has a sort order that putemu does not know", live_seen_text(seen))?
+            live_expect(live_seen_text(seen) == "2 live: the account has a sort order that putilator does not know", live_seen_text(seen))?
         })?
     }
 }

@@ -1,6 +1,6 @@
 /// The capture of two emulators on this machine:
 ///
-///     local PUTEMU FOLDER
+///     local PUTILATOR FOLDER
 ///
 /// It never reaches another host and never replaces a file.
 namespace local

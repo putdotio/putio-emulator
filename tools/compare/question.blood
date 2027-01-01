@@ -138,7 +138,7 @@ priv fn with_named_files(body: Node) -> Node {
     body.with("files", .List(move own))
 }
 
-/// The events of the account are its own. This keeps the shape of the kind that `putemu` has.
+/// The events of the account are its own. This keeps the shape of the kind that `putilator` has.
 priv fn own_events(body: Node) -> Node {
     let .List(items) = body.field("events") else { return body.types() }
     let own: Vec<Node> = []
