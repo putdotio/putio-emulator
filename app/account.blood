@@ -115,7 +115,7 @@ pub fn account_reply(mut w: World, c: Call) -> Reply {
             let _ = w.account.config.remove(c.key)
             ok("")
         },
-        "media.avatar" => Reply { content_type: "image/png", body: asset_bytes("icon.png") },
+        "media.avatar" => media_content("image/png", asset_bytes("icon.png"), ""),
         _ => unknown("putilator does not answer ${c.operation} yet"),
     }
 }

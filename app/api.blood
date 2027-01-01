@@ -24,6 +24,8 @@ pub struct Reply {
     pub headers: Map<str, str> = Map.new(),
     pub content_type: str = "application/json",
     pub body: std.bytes.Bytes = std.bytes.Bytes.new(),
+    /// A client can read the body in parts with `Range`.
+    pub ranged: bool = false,
     /// `putilator` does not know the request or a part of it.
     pub unknown: bool = false,
 }

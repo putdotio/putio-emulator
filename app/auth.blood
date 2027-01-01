@@ -127,7 +127,7 @@ pub fn auth_reply(mut w: World, c: Call) -> Reply {
         "auth.logout" => auth_logout(mut w, c),
         "auth.apps" | "auth.apps.short-path" => auth_apps(w),
         "auth.apps.revoke" => auth_revoke_app(mut w, c),
-        "auth.apps.icon" => Reply { content_type: "image/png", body: asset_bytes("icon.png") },
+        "auth.apps.icon" => media_content("image/png", asset_bytes("icon.png"), ""),
         "auth.apps.popular" => auth_popular_apps(),
         "auth.sessions" | "auth.sessions.short-path" => auth_sessions(w, c),
         "auth.sessions.revoke" => auth_revoke_session(mut w, c),

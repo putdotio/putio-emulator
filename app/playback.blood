@@ -56,7 +56,7 @@ priv fn play_download_url(w: World, base: str, id: u64) -> str {
 
 /// A file that a client may read in parts.
 pub fn media_content(content_type: str, move bytes: std.bytes.Bytes, name: str) -> Reply {
-    let r = Reply { content_type: content_type.clone(), body: move bytes }
+    let r = Reply { content_type: content_type.clone(), body: move bytes, ranged: true }
     r.headers.insert("cache-control", "no-cache")
     if !name.is_empty() {
         r.headers.insert("content-disposition", play_disposition("inline", name))

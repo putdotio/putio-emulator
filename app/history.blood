@@ -91,10 +91,7 @@ priv fn history_torrent(w: World, c: Call) -> Reply {
     for event in w.transfers.history.events {
         if event.id == c.id {
             if event.torrent is .Some(bytes) {
-                let r = Reply { content_type: "application/x-bittorrent", body: bytes.clone() }
-                let name = event.name.replace("\"", "'")
-                r.headers.insert("content-disposition", "inline; filename=\"$name\"")
-                return move r
+                return media_content("application/x-bittorrent", bytes.clone(), event.name)
             }
         }
     }
