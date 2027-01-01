@@ -157,3 +157,57 @@ test "a delayed control cannot reset a newer generation" {
         assert server.worlds[0].generation == 2
     }
 }
+
+priv fn http_test_range(mut w: World, name: str, path: str, token: str) -> Reply fails { NotFound } {
+    let ops = operations()
+    let .Some(i) = resolve(ops, "GET", path) else { fail NotFound {} }
+    if ops[i].name != name { fail NotFound {} }
+    let c = Call { method: "GET", path: path.clone(), now: PLAY_T0 + 1000 }
+    c.headers.insert("range", "bytes=1-2")
+    c.query.insert("oauth_token", token.clone())
+    bind_path(mut c, ops[i])
+    let upload = UploadRequest {}
+    dispatch(mut w, mut c, ops[i], mut upload)
+}
+
+test "every file that a client can read in parts answers a range" {
+    let w = pt_world()
+    w.multi_audio = true
+    let _ = pt_ask(mut w, "files.mp4.start", 2001)
+    w.sharing.links.push(ShareLink { id: 1, file: 2001, made_at: PLAY_T0 })
+    let torrent = std.bytes.Bytes.new()
+    torrent.push_str("d4:infoe")
+    w.transfers.history.events.push(HistoryEvent { id: 1, name: "Tide.torrent", torrent: .Some(move torrent) })
+    for (name, path, is_named) in [
+        ("media.content", "/stream/1001", true),
+        ("media.download", "/download/1001", true),
+        ("files.mp4.stream", "/v2/files/2001/mp4/stream", true),
+        ("files.mp4.download", "/v2/files/2001/mp4/download", true),
+        ("sharing.public.stream", "/v2/public_share/files/2001/stream", true),
+        ("sharing.public.mp4", "/v2/public_share/files/2001/mp4/stream", true),
+        ("history.torrent", "/v2/events/1/torrent", true),
+        ("media.hls.segment", "/hls/stream-new/video-1001/seg-1-v1-a1.ts", false),
+        ("media.hls.audio-segment", "/hls/stream-audio/audio-1001/seg-1-a1.ts", false),
+        ("media.avatar", "/avatars/kim.png", false),
+        ("media.icon", "/images/file_types/video.png", false),
+        ("media.screenshot", "/screenshots/1001.jpg", false),
+        ("media.thumbnail", "/thumbnails/1001.jpg", false),
+        ("auth.apps.icon", "/v2/oauth/apps/1/icon", false),
+    ] {
+        let token = if name.starts_with("sharing.") { "putilator-link-1" } else { w.token.clone() }
+        let part = http_test_range(mut w, name, path, token)?
+        assert part.status == 206 && part.body.len() == 2
+        assert part.headers.contains("content-disposition") == is_named
+        assert part.headers.contains("last-modified") == is_named
+        assert (part.headers.get("cache-control") ?? "") == "no-cache"
+    }
+    for (name, path) in [
+        ("files.xspf", "/v2/files/1001/xspf"),
+        ("media.hls.subtitle-segment", "/hls/stream/subtitle-1002/seg-1.vtt"),
+    ] {
+        let token = w.token.clone()
+        let whole = http_test_range(mut w, name, path, token)?
+        assert whole.status == 200 && !whole.headers.contains("accept-ranges")
+        assert !whole.headers.contains("last-modified")
+    }
+}
