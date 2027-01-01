@@ -20,7 +20,7 @@ priv fn own_login(account: FakeAccount, name: str) needs { std.sys.Net, std.sys.
 /// Everything in the account that a change outside the folder can touch. The time of the last use changes with every request.
 priv fn own_account(account: FakeAccount) -> str needs { std.sys.Net, std.sys.Clock } fails { Failed } {
     let out = ""
-    for path in ["/v2/config", "/v2/public_share/list", CAP_SETTINGS] {
+    for path in ["/v2/config", "/v2/public_share/list", "/v2/rss/list", CAP_SETTINGS] {
         out.push("${std.json.encode(own_direct(account, "GET", path)?)}\n")
     }
     // The uploads of a run stay in the history.
@@ -346,6 +346,65 @@ test "a failed run leaves nothing outside its folder" {
             let reason = try { cap_journey(mut ask)?; "no failure" } catch { Failed { message } => message.clone() }
             live_expect(reason == "there is no Films", reason)?
             live_expect(own_account(account)? == before, "something is left")?
+        })?
+    }
+}
+
+test "an RSS feed: only the one of the comparison, and it is removed after a failure" {
+    provide { LiveHost, PutIo.Never } {
+        own_with_side(|mut side, account, _, _| {
+            let stranger = fake_direct(account, "POST", CAP_RSS_CREATE, "title=someone-else&rss_source_url=https://example.com/else.xml")?
+            let .Some(stranger_feed) = stranger.get_view("feed") else { fail Failed { message: "no feed" } }
+            let stranger_id = cap_value_u64(stranger_feed, "id") ?? { fail Failed { message: "no feed id" } }
+            let before = own_account(account)?
+            for form in [
+                "title=someone-else&rss_source_url=https://example.com/else.xml",
+                "title=putilator-fixture&rss_source_url=https://example.com/x.xml",
+                CAP_RSS_FIXTURE_FORM.replace("putilator-never-matches", "another"),
+                CAP_RSS_FIXTURE_FORM.replace("dont_process_whole_feed=true", "dont_process_whole_feed=false"),
+            ] {
+                own_expect_refused(mut side, "POST", CAP_RSS_CREATE, .Account, .Form(form.clone()))?
+            }
+            for path in [
+                "/v2/rss/$stranger_id",
+                "/v2/rss/$stranger_id/pause",
+                "/v2/rss/$stranger_id/resume",
+                "/v2/rss/$stranger_id/delete",
+                "/v2/rss/$stranger_id/clear-log",
+                "/v2/rss/$stranger_id/retry-all",
+                "/v2/rss/$stranger_id/items/1/retry",
+            ] {
+                own_expect_refused(mut side, "POST", path, .Account, .Form(""))?
+            }
+            let read = own_send(mut side, "GET", "/v2/rss/$stranger_id", .Account, .None)?
+            let .Some(read_feed) = read.get_view("feed") else { fail Failed { message: "no feed in the read" } }
+            live_expect(cap_value_str(read_feed, "title") == .Some("someone-else"), "the foreign feed was not read")?
+            let made = own_send(mut side, "POST", CAP_RSS_CREATE, .Account, .Form(CAP_RSS_FIXTURE_FORM.clone()))?
+            let .Some(feed) = made.get_view("feed") else { fail Failed { message: "no feed" } }
+            let own_id = cap_value_u64(feed, "id") ?? { fail Failed { message: "no feed id" } }
+            live_expect(side.own_feed == .Some(own_id), "the feed id is not remembered")?
+            own_expect_refused(mut side, "POST", "/v2/rss/$stranger_id/pause", .Account, .Form(""))?
+            let _ = own_send(mut side, "POST", "/v2/rss/$own_id", .Account, .Form("keyword=putilator-never-matches-2"))?
+            live_expect(own_account(account)?.contains("putilator-fixture"), "the feed is not there")?
+            cap_clean_up(mut side)?
+            live_expect(side.own_feed.is_none(), "the feed id is still remembered")?
+            live_expect(own_account(account)? == before, "the feed of the comparison is left")?
+            own_expect_refused(mut side, "POST", "/v2/rss/$own_id/delete", .Account, .Form(""))?
+            own_expect_refused(mut side, "POST", "/v2/rss/$stranger_id/pause", .Account, .Form(""))?
+        })?
+    }
+}
+
+test "a feed titled putilator-fixture stops the RSS questions" {
+    provide { LiveHost, PutIo.Never } {
+        own_with_side(|mut side, account, _, _| {
+            let _ = fake_direct(account, "POST", CAP_RSS_CREATE, CAP_RSS_FIXTURE_FORM)?
+            let before = own_account(account)?
+            let ask = CapAsk { side: side.clone(), operations: [], asked: [] }
+            let reason = try { cap_area_rss(mut ask)?; "no failure" } catch { Failed { message } => message.clone() }
+            live_expect(reason == "there is already a feed titled $CAP_RSS_FIXTURE", reason)?
+            live_expect(ask.asked.len() == 1 && ask.asked[0].method == "GET", "a change was asked")?
+            live_expect(own_account(account)? == before, "the feed changed")?
         })?
     }
 }

@@ -9,8 +9,18 @@ const CAP_UPLOAD: str = "/v2/files/upload"
 const CAP_TUS: str = "/files/"
 const CAP_PLAN: str = "/v2/payment/info"
 const CAP_FOR_GOOD: str = "/v2/files/delete?skip_trash=true"
+const CAP_RSS_CREATE: str = "/v2/rss/create"
+const CAP_RSS_DELETE: str = "/v2/rss/{}/delete"
+const CAP_RSS_FIXTURE: str = "putilator-fixture"
+const CAP_RSS_URL: str = "https://github.com/putdotio/putio-emulator/releases.atom"
+const CAP_RSS_KEYWORD: str = "putilator-never-matches"
+const CAP_RSS_FIXTURE_FORM: str = "title=putilator-fixture&rss_source_url=https://github.com/putdotio/putio-emulator/releases.atom&dont_process_whole_feed=true&keyword=putilator-never-matches"
+const CAP_RSS_NO_TITLE: str = "rss_source_url=https://github.com/putdotio/putio-emulator/releases.atom"
+const CAP_RSS_NO_URL: str = "title=putilator-fixture"
+const CAP_RSS_BAD_URL: str = "title=putilator-fixture&rss_source_url=ftp://example.com/x"
 
-const CAP_HARMLESS: [str; 9] = [
+const CAP_HARMLESS: [str; 10] = [
+    "keyword",
     "name",
     "partial_delete",
     "skip_nonexistents",
@@ -26,7 +36,7 @@ const CAP_HARMLESS: [str; 9] = [
 @derive(Copy) priv enum CapEffect { Reads, Changes, Continues, SignsOut }
 
 /// What a field names. `Into`, `Below` and `Trashed` are files. own.blood has the rest.
-@derive(Copy) priv enum CapPlaceKind { Into, Below, Trashed, Key, Link, Event, Code, Login, Setting }
+@derive(Copy) priv enum CapPlaceKind { Into, Below, Trashed, Key, Link, Event, Code, Login, Setting, Feed, FeedItem }
 
 priv struct CapPlace {
     kind: CapPlaceKind
@@ -81,7 +91,7 @@ priv fn cap_rules() -> Vec<CapRule> {
         "/v2/oauth2/validate", "/v2/oauth/grants/", "/v2/oauth/grants", "/v2/oauth/clients/", "/v2/oauth/clients",
         "/v2/oauth/apps/popular",
         "/v2/account/info", "/v2/account/settings", "/v2/account/confirmation/list", "/v2/tunnel/routes",
-        "/v2/rss/list", "/v2/config", "/v2/config/{}",
+        "/v2/rss/list", "/v2/rss/{}", "/v2/rss/{}/items", "/v2/config", "/v2/config/{}",
         "/v2/files/list", "/v2/files/list/items-shared-with-you", "/v2/files/{}/next-file", "/v2/files/{}",
         "/v2/files/search",
         "/v2/files/{}/subtitles", "/v2/files/{}/subtitles/{}", "/v2/files/{}/start-from", "/v2/files/{}/url",
@@ -122,6 +132,17 @@ priv fn cap_rules() -> Vec<CapRule> {
     rules.push(cap_change("DELETE", "/v2/config/{}", [cap_place(.Key, "{}")]))
     rules.push(cap_change("POST", CAP_LINK, [cap_place(.Below, "{}")]))
     rules.push(cap_change("DELETE", CAP_LINK, [cap_place(.Link, "{}")]))
+    rules.push(cap_change("POST", CAP_RSS_CREATE, []))
+    rules.push(cap_change("POST", "/v2/rss/{}", [cap_place(.Feed, "{}")]))
+    rules.push(cap_change("POST", "/v2/rss/{}/pause", [cap_place(.Feed, "{}")]))
+    rules.push(cap_change("POST", "/v2/rss/{}/resume", [cap_place(.Feed, "{}")]))
+    rules.push(cap_change("POST", CAP_RSS_DELETE, [cap_place(.Feed, "{}")]))
+    rules.push(cap_change("POST", "/v2/rss/{}/clear-log", [cap_place(.Feed, "{}")]))
+    rules.push(cap_change("POST", "/v2/rss/{}/items/{item}/retry", [
+        cap_place(.Feed, "{}"),
+        cap_place(.FeedItem, "{item}"),
+    ]))
+    rules.push(cap_change("POST", "/v2/rss/{}/retry-all", [cap_place(.Feed, "{}")]))
     rules.push(cap_change("POST", "/v2/events/delete/{}", [cap_place(.Event, "{}")]))
     rules.push(cap_change("POST", CAP_CODE, [cap_place(.Code, "code")]))
     rules.push(cap_change("POST", "/v2/oauth/clients/{}/delete", [cap_place(.Login, "{}")]))
@@ -179,7 +200,7 @@ priv fn cap_fits(shape: str, path: str) -> bool {
     let parts = path.split("/")
     if expected.len() != parts.len() { return false }
     for i in 0..expected.len() {
-        if expected[i] == "{}" {
+        if expected[i].starts_with("{") && expected[i].ends_with("}") {
             if !cap_is_name(parts[i]) { return false }
         } else if expected[i] != parts[i] {
             return false
@@ -234,7 +255,7 @@ priv fn cap_harmless(name: str) -> bool {
 priv fn cap_is_file(kind: CapPlaceKind) -> bool { kind is .Into || kind is .Below || kind is .Trashed }
 
 priv fn cap_has_number(kind: CapPlaceKind) -> bool {
-    cap_is_file(kind) || kind is .Link || kind is .Event || kind is .Login
+    cap_is_file(kind) || kind is .Link || kind is .Event || kind is .Login || kind is .Feed || kind is .FeedItem
 }
 
 priv fn cap_number(text: str, problem: str) -> u64 fails { Failed } {
@@ -258,7 +279,7 @@ priv fn cap_named(places: Vec<CapPlace>, shape: str, path: str, joined: str) -> 
     let expected = shape.split("/")
     for i in 0..expected.len() {
         if expected[i].starts_with("{") {
-            fields.push(("{}", parts[i].clone()))
+            fields.push((expected[i].clone(), parts[i].clone()))
         }
     }
     for pair in joined.split("&") {
@@ -362,6 +383,16 @@ priv fn cap_guard(
             Failed { message } => fail Failed { message: "${rule.method} ${rule.shape} was refused: $message" },
         },
     }
+    if rule.shape == CAP_RSS_CREATE {
+        let (_, _, query) = cap_split_url(url)?
+        let allowed = form == CAP_RSS_FIXTURE_FORM || form == CAP_RSS_NO_TITLE
+            || form == CAP_RSS_NO_URL || form == CAP_RSS_BAD_URL
+        if query.is_empty() && allowed {
+            side.is_outside = true
+            return []
+        }
+        fail Failed { message: "${rule.method} ${rule.shape} was refused: it is not the fixture feed" }
+    }
     let (_, path, query) = cap_split_url(url)?
     let joined = "${query}&${form}"
     if rule.effect is .SignsOut && !(token is .Login) {
@@ -397,6 +428,8 @@ priv fn cap_is_own(mut side: CapSide, one: CapNamed) -> bool needs { std.sys.Net
         .Code => cap_contains_str(side.codes, one.text),
         .Login => cap_contains_u64(cap_own_logins(mut side)?, one.id),
         .Setting => cap_can_change_setting(mut side, one.text)?,
+        .Feed => side.own_feed == .Some(one.id),
+        .FeedItem => side.own_feed.is_some(),
     }
 }
 

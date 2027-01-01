@@ -17,7 +17,6 @@ priv fn cap_area_account(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, Pu
     let _ = cap_ask_get(mut ask, "confirmations", "/v2/account/confirmation/list")?
     let _ = cap_ask_get(mut ask, "confirmations + type", "/v2/account/confirmation/list?type=mail_change")?
     let _ = cap_ask_get(mut ask, "routes", "/v2/tunnel/routes")?
-    let _ = cap_ask_get(mut ask, "RSS feeds", "/v2/rss/list")?
     let _ = cap_ask_get(mut ask, "a config value", "/v2/config/autoplay_next_video")?
     let _ = cap_ask_get(mut ask, "a missing config value", "/v2/config/putilator-missing")?
     let _ = cap_ask_get(mut ask, "settings", "/v2/account/settings")?

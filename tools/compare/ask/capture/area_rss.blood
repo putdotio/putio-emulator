@@ -1,0 +1,50 @@
+namespace capture
+
+/// Whether a list reply has a feed with the title of the fixture.
+priv fn cap_rss_has_fixture(reply: CapReply) -> bool {
+    let .Ok(value) = cap_parse_json(cap_reply_text(reply)) else { return false }
+    let .Some(list) = value.get_view("feeds") else { return false }
+    if !list.is_array() { return false }
+    for i in 0..list.len() {
+        let .Some(feed) = list.at_view(i) else { continue }
+        if cap_value_str(feed, "title") == .Some(CAP_RSS_FIXTURE) { return true }
+    }
+    false
+}
+
+priv fn cap_area_rss(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let before = cap_ask_get(mut ask, "RSS feeds", "/v2/rss/list")?
+    if cap_rss_has_fixture(before) {
+        fail Failed { message: "there is already a feed titled $CAP_RSS_FIXTURE" }
+    }
+    let _ = cap_ask_post(mut ask, "create a feed with no title", CAP_RSS_CREATE, CAP_RSS_NO_TITLE)?
+    let _ = cap_ask_post(mut ask, "create a feed with no url", CAP_RSS_CREATE, CAP_RSS_NO_URL)?
+    let _ = cap_ask_post(mut ask, "create a feed with a bad url", CAP_RSS_CREATE, CAP_RSS_BAD_URL)?
+    let made = cap_ask_post(mut ask, "create a feed", CAP_RSS_CREATE, CAP_RSS_FIXTURE_FORM)?
+    if made.status != 200 { return }
+    let .Some(feed) = cap_answer_json(made)?.get_view("feed") else {
+        fail Failed { message: "there is no new feed" }
+    }
+    let .Some(feed_id) = cap_value_u64(feed, "id") else {
+        fail Failed { message: "the new feed has no id" }
+    }
+    let feed_path = "/v2/rss/$feed_id"
+    let _ = cap_ask_get(mut ask, "get the new feed", feed_path)?
+    let _ = cap_ask_get(mut ask, "RSS feeds with the new one", "/v2/rss/list")?
+    let _ = cap_ask_get(mut ask, "items of the new feed", "$feed_path/items")?
+    let _ = cap_ask_post(mut ask, "pause the new feed", "$feed_path/pause", "")?
+    let _ = cap_ask_get(mut ask, "get the paused feed", feed_path)?
+    let _ = cap_ask_post(mut ask, "pause the new feed again", "$feed_path/pause", "")?
+    let _ = cap_ask_post(mut ask, "resume the new feed", "$feed_path/resume", "")?
+    let update = "keyword=putilator-never-matches-2"
+    let _ = cap_ask_post(mut ask, "update the new feed", feed_path, update)?
+    let _ = cap_ask_get(mut ask, "get the updated feed", feed_path)?
+    let _ = cap_ask_post(mut ask, "retry a missing item", "$feed_path/items/1/retry", "")?
+    let _ = cap_ask_post(mut ask, "clear the log of the new feed", "$feed_path/clear-log", "")?
+    let _ = cap_ask_post(mut ask, "retry all items of the new feed", "$feed_path/retry-all", "")?
+    let _ = cap_ask_post(mut ask, "delete the new feed", "$feed_path/delete", "")?
+    let _ = cap_ask_get(mut ask, "get the deleted feed", feed_path)?
+    // A feed that this run did not make is only read, never a write.
+    let _ = cap_ask_get(mut ask, "get feed 1", "/v2/rss/1")?
+    let _ = cap_ask_get(mut ask, "items of feed 1", "/v2/rss/1/items")?
+}

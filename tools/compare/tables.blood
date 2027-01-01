@@ -75,6 +75,9 @@ priv fn known_differences() -> Vec<Known> {
         known("delete from the trash after skip_trash=yes", [MESSAGE], OWN_WORDS),
         known("guest stream of a link that ended", ["body", "headers access-control-allow-credentials", "headers access-control-allow-origin", "headers access-control-expose-headers", "headers content-type"], "put.io sends a web page here"),
         known("shared files", ["body shared"], "the test account shares files, the sample account does not"),
+        known("create a feed with no title", [MESSAGE], OWN_WORDS),
+        known("create a feed with no url", [MESSAGE], OWN_WORDS),
+        known("create a feed with a bad url", [MESSAGE], OWN_WORDS),
     ]
 }
 
