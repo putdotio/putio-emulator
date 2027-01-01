@@ -351,9 +351,9 @@ pub fn faults_begin_late(
     if length > 0 && !has_type { head.push_str("Content-Type: application/json\r\n") }
     head.push_str("Content-Length: $length\r\nExpect: 100-continue\r\n\r\n")
     let stream = faults_stream_open_raw(view, std.text.from_utf8_lossy(head.view_of()))?
+    errdefer faults_stream_close(mut stream)
     let continue_bytes = faults_stream_exact(mut stream, FAULTS_CONTINUE.len())?
     if !std.bytes.eq(continue_bytes.view_of(), std.bytes.of_str(FAULTS_CONTINUE).view_of()) {
-        faults_stream_close(mut stream)
         fail Failed { message: "the emulator did not send 100 Continue" }
     }
     stream
@@ -363,9 +363,9 @@ pub fn faults_begin_control(view: AccountView, name: str, length: u64, method: s
     needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { Failed } {
     let request = "${method} /_putilator/$name HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${view.secret}\r\nContent-Type: application/json\r\nContent-Length: $length\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n"
     let stream = faults_stream_open_raw(view, request)?
+    errdefer faults_stream_close(mut stream)
     let continue_bytes = faults_stream_exact(mut stream, FAULTS_CONTINUE.len())?
     if !std.bytes.eq(continue_bytes.view_of(), std.bytes.of_str(FAULTS_CONTINUE).view_of()) {
-        faults_stream_close(mut stream)
         fail Failed { message: "the emulator did not send 100 Continue" }
     }
     stream
@@ -434,7 +434,10 @@ pub fn faults_find_fault(mut world: World, view: AccountView, operation: str) ->
 
 pub fn faults_fault_state(mut world: World, view: AccountView, operation: str) -> FaultsState
     needs { std.sys.Net, std.sys.Clock } fails { Failed } {
-    let item = faults_find_fault(mut world, view, operation)?
+    faults_state_of(faults_find_fault(mut world, view, operation)?)?
+}
+
+pub fn faults_state_of(item: std.json.Value) -> FaultsState fails { Failed } {
     FaultsState {
         acted: account_u64(account_field(item, "acted")?)?,
         waiting: account_u64(account_field(item, "waiting")?)?,

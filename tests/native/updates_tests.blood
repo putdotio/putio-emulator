@@ -300,7 +300,7 @@ fn updates_test_unreached_byte() -> Result<(), Failed> needs { std.os.Libc, std.
         let client = updates_signed_in_added(world, mut clients, "one")?
         updates_leave_at(mut clients, client)
         let fault = tear_faults_first(world)?
-        updates_expect(fault.times == 1u64, "fault times was ${fault.times}")?
+        updates_expect(fault.times == .Some(1u64), "the unreached byte used the fault")?
         updates_expect(fault.acted == 0u64, "fault acted was ${fault.acted}")
     } })
 }

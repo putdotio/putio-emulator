@@ -412,23 +412,13 @@ pub fn tear_fault_clear(account: AccountView) -> Result<(), Failed> needs { std.
     .Ok(())
 }
 
-pub fn tear_faults_first(account: AccountView) -> Result<FaultState, Failed> needs { std.sys.Net, std.sys.Clock } {
-    let reply = tear_control(account, "GET", "fault", "")?
-    let text = tear_reply_text(reply)
-    let c = std.json.Cursor.new(text)
-    let parsed: Result<FaultState, Failed> = try {
-        let faults = c.field("faults")?
-        let items = faults
-        let next = items.next_elem()?
-        let .Some(item) = next else { return .Err(Failed { message: "the fault reply has no faults" }) }
-        let acted = item.field("acted")?.as_u64()?
-        let waiting = item.field("waiting")?.as_u64()?
-        let times = item.field("times")?.as_u64()?
-        Result.Ok(FaultState { acted, waiting, times })
+pub fn tear_faults_first(account: AccountView) -> Result<FaultsState, Failed> needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let faults = account_field(account_reply_value(tear_control(account, "GET", "fault", "")?)?, "faults")?
+        .Ok(faults_state_of(account_index(faults, 0)?)?)
     } catch {
-        std.json.Bad { .. } => Result.Err(Failed { message: "the fault reply is not JSON" }),
+        Failed { message } => .Err(Failed { message }),
     }
-    parsed
 }
 
 pub fn tear_faults_waiting_total(account: AccountView) -> Result<u64, Failed> needs { std.sys.Net, std.sys.Clock } {

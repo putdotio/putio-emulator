@@ -40,12 +40,6 @@ pub struct World {
     pub child: std.sys.IoChild
 }
 
-@derive(Copy) pub struct FaultState {
-    pub acted: u64
-    pub waiting: u64
-    pub times: u64
-}
-
 /// The address and secrets of one world, as the start line and `world` give them.
 pub struct AccountView {
     pub url: str
