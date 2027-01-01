@@ -72,7 +72,7 @@ class FakePutIo {
     const local = Object.fromEntries(Object.entries(headers).map(([name, value]) => [name, inside(String(value))]))
     const reply = await LOCAL_WIRE.request(method, this.putemu.base + inside(path), local, bytes)
     const outside = (text) => text
-      .replaceAll(new RegExp(`${RegExp.escape(this.putemu.base)}(/[a-z0-9]*)`, 'g'), (_, start) => {
+      .replaceAll(new RegExp(`${this.putemu.base.replaceAll('.', '\\.')}(/[a-z0-9]*)`, 'g'), (_, start) => {
         const name = { '/files': 'upload', '/stream': 's1', '/download': 's1', '/hls': 's1' }[start] ?? 'api'
         return `https://${name}.put.io${start}`
       })

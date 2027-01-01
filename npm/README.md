@@ -6,7 +6,8 @@ Putilator runs the put.io API offline for client tests.
 npm install --save-dev @putdotio/emulator
 ```
 
-It requires Node.js 22 or newer on Linux or an Apple silicon Mac with macOS 26 or newer.
+It runs on Linux and on Apple silicon Macs with macOS 26 or newer. The `engines` field of its
+`package.json` has the Node.js versions, and npm warns about another one.
 
 ## Use it in tests
 

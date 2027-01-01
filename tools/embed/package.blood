@@ -1,7 +1,6 @@
 Package {
     name: "embed"
     entry: "embed.main"
-    toolchain: "0.0.29"
     deps: []
     caps: [.Env, .Fs, .Stdio]
     test_caps: [.Env, .Fs, .Stdio]

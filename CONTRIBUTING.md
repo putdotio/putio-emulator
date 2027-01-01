@@ -2,11 +2,11 @@
 
 ## Setup
 
-Install [Blood 0.0.29](https://github.com/anomalyco/blood/releases/tag/v0.0.29)
-and Git. The full verification suite also needs [Node.js](https://nodejs.org/)
-24 or newer. Linux builds need Clang
-16 or newer and LLD. On Apple silicon use macOS 26 or newer and the Xcode 26
-Command Line Tools.
+Install Git and the [Blood release](https://github.com/anomalyco/blood/releases) that
+[`app/package.blood`](app/package.blood) names as `toolchain`. The full verification
+suite also needs [Node.js](https://nodejs.org/). Linux builds need Clang and LLD. On
+Apple silicon use macOS 26 or newer and the Xcode Command Line Tools.
+[`package.sh`](tools/package/package.sh) refuses a compiler that is too old.
 From the repository root, fetch the packages in the lockfiles of [the app](app/package.lock) and of
 [the comparison](tools/compare/ask/package.lock):
 

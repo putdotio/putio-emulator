@@ -41,7 +41,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "build": "esbuild src/index.ts src/bin.ts --bundle --platform=node --target=node22 --format=esm --minify-syntax --legal-comments=none --metafile=dist/meta.json --outdir=dist && tsc --project tsconfig.build.json",
+    "build": "esbuild src/index.ts src/bin.ts --bundle --platform=node \"--target=node${npm_package_engines_node#>=}\" --format=esm --minify-syntax --legal-comments=none --metafile=dist/meta.json --outdir=dist && tsc --project tsconfig.build.json",
     "check": "tsc",
     "test": "node --test"
   },

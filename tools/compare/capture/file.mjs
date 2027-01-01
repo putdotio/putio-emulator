@@ -53,7 +53,7 @@ export function captureText(role, side, asked, operations = [], log = []) {
   const clean = (text) => [...hosts, ...secrets]
     .reduce((left, [from, to]) => left.replaceAll(from, to), text)
     // A user name can be an ordinary word, so only a whole text is one. A name of a field is not.
-    .replace(new RegExp(`${RegExp.escape(JSON.stringify(side.username))}(?!\\s*:)`, 'g'), JSON.stringify(account.username))
+    .replace(new RegExp(`${JSON.stringify(side.username).replace(/[\\^$.*+?()[\]{}|]/g, '\\$&')}(?!\\s*:)`, 'g'), JSON.stringify(account.username))
   const names = [...side.names].map(([id, name]) => ({ id, name }))
   const parts = [
     '"format":"putemu-capture-1"', `"origin":"${side.wire.origin}"`, `"side":"${role}"`,
