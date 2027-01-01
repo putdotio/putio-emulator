@@ -72,7 +72,7 @@ priv fn why_archive(
     traces: Vec<str>,
 ) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     try {
-        let _ = check_archive(root, system, TEST_VERSION, archive, traces)?
+        let _ = check_archive(archive, expected(root, system, TEST_VERSION, traces)?)?
         "not refused"
     } catch {
         Refused { why } => why.clone(),
@@ -86,14 +86,6 @@ priv fn why_bytes(name: str, content: [u8], is_program: bool = false) -> str {
         "not refused"
     } catch {
         Refused { why } => why.clone(),
-    }
-}
-
-priv fn check_machine(name: str, content: [u8], traces: Vec<str>) fails { Refused } {
-    try {
-        putilator_scan.check_machine(name, content, traces)?
-    } catch {
-        putilator_scan.Refused { why } => fail refused(why.clone()),
     }
 }
 
@@ -130,36 +122,40 @@ priv fn write_text(path: str, text: str) needs { std.sys.Fs } fails { std.sys.Io
     std.sys.write_text(path, text)?
 }
 
-priv fn archive_members(file: str) -> Vec<Member> needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
+priv fn archive_members(file: str) -> Vec<Entry> needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
     let archive = read_file(file)?
     let tar = decompress_archive(archive)?
-    read_tar(tar)?
+    let entries: Vec<Entry> = []
+    for m in read_members(tar)? {
+        entries.push(Entry { path: m.path.clone(), kind: m.kind, mode: m.mode, link: m.link.clone(), content: tar[m.from..m.to].to_vec() })
+    }
+    entries
 }
 
-priv fn member_named(members: [Member], name: str) -> Member fails { Refused } {
+priv fn member_named(members: [Entry], name: str) -> Entry fails { Refused } {
     for m in members {
-        if m.path.ends_with("/${name}") { return Member { path: m.path.clone(), kind: m.kind, mode: m.mode, link: m.link.clone(), content: m.content.clone() } }
+        if m.path.ends_with("/${name}") { return Entry { path: m.path.clone(), kind: m.kind, mode: m.mode, link: m.link.clone(), content: m.content.clone() } }
     }
     fail Refused { why: "no member $name" }
 }
 
-priv fn clone_member(m: Member) -> Member {
-    Member { path: m.path.clone(), kind: m.kind, mode: m.mode, link: m.link.clone(), content: m.content.clone() }
+priv fn clone_member(m: Entry) -> Entry {
+    Entry { path: m.path.clone(), kind: m.kind, mode: m.mode, link: m.link.clone(), content: m.content.clone() }
 }
 
-priv fn without_member(members: Vec<Member>, name: str) -> Vec<Member> {
-    let out: Vec<Member> = []
+priv fn without_member(members: Vec<Entry>, name: str) -> Vec<Entry> {
+    let out: Vec<Entry> = []
     for m in members {
         if !m.path.ends_with("/${name}") { out.push(clone_member(m)) }
     }
     out
 }
 
-priv fn with_member_content(members: Vec<Member>, name: str, content: Vec<u8>) -> Vec<Member> {
-    let out: Vec<Member> = []
+priv fn with_member_content(members: Vec<Entry>, name: str, content: Vec<u8>) -> Vec<Entry> {
+    let out: Vec<Entry> = []
     for m in members {
         if m.path.ends_with("/${name}") {
-            out.push(Member { path: m.path.clone(), kind: m.kind, mode: m.mode, link: m.link.clone(), content: content.clone() })
+            out.push(Entry { path: m.path.clone(), kind: m.kind, mode: m.mode, link: m.link.clone(), content: content.clone() })
         } else {
             out.push(clone_member(m))
         }
@@ -167,11 +163,11 @@ priv fn with_member_content(members: Vec<Member>, name: str, content: Vec<u8>) -
     out
 }
 
-priv fn with_member_link(members: Vec<Member>, name: str, link: str) -> Vec<Member> {
-    let out: Vec<Member> = []
+priv fn with_member_link(members: Vec<Entry>, name: str, link: str) -> Vec<Entry> {
+    let out: Vec<Entry> = []
     for m in members {
         if m.path.ends_with("/${name}") {
-            out.push(Member { path: m.path.clone(), kind: m.kind, mode: m.mode, link: link.clone(), content: m.content.clone() })
+            out.push(Entry { path: m.path.clone(), kind: m.kind, mode: m.mode, link: link.clone(), content: m.content.clone() })
         } else {
             out.push(clone_member(m))
         }
@@ -180,11 +176,11 @@ priv fn with_member_link(members: Vec<Member>, name: str, link: str) -> Vec<Memb
 }
 
 /// The member becomes a link, which has no content.
-priv fn with_member_kind_link(members: Vec<Member>, name: str, kind: u8, link: str) -> Vec<Member> {
-    let out: Vec<Member> = []
+priv fn with_member_kind_link(members: Vec<Entry>, name: str, kind: u8, link: str) -> Vec<Entry> {
+    let out: Vec<Entry> = []
     for m in members {
         if m.path.ends_with("/${name}") {
-            out.push(Member { path: m.path.clone(), kind: kind, mode: m.mode, link: link.clone() })
+            out.push(Entry { path: m.path.clone(), kind: kind, mode: m.mode, link: link.clone() })
         } else {
             out.push(clone_member(m))
         }
@@ -192,11 +188,11 @@ priv fn with_member_kind_link(members: Vec<Member>, name: str, kind: u8, link: s
     out
 }
 
-priv fn with_member_mode(members: Vec<Member>, name: str, mode: u64) -> Vec<Member> {
-    let out: Vec<Member> = []
+priv fn with_member_mode(members: Vec<Entry>, name: str, mode: u64) -> Vec<Entry> {
+    let out: Vec<Entry> = []
     for m in members {
         if m.path.ends_with("/${name}") {
-            out.push(Member { path: m.path.clone(), kind: m.kind, mode: mode, link: m.link.clone(), content: m.content.clone() })
+            out.push(Entry { path: m.path.clone(), kind: m.kind, mode: mode, link: m.link.clone(), content: m.content.clone() })
         } else {
             out.push(clone_member(m))
         }
@@ -204,14 +200,14 @@ priv fn with_member_mode(members: Vec<Member>, name: str, mode: u64) -> Vec<Memb
     out
 }
 
-priv fn append_member(members: Vec<Member>, extra: Member) -> Vec<Member> {
-    let out: Vec<Member> = []
+priv fn append_member(members: Vec<Entry>, extra: Entry) -> Vec<Entry> {
+    let out: Vec<Entry> = []
     for m in members { out.push(clone_member(m)) }
     out.push(clone_member(extra))
     out
 }
 
-priv fn tar_archive(members: Vec<Member>) -> Vec<u8> fails { Refused } {
+priv fn tar_archive(members: Vec<Entry>) -> Vec<u8> fails { Refused } {
     std.compress.gzip.compress(write_tar(members)?)
 }
 
@@ -376,7 +372,7 @@ test "release::scan::stops_an_archive_that_shows_or_misses_something" {
         let changed = with_member_content(members, LICENSE, std.bytes.of_str(license_text.replace("MIT License", "")))
         assert why_archive(p.root, LINUX_X64, tar_archive(changed)?, [])?.contains("another license")
         let original = member_named(members, LICENSE)?
-        let extra = Member {
+        let extra = Entry {
             path: "${folder_of(LINUX_X64, TEST_VERSION)}/notes.txt",
             kind: original.kind,
             mode: original.mode,
@@ -489,7 +485,7 @@ test "stops a member that is missing, repeated or of another kind, target, owner
         let original = member_named(members, "putilator")?
         let repeated = append_member(
             members,
-            Member {
+            Entry {
                 path: original.path,
                 kind: original.kind,
                 mode: original.mode,
@@ -530,7 +526,7 @@ test "stops a broken archive or one that hides something" {
         let p = packed(mut w, LINUX_X64, program(LINUX_X64))?
         let archive = read_file(p.file)?
         let tar = decompress_archive(archive)?
-        let _ = check_archive(p.root, LINUX_X64, TEST_VERSION, archive, [])?
+        let _ = check_archive(archive, expected(p.root, LINUX_X64, TEST_VERSION)?)?
         let named = std.bytes.Bytes.with_capacity(archive.len())
         named.push_bytes(archive)
         named.set(3, 8)
@@ -547,6 +543,12 @@ test "stops a broken archive or one that hides something" {
         let second = std.bytes.Bytes.new()
         second.push_bytes(archive)
         second.push_bytes(std.compress.gzip.compress(std.bytes.of_str("more")))
+        let empty = std.bytes.Bytes.new()
+        empty.push_bytes(archive)
+        empty.push_bytes(std.compress.gzip.compress([]))
+        let padded = std.bytes.Bytes.new()
+        padded.push_bytes(archive)
+        for _ in 0..512 { padded.push_byte(0) }
         let cut_tar = std.bytes.Bytes.new()
         cut_tar.push_bytes(tar[0..tar.len() - 1024])
         let long_tar = std.bytes.Bytes.new()
@@ -560,6 +562,8 @@ test "stops a broken archive or one that hides something" {
             (corrupt.into_vec(), "cannot be opened"),
             (after.into_vec(), "something after its end"),
             (second.into_vec(), "something after its end"),
+            (empty.into_vec(), "something after its end"),
+            (padded.into_vec(), "something after its end"),
             (std.compress.gzip.compress(wrong.into_vec()), "checksum|broken number"),
             (std.compress.gzip.compress(cut_tar.into_vec()), "no clean end"),
             (std.compress.gzip.compress(long_tar.into_vec()), "no clean end"),

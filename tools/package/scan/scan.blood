@@ -1,5 +1,5 @@
 /// Stops a package that shows something private, needs a library it should not or misses a license.
-namespace putilator_scan
+namespace archive
 
 pub struct Refused {
     why: str
@@ -21,6 +21,13 @@ pub struct Expected {
     traces: Vec<str>
 }
 
+/// The regular files of a checked archive.
+pub struct Contents {
+    pub license: Vec<u8>
+    pub libraries: Vec<u8>
+    pub program: Vec<u8>
+}
+
 /// One member of an archive: its name and where its content is.
 pub struct Member {
     path: str
@@ -31,9 +38,9 @@ pub struct Member {
     to: u64
 }
 
-const PROGRAM: str = "putilator"
-const LICENSE: str = "LICENSE"
-const LIBRARIES: str = "LIBRARY-LICENSES.txt"
+pub const PROGRAM: str = "putilator"
+pub const LICENSE: str = "LICENSE"
+pub const LIBRARIES: str = "LIBRARY-LICENSES.txt"
 
 const HOMES: [str; 5] = ["/Users/", "/home/", "/root/", "/_work/", "/var/folders/"]
 const PRIVATE_HOSTS: [str; 3] = [".corp", ".lan", ".local"]
@@ -82,6 +89,15 @@ priv fn contains(d: [u8], part: [u8]) -> bool {
 /// Whether `size` bytes at `at` are inside `len` bytes. It cannot overflow.
 priv fn fits(len: u64, at: u64, size: u64) -> bool {
     at <= len && size <= len - at
+}
+
+pub fn system_named(name: str) -> Option<System> {
+    match name {
+        "linux-x64" => .Some(.LinuxX64),
+        "linux-arm64" => .Some(.LinuxArm64),
+        "macos-arm64" => .Some(.MacosArm64),
+        _ => .None,
+    }
 }
 
 // Secrets and names of machines.
@@ -631,7 +647,7 @@ priv fn only(members: Vec<Member>, path: str, kind: u8, mode: u64) -> u64 fails 
     found
 }
 
-pub fn check_tar(tar: [u8], want: Expected) fails { Refused } {
+pub fn check_tar(tar: [u8], want: Expected) -> Contents fails { Refused } {
     let members = read_members(tar)?
     let folder = want.folder
     let _ = only(members, "$folder/", FOLDER, 493)?
@@ -645,77 +661,46 @@ pub fn check_tar(tar: [u8], want: Expected) fails { Refused } {
         check_bytes(m.path, content, m.from == members[program].from)?
         check_machine(m.path, content, want.traces)?
     }
-    check_program(want.system, PROGRAM, tar[members[program].from..members[program].to])?
-    if !std.bytes.eq(tar[members[license].from..members[license].to], want.license) {
+    let files = Contents {
+        license: tar[members[license].from..members[license].to].to_vec(),
+        libraries: tar[members[libraries].from..members[libraries].to].to_vec(),
+        program: tar[members[program].from..members[program].to].to_vec(),
+    }
+    check_program(want.system, PROGRAM, files.program)?
+    if !std.bytes.eq(files.license, want.license) {
         fail Refused { why: "the archive has another license" }
     }
-    if !std.bytes.eq(tar[members[libraries].from..members[libraries].to], want.libraries) {
+    if !std.bytes.eq(files.libraries, want.libraries) {
         fail Refused { why: "the archive misses the license of a library" }
     }
+    files
 }
 
-pub fn check_archive(file: [u8], want: Expected) fails { Refused } {
+/// Opens plain gzip with no flags, one deflate stream, a correct trailer and no extra bytes.
+pub fn decompress_archive(archive: [u8]) -> Vec<u8> fails { Refused } {
     // A flag in the header adds a name, a comment or another field.
-    if file.len() < 18 || file[0] != 0x1f || file[1] != 0x8b || file[2] != 8 || file[3] != 0 {
+    if archive.len() < 18 || archive[0] != 0x1f || archive[1] != 0x8b || archive[2] != 8 || archive[3] != 0 {
         fail Refused { why: "the archive is not plain gzip" }
     }
-    let tar = std.compress.gzip.decompress(file, MAX_ARCHIVE) catch {
-        _ => fail Refused { why: "the archive cannot be opened" }
+    let payload = archive[10..archive.len() - 8]
+    let options = std.compress.deflate.Options { max_out: MAX_ARCHIVE, max_blocks: 1_000_000, size_hint: 0 }
+    let inflated = std.compress.deflate.inflate_consumed(payload, options, 32_768) catch {
+        _ => fail Refused { why: "the archive cannot be opened" },
     }
+    if inflated.consumed != payload.len() {
+        fail Refused { why: "the archive has something after its end" }
+    }
+    let tar = inflated.bytes
+    let crc = std.bytes.load_u32_le(archive, archive.len() - 8)
+    let size = std.bytes.load_u32_le(archive, archive.len() - 4).to_u64()
+    if crc != std.hash.crc32(tar) || size != tar.len() {
+        fail Refused { why: "the archive cannot be opened" }
+    }
+    tar
+}
+
+/// Checks the archive and returns the content of its files.
+pub fn check_archive(file: [u8], want: Expected) -> Contents fails { Refused } {
+    let tar = decompress_archive(file)?
     check_tar(tar, want)?
-}
-
-// The command.
-
-priv fn system_of(name: str) -> System fails { Refused } {
-    match name {
-        "linux-x64" => .LinuxX64,
-        "linux-arm64" => .LinuxArm64,
-        "macos-arm64" => .MacosArm64,
-        _ => fail Refused { why: "no package for $name" },
-    }
-}
-
-pub fn run(args: Vec<str>) needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
-    let split = args.len()
-    for i in 0..args.len() {
-        if args[i] == "--traces" && split == args.len() { split = i }
-    }
-    let traces: Vec<str> = []
-    for i in split..args.len() {
-        if i > split { traces.push(args[i].clone()) }
-    }
-    if split == 3 && args[0] == "program" {
-        let content = std.sys.Fs.read(args[2])?
-        check_bytes(PROGRAM, content, true)?
-        check_machine(PROGRAM, content, traces)?
-        check_program(system_of(args[1])?, PROGRAM, content)?
-    } else if split == 6 && args[0] == "archive" {
-        let want = Expected {
-            system: system_of(args[1])?,
-            folder: args[2].clone(),
-            license: std.sys.Fs.read(args[4])?,
-            libraries: std.sys.Fs.read(args[5])?,
-            traces: move traces,
-        }
-        check_archive(std.sys.Fs.read(args[3])?, want)?
-    } else {
-        fail Refused { why: "usage: program <system> <file> | archive <system> <folder> <archive> <license> <libraries> [--traces <text>...]" }
-    }
-}
-
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
-    try {
-        run(std.os.args())?
-        0
-    } catch {
-        Refused { why } => {
-            std.sys.Stdio.eprintln("package: $why")
-            1
-        }
-        std.sys.IoError { path, .. } => {
-            std.sys.Stdio.eprintln("package: cannot read $path")
-            1
-        }
-    }
 }

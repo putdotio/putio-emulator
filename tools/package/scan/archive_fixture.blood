@@ -38,6 +38,14 @@ priv fn write_checkout(root: str) needs { std.sys.Fs } fails { Refused, std.sys.
 
 // The packer of the synthetic archives.
 
+struct Entry {
+    path: str
+    kind: u8 = '0'
+    mode: u64 = 420
+    link: str = ""
+    content: Vec<u8> = []
+}
+
 priv fn put_ascii(mut b: std.bytes.Bytes, at: u64, text: str) {
     for i in 0..text.len() {
         b.set(at + i, text.byte(i))
@@ -55,7 +63,7 @@ priv fn write_octal(mut b: std.bytes.Bytes, value: u64, at: u64, width: u64) {
     }
 }
 
-priv fn write_tar(members: Vec<Member>) -> Vec<u8> fails { Refused } {
+priv fn write_tar(members: Vec<Entry>) -> Vec<u8> fails { Refused } {
     let out = std.bytes.Bytes.with_capacity(4096)
     for member in members {
         if member.path.len() > 100 || member.link.len() > 100 {
@@ -92,12 +100,12 @@ priv fn write_tar(members: Vec<Member>) -> Vec<u8> fails { Refused } {
     out.into_vec()
 }
 
-priv fn contents(folder: str, move program: Vec<u8>, move license: Vec<u8>, move texts: Vec<u8>) -> Vec<Member> {
+priv fn contents(folder: str, move program: Vec<u8>, move license: Vec<u8>, move texts: Vec<u8>) -> Vec<Entry> {
     [
-        Member { path: "${folder}/", kind: FOLDER, mode: 493 },
-        Member { path: "${folder}/${LIBRARIES}", kind: REGULAR, mode: 420, content: texts },
-        Member { path: "${folder}/${LICENSE}", kind: REGULAR, mode: 420, content: license },
-        Member { path: "${folder}/${PROGRAM}", kind: REGULAR, mode: 493, content: program },
+        Entry { path: "${folder}/", kind: FOLDER, mode: 493 },
+        Entry { path: "${folder}/${LIBRARIES}", kind: REGULAR, mode: 420, content: texts },
+        Entry { path: "${folder}/${LICENSE}", kind: REGULAR, mode: 420, content: license },
+        Entry { path: "${folder}/${PROGRAM}", kind: REGULAR, mode: 493, content: program },
     ]
 }
 
@@ -127,7 +135,7 @@ priv fn pack(
         move std.bytes.of_str(library_text),
     )
     let archive = std.compress.gzip.compress_level(write_tar(members)?, 9)
-    let _ = check_archive(root, system, version, archive, traces)?
+    let _ = check_archive(archive, expected(root, system, version, traces)?)?
     std.sys.Fs.make_dir_all(folder)?
     std.sys.Fs.write_atomic(file, archive)?
     file

@@ -1,8 +1,6 @@
-namespace putilator_scan
+namespace archive
 
 const FOLDER_NAME: str = "putilator-1.2.3-linux-x64"
-const FINE: str = "Putio-Client-IP putio-file-id on the router.internal error http://127.0.0.1:7888 http://api.put.io/v2/docs"
-
 /// The parts of a made-up program that a test changes.
 struct Shape {
     machine: u16 = 62
@@ -16,7 +14,7 @@ struct Shape {
 }
 
 /// A small ELF file: header, two segments, a dynamic table, a section and text.
-priv fn elf(s: Shape, text: str) -> Vec<u8> {
+priv fn scan_elf(s: Shape, text: str) -> Vec<u8> {
     let b = std.bytes.Bytes.new()
     b.push_bytes(b"\x7fELF\x02\x01\x01\x00")
     b.push_u64_le(0)
@@ -57,7 +55,7 @@ priv fn push_segment(mut b: std.bytes.Bytes, kind: u32, offset: u64, size: u64) 
     b.push_u64_le(8)
 }
 
-struct Entry {
+struct ScanEntry {
     path: str
     kind: u8 = '0'
     mode: str = "0000644"
@@ -81,7 +79,7 @@ priv fn octal_text(value: u64, width: u64) -> str {
     std.text.from_utf8_lossy(digits)
 }
 
-priv fn push_entry(mut b: std.bytes.Bytes, e: Entry) {
+priv fn push_entry(mut b: std.bytes.Bytes, e: ScanEntry) {
     let h = std.bytes.Bytes.new()
     push_field(mut h, e.path, 100)
     push_field(mut h, e.mode, 8)
@@ -107,16 +105,16 @@ priv fn push_entry(mut b: std.bytes.Bytes, e: Entry) {
     while b.len() % 512 != 0 { b.push_byte(0) }
 }
 
-priv fn entries(program: Vec<u8>) -> Vec<Entry> {
+priv fn entries(program: Vec<u8>) -> Vec<ScanEntry> {
     [
-        Entry { path: "${FOLDER_NAME}/", kind: '5', mode: "0000755" },
-        Entry { path: "${FOLDER_NAME}/LIBRARY-LICENSES.txt", content: std.bytes.of_str("- musl\n") },
-        Entry { path: "${FOLDER_NAME}/LICENSE", content: std.bytes.of_str("MIT License\n") },
-        Entry { path: "${FOLDER_NAME}/putilator", mode: "0000755", content: program.clone() },
+        ScanEntry { path: "${FOLDER_NAME}/", kind: '5', mode: "0000755" },
+        ScanEntry { path: "${FOLDER_NAME}/LIBRARY-LICENSES.txt", content: std.bytes.of_str("- musl\n") },
+        ScanEntry { path: "${FOLDER_NAME}/LICENSE", content: std.bytes.of_str("MIT License\n") },
+        ScanEntry { path: "${FOLDER_NAME}/putilator", mode: "0000755", content: program.clone() },
     ]
 }
 
-priv fn tar_of(all: Vec<Entry>) -> std.bytes.Bytes {
+priv fn tar_of(all: Vec<ScanEntry>) -> std.bytes.Bytes {
     let b = std.bytes.Bytes.new()
     for e in all { push_entry(mut b, e) }
     for _ in 0..1024 { b.push_byte(0) }
@@ -133,24 +131,24 @@ priv fn refused_tar(tar: [u8], system: System = System.LinuxX64) -> str {
         traces: ["/srv/build", "robins-pc", ""],
     }
     try {
-        check_archive(std.compress.gzip.compress(tar), want)?
+        let _ = check_archive(std.compress.gzip.compress(tar), want)?
         ""
     } catch {
         Refused { why } => why.clone(),
     }
 }
 
-priv fn refused(all: Vec<Entry>) -> str {
+priv fn refused_entries(all: Vec<ScanEntry>) -> str {
     refused_tar(tar_of(all))
 }
 
 priv fn refused_text(text: str) -> str {
-    refused(entries(elf(Shape {}, text)))
+    refused_entries(entries(scan_elf(Shape {}, text)))
 }
 
 priv fn refused_shape(system: System, s: Shape) -> str {
     try {
-        check_program(system, "it", elf(s, "x"))?
+        check_program(system, "it", scan_elf(s, "x"))?
         ""
     } catch {
         Refused { why } => why.clone(),
@@ -210,13 +208,13 @@ test "a table length alone never excuses a capital token in a program" {
     }
 }
 
-test "passes what only looks private" {
+test "a program passes with what only looks private" {
     for text in ["172.32.0.1", "100.128.0.1", "10.0.0.1.5", "ghp_short", "ABCDEFGHIJ01234567890", "ABCDEFGHIJABCDEFGHIJ"] {
         assert refused_text(text) == ""
     }
 }
 
-test "each system takes only its own programs" {
+test "each Linux system takes only its own machine" {
     assert refused_shape(System.LinuxX64, Shape {}) == ""
     assert refused_shape(System.LinuxArm64, Shape { machine: 183 }) == ""
     assert refused_shape(System.LinuxX64, Shape { machine: 183 }).contains("another machine")
@@ -238,7 +236,7 @@ test "stops a program that is not static" {
 }
 
 test "a cut program is refused and does not trap" {
-    let whole = elf(Shape { section: 1 }, "")
+    let whole = scan_elf(Shape { section: 1 }, "")
     for size in 0..whole.len() {
         let cut = try {
             check_elf(System.LinuxX64, "it", whole.view_of()[0..size])?
@@ -251,61 +249,61 @@ test "a cut program is refused and does not trap" {
 }
 
 test "stops an archive that holds something else" {
-    let program = elf(Shape {}, "x")
+    let program = scan_elf(Shape {}, "x")
 
     let more = entries(program)
-    more.push(Entry { path: "${FOLDER_NAME}/notes.txt" })
-    assert refused(more).contains("something else")
+    more.push(ScanEntry { path: "${FOLDER_NAME}/notes.txt" })
+    assert refused_entries(more).contains("something else")
 
     let twice = entries(program)
-    twice.push(Entry { path: "${FOLDER_NAME}/LICENSE" })
-    assert refused(twice).contains("twice")
+    twice.push(ScanEntry { path: "${FOLDER_NAME}/LICENSE" })
+    assert refused_entries(twice).contains("twice")
 
     for i in 0..4 {
-        let less: Vec<Entry> = []
+        let less: Vec<ScanEntry> = []
         let all = entries(program)
         for at in 0..all.len() {
             if at != i { less.push(all[at].clone()) }
         }
-        assert refused(less).contains("misses")
+        assert refused_entries(less).contains("misses")
     }
 }
 
 test "stops a member with another kind, target, owner or mode" {
-    let program = elf(Shape {}, "x")
+    let program = scan_elf(Shape {}, "x")
 
     let target = entries(program)
     target[3].link = "/bin/sh"
-    assert refused(target).contains("another kind or target")
+    assert refused_entries(target).contains("another kind or target")
 
     let link = entries(program)
     link[3].kind = '2'
     link[3].link = "/bin/sh"
     link[3].content = []
-    assert refused(link).contains("another kind or target")
+    assert refused_entries(link).contains("another kind or target")
 
     let owner = entries(program)
     owner[2].owner = "robin"
-    assert refused(owner).contains("the user who packed it")
+    assert refused_entries(owner).contains("the user who packed it")
 
     let mode = entries(program)
     mode[3].mode = "0004755"
-    assert refused(mode).contains("other permissions")
+    assert refused_entries(mode).contains("other permissions")
 }
 
 test "stops an archive with another license" {
-    let program = elf(Shape {}, "x")
+    let program = scan_elf(Shape {}, "x")
     let license = entries(program)
     license[2].content = std.bytes.of_str("Another\n")
-    assert refused(license).contains("another license")
+    assert refused_entries(license).contains("another license")
 
     let library = entries(program)
     library[1].content = std.bytes.of_str("- none\n")
-    assert refused(library).contains("the license of a library")
+    assert refused_entries(library).contains("the license of a library")
 }
 
 test "stops a broken archive" {
-    let fine = tar_of(entries(elf(Shape {}, "x")))
+    let fine = tar_of(entries(scan_elf(Shape {}, "x")))
 
     let after = fine.clone()
     after.push_str("hidden")
@@ -362,36 +360,6 @@ priv fn push_command(mut all: std.bytes.Bytes, m: Mach, command: u32, content: [
     all.push_bytes(content)
     for _ in content.len()..padded { all.push_byte(0) }
     1
-}
-
-priv fn mach_segment(name: str, from: u64, size: u64, sections: u32) -> std.bytes.Bytes {
-    let b = std.bytes.Bytes.new()
-    push_field(mut b, name, 16)
-    b.push_u64_le(0)
-    b.push_u64_le(size)
-    b.push_u64_le(from)
-    b.push_u64_le(size)
-    b.push_u32_le(5)
-    b.push_u32_le(5)
-    b.push_u32_le(sections)
-    b.push_u32_le(0)
-    b
-}
-
-/// A command with a text: its place, `gap` bytes of numbers, the text and a NUL.
-priv fn mach_named(at: u32, gap: u64, text: str) -> std.bytes.Bytes {
-    let b = std.bytes.Bytes.new()
-    b.push_u32_le(at)
-    for _ in 0..gap { b.push_byte(0) }
-    b.push_str(text)
-    b.push_byte(0)
-    b
-}
-
-priv fn mach_numbers(all: Vec<u32>) -> std.bytes.Bytes {
-    let b = std.bytes.Bytes.new()
-    for value in all { b.push_u32_le(value) }
-    b
 }
 
 /// A small Mach-O file: 1024 bytes of header, commands and code, then a symbol, its name, a
@@ -458,7 +426,7 @@ test "a fine archive for macOS passes" {
     let fine = tar_of(entries(mach(Mach {}, FINE)))
     assert refused_tar(fine, System.MacosArm64) == ""
     assert refused_tar(fine).contains("not an ELF program")
-    let linux = tar_of(entries(elf(Shape {}, FINE)))
+    let linux = tar_of(entries(scan_elf(Shape {}, FINE)))
     assert refused_tar(linux, System.MacosArm64).contains("not a 64-bit Mach-O program")
 }
 
