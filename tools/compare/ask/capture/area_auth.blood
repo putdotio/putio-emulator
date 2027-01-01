@@ -2,6 +2,8 @@ namespace capture
 
 /// The public app ID of the put.io CLI: `PUTIO_CLI_APP_ID` in its `src/internal/constants.ts`.
 const CAP_CLI_APP: u64 = 8993
+/// An app ID that no account has.
+const CAP_MISSING_APP: u64 = 2_147_483_647
 
 priv fn cap_area_auth(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let _ = cap_ask_get(mut ask, "validate", "/v2/oauth2/validate")?
@@ -15,6 +17,9 @@ priv fn cap_area_auth(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutIo
     }
     cap_ask_login(mut ask)?
     cap_ask_revoke(mut ask)?
+    let _ = cap_ask_get(mut ask, "oauth apps", "/v2/oauth/apps")?
+    let _ = cap_ask_get(mut ask, "public app", "/v2/oauth/apps/$CAP_CLI_APP")?
+    let _ = cap_ask_get(mut ask, "missing app", "/v2/oauth/apps/$CAP_MISSING_APP")?
     let popular = cap_side_json(mut ask.side, "/v2/oauth/apps/popular")?
     let _ = cap_ask_get(mut ask, "icon of an app", "/v2/oauth/apps/${cap_app_with_icon(popular)}/icon")?
 }

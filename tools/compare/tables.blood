@@ -80,6 +80,9 @@ priv fn known_differences() -> Vec<Known> {
         known("create a feed with a bad url", [MESSAGE], OWN_WORDS),
         known("create a feed with a word as url", [MESSAGE], OWN_WORDS),
         known("create a feed on a missing host", [MESSAGE], OWN_WORDS),
+        known("public app", ["body app description", "body app has_icon", "body app name", "body app website"], "putilator makes up the app that a login names"),
+        known("oauth apps", ["body apps"], "the test account can have apps of its own and the sample account does not"),
+        known("app-specific passwords", ["body passwords"], "the test account can have app-specific passwords and the sample account does not"),
     ]
 }
 
