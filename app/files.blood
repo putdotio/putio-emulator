@@ -95,20 +95,9 @@ priv fn files_kind(mime: str) -> str {
     }
 }
 
-priv fn files_is_kind(kind: str) -> bool {
-    match kind {
-        "FOLDER" | "FILE" | "AUDIO" | "VIDEO" | "IMAGE" | "ARCHIVE" | "PDF" | "TEXT" | "SWF" => true,
-        _ => false,
-    }
-}
+priv fn files_is_kind(kind: str) -> bool { op_file_types().contains(kind) }
 
-pub fn files_is_sort(sort_by: str) -> bool {
-    match sort_by {
-        "NAME_ASC" | "NAME_DESC" | "SIZE_ASC" | "SIZE_DESC" | "DATE_ASC" | "DATE_DESC" => true,
-        "MODIFIED_ASC" | "MODIFIED_DESC" | "TYPE_ASC" | "TYPE_DESC" | "WATCH_ASC" | "WATCH_DESC" => true,
-        _ => false,
-    }
-}
+pub fn files_is_sort(sort_by: str) -> bool { op_sorts().contains(sort_by) }
 
 priv fn files_has_property(edges: [u32], c: u32) -> bool {
     let left: u64 = 0

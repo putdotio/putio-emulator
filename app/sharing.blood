@@ -151,7 +151,7 @@ priv fn sharing_guest_list(w: World, c: Call) -> Reply fails { SharingRefusal } 
     let types = c.query.lookup("file_type") ?? ""
     let wanted_types: Vec<str> = if types.is_empty() { [] } else { types.split(",") }
     for kind in wanted_types {
-        if !sharing_is_type(kind) { fail SharingRefusal { reply: invalid_value("file_type") } }
+        if !files_is_kind(kind) { fail SharingRefusal { reply: invalid_value("file_type") } }
     }
     let children: Vec<u64> = []
     for i in 0..w.files.items.len() {
@@ -302,13 +302,6 @@ priv fn sharing_file_error(status: u16, kind: str, message: str, id: u64) -> Rep
 
 priv fn sharing_number(text: str) -> Option<u64> {
     try { .Some(std.num.parse_u64(text)?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
-}
-
-priv fn sharing_is_type(kind: str) -> bool {
-    match kind {
-        "FOLDER" | "FILE" | "AUDIO" | "VIDEO" | "IMAGE" | "ARCHIVE" | "PDF" | "TEXT" | "SWF" => true,
-        _ => false,
-    }
 }
 
 priv fn sharing_folder_sort(w: World, place: u64) -> str {

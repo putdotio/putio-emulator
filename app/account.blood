@@ -246,21 +246,13 @@ priv fn account_new_value(name: str, kind: SettingKind, text: str, raw: str) -> 
             if name == "played_threshold_percent" && number > 100 { return .None }
             .Some("$number")
         },
-        .Sort => if account_is_sort(text) { .Some(quote(text)) } else { .None },
-        .Theme => if text == "dark" || text == "light" || text == "auto" { .Some(quote(text)) } else { .None },
+        .Sort => if files_is_sort(text) { .Some(quote(text)) } else { .None },
+        .Theme => if op_themes().contains(text) { .Some(quote(text)) } else { .None },
         .Text | .TwoFactor => {
             if !raw.is_empty() { return .Some(account_compact(raw)) }
             if name == "subtitle_languages" { return .Some(account_codes_json(text)) }
             .Some(quote(text))
         },
-    }
-}
-
-priv fn account_is_sort(text: str) -> bool {
-    match text {
-        "NAME_ASC" | "NAME_DESC" | "SIZE_ASC" | "SIZE_DESC" | "DATE_ASC" | "DATE_DESC" => true,
-        "MODIFIED_ASC" | "MODIFIED_DESC" | "TYPE_ASC" | "TYPE_DESC" | "WATCH_ASC" | "WATCH_DESC" => true,
-        _ => false,
     }
 }
 

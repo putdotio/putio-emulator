@@ -297,6 +297,8 @@ priv fn op_sorts() -> Vec<str> {
     ]
 }
 
+priv fn op_themes() -> Vec<str> { ["dark", "light", "auto"] }
+
 priv fn op_file_types() -> Vec<str> {
     [
         "FOLDER",
@@ -380,7 +382,7 @@ priv fn op_settings() -> Vec<OperationOption> {
             .Flag => .Flag,
             .Number => .Number,
             .Sort => .OneOf(op_sorts()),
-            .Theme => .OneOf(["dark", "light", "auto"]),
+            .Theme => .OneOf(op_themes()),
             .Text | .TwoFactor => .Text,
         }))
     }
