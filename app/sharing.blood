@@ -158,7 +158,7 @@ priv fn sharing_guest_list(w: World, c: Call) -> Reply fails { SharingRefusal } 
         if w.files.items[i].id == 0 || w.files.items[i].parent != parent_id { continue }
         if wanted_types.is_empty() || wanted_types.contains(w.files.items[i].kind) { children.push(i) }
     }
-    let sort_by = c.query.lookup("sort_by") ?? sharing_folder_sort(w, parent)
+    let sort_by = c.query.lookup("sort_by") ?? files_folder_sort(w, w.files.items[parent])
     sharing_sort(w.files, mut children, sort_by)
 
     // The options of a list are about its folder, so its files get none.
@@ -304,23 +304,20 @@ priv fn sharing_number(text: str) -> Option<u64> {
     try { .Some(std.num.parse_u64(text)?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
 }
 
-priv fn sharing_folder_sort(w: World, place: u64) -> str {
-    let own = w.files.items[place].sort_by.clone()
-    if !own.is_empty() { return own }
-    if w.account.sort_by.is_empty() { "NAME_ASC" } else { w.account.sort_by.clone() }
-}
-
-/// What a sort compares, so that it reads each file once.
+/// What a sort compares, so that it reads each file once. A field that the order does not use is
+/// the same in every row.
 priv struct SharingRow {
     place: u64
     id: u64
     name: str
+    parts: Vec<FilesNamePart>
     text: str
     number: u64
     is_last: bool
 }
 
-/// Files that are equal go by name, also in a descending order.
+/// Files that are equal go by name, also in a descending order. Unlike `files_sorted`, it lowers
+/// letters without the rules for `İ` and a final `Σ`, and an order that does not exist is the name.
 priv fn sharing_sort(files: Files, mut places: Vec<u64>, sort_by: str) {
     let is_descending = sort_by.ends_with("_DESC")
     let field = std.text.strip_suffix(sort_by, "_DESC") ?? (std.text.strip_suffix(sort_by, "_ASC") ?? sort_by.clone())
@@ -334,89 +331,27 @@ priv fn sharing_sort(files: Files, mut places: Vec<u64>, sort_by: str) {
             _ => "",
         }
         let number: u64 = match field {
-            "SIZE" => sharing_size(files, place),
+            "SIZE" => files_tree_size(files, files.items[place]),
             "WATCH" => if is_folder { 0 } else { files.items[place].start_from },
             _ => 0,
         }
+        let name = std.text.lower(files.items[place].name)
         rows.push(SharingRow {
             place,
             id: files.items[place].id,
-            name: std.text.lower(files.items[place].name),
+            parts: if field == "NAME" { files_name_parts(name) } else { [] },
+            name: move name,
             text: move text,
             number,
             is_last: field == "WATCH" && is_folder,
         })
     }
-    let by_name = field == "NAME"
     rows.sort_by { a, b =>
-        let order = if by_name {
-            sharing_name_order(a.name, b.name)
-        } else {
-            a.number.cmp(b.number).then(std.text.cmp(a.text, b.text))
-        }
+        let order = std.Ord.cmp(a.parts, b.parts).then(a.number.cmp(b.number)).then(std.text.cmp(a.text, b.text))
         let directed = if is_descending { order.reverse() } else { order }
         let folders = std.Ord.cmp(a.is_last, b.is_last)
         folders.then(directed).then(std.text.cmp(a.name, b.name)).then(a.id.cmp(b.id))
     }
     places.clear()
     for row in rows { places.push(row.place) }
-}
-
-/// Puts `episode 9` before `episode 10`, and a number before a text.
-priv fn sharing_name_order(a: str, b: str) -> Ordering {
-    let i: u64 = 0
-    let j: u64 = 0
-    while i < a.len() && j < b.len() {
-        let end_a = sharing_part_end(a, i)
-        let end_b = sharing_part_end(b, j)
-        let part_a = a[i..end_a].clone()
-        let part_b = b[j..end_b].clone()
-        let number_a = sharing_digits(part_a)
-        let number_b = sharing_digits(part_b)
-        let order: Ordering = match (number_a, number_b) {
-            (.Some(x), .Some(y)) => x.cmp(y),
-            (.Some(_), .None) => .Less,
-            (.None, .Some(_)) => .Greater,
-            (.None, .None) => std.text.cmp(part_a, part_b),
-        }
-        if !(order is .Equal) { return order }
-        i = end_a
-        j = end_b
-    }
-    let has_more_a = i < a.len()
-    let has_more_b = j < b.len()
-    std.Ord.cmp(has_more_a, has_more_b)
-}
-
-/// A number that is too large for this program sorts as a text.
-priv fn sharing_digits(part: str) -> Option<u64> {
-    if std.text.is_ascii_digit(part.byte(0)) { sharing_number(part) } else { .None }
-}
-
-/// Where the digits, or the other signs, that begin at `from` end.
-priv fn sharing_part_end(name: str, from: u64) -> u64 {
-    let digits = std.text.is_ascii_digit(name.byte(from))
-    let end = from + 1
-    while end < name.len() && std.text.is_ascii_digit(name.byte(end)) == digits { end += 1 }
-    end
-}
-
-/// The size of a file, or of everything below a folder.
-priv fn sharing_size(files: Files, place: u64) -> u64 {
-    let size: u64 = 0
-    let next: Vec<u64> = [place]
-    let at: u64 = 0
-    while at < next.len() {
-        let here = next[at]
-        at += 1
-        if files.items[here].kind != "FOLDER" {
-            size += file_size(files.items[here])
-            continue
-        }
-        let folder = files.items[here].id
-        for i in 0..files.items.len() {
-            if files.items[i].id != 0 && files.items[i].parent == folder { next.push(i) }
-        }
-    }
-    size
 }
