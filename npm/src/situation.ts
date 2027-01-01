@@ -12,6 +12,19 @@ export type OwnFile = {
   language?: { code: string; name: string; default?: boolean };
 };
 
+/** An RSS feed of a situation. `folder` and `file` are IDs of its files. */
+export type OwnFeed = {
+  title: string;
+  url: string;
+  id?: number;
+  folder?: number;
+  keyword?: string;
+  unwanted_keywords?: string;
+  paused?: boolean;
+  error?: string;
+  items?: ReadonlyArray<{ title: string; id?: number; failed?: string; file?: number }>;
+};
+
 /** What goes wrong. Bytes count from the start of the reply. */
 export type Effect =
   | "hold"
@@ -46,6 +59,7 @@ export type Situation = {
   account?: { status?: "active" | "inactive" | "stranger"; days_until_files_are_deleted?: number };
   /** They replace the sample files. */
   files?: ReadonlyArray<OwnFile>;
+  feeds?: ReadonlyArray<OwnFeed>;
   /** These videos show in lists, but do not play. */
   lost_files?: ReadonlyArray<number>;
   /** Offer two HLS audio tracks with different test tones. */

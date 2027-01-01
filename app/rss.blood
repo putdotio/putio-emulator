@@ -141,7 +141,9 @@ priv fn rss_parent_dir(mut w: World, c: Call, title: str) -> u64 fails { Refusal
     let text = rss_form_text(c, "parent_dir_id").trim()
     if text == "newf" {
         let sort_by = files_account_sort(w)
-        return files_add_folder(mut w.files, 0, title, sort_by, c.now, c.micros)
+        let id = files_add_folder(mut w.files, 0, title.replace("/", "-"), sort_by, c.now, c.micros)
+        files_free_name(mut w.files, id, exact_time(c.now, c.micros))
+        return id
     }
     let .Some(id) = whole_number(text) else {
         fail Refusal { reply: invalid_value("parent_dir_id") }
@@ -324,12 +326,20 @@ priv fn rss_clear_log(mut w: World, c: Call) -> Reply {
     ok("")
 }
 
+/// Gives an item the file of its transfer. The item can be gone by then.
+pub fn rss_link_file(mut r: Rss, item_id: u64, file: u64) {
+    for feed in mut r.feeds {
+        if rss_item_index(feed, item_id) is .Some(at) { feed.items[at].user_file_id = .Some(file) }
+    }
+}
+
 /// Makes a failed item a processed one and starts its transfer.
 priv fn rss_retry_item(mut w: World, feed_at: u64, item_at: u64, now: i64, micros: i64) {
     let source = w.rss.feeds[feed_at].source.clone()
     let name = w.rss.feeds[feed_at].items[item_at].title.clone()
     let parent = w.rss.feeds[feed_at].parent_dir
-    let _ = transfers_start_rss(mut w, source, name, parent, now, micros)
+    let item = w.rss.feeds[feed_at].items[item_at].id
+    transfers_start_rss(mut w, item, source, name, parent, now, micros)
     w.rss.feeds[feed_at].items[item_at].failed = false
     w.rss.feeds[feed_at].items[item_at].failure_reason = ""
     w.rss.feeds[feed_at].items[item_at].user_file_id = .None

@@ -162,6 +162,11 @@ test "a feed can make its folder in the root with newf" {
     assert w.files.items[at].kind == "FOLDER"
     assert w.files.items[at].parent == 0
     assert w.files.items[at].name == "Linux ISOs"
+
+    let again = rss_test_send(mut w, "rss.create", 0, RSS_TEST_NOON, fields)
+    let second = std.num.parse_u64(json_raw(rss_test_feed_of(again), "parent_dir_id")) ?? 0
+    let .Some(other) = file_index(w.files, second) else { assert false; return }
+    assert second != folder && w.files.items[other].name != "Linux ISOs"
 }
 
 test "creating refuses missing or bad fields in order" {
@@ -462,6 +467,11 @@ test "retry turns a failed item into a processed one and starts a transfer" {
     assert json_raw(first_text, "user_file_id") == "null"
     assert json_text(first_text, "processed_at") == time_text(RSS_TEST_NOON)
     assert json_raw(first_text, "failure_reason") == ""
+
+    settle_transfers(mut w, RSS_TEST_NOON + 3600)
+    let .File { id, .. } = w.transfers.items[0].end else { assert false; return }
+    assert w.rss.feeds[0].items[0].user_file_id == .Some(id)
+    assert file_index(w.files, id).is_some()
 
     assert rss_test_retry(mut w, 71, "401", RSS_TEST_NOON).status == 404
     assert rss_test_retry(mut w, 71, "402", RSS_TEST_NOON).status == 404
