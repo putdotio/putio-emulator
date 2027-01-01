@@ -29,7 +29,7 @@ pub fn faults_check(condition: bool, message: str) -> () fails { Failed } {
 
 // Raw HTTP streams for replies that are held, cut, stalled or lost.
 
-priv fn faults_close_raw(raw: i32) needs { std.sys.Net } {
+priv fn faults_close_raw(raw: i32) needs { std.os.Libc, std.sys.Net } {
     if raw >= 0 {
         let fd = std.os.from_raw(raw)
         std.sys.Net.close_quiet(move fd)
@@ -50,7 +50,7 @@ priv fn faults_connect_raw(view: AccountView) -> i32 needs { std.sys.Net } fails
     }
 }
 
-priv fn faults_send_raw(raw: i32, bytes: [u8]) -> () needs { std.sys.Net } fails { Failed } {
+priv fn faults_send_raw(raw: i32, bytes: [u8]) -> () needs { std.os.Libc, std.sys.Net } fails { Failed } {
     let fd = std.os.from_raw(raw)
     let result: Result<(), i32> = try {
         std.sys.Net.send(fd, bytes)?
@@ -66,7 +66,7 @@ priv fn faults_send_raw(raw: i32, bytes: [u8]) -> () needs { std.sys.Net } fails
     }
 }
 
-priv fn faults_nonblocking(raw: i32, on: bool) -> () needs { std.sys.Net } fails { Failed } {
+priv fn faults_nonblocking(raw: i32, on: bool) -> () needs { std.os.Libc, std.sys.Net } fails { Failed } {
     let fd = std.os.from_raw(raw)
     let result: Result<(), i32> = try {
         std.sys.Net.set_nonblocking(fd, on)?
@@ -82,7 +82,7 @@ priv fn faults_nonblocking(raw: i32, on: bool) -> () needs { std.sys.Net } fails
     }
 }
 
-pub fn faults_stream_open_raw(view: AccountView, request: str) -> FaultsStream needs { std.sys.Net } fails { Failed } {
+pub fn faults_stream_open_raw(view: AccountView, request: str) -> FaultsStream needs { std.os.Libc, std.sys.Net } fails { Failed } {
     let raw = faults_connect_raw(view)?
     let outcome: Result<(), Failed> = try {
         let bytes = std.bytes.of_str(request)
@@ -107,7 +107,7 @@ pub fn faults_stream_open(
     path: str,
     headers: Vec<(str, str)>,
     body: [u8],
-) -> FaultsStream needs { std.sys.Net } fails { Failed } {
+) -> FaultsStream needs { std.os.Libc, std.sys.Net } fails { Failed } {
     if !path.starts_with("/") {
         fail Failed { message: "only a path of this world" }
     }
@@ -137,26 +137,26 @@ pub fn faults_stream_open(
     faults_stream_open_raw(view, std.text.from_utf8_lossy(out.view_of()))?
 }
 
-pub fn faults_stream_close(mut stream: FaultsStream) needs { std.sys.Net } {
+pub fn faults_stream_close(mut stream: FaultsStream) needs { std.os.Libc, std.sys.Net } {
     if stream.raw >= 0 {
         faults_close_raw(stream.raw)
         stream.raw = -1
     }
 }
 
-pub fn faults_stream_leave(mut stream: FaultsStream) needs { std.sys.Net } {
+pub fn faults_stream_leave(mut stream: FaultsStream) needs { std.os.Libc, std.sys.Net } {
     faults_stream_close(mut stream)
     stream.left = true
 }
 
 /// Tries one read, so a reply that nobody has read yet counts too.
 pub fn faults_stream_settled(mut stream: FaultsStream) -> bool
-    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { Failed } {
     if stream.left || stream.buffer.len() > 0 { return true }
     faults_stream_wait_event(mut stream, 0)?
 }
 
-pub fn faults_stream_write(mut stream: FaultsStream, text: str) -> () needs { std.sys.Net } fails { Failed } {
+pub fn faults_stream_write(mut stream: FaultsStream, text: str) -> () needs { std.os.Libc, std.sys.Net } fails { Failed } {
     if stream.raw < 0 || stream.left {
         fail Failed { message: "the connection is closed" }
     }
@@ -167,7 +167,7 @@ pub fn faults_stream_write(mut stream: FaultsStream, text: str) -> () needs { st
 }
 
 priv fn faults_stream_wait_event(mut stream: FaultsStream, timeout_ns: u64) -> bool
-    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { Failed } {
     if stream.raw < 0 || stream.ended || stream.error_code != 0 {
         return true
     }
@@ -218,7 +218,7 @@ priv fn faults_stream_take(mut stream: FaultsStream, count: u64) -> std.bytes.By
 }
 
 pub fn faults_stream_exact(mut stream: FaultsStream, length: u64) -> std.bytes.Bytes
-    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { Failed } {
     loop {
         if stream.buffer.len() >= length {
             return faults_stream_take(mut stream, length)
@@ -246,7 +246,7 @@ priv fn faults_find_header_end(data: [u8]) -> Option<u64> {
 }
 
 pub fn faults_stream_head(mut stream: FaultsStream) -> str
-    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { Failed } {
     loop {
         if faults_find_header_end(stream.buffer.view_of()) is .Some(end) {
             let taken = faults_stream_take(mut stream, end + 4)
@@ -265,7 +265,7 @@ pub fn faults_stream_head(mut stream: FaultsStream) -> str
 }
 
 pub fn faults_stream_rest(mut stream: FaultsStream, allow_reset: bool) -> std.bytes.Bytes
-    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { Failed } {
     while !stream.ended && stream.error_code == 0 {
         if !faults_stream_wait_event(mut stream, DEADLINE_NS)? {
             fail Failed { message: "the connection stays open" }
@@ -278,7 +278,7 @@ pub fn faults_stream_rest(mut stream: FaultsStream, allow_reset: bool) -> std.by
 }
 
 pub fn faults_stream_silent(mut stream: FaultsStream, time_ns: u64)
-    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { Failed } {
     let quiet = stream.buffer.len() == 0 && !stream.ended && stream.error_code == 0
     if !quiet { fail Failed { message: "more came than expected" } }
     if faults_stream_wait_event(mut stream, time_ns)? {
@@ -289,7 +289,7 @@ pub fn faults_stream_silent(mut stream: FaultsStream, time_ns: u64)
 }
 
 pub fn faults_stream_status(mut stream: FaultsStream) -> u64
-    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { Failed } {
     let bytes = faults_stream_rest(mut stream, false)?
     let text = std.text.from_utf8_lossy(bytes.view_of())
     let parts = text.split(" ")
@@ -298,7 +298,7 @@ pub fn faults_stream_status(mut stream: FaultsStream) -> u64
 }
 
 pub fn faults_stream_body_received(mut stream: FaultsStream, minimum: u64) -> bool
-    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { Failed } {
     let end = std.sys.Clock.now() + DEADLINE_NS
     loop {
         let raw = stream.buffer.view_of()
@@ -339,7 +339,7 @@ pub fn faults_parse_reply(method: str, data: std.bytes.Bytes) -> Reply fails { F
 }
 
 pub fn faults_stream_reply(mut stream: FaultsStream) -> Reply
-    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { Failed } {
     if stream.left || stream.raw < 0 {
         fail Failed { message: "the connection was closed by the client" }
     }
@@ -355,7 +355,7 @@ pub fn faults_stream_reply(mut stream: FaultsStream) -> Reply
     }
 }
 
-pub fn faults_stream_rejected(mut stream: FaultsStream) -> bool needs { std.sys.Net, std.sys.Clock } {
+pub fn faults_stream_rejected(mut stream: FaultsStream) -> bool needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     let rejected: bool = try {
         let _ = faults_stream_reply(mut stream)?
         false
@@ -371,7 +371,7 @@ pub fn faults_begin_late(
     path: str,
     headers: Vec<(str, str)>,
     length: u64,
-) -> FaultsStream needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+) -> FaultsStream needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { Failed } {
     let head = std.bytes.Bytes.new()
     head.push_str("$method $path HTTP/1.1\r\n")
     let has_host = false
@@ -395,7 +395,7 @@ pub fn faults_begin_late(
 }
 
 pub fn faults_begin_control(view: AccountView, name: str, length: u64, method: str) -> FaultsStream
-    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { Failed } {
     let request = "${method} /_putilator/$name HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${view.secret}\r\nContent-Type: application/json\r\nContent-Length: $length\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n"
     let stream = faults_stream_open_raw(view, request)?
     let continue_bytes = faults_stream_exact(mut stream, FAULTS_CONTINUE.len())?
@@ -677,7 +677,7 @@ pub fn faults_video_bytes() -> std.bytes.Bytes needs { std.sys.Fs } fails { Fail
 }
 
 pub fn faults_open_video(view: AccountView, video_length: u64) -> FaultsStream
-    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { Failed } {
     let path = account_path(view, view.video)?
     let request = "GET $path HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
     let stream = faults_stream_open_raw(view, request)?
@@ -704,7 +704,7 @@ pub fn faults_open_video(view: AccountView, video_length: u64) -> FaultsStream
 }
 
 pub fn faults_whole_video(view: AccountView, video_length: u64) -> std.bytes.Bytes
-    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { Failed } {
     let stream = faults_open_video(view, video_length)?
     let outcome: Result<std.bytes.Bytes, Failed> = try {
         .Ok(faults_stream_exact(mut stream, video_length)?)
@@ -719,7 +719,7 @@ pub fn faults_whole_video(view: AccountView, video_length: u64) -> std.bytes.Byt
 }
 
 pub fn faults_video_until_end(view: AccountView, video_length: u64) -> std.bytes.Bytes
-    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { Failed } {
     let stream = faults_open_video(view, video_length)?
     let outcome: Result<std.bytes.Bytes, Failed> = try {
         .Ok(faults_stream_rest(mut stream, true)?)
@@ -733,7 +733,7 @@ pub fn faults_video_until_end(view: AccountView, video_length: u64) -> std.bytes
     }
 }
 
-pub fn faults_head(view: AccountView) -> str needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+pub fn faults_head(view: AccountView) -> str needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { Failed } {
     let path = account_path(view, view.video)?
     let request = "HEAD $path HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
     let stream = faults_stream_open_raw(view, request)?
@@ -749,7 +749,7 @@ pub fn faults_head(view: AccountView) -> str needs { std.sys.Net, std.sys.Clock 
     }
 }
 
-pub fn faults_open_head_stream(view: AccountView) -> FaultsStream needs { std.sys.Net } fails { Failed } {
+pub fn faults_open_head_stream(view: AccountView) -> FaultsStream needs { std.os.Libc, std.sys.Net } fails { Failed } {
     let path = account_path(view, view.video)?
     let request = "HEAD $path HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
     faults_stream_open_raw(view, request)?
@@ -850,7 +850,7 @@ pub fn faults_set_position_query(mut world: World, view: AccountView, time: u64)
     account_post(mut world, view, "/v2/files/1001/start-from/set?oauth_token=${view.token}", .Some("{\"time\":$time}"), .None)?
 }
 
-pub fn faults_begin_position(view: AccountView, time: u64) -> FaultsStream needs { std.sys.Net } fails { Failed } {
+pub fn faults_begin_position(view: AccountView, time: u64) -> FaultsStream needs { std.os.Libc, std.sys.Net } fails { Failed } {
     let body = "{\"time\":$time}"
     faults_stream_open(view, "POST", "/v2/files/1001/start-from/set", account_bearer(view.token), std.bytes.of_str(body).view_of())?
 }

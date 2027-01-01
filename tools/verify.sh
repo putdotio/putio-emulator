@@ -4,8 +4,8 @@ set -eu
 cd "$(dirname "$0")/.."
 export BLOOD="${BLOOD:-blood}" BLOOD_TOOLCHAIN_AUTO=0 BLOOD_TOOLCHAIN=local
 case $("$BLOOD" --version) in
-    "blood 0.0.28"|"blood 0.0.28 "*) ;;
-    *) echo 'Set BLOOD to Blood 0.0.28' >&2; exit 1 ;;
+    "blood 0.0.29"|"blood 0.0.29 "*) ;;
+    *) echo 'Set BLOOD to Blood 0.0.29' >&2; exit 1 ;;
 esac
 for tool in node npm; do
     command -v "$tool" >/dev/null || { echo "Install Node.js 24 or newer: this gate needs $tool" >&2; exit 1; }

@@ -20,7 +20,7 @@ priv fn hold_state(mut world: World, view: AccountView, operation: str) -> u64 n
     faults_links_count(mut world, view)?
 }
 
-priv fn hold_begin(view: AccountView, operation: str) -> FaultsStream needs { std.sys.Net } fails { Failed } {
+priv fn hold_begin(view: AccountView, operation: str) -> FaultsStream needs { std.os.Libc, std.sys.Net } fails { Failed } {
     if operation == HOLD_SET_POSITION {
         return faults_begin_position(view, 30)?
     }
@@ -35,7 +35,7 @@ priv fn hold_run_end_case(
     operation: str,
     effect: str,
     end: str,
-) -> () needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+) -> () needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { Failed } {
     let old: u64 = 0
     let changed: u64 = if operation == HOLD_SET_POSITION { 30 } else { 1 }
     let meanwhile = if effect == "hold" { old } else { changed }
@@ -92,7 +92,7 @@ priv fn hold_run_end_case(
     faults_check(next_reply.status == 200, "${end}: the next write answered ${next_reply.status}")?
 }
 
-priv fn hold_end_flow(mut world: World, view: AccountView, operation: str, effect: str) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+priv fn hold_end_flow(mut world: World, view: AccountView, operation: str, effect: str) -> Result<(), Failed> needs { std.os.Libc, std.sys.Clock, std.sys.Net } {
     try {
         for end in ["release", "clear", "reset"] {
             hold_run_end_case(mut world, view, operation, effect, end)?
@@ -100,7 +100,7 @@ priv fn hold_end_flow(mut world: World, view: AccountView, operation: str, effec
     }
 }
 
-priv fn hold_leave_flow(mut world: World, view: AccountView, operation: str, effect: str) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+priv fn hold_leave_flow(mut world: World, view: AccountView, operation: str, effect: str) -> Result<(), Failed> needs { std.os.Libc, std.sys.Clock, std.sys.Net } {
     try {
         let old: u64 = 0
         let changed: u64 = if operation == HOLD_SET_POSITION { 30 } else { 1 }
@@ -123,7 +123,7 @@ priv fn hold_leave_flow(mut world: World, view: AccountView, operation: str, eff
     }
 }
 
-priv fn hold_release_all_flow(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+priv fn hold_release_all_flow(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.os.Libc, std.sys.Clock, std.sys.Net } {
     try {
         hold_fault(mut world, view, HOLD_SET_POSITION, "hold", .None)?
         let one = faults_begin_position(view, 30)?
@@ -156,7 +156,7 @@ priv fn hold_release_all_flow(mut world: World, view: AccountView) -> Result<(),
     }
 }
 
-priv fn hold_signed_out_flow(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+priv fn hold_signed_out_flow(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.os.Libc, std.sys.Clock, std.sys.Net } {
     try {
         let code_reply = account_get(mut world, view, "/v2/oauth2/oob/code?app_id=7", .None)?
         let code = match account_optional_string_field(reply_text(code_reply), "code")? {
@@ -184,7 +184,7 @@ priv fn hold_signed_out_flow(mut world: World, view: AccountView) -> Result<(), 
     }
 }
 
-priv fn hold_old_reply_flow(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+priv fn hold_old_reply_flow(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.os.Libc, std.sys.Clock, std.sys.Net } {
     try {
         hold_fault(mut world, view, "files.start-from", "hold_reply", .Some(1))?
         let headers = account_bearer(view.token)
@@ -205,7 +205,7 @@ priv fn hold_old_reply_flow(mut world: World, view: AccountView) -> Result<(), F
     }
 }
 
-priv fn hold_two_worlds_flow(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+priv fn hold_two_worlds_flow(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.os.Libc, std.sys.Clock, std.sys.Net } {
     try {
         let second = account_world(mut world, view, "{}")?
         hold_fault(mut world, view, HOLD_SET_POSITION, "hold", .Some(1))?
@@ -231,7 +231,7 @@ priv fn hold_two_worlds_flow(mut world: World, view: AccountView) -> Result<(), 
     }
 }
 
-priv fn hold_late_body_flow(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+priv fn hold_late_body_flow(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.os.Libc, std.sys.Clock, std.sys.Net } {
     try {
         let headers = account_bearer(view.token)
         let late = faults_begin_late(view, "POST", "/v2/files/1001/start-from/set", headers, 11)?
@@ -246,7 +246,7 @@ priv fn hold_late_body_flow(mut world: World, view: AccountView) -> Result<(), F
     }
 }
 
-priv fn hold_control_before_reset_flow(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+priv fn hold_control_before_reset_flow(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.os.Libc, std.sys.Clock, std.sys.Net } {
     try {
         let names: Vec<str> = ["fault/release", "fault/clear", "reset"]
         let bodies: Vec<str> = [
@@ -287,7 +287,7 @@ priv fn hold_tus_headers(token: str) -> Vec<(str, str)> {
     [("authorization", "Bearer $token"), ("tus-resumable", "1.0.0")]
 }
 
-priv fn hold_cancel_flow(mut world: World, view: AccountView, operation: str) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+priv fn hold_cancel_flow(mut world: World, view: AccountView, operation: str) -> Result<(), Failed> needs { std.os.Libc, std.sys.Clock, std.sys.Net } {
     try {
         let tus = hold_tus_headers(view.token)
         let before = faults_file_ids(mut world, view)?
@@ -355,7 +355,7 @@ priv fn hold_cancel_flow(mut world: World, view: AccountView, operation: str) ->
     }
 }
 
-priv fn hold_probe_flow(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+priv fn hold_probe_flow(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.os.Libc, std.sys.Clock, std.sys.Net } {
     try {
         let empty = std.bytes.of_str("")
         let stream = faults_stream_open(view, "GET", "/v2/files/1001/start-from?oauth_token=${view.token}", [], empty)?

@@ -1,7 +1,7 @@
 Package {
     name: "wire_fixture"
     entry: "wire_fixture.main"
-    toolchain: "0.0.28"
+    toolchain: "0.0.29"
     deps: []
     caps: [.Env, .Fs, .Stdio, .Net, .Process, .Clock, .Random]
     test_caps: []

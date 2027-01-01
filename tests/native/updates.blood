@@ -110,7 +110,7 @@ fn updates_head_status(head: str) -> u64 {
     status
 }
 
-pub fn updates_client_raw(mut client: UpdatesClient) -> Result<UpdatesLine, Failed> needs { std.sys.Net, std.sys.Clock } {
+pub fn updates_client_raw(mut client: UpdatesClient) -> Result<UpdatesLine, Failed> needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     loop {
         updates_client_decode(mut client)
         let lf: Option<u64> = .None
@@ -148,7 +148,7 @@ pub fn updates_client_raw(mut client: UpdatesClient) -> Result<UpdatesLine, Fail
     }
 }
 
-pub fn updates_client_next(mut client: UpdatesClient) -> Result<UpdatesLine, Failed> needs { std.sys.Net, std.sys.Clock } {
+pub fn updates_client_next(mut client: UpdatesClient) -> Result<UpdatesLine, Failed> needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     loop {
         let line = updates_client_raw(mut client)?
         match line {
@@ -162,25 +162,25 @@ pub fn updates_client_next(mut client: UpdatesClient) -> Result<UpdatesLine, Fai
     }
 }
 
-pub fn updates_client_line(mut client: UpdatesClient) -> Result<str, Failed> needs { std.sys.Net, std.sys.Clock } {
+pub fn updates_client_line(mut client: UpdatesClient) -> Result<str, Failed> needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     match updates_client_next(mut client)? {
         .Line { text } => .Ok(text),
         _ => .Err(Failed { message: "the updates ended" }),
     }
 }
 
-pub fn updates_client_ends(mut client: UpdatesClient) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+pub fn updates_client_ends(mut client: UpdatesClient) -> Result<(), Failed> needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     match updates_client_next(mut client)? {
         .Ended => .Ok(()),
         _ => .Err(Failed { message: "the updates did not end" }),
     }
 }
 
-pub fn updates_client_leave(mut client: UpdatesClient) needs { std.sys.Net } {
+pub fn updates_client_leave(mut client: UpdatesClient) needs { std.os.Libc, std.sys.Net } {
     tear_wire_leave(mut client.wire)
 }
 
-pub fn updates_client_open(world: TearAccount, session: str) -> Result<UpdatesClient, Failed> needs { std.sys.Net, std.sys.Clock } {
+pub fn updates_client_open(world: TearAccount, session: str) -> Result<UpdatesClient, Failed> needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     let session_path = "/socket/sockjs/000/$session"
     let path = "$session_path/xhr_streaming?t=1"
     let bytes = tear_http_request_bytes(world, "POST", path, [], [])
@@ -247,7 +247,7 @@ pub fn updates_client_send_one(
     updates_client_send(world, mut client, messages)
 }
 
-pub fn updates_client_signed_in(world: TearAccount, session: str) -> Result<UpdatesClient, Failed> needs { std.sys.Net, std.sys.Clock } {
+pub fn updates_client_signed_in(world: TearAccount, session: str) -> Result<UpdatesClient, Failed> needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     let client = match updates_client_open(world, session) {
         .Ok(value) => value,
         .Err(err) => return .Err(err),
@@ -277,7 +277,7 @@ pub fn updates_client_signed_in(world: TearAccount, session: str) -> Result<Upda
     .Ok(client)
 }
 
-pub fn updates_client_wait_for(mut client: UpdatesClient, name: str) -> Result<str, Failed> needs { std.sys.Net, std.sys.Clock } {
+pub fn updates_client_wait_for(mut client: UpdatesClient, name: str) -> Result<str, Failed> needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     let end = std.sys.Clock.now() + DEADLINE_NS
     while std.sys.Clock.now() < end {
         let line = updates_client_line(mut client)?

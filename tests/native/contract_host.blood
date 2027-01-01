@@ -8,6 +8,7 @@ pub layer ContractHost = {
     std.sys.SystemProcess,
     std.sys.Clock.Live,
     std.sys.Net.Live,
+    std.os.Libc,
 }
 
 pub fn check_scenario(result: Result<(), Failed>) needs { std.sys.Stdio } {

@@ -2,7 +2,7 @@
 
 Asks two sides every question of the comparison and lists each field that differs. [`capture`](capture)
 asks, with Node.js 24 or newer and no packages. The rest compares, in
-[Blood](https://github.com/anomalyco/blood) 0.0.28.
+[Blood](https://github.com/anomalyco/blood) 0.0.29.
 
 | Command | Sides | Reaches put.io |
 | --- | --- | --- |
