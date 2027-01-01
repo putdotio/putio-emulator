@@ -512,10 +512,19 @@ priv fn wire_body_head_takes(target: WireTarget, deadline_ns: u64) -> () needs {
     let visible = wire_begin_visible(target, upload, content.view_of(), WIRE_MB, deadline_ns)?
     let offset = visible.offset
     let old = visible.conn
+    let early: Result<Reply, Failed> = try {
+        .Ok(wire_patch_text(target, upload, offset + 1, "x", deadline_ns)?)
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
     wire_conn_write(mut old, wrong.view_range(WIRE_MB, wrong.len()))
     let old_reply = wire_conn_reply(move old, "PATCH", deadline_ns)?
     wire_check_tus(old_reply)?
     wire_is_refused(old_reply, 409, "the old writer after HEAD")?
+    match early {
+        .Ok(reply) => wire_is_refused(reply, 409, "a wrong offset after HEAD")?,
+        .Err(Failed { message }) => fail Failed { message },
+    }
     let after = wire_offset_of(target, upload, content.len(), deadline_ns)?
     wire_check(after.offset == offset, "the offset after the old writer")?
     let id = wire_finish(target, upload, content.view_of(), after.offset, deadline_ns)?

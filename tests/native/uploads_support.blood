@@ -784,26 +784,6 @@ pub fn upl_case_args<E>(args: Vec<str>, body: (UplSite) -> () fails E)
     body(site)?
 }
 
-pub fn upl_case_two<E>(body: (UplSite, UplSite) -> () fails E)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Failed, E } {
-    let binary = upl_binary()?
-    let folder = try { std.r#test.TempDir.with_prefix("putilator-native-uploads")? } catch {
-        std.sys.IoError { kind, .. } => fail Failed { message: "cannot make a temporary directory: $kind" },
-    }
-    defer std.r#test.TempDir.close_quiet(move folder)
-    let world = start(binary, folder.path())?
-    let site = upl_site(world)
-    defer stop(move world)
-    let folder2 = try { std.r#test.TempDir.with_prefix("putilator-native-uploads")? } catch {
-        std.sys.IoError { kind, .. } => fail Failed { message: "cannot make a temporary directory: $kind" },
-    }
-    defer std.r#test.TempDir.close_quiet(move folder2)
-    let world2 = start(binary, folder2.path())?
-    let site2 = upl_site(world2)
-    defer stop(move world2)
-    body(site, site2)?
-}
-
 // Downloads, follows and uploads
 
 pub fn upl_path(site: UplSite, link: str) -> str fails { Failed } {
