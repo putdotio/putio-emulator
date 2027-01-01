@@ -235,20 +235,10 @@ pub fn faults_stream_exact(mut stream: FaultsStream, length: u64) -> std.bytes.B
     }
 }
 
-priv fn faults_find_header_end(data: [u8]) -> Option<u64> {
-    if data.len() < 4 { return .None }
-    for i in 0..(data.len() - 3) {
-        if data[i] == '\r' && data[i + 1] == '\n' && data[i + 2] == '\r' && data[i + 3] == '\n' {
-            return .Some(i)
-        }
-    }
-    .None
-}
-
 pub fn faults_stream_head(mut stream: FaultsStream) -> str
     needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { Failed } {
     loop {
-        if faults_find_header_end(stream.buffer.view_of()) is .Some(end) {
+        if find_header_end(stream.buffer.view_of()) is .Some(end) {
             let taken = faults_stream_take(mut stream, end + 4)
             return std.text.from_utf8_lossy(taken.view_of())
         }
@@ -302,7 +292,7 @@ pub fn faults_stream_body_received(mut stream: FaultsStream, minimum: u64) -> bo
     let end = std.sys.Clock.now() + DEADLINE_NS
     loop {
         let raw = stream.buffer.view_of()
-        if faults_find_header_end(raw) is .Some(header) {
+        if find_header_end(raw) is .Some(header) {
             if raw.len() - (header + 4) >= minimum { return true }
         }
         if stream.ended || stream.error_code != 0 { return false }
@@ -311,31 +301,6 @@ pub fn faults_stream_body_received(mut stream: FaultsStream, minimum: u64) -> bo
         }
         let _ = faults_stream_wait_event(mut stream, 10_000_000)?
     }
-}
-
-pub fn faults_parse_reply(method: str, data: std.bytes.Bytes) -> Reply fails { Failed } {
-    let raw = data.view_of()
-    let header_end = faults_find_header_end(raw) ?? { fail Failed { message: "the emulator sent no whole reply header" } }
-    let head = std.text.from_utf8_lossy(raw[0..header_end])
-    let lines = head.split("\r\n")
-    if lines.len() == 0 { fail Failed { message: "the reply has no status line" } }
-    let status_parts = lines[0].split(" ")
-    if status_parts.len() < 2 { fail Failed { message: "the reply has no status code" } }
-    let status = std.num.parse_u64(status_parts[1]) ?? { fail Failed { message: "the reply status is malformed" } }
-    let headers: Map<str, str> = Map.new()
-    for i in 1..lines.len() {
-        let line = lines[i]
-        if line.is_empty() { continue }
-        let colon = line.find(":") ?? { fail Failed { message: "the reply has a header without a colon" } }
-        let name = std.text.ascii_lower_str(line[0..colon].clone())
-        let value = line[colon + 1..line.len()].trim()
-        headers.insert(move name, move value)
-    }
-    let body = std.bytes.Bytes.new()
-    body.push_bytes(raw[header_end + 4..raw.len()])
-    let reply = Reply { status, headers, body }
-    check_length(method, reply)?
-    reply
 }
 
 pub fn faults_stream_reply(mut stream: FaultsStream) -> Reply
@@ -350,7 +315,7 @@ pub fn faults_stream_reply(mut stream: FaultsStream) -> Reply
     }
     faults_stream_close(mut stream)
     match outcome {
-        .Ok(bytes) => faults_parse_reply(stream.method, bytes)?,
+        .Ok(bytes) => parse_reply(stream.method, bytes)?,
         .Err(Failed { message }) => fail Failed { message },
     }
 }

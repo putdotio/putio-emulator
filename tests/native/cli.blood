@@ -670,57 +670,6 @@ pub fn cli_run_unread(binary: str, folder: str, cache: str, args: Vec<str>) -> R
 
 // HTTP connections and replies.
 
-fn cli_find_header_end(raw: [u8]) -> Option<u64> {
-    if raw.len() < 4 { return .None }
-    for i in 0..(raw.len() - 3) {
-        if raw[i] == '\r' && raw[i + 1] == '\n' && raw[i + 2] == '\r' && raw[i + 3] == '\n' {
-            return .Some(i)
-        }
-    }
-    .None
-}
-
-fn cli_parse_reply(method: str, data: std.bytes.Bytes) -> Result<Reply, Failed> {
-    let end = cli_find_header_end(data.view_of()) ?? {
-        return .Err(Failed { message: "the emulator sent no whole reply header" })
-    }
-    let head = try { std.text.from_utf8_slice(data.view_range(0, end))? } catch {
-        std.Malformed { .. } => return .Err(Failed { message: "the reply header is not UTF-8" }),
-    }
-    let lines = head.split("\r\n")
-    if lines.len() == 0 {
-        return .Err(Failed { message: "the reply has no status line" })
-    }
-    let status_parts = lines[0].split(" ")
-    if status_parts.len() < 2 {
-        return .Err(Failed { message: "the reply has no status code" })
-    }
-    let status = try { std.num.parse_u64(status_parts[1])? } catch {
-        std.Malformed { .. } => return .Err(Failed { message: "the reply status is malformed" }),
-        std.Overflow { .. } => return .Err(Failed { message: "the reply status is too large" }),
-    }
-    let headers: Map<str, str> = Map.new()
-    for i in 1..lines.len() {
-        let line = lines[i]
-        if line.is_empty() { continue }
-        let colon = line.find(":") ?? {
-            return .Err(Failed { message: "the reply has a header without a colon" })
-        }
-        let name = std.text.ascii_lower_str(line[0..colon].clone())
-        let value = line[colon + 1..line.len()].trim()
-        headers.insert(move name, move value)
-    }
-    let body = std.bytes.Bytes.new()
-    body.push_bytes(data.view_range(end + 4, data.len()))
-    let reply = Reply { status, headers, body }
-    try {
-        check_length(method, reply)?
-        .Ok(reply)
-    } catch {
-        Failed { message } => .Err(Failed { message }),
-    }
-}
-
 fn cli_pump(mut conn: CliConnection, timeout_ns: u64) -> Result<bool, Failed>
     needs { std.sys.Net, std.sys.Clock } {
     let end = std.sys.Clock.now() + timeout_ns
@@ -827,7 +776,7 @@ pub fn cli_connection_head(mut conn: CliConnection) -> Result<str, Failed>
     needs { std.sys.Net, std.sys.Clock } {
     let end = std.sys.Clock.now() + DEADLINE_NS
     loop {
-        if cli_find_header_end(conn.buffer.view_of()) is .Some(at) {
+        if find_header_end(conn.buffer.view_of()) is .Some(at) {
             let taken = cli_connection_take(mut conn, at + 4)?
             return try { .Ok(std.text.from_utf8_slice(taken.view_of())?) } catch {
                 std.Malformed { .. } => .Err(Failed { message: "the reply head is not UTF-8" }),
@@ -884,7 +833,11 @@ pub fn cli_connection_finish(mut conn: CliConnection, method: str) -> Result<Rep
     if conn.reset {
         return .Err(Failed { message: "the connection was reset" })
     }
-    cli_parse_reply(method, conn.buffer)
+    try {
+        .Ok(parse_reply(method, conn.buffer)?)
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
 }
 
 fn cli_has_header(headers: Vec<(str, str)>, name: str) -> bool {

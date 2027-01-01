@@ -110,8 +110,8 @@ priv fn uploads_t_view(site: UplSite) -> str needs { std.sys.Net, std.sys.Clock 
     upl_replace_all(replaced, name, "NAME")
 }
 
-priv fn uploads_t_header_u64(reply: UplRawReply, name: str) -> u64 fails { Failed } {
-    let value = upl_reply_header(reply, name)
+priv fn uploads_t_header_u64(reply: Reply, name: str) -> u64 fails { Failed } {
+    let value = reply_header(reply, name)
     upl_check(upl_is_digits(value), "the $name header is not a whole number: $value")?
     try { std.num.parse_u64(value)? } catch {
         std.Malformed { .. } => fail Failed { message: "the $name header is malformed" },
@@ -525,12 +525,12 @@ priv fn uploads_case_tus_after_fault(site: UplSite)
     let done = upl_patch(site, address, 2 * UPL_MB, content.view_range(2 * UPL_MB, content.len()))?
     upl_check(done.status == 204, "resuming returned ${done.status}")?
     let length = "${content.len()}"
-    upl_check(upl_reply_header(done, "upload-offset") == length, "the resumed offset is wrong")?
-    let id = upl_reply_header(done, "putio-file-id")
+    upl_check(reply_header(done, "upload-offset") == length, "the resumed offset is wrong")?
+    let id = reply_header(done, "putio-file-id")
     upl_has_content(site, id, content.view_of())?
     let last = upl_head(site, address)?
-    upl_check(upl_reply_header(last, "upload-length") == length, "the final length is wrong")?
-    upl_check(upl_reply_header(last, "putio-file-id") == id, "the final file id is wrong")?
+    upl_check(reply_header(last, "upload-length") == length, "the final length is wrong")?
+    upl_check(reply_header(last, "putio-file-id") == id, "the final file id is wrong")?
     let overrun = std.bytes.of_str("x")
     let past = upl_patch(site, address, content.len(), overrun.view_of())?
     upl_check(past.status == 413, "a patch past the end returned ${past.status}")?
@@ -562,14 +562,14 @@ priv fn uploads_case_lost_final_reply(site: UplSite)
     let id = "${upl_vu(file, "id")?}"
     let last = upl_head(site, address)?
     upl_check(last.status == 200, "HEAD returned ${last.status}")?
-    upl_check(upl_reply_header(last, "upload-offset") == "${content.len()}", "the final offset is wrong")?
-    upl_check(upl_reply_header(last, "putio-file-id") == id, "the final file id is wrong")?
+    upl_check(reply_header(last, "upload-offset") == "${content.len()}", "the final offset is wrong")?
+    upl_check(reply_header(last, "putio-file-id") == id, "the final file id is wrong")?
     let again = upl_patch(site, address, 0, content.view_of())?
     upl_check(again.status == 409, "a wrong offset returned ${again.status}")?
     let empty = std.bytes.Bytes.new()
     let done = upl_patch(site, address, content.len(), empty.view_of())?
     upl_check(done.status == 204, "the final empty patch returned ${done.status}")?
-    upl_check(upl_reply_header(done, "putio-file-id") == id, "the final empty patch has another id")?
+    upl_check(reply_header(done, "putio-file-id") == id, "the final empty patch has another id")?
     let after = upl_names(site, UPL_FILMS)?
     upl_check(after.len() == before.len() + 1, "the final empty patch made another file")?
     upl_has_content(site, id, content.view_of())?
@@ -640,13 +640,13 @@ priv fn uploads_case_last_connection(site: UplSite)
         let sent = upl_patch(site, address, at, content.view_range(at, end))?
         upl_check(sent.status == 204, "the next patch returned ${sent.status}")?
         let next = uploads_t_header_u64(sent, "upload-offset")?
-        let no_file = upl_reply_header(sent, "putio-file-id").is_empty()
+        let no_file = reply_header(sent, "putio-file-id").is_empty()
         upl_check(next == end, "the next offset is $next, not $end")?
         upl_check(no_file == (end < content.len()), "the file id presence is wrong")?
         at = next
     }
     let last = upl_head(site, address)?
-    upl_has_content(site, upl_reply_header(last, "putio-file-id"), content.view_of())?
+    upl_has_content(site, reply_header(last, "putio-file-id"), content.view_of())?
 }
 
 priv fn uploads_case_refuses(site: UplSite)
@@ -685,8 +685,8 @@ priv fn uploads_case_empty_file(site: UplSite)
     needs { std.sys.Net, std.sys.Clock } fails { Failed } {
     let created = upl_create(site, UPL_NAME_B64, UPL_FILMS_B64, 0)?
     let empty = std.bytes.Bytes.new()
-    upl_has_content(site, upl_reply_header(created, "putio-file-id"), empty.view_of())?
-    let exposed = upl_reply_header(created, "access-control-expose-headers")
+    upl_has_content(site, reply_header(created, "putio-file-id"), empty.view_of())?
+    let exposed = reply_header(created, "access-control-expose-headers")
     for name in ["Location", "Putio-File-Id", "Upload-Offset", "Upload-Length"] {
         upl_check(exposed.contains(name), "the exposed headers omit $name: $exposed")?
     }
@@ -884,19 +884,19 @@ priv fn uploads_case_wrong_offset(site: UplSite)
     upl_check(reply.starts_with("HTTP/1.1 204"), "the held upload replied: $reply")?
 }
 
-priv fn uploads_t_without_end_file(site: UplSite, address: str) -> UplRawReply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+priv fn uploads_t_without_end_file(site: UplSite, address: str) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
     let abc = std.bytes.of_str("abc")
     let end = std.sys.Clock.now() + DEADLINE_NS
     loop {
         let raw = upl_patch_without_end(site, address, abc.view_of(), 0, "")?
-        let head: Result<UplRawReply, Failed> = try {
+        let head: Result<Reply, Failed> = try {
             .Ok(upl_head(site, address)?)
         } catch {
             Failed { message } => .Err(Failed { message }),
         }
         upl_raw_close(move raw)
         let reply = head?
-        if upl_reply_header(reply, "upload-offset") == "3" {
+        if reply_header(reply, "upload-offset") == "3" {
             return reply
         }
         if std.sys.Clock.now() >= end {
@@ -911,10 +911,10 @@ priv fn uploads_case_without_end(site: UplSite)
     let address = upl_begin(site, 3)?
     let last = uploads_t_without_end_file(site, address)?
     let abc = std.bytes.of_str("abc")
-    upl_has_content(site, upl_reply_header(last, "putio-file-id"), abc.view_of())?
+    upl_has_content(site, reply_header(last, "putio-file-id"), abc.view_of())?
 }
 
-priv fn uploads_t_first_bytes(site: UplSite, address: str) -> UplRawReply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+priv fn uploads_t_first_bytes(site: UplSite, address: str) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
     let de = std.bytes.of_str("de")
     let end = std.sys.Clock.now() + DEADLINE_NS
     loop {
@@ -934,10 +934,10 @@ priv fn uploads_case_replaced_result(site: UplSite)
     let address = upl_begin(site, 5)?
     let abc = std.bytes.of_str("abc")
     let old = upl_patch_without_end(site, address, abc.view_of(), 0, "")?
-    let checked: Result<UplRawReply, Failed> = try {
+    let checked: Result<Reply, Failed> = try {
         let fresh = uploads_t_first_bytes(site, address)?
         upl_check(fresh.status == 204, "the fresh request returned ${fresh.status}")?
-        upl_check(upl_reply_header(fresh, "upload-offset") == "5", "the fresh offset is wrong")?
+        upl_check(reply_header(fresh, "upload-offset") == "5", "the fresh offset is wrong")?
         .Ok(fresh)
     } catch {
         Failed { message } => .Err(Failed { message }),
@@ -967,7 +967,7 @@ priv fn uploads_case_replaced_result(site: UplSite)
     upl_check(reply.starts_with("HTTP/1.1 409"), "the replaced request replied: $reply")?
     upl_check(!std.text.ascii_lower_str(reply).contains("putio-file-id"), "the 409 named a file")?
     let abcde = std.bytes.of_str("abcde")
-    upl_has_content(site, upl_reply_header(fresh, "putio-file-id"), abcde.view_of())?
+    upl_has_content(site, reply_header(fresh, "putio-file-id"), abcde.view_of())?
 }
 
 priv fn uploads_t_old_address(one: UplSite, first: str, old_url: str)

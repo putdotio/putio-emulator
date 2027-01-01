@@ -36,12 +36,6 @@ pub struct UplRaw {
     fd: std.os.Fd
 }
 
-pub struct UplRawReply {
-    pub status: u64
-    pub headers: Map<str, str>
-    pub bytes: std.bytes.Bytes
-}
-
 pub struct UplLogEntry {
     pub operation: Option<str>
     pub status: Option<u64>
@@ -353,68 +347,6 @@ priv fn upl_read_all(fd: std.os.Fd) -> std.bytes.Bytes needs { std.sys.Net, std.
     }
 }
 
-priv fn upl_find_header_end(raw: [u8]) -> Option<u64> {
-    if raw.len() < 4 {
-        return .None
-    }
-    for i in 0..(raw.len() - 3) {
-        if raw[i] == '\r' && raw[i + 1] == '\n' && raw[i + 2] == '\r' && raw[i + 3] == '\n' {
-            return .Some(i)
-        }
-    }
-    .None
-}
-
-priv fn upl_parse_reply(data: std.bytes.Bytes, method: str) -> UplRawReply fails { Failed } {
-    let end = upl_find_header_end(data.view_of()) ?? {
-        fail Failed { message: "the emulator sent no whole reply header" }
-    }
-    let head = try { std.text.from_utf8_slice(data.view_range(0, end))? } catch {
-        std.Malformed { .. } => fail Failed { message: "the reply header is not UTF-8" },
-    }
-    let lines = head.split("\r\n")
-    if lines.len() == 0 {
-        fail Failed { message: "the reply has no status line" }
-    }
-    let status_parts = lines[0].split(" ")
-    if status_parts.len() < 2 {
-        fail Failed { message: "the reply has no status code" }
-    }
-    let status = try { std.num.parse_u64(status_parts[1])? } catch {
-        std.Malformed { .. } => fail Failed { message: "the reply status is malformed" },
-        std.Overflow { .. } => fail Failed { message: "the reply status is too large" },
-    }
-    let headers: Map<str, str> = Map.new()
-    for i in 1..lines.len() {
-        let line = lines[i]
-        if line.is_empty() {
-            continue
-        }
-        let colon = line.find(":") ?? {
-            fail Failed { message: "the reply has a header without a colon" }
-        }
-        let name = std.text.ascii_lower_str(line[0..colon].clone())
-        let value = line[colon + 1..line.len()].trim()
-        headers.insert(move name, move value)
-    }
-    let body = std.bytes.Bytes.new()
-    body.push_bytes(data.view_range(end + 4, data.len()))
-    if method != "HEAD" && headers.lookup("content-length") is .Some(text) {
-        let length = try { std.num.parse_u64(text)? } catch {
-            std.Malformed { .. } => fail Failed { message: "the reply content-length is malformed" },
-            std.Overflow { .. } => fail Failed { message: "the reply content-length is too large" },
-        }
-        if body.len() != length {
-            fail Failed { message: "the length of the reply is ${body.len()}, not $length" }
-        }
-    }
-    UplRawReply { status, headers, bytes: body }
-}
-
-pub fn upl_reply_header(reply: UplRawReply, name: str) -> str {
-    reply.headers.get(name) ?? ""
-}
-
 /// Sends one whole HTTP/1.1 request over loopback and reads the reply to EOF.
 pub fn upl_request(
     site: UplSite,
@@ -445,8 +377,7 @@ pub fn upl_request(
         }
         upl_set_nonblocking(fd, true)?
         let raw = upl_read_all(fd)?
-        let parsed = upl_parse_reply(raw, method)?
-        .Ok(Reply { status: parsed.status, headers: parsed.headers, body: parsed.bytes })
+        .Ok(parse_reply(method, raw)?)
     } catch {
         Failed { message } => .Err(Failed { message }),
     }
@@ -526,10 +457,10 @@ pub fn upl_raw_rest_text(move raw: UplRaw) -> str needs { std.sys.Net, std.sys.C
     }
 }
 
-pub fn upl_raw_reply(move raw: UplRaw, method: str) -> UplRawReply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
-    let outcome: Result<UplRawReply, Failed> = try {
+pub fn upl_raw_reply(move raw: UplRaw, method: str) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let outcome: Result<Reply, Failed> = try {
         let bytes = upl_read_all(raw.fd)?
-        .Ok(upl_parse_reply(bytes, method)?)
+        .Ok(parse_reply(method, bytes)?)
     } catch {
         Failed { message } => .Err(Failed { message }),
     }
@@ -991,8 +922,7 @@ pub fn upl_send_form(site: UplSite, body: std.bytes.Bytes, token: str) -> UplFor
         .Ok(_) => {},
     }
     let reply = upl_raw_reply(move raw, "POST")?
-    let text = std.text.from_utf8_lossy(reply.bytes.view_of())
-    UplFormReply { status: reply.status, json: upl_parse_value(text)? }
+    UplFormReply { status: reply.status, json: upl_parse_value(reply_text(reply))? }
 }
 
 pub fn upl_upload(site: UplSite, name: str, content: [u8]) -> UplFormReply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
@@ -1015,7 +945,7 @@ pub fn upl_tus(
     address: str,
     headers: Vec<(str, str)>,
     body: [u8],
-) -> UplRawReply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
     let path = upl_path_of(site, address)?
     let head = std.bytes.Bytes.new()
     head.push_str("$method $path HTTP/1.1\r\n")
@@ -1050,7 +980,7 @@ pub fn upl_tus(
     upl_raw_reply(move raw, method)?
 }
 
-pub fn upl_create(site: UplSite, name: str, parent: str, length: u64) -> UplRawReply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+pub fn upl_create(site: UplSite, name: str, parent: str, length: u64) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
     let headers: Vec<(str, str)> = [
         ("upload-length", "${length}"),
         ("upload-metadata", "callback_url ,name ${name},parent_id ${parent},type "),
@@ -1061,12 +991,12 @@ pub fn upl_create(site: UplSite, name: str, parent: str, length: u64) -> UplRawR
 pub fn upl_begin(site: UplSite, length: u64) -> str needs { std.sys.Net, std.sys.Clock } fails { Failed } {
     let created = upl_create(site, UPL_NAME_B64, UPL_FILMS_B64, length)?
     upl_check(created.status == 201, "creating an upload returned ${created.status}")?
-    let location = upl_reply_header(created, "location")
+    let location = reply_header(created, "location")
     upl_check(!location.is_empty(), "creating an upload returned no location")?
     location
 }
 
-pub fn upl_patch(site: UplSite, address: str, offset: u64, bytes: [u8]) -> UplRawReply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+pub fn upl_patch(site: UplSite, address: str, offset: u64, bytes: [u8]) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
     let headers: Vec<(str, str)> = [
         ("upload-offset", "${offset}"),
         ("content-type", UPL_PART),
@@ -1074,7 +1004,7 @@ pub fn upl_patch(site: UplSite, address: str, offset: u64, bytes: [u8]) -> UplRa
     upl_tus(site, "PATCH", address, headers, bytes)?
 }
 
-pub fn upl_head(site: UplSite, address: str) -> UplRawReply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+pub fn upl_head(site: UplSite, address: str) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
     let headers: Vec<(str, str)> = []
     upl_tus(site, "HEAD", address, headers, [])?
 }
@@ -1120,7 +1050,7 @@ pub fn upl_patch_without_end(
 pub fn upl_offset_of(site: UplSite, address: str) -> u64 needs { std.sys.Net, std.sys.Clock } fails { Failed } {
     let reply = upl_head(site, address)?
     upl_check(reply.status == 200, "HEAD returned ${reply.status}")?
-    let offset = upl_reply_header(reply, "upload-offset")
+    let offset = reply_header(reply, "upload-offset")
     upl_check(upl_is_digits(offset), "upload-offset is $offset")?
     try { std.num.parse_u64(offset)? } catch {
         std.Malformed { .. } => fail Failed { message: "upload-offset is $offset" },
@@ -1145,10 +1075,10 @@ pub fn upl_has_content(site: UplSite, id: str, content: [u8]) needs { std.sys.Ne
 pub fn upl_add_torrent(site: UplSite, bytes: [u8]) -> str needs { std.sys.Net, std.sys.Clock } fails { Failed } {
     let created = upl_create(site, UPL_TORRENT_B64, UPL_FILMS_B64, bytes.len())?
     upl_check(created.status == 201, "creating a torrent upload returned ${created.status}")?
-    let done = upl_patch(site, upl_reply_header(created, "location"), 0, bytes)?
+    let done = upl_patch(site, reply_header(created, "location"), 0, bytes)?
     upl_check(done.status == 204, "finishing a torrent upload returned ${done.status}")?
-    upl_check(upl_reply_header(done, "putio-file-id").is_empty(), "a torrent upload made a file")?
-    let id = upl_reply_header(done, "putio-transfer-id")
+    upl_check(reply_header(done, "putio-file-id").is_empty(), "a torrent upload made a file")?
+    let id = reply_header(done, "putio-transfer-id")
     upl_check(upl_is_digits(id), "putio-transfer-id is $id")?
     id
 }

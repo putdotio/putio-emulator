@@ -65,12 +65,6 @@ pub fn tear_http_request_bytes(
     out
 }
 
-fn tear_parse_reply(method: str, data: std.bytes.Bytes) -> Result<Reply, Failed> {
-    try { .Ok(parse_reply(method, data)?) } catch {
-        Failed { message } => .Err(Failed { message }),
-    }
-}
-
 pub fn tear_ok(label: str, result: Result<(), Failed>) -> bool needs { std.sys.Stdio } {
     match result {
         .Ok(_) => true,
@@ -133,7 +127,9 @@ pub fn tear_request(
         .Ok(_) => {},
         .Err(err) => return .Err(err),
     }
-    tear_parse_reply(method, buffer)
+    try { .Ok(parse_reply(method, buffer)?) } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
 }
 
 pub fn tear_control(
