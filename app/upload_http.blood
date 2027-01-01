@@ -267,15 +267,14 @@ priv fn upload_store(mut w: World, turn: Option<Uploads.Turn>, piece: [u8]) fail
     w.uploads.store(current, piece) catch { e => fail upload_refusal(e) }
 }
 
-/// Makes the file or the transfer. It counts the bytes from now on, so the engine lets them go.
+/// Makes the file or the transfer, which owns the bytes from now on.
 priv fn upload_keep(
     mut w: World,
     handoff: Uploads.Handoff,
     parent: u64,
     c: Call,
 ) -> Uploads.Owner fails { UploadRefusal } {
-    let .Some(taken) = w.uploads.take_bytes(handoff.blob) else { fail UploadRefusal { reply: not_found() } }
-    let _ = w.uploads.release(handoff.blob)
+    let .Some(taken) = w.uploads.take(handoff.blob) else { fail UploadRefusal { reply: not_found() } }
     let bytes = std.bytes.Bytes.from_vec(move taken)
     if handoff.is_torrent {
         return .Transfer(add_torrent(mut w, handoff.name, parent, c.now, move bytes, c.micros))
