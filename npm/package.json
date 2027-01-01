@@ -32,8 +32,11 @@
     "dist/*.js",
     "dist/error.d.ts",
     "dist/index.d.ts",
-    "dist/situation.d.ts"
+    "dist/situation.d.ts",
+    "programs",
+    "BUNDLED-LICENSES.txt"
   ],
+  "preferUnplugged": true,
   "publishConfig": {
     "access": "public"
   },

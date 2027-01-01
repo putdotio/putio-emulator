@@ -1,7 +1,7 @@
-// Packs and checks the npm packages of a release from the checkout root.
+// Packs and checks the npm package of a release from the checkout root.
 import { resolve } from 'node:path'
 
-import { checkPackages, packPackages } from './npm.mjs'
+import { checkPackage, packPackage } from './npm.mjs'
 
 const USAGE = 'Usage: node npm/pack/main.mjs <version> <folder>'
 
@@ -20,9 +20,9 @@ try {
     const [version, folder] = process.argv.slice(2)
     parseVersion(version)
     const root = resolve(import.meta.dirname, '../..')
-    const files = packPackages(root, version, folder)
-    const system = checkPackages(version, folder)
-    process.stdout.write(`${files.join('\n')}\nThe packages of ${system.name} work\n`)
+    const file = packPackage(root, version, folder)
+    const system = checkPackage(version, folder)
+    process.stdout.write(`${file}\nThe package works on ${system.name}\n`)
   }
 } catch (error) {
   console.error(`release: ${error.message}`)

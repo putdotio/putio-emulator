@@ -114,7 +114,8 @@ before you run anything again. To take a bad version back, merge a `fix:`.
 
 [`npm/`](npm) holds `@putdotio/emulator`. It starts the program and calls the
 [controls](docs/testing.md#start-a-putio-for-each-test). A change of a control changes this package too.
-This packs the archives of a release and uses the packages in an empty folder:
+One package holds the programs of all three systems. This packs them from the
+archives of a release and uses the package in an empty folder:
 
 ```sh
 npm --prefix npm ci && npm --prefix npm run build
