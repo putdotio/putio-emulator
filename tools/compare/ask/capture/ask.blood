@@ -60,7 +60,7 @@ priv fn cap_ask_send(
     body: CapBody,
 ) -> CapReply needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let answer = cap_side_send(mut ask.side, method, path, token, headers, body)?
-    cap_ask_add(mut ask, question, method, move answer, path, "")
+    cap_ask_add(mut ask, question, method, move answer, path, cap_body_form(body)?)
 }
 
 priv fn cap_ask_get(mut ask: CapAsk, question: str, path: str) -> CapReply needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
@@ -129,7 +129,21 @@ priv fn cap_list(id: u64) -> str { "/v2/files/list?parent_id=$id" }
 
 priv fn cap_file(id: u64, rest: str) -> str { "/v2/files/$id/$rest" }
 
+/// Asks everything. Also after a failure it puts back what it changed outside the folder. After a signal
+/// put.io gets no other request, so the next run does that.
 priv fn cap_journey(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let asked: Result<(), Failed> = try { .Ok(cap_ask_areas(mut ask)?) } catch {
+        Failed { message } => .Err(Failed { message: message.clone() }),
+    }
+    let cleaned: Result<(), Failed> = try { .Ok(cap_clean_up(mut ask.side)?) } catch {
+        Failed { message } => .Err(Failed { message: message.clone() }),
+    }
+    if asked is .Err(first) && cleaned is .Err(second) { fail Failed { message: "${first.message}. Then ${second.message}" } }
+    if asked is .Err(error) { fail error }
+    if cleaned is .Err(error) { fail error }
+}
+
+priv fn cap_ask_areas(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     cap_make_missing(mut ask)?
     for area in CAP_AREAS {
         match area {

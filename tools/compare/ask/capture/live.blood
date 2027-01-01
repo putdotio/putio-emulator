@@ -6,7 +6,7 @@ namespace capture
 
 const LIVE_TOKEN: str = "PUTIO_TEST_TOKEN"
 const LIVE_SWITCH: str = "--ask-put.io"
-const LIVE_USAGE: str = "Usage: live --ask-put.io PUTILATOR COMPARE\n\n  Compares putilator with put.io. It changes the test account of PUTIO_TEST_TOKEN, only below the folder\n  putilator-fixture. PUTILATOR and COMPARE are absolute paths. README.md says how to set the token"
+const LIVE_USAGE: str = "Usage: live --ask-put.io PUTILATOR COMPARE\n\n  Compares putilator with put.io. It changes the test account of PUTIO_TEST_TOKEN: the folder\n  putilator-fixture and the few things that README.md names. PUTILATOR and COMPARE are absolute paths.\n  README.md also says how to set the token"
 /// They can save the keys of a connection, or change which servers it trusts.
 const LIVE_UNSAFE: [str; 3] = ["SSLKEYLOGFILE", "SSL_CERT_FILE", "SSL_CERT_DIR"]
 const LIVE_OUTPUT_LIMIT: u64 = 8_388_608

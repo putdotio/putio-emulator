@@ -1,5 +1,6 @@
-/// The rules of what may be sent, and the checks that a change stays below the folder of this program.
-/// `cap_side_send` in side.blood asks them before every request.
+/// The rules of what may be sent, and the checks that a change touches only what this program made: what is
+/// below its folder, and the few things outside it in own.blood. `cap_side_send` in side.blood asks them
+/// before every request.
 namespace capture
 
 const CAP_FOLDER: str = "putilator-fixture"
@@ -8,7 +9,7 @@ const CAP_UPLOAD: str = "/v2/files/upload"
 const CAP_TUS: str = "/files/"
 const CAP_FOR_GOOD: str = "/v2/files/delete?skip_trash=true"
 
-const CAP_HARMLESS: [str; 8] = [
+const CAP_HARMLESS: [str; 9] = [
     "name",
     "partial_delete",
     "skip_nonexistents",
@@ -16,16 +17,26 @@ const CAP_HARMLESS: [str; 8] = [
     "skip_trash",
     "sort_by",
     "time",
+    "value",
     "watched",
 ]
 
-@derive(Copy) priv enum CapEffect { Reads, Changes, Continues }
+/// `SignsOut` changes the login of its token and names nothing else.
+@derive(Copy) priv enum CapEffect { Reads, Changes, Continues, SignsOut }
 
-@derive(Copy) priv enum CapPlaceKind { Into, Below, Trashed }
+/// What a field names. `Into`, `Below` and `Trashed` are files. own.blood has the rest.
+@derive(Copy) priv enum CapPlaceKind { Into, Below, Trashed, Key, Link, Event, Code, Login, Setting }
 
 priv struct CapPlace {
     kind: CapPlaceKind
     field: str
+}
+
+priv struct CapNamed {
+    place: CapPlace
+    text: str
+    /// The number in `text`, or 0 for a kind that has no numbers.
+    id: u64
 }
 
 priv struct CapRule {
@@ -77,6 +88,9 @@ priv fn cap_rules() -> Vec<CapRule> {
         "/v2/trash/list", "/v2/events/list",
         "/v2/friends/list", "/v2/friends/waiting-requests", "/v2/friends/waiting-requests-count", "/v2/files/shared",
         "/v2/files/{}/shared-with-v2", "/v2/public_share/list",
+        "/v2/payment/info", "/v2/ifttt-client/status", "/v2/oauth/apps/{}/icon",
+        "/v2/public_share", "/v2/public_share/files/list", "/v2/public_share/files/{}/url",
+        "/v2/public_share/files/{}/stream", CAP_CODE, "/v2/oauth2/oob/code/{}",
     ] { rules.push(cap_read("GET", shape)) }
     rules.push(cap_read("OPTIONS", "/v2/files/list"))
     rules.push(cap_read("HEAD", "/stream/{}"))
@@ -99,6 +113,15 @@ priv fn cap_rules() -> Vec<CapRule> {
     rules.push(cap_continue("HEAD", "/files/{}"))
     rules.push(cap_continue("PATCH", "/files/{}"))
     rules.push(cap_change("POST", "/v2/files/delete", [cap_place(.Below, "file_ids")]))
+    rules.push(cap_change("PUT", "/v2/config/{}", [cap_place(.Key, "{}")]))
+    rules.push(cap_change("DELETE", "/v2/config/{}", [cap_place(.Key, "{}")]))
+    rules.push(cap_change("POST", CAP_LINK, [cap_place(.Below, "{}")]))
+    rules.push(cap_change("DELETE", CAP_LINK, [cap_place(.Link, "{}")]))
+    rules.push(cap_change("POST", "/v2/events/delete/{}", [cap_place(.Event, "{}")]))
+    rules.push(cap_change("POST", CAP_CODE, [cap_place(.Code, "code")]))
+    rules.push(cap_change("POST", "/v2/oauth/clients/{}/delete", [cap_place(.Login, "{}")]))
+    rules.push(CapRule { method: "POST", shape: "/v2/oauth/grants/logout", effect: .SignsOut, places: [] })
+    rules.push(cap_change("POST", CAP_SETTINGS, [cap_place(.Setting, CAP_SETTING)]))
     rules
 }
 
@@ -203,7 +226,28 @@ priv fn cap_harmless(name: str) -> bool {
     false
 }
 
-priv fn cap_named(places: Vec<CapPlace>, shape: str, path: str, joined: str) -> Vec<(CapPlace, u64)> fails { Failed } {
+priv fn cap_is_file(kind: CapPlaceKind) -> bool { kind is .Into || kind is .Below || kind is .Trashed }
+
+priv fn cap_has_number(kind: CapPlaceKind) -> bool {
+    cap_is_file(kind) || kind is .Link || kind is .Event || kind is .Login
+}
+
+priv fn cap_number(text: str, problem: str) -> u64 fails { Failed } {
+    if text.is_empty() { fail Failed { message: problem.clone() } }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b < '0' || b > '9' { fail Failed { message: problem.clone() } }
+    }
+    let id = try { std.num.parse_u64(text)? } catch {
+        std.Malformed { .. } => fail Failed { message: problem.clone() },
+        std.Overflow { .. } => fail Failed { message: problem.clone() },
+    }
+    if id > CAP_MAX_SAFE_INTEGER { fail Failed { message: problem.clone() } }
+    id
+}
+
+/// Everything that a request names. Only files can come as a list. The rest comes once.
+priv fn cap_named(places: Vec<CapPlace>, shape: str, path: str, joined: str) -> Vec<CapNamed> fails { Failed } {
     let fields: Vec<(str, str)> = []
     let parts = path.split("/")
     let expected = shape.split("/")
@@ -221,41 +265,42 @@ priv fn cap_named(places: Vec<CapPlace>, shape: str, path: str, joined: str) -> 
             fields.push((pair.clone(), ""))
         }
     }
-    let files: Vec<(CapPlace, u64)> = []
+    let is_setting = for place in places {
+        if place.kind is .Setting { break true }
+    } else { false }
+    let named: Vec<CapNamed> = []
     for field in fields {
         let found: Option<CapPlace> = .None
         for place in places {
             if place.field == field.0 { found = .Some(place.clone()); break }
         }
         if found is .Some(place) {
-            for text in field.1.split(",") {
-                if text.is_empty() { fail Failed { message: "${field.0} is not a file id" } }
-                for i in 0..text.len() {
-                    let b = text.byte(i)
-                    if b < '0' || b > '9' { fail Failed { message: "${field.0} is not a file id" } }
+            if cap_is_file(place.kind) {
+                for text in field.1.split(",") {
+                    let id = cap_number(text, "${field.0} is not a file id")?
+                    named.push(CapNamed { place: place.clone(), text: text.clone(), id })
                 }
-                let parsed: Result<u64, Failed> = try { .Ok(std.num.parse_u64(text)?) } catch {
-                    std.Malformed { .. } => .Err(Failed { message: "${field.0} is not a file id" }),
-                    std.Overflow { .. } => .Err(Failed { message: "${field.0} is not a file id" }),
-                }
-                let id = match parsed {
-                    .Ok(value) => value,
-                    .Err(error) => fail error,
-                }
-                if id > CAP_MAX_SAFE_INTEGER { fail Failed { message: "${field.0} is not a file id" } }
-                files.push((place.clone(), id))
+                continue
             }
+            for one in named {
+                if one.place.field == field.0 { fail Failed { message: "${field.0} is there twice" } }
+            }
+            let id = if cap_has_number(place.kind) { cap_number(field.1, "${field.0} is not an id")? } else { 0 }
+            named.push(CapNamed { place: place.clone(), text: field.1.clone(), id })
         } else if !cap_harmless(field.0) {
             fail Failed { message: "${field.0} can name a file" }
+        } else if is_setting {
+            // `sort_by` is harmless for a folder, but here it is a setting too.
+            fail Failed { message: "${field.0} is another setting" }
         }
     }
     for place in places {
-        let has_field = for file in files {
-            if file.0.field == place.field { break true }
+        let has_field = for one in named {
+            if one.place.field == place.field { break true }
         } else { false }
         if !has_field { fail Failed { message: "the request has no ${place.field}" } }
     }
-    files
+    named
 }
 
 priv fn cap_body_rest(body: CapBody) -> bool {
@@ -273,9 +318,20 @@ priv fn cap_body_parent(body: CapBody) -> Option<u64> {
     }
 }
 
-priv fn cap_body_form(body: CapBody) -> str {
+/// The fields of a body. JSON gives only its names, so it can never name a file or anything else to change.
+priv fn cap_body_form(body: CapBody) -> str fails { Failed } {
     match body {
         .Form(form) => form.clone(),
+        .Json(text) => {
+            let value = match cap_parse_json(text) {
+                .Ok(value) => value,
+                .Err(_) => fail Failed { message: "the body is not JSON" },
+            }
+            let .Object { keys, .. } = value else { fail Failed { message: "the body is not an object" } }
+            let form = ""
+            for i in 0..keys.len() { form.push("${keys.get(i)}=&") }
+            form
+        },
         _ => "",
     }
 }
@@ -284,6 +340,7 @@ priv fn cap_guard(
     mut side: CapSide,
     rule: CapRule,
     url: str,
+    token: CapToken,
     body: CapBody,
 ) -> Vec<u64> needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     if rule.effect is .Reads { return [] }
@@ -296,31 +353,49 @@ priv fn cap_guard(
     }
     let form = match cap_body_parent(body) {
         .Some(parent) => "parent_id=$parent",
-        .None => cap_body_form(body),
+        .None => try { cap_body_form(body)? } catch {
+            Failed { message } => fail Failed { message: "${rule.method} ${rule.shape} was refused: $message" },
+        },
     }
     let (_, path, query) = cap_split_url(url)?
     let joined = "${query}&${form}"
-    let files = try { cap_named(rule.places, rule.shape, path, joined)? } catch {
+    if rule.effect is .SignsOut && !(token is .Login) {
+        fail Failed { message: "${rule.method} ${rule.shape} was refused: it is not with a login of this run" }
+    }
+    let named = try { cap_named(rule.places, rule.shape, path, joined)? } catch {
         Failed { message } => fail Failed { message: "${rule.method} ${rule.shape} was refused: $message" },
     }
     if rule.shape == CAP_CREATE_FOLDER && side.root is .None && form == "name=${CAP_FOLDER}&parent_id=0" {
         return []
     }
     let changed: Vec<u64> = []
-    for entry in files {
-        if !cap_is_own(mut side, entry.0, entry.1)? {
-            fail Failed { message: "${rule.method} ${rule.shape} was refused: it names a file that is not below ${CAP_FOLDER}" }
+    for one in named {
+        if !cap_is_own(mut side, one)? {
+            let what = if cap_is_file(one.place.kind) { "a file that is not below ${CAP_FOLDER}" } else { "something that this program did not make" }
+            fail Failed { message: "${rule.method} ${rule.shape} was refused: it names $what" }
         }
-        changed.push(entry.1)
+        if cap_is_file(one.place.kind) { changed.push(one.id) }
+        if !cap_is_file(one.place.kind) || rule.shape == CAP_LINK { side.is_outside = true }
     }
     changed
 }
 
-priv fn cap_is_own(mut side: CapSide, place: CapPlace, id: u64) -> bool needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
-    if place.kind is .Trashed {
-        return cap_contains_u64(side.trashed, id) || cap_contains_u64(side.gone, id)
+/// Asks the account again for every change, because what it has can differ since the last one.
+priv fn cap_is_own(mut side: CapSide, one: CapNamed) -> bool needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    match one.place.kind {
+        .Trashed => cap_contains_u64(side.trashed, one.id) || cap_contains_u64(side.gone, one.id),
+        .Into => side.root == .Some(one.id) || cap_is_own_file(mut side, one.id)?,
+        .Below => cap_is_own_file(mut side, one.id)?,
+        .Key => one.text == CAP_OWN_NAME,
+        .Link => cap_contains_u64(cap_own_links(mut side)?, one.id),
+        .Event => cap_contains_u64(cap_own_events(mut side)?, one.id),
+        .Code => cap_contains_str(side.codes, one.text),
+        .Login => cap_contains_u64(cap_own_logins(mut side)?, one.id),
+        .Setting => cap_can_change_setting(mut side, one.text)?,
     }
-    if place.kind is .Into && side.root is .Some(root) && id == root { return true }
+}
+
+priv fn cap_is_own_file(mut side: CapSide, id: u64) -> bool needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     match cap_is_below(mut side, id)? {
         .Some(below) => below,
         .None => cap_contains_u64(side.gone, id),
@@ -374,6 +449,14 @@ priv fn cap_takes_token(side: CapSide, url: str) -> bool fails { Failed } {
     let (origin, _, _) = cap_split_url(url)?
     if side.live { return origin == PUT_IO || origin == PUT_IO_UPLOADS || cap_contains_str(side.begun, url) }
     origin == side.base
+}
+
+/// A storage host may get the download token in a signed link, but no other one.
+priv fn cap_holds_token(side: CapSide, url: str) -> bool {
+    for token in [side.token.clone(), side.login_token.clone(), side.guest_token.clone()] {
+        if !token.is_empty() && url.contains(token) { return true }
+    }
+    false
 }
 
 priv fn cap_local_host(base: str) -> Option<str> {

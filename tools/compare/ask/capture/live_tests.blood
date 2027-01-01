@@ -142,7 +142,7 @@ priv fn fake_answer(
     answer
 }
 
-priv layer PutIo.Fake(account: FakeAccount, plan: FakePlan): PutIo, FakeLog needs { std.sys.Net, std.sys.Clock, std.sys.Process } {
+pub layer PutIo.Fake(account: FakeAccount, plan: FakePlan): PutIo, FakeLog needs { std.sys.Net, std.sys.Clock, std.sys.Process } {
     let state: std.sync.Mutex<FakeState> = std.sync.Mutex.new<FakeState>(FakeState {})
 
     fn request(method: str, host: str, path: str, headers: Vec<(str, str)>, body: [u8]) -> CapReply fails { Failed } {
@@ -542,7 +542,9 @@ test "live refuses requests that are not in the list" {
     ] { assert live_accepts(PUT_IO, pair.0, pair.1) }
     for pair in [
         ("POST", "https://api.put.io/v2/trash/empty"), ("POST", "https://api.put.io/v2/events/delete"),
-        ("POST", "https://api.put.io/v2/account/settings"), ("POST", "https://api.put.io/v2/oauth/clients/delete-all"),
+        ("PUT", "https://api.put.io/v2/account/settings"), ("PUT", "https://api.put.io/v2/config"),
+        ("POST", "https://api.put.io/v2/account/clear"), ("POST", "https://api.put.io/v2/oauth/grants/1/delete"),
+        ("POST", "https://api.put.io/v2/oauth/clients/delete-all"),
         ("DELETE", "https://api.put.io/v2/files/list"), ("POST", "https://api.put.io/v2/files/1/stream"),
         ("GET", "https://api.put.io/v2/files/1/stream/more"), ("GET", "https://api.put.io/v2/files//stream"),
         ("GET", "https://api.put.io/v2/files/./stream"), ("GET", "https://api.put.io/v2/files/../stream"),

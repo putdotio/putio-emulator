@@ -215,6 +215,8 @@ priv fn cap_copy_folder(
 
 priv fn cap_copy_into(mut from: CapSide, mut to: CapSide, root: u64) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let checked = cap_check_copy(mut from, mut to, root)?
+    // Before the copy, because a link whose file is gone cannot be told from one of someone else.
+    cap_remove_own(mut to)?
     cap_copy_folder(mut from, mut to, 0, root, checked.view_of())?
 }
 

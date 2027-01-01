@@ -23,7 +23,7 @@ const PREFLIGHT_HEADERS: [str; 5] = [
     "access-control-max-age",
 ]
 /// The part of an address after one of these is a key.
-const KEYED: [str; 7] = ["playlist", "stream-new", "stream", "subtitles", "screenshots", "thumbnails", "avatars"]
+const KEYED: [str; 9] = ["code", "qr", "playlist", "stream-new", "stream", "subtitles", "screenshots", "thumbnails", "avatars"]
 const ORIGIN: str = "http://127.0.0.1:4330"
 const RANGE: str = "#EXT-X-BYTERANGE:"
 const KEYFRAMES: str = "#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH="
@@ -165,7 +165,8 @@ priv fn plain_node(account: Account, name: str, node: Node, mut keys: Vec<str>) 
         }
         .Text(text) => {
             if text == account.username { return .Text("<username>") }
-            let plain = if name == "key" || name == "default" || name == "cursor" {
+            // The capture has a made-up text for every other token and code.
+            let plain = if name == "key" || name == "default" || name == "cursor" || text.starts_with(MADE_UP) {
                 key(text, mut keys)
             } else {
                 plain_text(account, text, mut keys)

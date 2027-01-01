@@ -1,0 +1,124 @@
+/// What this program makes or changes outside its folder. Everything has a fixed name or belongs to a file
+/// below the folder, so the next run finds what an interrupted one left, by the same checks.
+namespace capture
+
+/// The config key, and the `client_name` of every login.
+const CAP_OWN_NAME: str = "putilator-compare"
+const CAP_CODE: str = "/v2/oauth2/oob/code"
+const CAP_LINK: str = "/v2/public_share/{}"
+const CAP_SETTINGS: str = "/v2/account/settings"
+/// The only setting that changes. Others can hide files, lose history or lock the account.
+const CAP_SETTING: str = "theater_mode"
+
+/// The items of a list in a reply.
+priv fn cap_items(mut side: CapSide, path: str, name: str) -> Vec<std.json.Value> needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let reply = cap_side_json(mut side, path)?
+    let .Some(list) = reply.get_view(name) else { fail Failed { message: "there is no list of $name" } }
+    if !list.is_array() { fail Failed { message: "there is no list of $name" } }
+    let items: Vec<std.json.Value> = []
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(item) { items.push(item.to_owned()) }
+    }
+    items
+}
+
+/// The public links of files below the folder.
+priv fn cap_own_links(mut side: CapSide) -> Vec<u64> needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let own: Vec<u64> = []
+    for link in cap_items(mut side, "/v2/public_share/list", "public_shares")? {
+        let .Some(id) = cap_value_u64(link, "id") else { continue }
+        let .Some(file) = link.get_view("user_file") else { continue }
+        let .Some(file_id) = cap_value_u64(file, "id") else { continue }
+        if cap_is_below(mut side, file_id)? == .Some(true) { own.push(id) }
+    }
+    own
+}
+
+/// The newest events of files below the folder.
+priv fn cap_own_events(mut side: CapSide) -> Vec<u64> needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let own: Vec<u64> = []
+    for event in cap_items(mut side, "/v2/events/list?per_page=1000", "events")? {
+        let .Some(id) = cap_value_u64(event, "id") else { continue }
+        let .Some(file_id) = cap_value_u64(event, "file_id") else { continue }
+        if cap_is_below(mut side, file_id)? == .Some(true) { own.push(id) }
+    }
+    own
+}
+
+/// The logins with the name of this program, but never the one of the account token.
+priv fn cap_own_logins(mut side: CapSide) -> Vec<u64> needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let own: Vec<u64> = []
+    for login in cap_items(mut side, "/v2/oauth/clients/", "clients")? {
+        let .Some(id) = cap_value_u64(login, "id") else { continue }
+        if cap_value_str(login, "client_name") != .Some(CAP_OWN_NAME) { continue }
+        if cap_value_bool(login, "active") == .Some(false) { own.push(id) }
+    }
+    own
+}
+
+/// Reads the old value before the first change, so that `cap_clean_up` can put it back.
+priv fn cap_can_change_setting(mut side: CapSide, value: str) -> bool needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    if value != "true" && value != "false" { return false }
+    if side.old_setting is .None {
+        let reply = cap_side_json(mut side, CAP_SETTINGS)?
+        let .Some(settings) = reply.get_view("settings") else { return false }
+        side.old_setting = cap_value_bool(settings, CAP_SETTING)
+    }
+    side.old_setting.is_some()
+}
+
+/// Keeps the codes and tokens that this run made. Only these can link, log out or open a link.
+priv fn cap_remember_made(mut side: CapSide, rule: CapRule, url: str, answer: CapReply) fails { Failed } {
+    let is_link = rule.method == "POST" && rule.shape == CAP_LINK
+    let is_new_code = rule.method == "GET" && rule.shape == CAP_CODE
+    let is_code = rule.shape == "$CAP_CODE/{}"
+    if !is_link && !is_new_code && !is_code { return }
+    let value = cap_answer_json(answer)?
+    let (_, path, query) = cap_split_url(url)?
+    if is_link && value.get_view("public_share") is .Some(link) {
+        side.guest_token = cap_value_str(link, "token") ?? ""
+    }
+    if is_new_code && cap_contains_str(query.split("&"), "client_name=$CAP_OWN_NAME") {
+        if cap_value_str(value, "code") is .Some(code) { cap_add_str(mut side.codes, code) }
+    }
+    if is_code && cap_contains_str(side.codes, cap_last_segment(path)) {
+        let token = cap_value_str(value, "oauth_token") ?? ""
+        // A login that the account token already has is not a new one.
+        if token != side.token && !token.is_empty() { side.login_token = token }
+    }
+}
+
+/// Removes the config key, links and logins of this program. A run also starts with it.
+priv fn cap_remove_own(mut side: CapSide) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let key = "/v2/config/$CAP_OWN_NAME"
+    let config = cap_side_json(mut side, key)?
+    if config.get_view("value") is .Some(value) && !value.is_null() { cap_side_change(mut side, "DELETE", key)? }
+    for id in cap_own_links(mut side)? { cap_side_change(mut side, "DELETE", "/v2/public_share/$id")? }
+    for id in cap_own_logins(mut side)? { cap_side_change(mut side, "POST", "/v2/oauth/clients/$id/delete")? }
+}
+
+priv fn cap_side_change(mut side: CapSide, method: str, path: str) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let reply = cap_side_send(mut side, method, path, .Account, [], .None)?
+    let _ = cap_answer_json(reply)?
+}
+
+/// Leaves the account outside the folder as it was. Does nothing when nothing there changed. A setting that
+/// cannot go back does not keep the rest from going, and it is the first thing to tell: the next run cannot
+/// know its old value.
+priv fn cap_clean_up(mut side: CapSide) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    if !side.is_outside { return }
+    let is_restored = try { cap_restore_setting(mut side)?; true } catch { Failed { .. } => false }
+    let removed: Result<(), Failed> = try { .Ok(cap_remove_own(mut side)?) } catch {
+        Failed { message } => .Err(Failed { message: message.clone() }),
+    }
+    if !is_restored { fail Failed { message: "$CAP_SETTING is not as it was: put it back by hand" } }
+    if removed is .Err(error) { fail error }
+    side.is_outside = false
+}
+
+priv fn cap_restore_setting(mut side: CapSide) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let .Some(old) = side.old_setting else { return }
+    let reply = cap_side_post(mut side, CAP_SETTINGS, "$CAP_SETTING=$old")?
+    let _ = cap_answer_json(reply)?
+    side.old_setting = .None
+}

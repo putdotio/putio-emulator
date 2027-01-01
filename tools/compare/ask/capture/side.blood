@@ -26,13 +26,25 @@ priv struct CapSide {
     pub trashed: Vec<u64> = []
     pub gone: Vec<u64> = []
     pub begun: Vec<str> = []
+    /// Codes for a new login that this run asked for.
+    pub codes: Vec<str> = []
+    /// The last login and the last public link of this run.
+    pub login_token: str = ""
+    pub guest_token: str = ""
+    /// The setting before the first change.
+    pub old_setting: Option<bool> = .None
+    /// Whether this run changed anything outside its folder.
+    pub is_outside: bool = false
+    /// Every other token and code in a reply. No output has them.
+    pub secrets: Vec<str> = []
 }
 
-@derive(Copy) priv enum CapToken { Account, Download, None, Wrong }
+@derive(Copy) priv enum CapToken { Account, Download, None, Wrong, Login, Guest }
 
 priv enum CapBody {
     None
     Form(str)
+    Json(str)
     Upload { parent: u64, name: str, content: Vec<u8> }
     Begin { parent: u64, name: str, length: u64 }
     Rest { offset: u64, content: Vec<u8> }
@@ -62,7 +74,7 @@ priv fn cap_http_request(
     for pair in headers {
         out.push_str("${pair.0}: ${pair.1}\r\n")
     }
-    if body.len() > 0 || method == "POST" || method == "PATCH" {
+    if body.len() > 0 || cap_has_length(method) {
         out.push_str("Content-Length: ${body.len()}\r\n")
     }
     out.push_str("\r\n")
@@ -111,6 +123,9 @@ priv fn cap_http_request(
     if read_failed is .Some(error) { fail error }
     cap_parse_reply(method, reply)?
 }
+
+/// Says its length also without a body.
+priv fn cap_has_length(method: str) -> bool { method == "POST" || method == "PATCH" || method == "PUT" }
 
 priv fn cap_parse_reply(method: str, data: std.bytes.Bytes) -> CapReply fails { Failed } {
     let raw = data.view_of()
@@ -227,16 +242,22 @@ priv fn cap_side_send(
     if !side.live && cap_local_host(side.base) is .None {
         fail Failed { message: "only an emulator on this machine gets a request" }
     }
-    let changed = cap_guard(mut side, rule, url, body)?
+    let changed = cap_guard(mut side, rule, url, token, body)?
     let for_good = cap_contains_str(std.text.replace(url, "?", "&").split("&"), "skip_trash=true")
     let value: Option<str> = match token {
         .Account => .Some(side.token.clone()),
         .Download => if side.download_token.is_empty() { .None } else { .Some(side.download_token.clone()) },
         .None => .None,
         .Wrong => .Some("nope"),
+        .Login => .Some(side.login_token.clone()),
+        .Guest => .Some(side.guest_token.clone()),
     }
+    if value == .Some("") { fail Failed { message: "${method} ${rule.shape} was refused: this run has no such token" } }
     if value is .Some(_) && !cap_takes_token(side, url)? {
         fail Failed { message: "${method} ${rule.shape} was refused: this host does not get a token" }
+    }
+    if !cap_takes_token(side, url)? && cap_holds_token(side, url) {
+        fail Failed { message: "${method} ${rule.shape} was refused: its address has a token for another host" }
     }
     let all: Vec<(str, str)> = [("origin", CAP_ORIGIN)]
     for pair in headers {
@@ -257,6 +278,10 @@ priv fn cap_side_send(
             cap_set_header(mut all, "content-type", "application/x-www-form-urlencoded")
             bytes = std.bytes.of_str(form)
         },
+        .Json(text) => {
+            cap_set_header(mut all, "content-type", CAP_JSON_TYPE)
+            bytes = std.bytes.of_str(text)
+        },
         .Upload { parent, name, content } => {
             cap_set_header(mut all, "content-type", "multipart/form-data; boundary=${CAP_BOUNDARY}")
             bytes = cap_multipart(parent, name, content)
@@ -276,7 +301,7 @@ priv fn cap_side_send(
     let answer = if side.live {
         let .Some(host) = put_io_host(origin) else { fail Failed { message: "only put.io gets a request of this side" } }
         if std.tasks.scope_cancelled() { fail Failed { message: "a signal stopped it" } }
-        if bytes.len() > 0 || method == "POST" || method == "PATCH" { cap_set_header(mut all, "content-length", "${bytes.len()}") }
+        if bytes.len() > 0 || cap_has_length(method) { cap_set_header(mut all, "content-length", "${bytes.len()}") }
         PutIo.request(method, host, request_path, all, bytes.view_of())?
     } else {
         cap_http_request(side.port, method, request_path, all, bytes.view_of())?
@@ -284,8 +309,10 @@ priv fn cap_side_send(
     if is_begin && answer.status == 201 && cap_header(answer, "location") is .Some(location) {
         cap_add_str(mut side.begun, location)
     }
+    cap_keep_secrets(mut side, answer)
     if answer.status == 200 {
         cap_remember(mut side, rule.shape, for_good, changed)
+        cap_remember_made(mut side, rule, url, answer)?
     }
     answer
 }

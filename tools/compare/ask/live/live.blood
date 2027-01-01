@@ -22,7 +22,9 @@ priv fn method_of(name: str) -> http.Method fails { capture.Failed } {
         "GET" => .Get,
         "HEAD" => .Head,
         "POST" => .Post,
+        "PUT" => .Put,
         "PATCH" => .Patch,
+        "DELETE" => .Delete,
         "OPTIONS" => .Options,
         _ => fail capture.Failed { message: "a request has an unknown method" },
     }
