@@ -30,7 +30,7 @@ jobs:
           git diff --exit-code -- app/package.lock
           sh .github/check-package.sh macos-arm64 0.0.0
   # Side by side on one machine, the two parts take almost three minutes.
-  verify:
+  checks:
     strategy:
       fail-fast: false
       matrix:
@@ -65,3 +65,24 @@ jobs:
             uses: putdotio/.github/.github/actions/links@b592905d4dffd1104c883eff0703fc3034b73e18 # v6.1.0
           - if: github.event_name == 'pull_request' && matrix.part != 'programs'
             uses: putdotio/.github/.github/actions/scan@b592905d4dffd1104c883eff0703fc3034b73e18 # v6.1.0
+
+  verify:
+    if: always()
+    needs: [macos, checks]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require every check to pass
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          jq 'map_values(.result)' <<< "$NEEDS"
+          jq -e --arg event "$EVENT" '
+            .checks.result == "success" and
+            (if $event == "workflow_dispatch"
+             then .macos.result == "success"
+             else (.macos.result == "success" or .macos.result == "skipped")
+             end)
+          ' <<< "$NEEDS"
