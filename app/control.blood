@@ -13,12 +13,11 @@ priv fn setup_world(mut w: World, options: str, life: u64) -> str {
     w.download_token = "$prefix-download-token"
     w.approve_codes = (fields.get("approve_codes") ?? "") == "true"
     w.record = (fields.get("record") ?? "") == "true"
-    w.situation = fields.get("situation") ?? "{}"
+    w.options = options.clone()
     w.files = sample_files()
     w.sharing = sample_sharing()
     w.uploads = Uploads.new(life)
-    let situation = w.situation.clone()
-    let error = apply_situation(mut w, situation)
+    let error = apply_situation(mut w, fields.get("situation") ?? "{}")
     if !error.is_empty() { return error }
     seed_history(mut w)
     ""
@@ -58,8 +57,7 @@ priv fn control(mut w: World, method: str, name: str, body: str, now: i64) -> Re
         "POST reset" => {
             let .Some(life) = random_life() else { return control_error("cannot start a new upload session") }
             let next = World { number: w.number, port: w.port, generation: w.generation + 1 }
-            let options = "{\"record\":${w.record},\"approve_codes\":${w.approve_codes},\"situation\":${w.situation}}"
-            let error = setup_world(mut next, options, life)
+            let error = setup_world(mut next, w.options, life)
             if !error.is_empty() { return control_error(error) }
             w = move next
         },

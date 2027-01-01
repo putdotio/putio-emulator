@@ -28,7 +28,8 @@ pub struct World {
     pub expired_tokens: Vec<str> = [],
     pub approve_codes: bool = false,
     pub record: bool = false,
-    pub situation: str = "{}",
+    /// The JSON that it started with. A reset starts with it again.
+    pub options: str = "{}",
     pub multi_audio: bool = false,
     pub lost_files: Vec<u64> = [],
     pub clock_ns: Option<i64> = .None,
