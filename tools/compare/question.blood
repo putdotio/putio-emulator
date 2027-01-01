@@ -30,10 +30,15 @@ pub enum Part {
     OwnLinks
     Address
     AnyOrder
+    NewRssFeed
+    RssFeed
+    RssFeeds
 }
 
 /// The `client_name` of every login that the questions make.
 const OWN_LOGIN: str = "putilator-compare"
+/// The title of the feed that the RSS questions make.
+const OWN_FEED: str = "putilator-fixture"
 
 priv fn part_of(label: str) -> Part {
     match label {
@@ -63,6 +68,9 @@ priv fn part_of(label: str) -> Part {
         "public links with the new one" | "public links after that" => .OwnLinks
         "guest address of a video" => .Address
         "guest list + sort_by=DATE_ASC" | "guest list + sort_by=DATE_DESC" | "guest list + sort_by=MODIFIED_ASC" | "guest list + sort_by=MODIFIED_DESC" => .AnyOrder
+        "create a feed" => .NewRssFeed
+        "get the new feed" | "items of the new feed" | "get the paused feed" | "get the updated feed" | "get the feed after that" => .RssFeed
+        "RSS feeds with the new one" => .RssFeeds
         _ => {
             if label.starts_with("account + ") || label.starts_with("oauth ") {
                 .Types
@@ -134,6 +142,10 @@ priv fn compared_part(question: Question, plain: Node) -> Node {
             if is_address { body.with("url", .Text("an address")) } else { body.clone() }
         }
         .AnyOrder => in_name_order(body)
+        .NewRssFeed => rss_feed_part(body)
+        // put.io fetches a new feed when it likes.
+        .RssFeed => without_last_fetch(rss_feed_part(body))
+        .RssFeeds => rss_own_feeds(body)
         .TusPart => object([member("makes_a_file", .Bool(question.reply.header("putio-file-id").is_some()))])
         // The app is the same on both sides, but each has its own words for it.
         .LinkedApp => {
@@ -248,6 +260,31 @@ priv fn name_text(file: Node) -> str { match file.field("name") { .Text(text) =>
 
 /// The number of a link is its own in every account.
 priv fn without_link_id(link: Node) -> Node { link.with("id", link.field("id").types()) }
+
+/// The number of a feed is its own in every account.
+priv fn rss_feed_part(body: Node) -> Node {
+    let feed = body.field("feed")
+    if feed is .Object(_) {
+        body.with("feed", feed.with("id", feed.field("id").types()))
+    } else { body.clone() }
+}
+
+priv fn without_last_fetch(body: Node) -> Node {
+    body.with("feed", body.field("feed").with("last_fetch", .Null))
+}
+
+/// The account can have other feeds. This keeps only the one of the run, without its id.
+priv fn rss_own_feeds(body: Node) -> Node {
+    let .List(items) = body.field("feeds") else { return body.clone() }
+    let own: Vec<Node> = []
+    for item in items {
+        let is_own = match item.field("title") { .Text(text) => text == OWN_FEED, _ => false }
+        if is_own {
+            own.push(item.with("id", item.field("id").types()).with("last_fetch", .Null))
+        }
+    }
+    body.with("feeds", .List(move own))
+}
 
 /// The account can have other links. This keeps the ones of the sample files.
 priv fn own_links(body: Node) -> Node {

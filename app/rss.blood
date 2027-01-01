@@ -1,0 +1,371 @@
+namespace putilator
+
+/// A made-up limit for the account, not a limit of put.io.
+priv const RSS_FEED_LIMIT: u64 = 20
+
+pub struct RssItem {
+    pub id: u64 = 0
+    pub title: str = ""
+    pub detected_date: str = ""
+    pub processed_at: str = ""
+    pub publish_date: Option<str> = .None
+    pub failed: bool = false
+    pub failure_reason: str = ""
+    pub user_file_id: Option<u64> = .None
+}
+
+pub struct RssFeed {
+    pub id: u64 = 0
+    pub title: str = ""
+    pub source: str = ""
+    pub parent_dir: u64 = 0
+    pub delete_old_files: bool = false
+    pub extract: bool = false
+    pub keyword: Option<str> = .None
+    pub unwanted_keywords: str = ""
+    pub paused: bool = false
+    pub paused_at: Option<str> = .None
+    pub last_error: Option<str> = .None
+    pub last_fetch: Option<str> = .None
+    pub created_at: str = ""
+    pub updated_at: str = ""
+    pub start_at: Option<str> = .None
+    pub items: Vec<RssItem> = []
+}
+
+/// The oldest feed first.
+pub struct Rss {
+    pub feeds: Vec<RssFeed> = []
+    pub next_id: u64 = 1
+    pub next_item_id: u64 = 1
+}
+
+/// The sample world has no feeds.
+pub fn sample_rss() -> Rss { Rss {} }
+
+pub fn clear_rss_feeds(mut r: Rss) { r.feeds.clear() }
+
+pub fn clear_rss_logs(mut r: Rss) {
+    for feed in mut r.feeds { feed.items.clear() }
+}
+
+pub fn rss_reply(mut w: World, c: Call) -> Reply {
+    rss_answer(mut w, c) catch { Refusal { reply } => reply }
+}
+
+priv fn rss_answer(mut w: World, c: Call) -> Reply fails { Refusal } {
+    match c.operation {
+        "rss.list" => rss_list(w),
+        "rss.create" => rss_create(mut w, c)?,
+        "rss.get" => rss_get(w, c),
+        "rss.update" => rss_update(mut w, c)?,
+        "rss.pause" => rss_pause(mut w, c),
+        "rss.resume" => rss_resume(mut w, c)?,
+        "rss.delete" => rss_delete(mut w, c),
+        "rss.items" => rss_items(w, c),
+        "rss.clear-log" => rss_clear_log(mut w, c),
+        "rss.items.retry" => rss_retry(mut w, c)?,
+        "rss.retry-all" => rss_retry_all(mut w, c)?,
+        _ => unknown("putilator does not know ${c.operation} yet"),
+    }
+}
+
+// Reading fields
+
+priv fn rss_text_on(text: str) -> bool {
+    match text {
+        "1" | "true" | "True" | "yes" | "on" => true,
+        _ => false,
+    }
+}
+
+/// A field that JSON can send as null, which is no text.
+priv fn rss_form_text(c: Call, name: str) -> str {
+    if json_raw(c.json, name) == "null" { return "" }
+    c.form.get_cloned(name) ?? ""
+}
+
+priv fn rss_bool(c: Call, name: str) -> bool {
+    let raw = json_raw(c.json, name)
+    if raw == "true" { return true }
+    if raw == "false" || raw == "null" { return false }
+    rss_text_on(c.form.get_cloned(name) ?? "")
+}
+
+priv fn rss_keyword(c: Call) -> Option<str> {
+    let text = rss_form_text(c, "keyword")
+    if text.is_empty() { .None } else { .Some(move text) }
+}
+
+// Errors and checks
+
+priv fn rss_index(r: Rss, id: u64) -> Option<u64> {
+    for i in 0..r.feeds.len() {
+        if r.feeds[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn rss_item_index(feed: RssFeed, id: u64) -> Option<u64> {
+    for i in 0..feed.items.len() {
+        if feed.items[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn rss_active(w: World) -> bool { w.account.status == "active" }
+
+priv fn rss_plan_refused() -> Refusal {
+    Refusal { reply: api_error(402, "PAYMENT_REQUIRED", "Your account has no active plan") }
+}
+
+/// The error of a feed address that cannot work, if there is one.
+priv fn rss_url_error(url: str) -> Option<Reply> {
+    let .Some(parsed) = (try std.url.parse(url)).ok() else {
+        return .Some(api_error(400, "URL_NOT_VALID", "Invalid URL"))
+    }
+    let scheme = std.text.ascii_lower_str(parsed.scheme)
+    if parsed.host.is_empty() {
+        return .Some(api_error(400, "URL_NOT_VALID", "Invalid URL"))
+    }
+    let host = std.text.ascii_lower_str(parsed.host)
+    if (scheme != "http" && scheme != "https") || host.ends_with(".invalid") {
+        return .Some(api_error(400, "FEED_CANNOT_FETCHED", "The feed cannot be fetched"))
+    }
+    .None
+}
+
+/// The folder of a new file, or a new folder named after the feed in the root.
+priv fn rss_parent_dir(mut w: World, c: Call, title: str) -> u64 fails { Refusal } {
+    if !c.form.contains("parent_dir_id") { return 0 }
+    let text = rss_form_text(c, "parent_dir_id").trim()
+    if text == "newf" {
+        let sort_by = files_account_sort(w)
+        let id = files_add_folder(mut w.files, 0, title.replace("/", "-"), sort_by, c.now, c.micros)
+        files_free_name(mut w.files, id, exact_time(c.now, c.micros))
+        return id
+    }
+    let .Some(id) = whole_number(text) else {
+        fail Refusal { reply: invalid_value("parent_dir_id") }
+    }
+    let _ = files_folder_at(w.files, id)?
+    id
+}
+
+// Replies as JSON
+
+priv fn rss_opt_json(text: Option<str>) -> str {
+    match text {
+        .Some(value) => quote(value),
+        .None => "null",
+    }
+}
+
+priv fn rss_bool_json(value: bool) -> str { if value { "true" } else { "false" } }
+
+priv fn rss_failed_count(feed: RssFeed) -> u64 {
+    let count: u64 = 0
+    for item in feed.items {
+        if item.failed { count += 1 }
+    }
+    count
+}
+
+priv fn rss_feed_json(feed: RssFeed) -> str {
+    let start_at = rss_opt_json(feed.start_at)
+    let paused_at = rss_opt_json(feed.paused_at)
+    let last_error = rss_opt_json(feed.last_error)
+    let last_fetch = rss_opt_json(feed.last_fetch)
+    let keyword = rss_opt_json(feed.keyword)
+    "{\"created_at\":${quote(feed.created_at)},\"delete_old_files\":${rss_bool_json(feed.delete_old_files)},\"extract\":${rss_bool_json(feed.extract)},\"failed_item_count\":${rss_failed_count(feed)},\"id\":${feed.id},\"keyword\":$keyword,\"last_error\":$last_error,\"last_fetch\":$last_fetch,\"parent_dir_id\":${feed.parent_dir},\"parentdirid\":${feed.parent_dir},\"paused\":${rss_bool_json(feed.paused)},\"paused_at\":$paused_at,\"rss_source_url\":${quote(feed.source)},\"start_at\":$start_at,\"title\":${quote(feed.title)},\"unwanted_keywords\":${quote(feed.unwanted_keywords)},\"updated_at\":${quote(feed.updated_at)}}"
+}
+
+priv fn rss_item_json(item: RssItem) -> str {
+    let publish_date = rss_opt_json(item.publish_date)
+    let base = "\"detected_date\":${quote(item.detected_date)},\"id\":${item.id},\"processed_at\":${quote(item.processed_at)},\"publish_date\":$publish_date,\"title\":${quote(item.title)}"
+    if item.failed {
+        "{$base,\"failure_reason\":${quote(item.failure_reason)},\"is_failed\":true}"
+    } else {
+        let file = match item.user_file_id {
+            .Some(id) => "$id",
+            .None => "null",
+        }
+        "{$base,\"is_failed\":false,\"user_file_id\":$file}"
+    }
+}
+
+// Operations
+
+priv fn rss_list(w: World) -> Reply {
+    let feeds: Vec<str> = []
+    for feed in w.rss.feeds { feeds.push(rss_feed_json(feed)) }
+    ok("\"feeds\":[${std.text.join(feeds, ",")}]")
+}
+
+priv fn rss_get(w: World, c: Call) -> Reply {
+    let .Some(at) = rss_index(w.rss, c.id) else { return not_found() }
+    ok("\"feed\":${rss_feed_json(w.rss.feeds[at])}")
+}
+
+priv fn rss_create(mut w: World, c: Call) -> Reply fails { Refusal } {
+    let title = rss_form_text(c, "title")
+    if title.trim().is_empty() {
+        return api_error(400, "TITLE_REQUIRED", "Title is required")
+    }
+    let url = rss_form_text(c, "rss_source_url").trim()
+    if url.is_empty() {
+        return api_error(400, "URL_REQUIRED", "URL is required")
+    }
+    if rss_url_error(url) is .Some(error) { return error.clone() }
+    if w.rss.feeds.len() >= RSS_FEED_LIMIT {
+        return api_error(403, "TOO_MANY_RSS_FEEDS", "Too many RSS feeds")
+    }
+    if !rss_active(w) { fail rss_plan_refused() }
+    let parent = rss_parent_dir(mut w, c, title.clone())?
+    let now = time_text(c.now)
+    let delete_old_files = rss_bool(c, "delete_old_files")
+    let dont = rss_bool(c, "dont_process_whole_feed")
+    let id = w.rss.next_id
+    w.rss.next_id += 1
+    let feed = RssFeed {
+        id,
+        title,
+        source: url,
+        parent_dir: parent,
+        delete_old_files,
+        keyword: rss_keyword(c),
+        unwanted_keywords: rss_form_text(c, "unwanted_keywords"),
+        last_fetch: .Some(now.clone()),
+        created_at: now.clone(),
+        updated_at: now.clone(),
+        start_at: if dont { .Some(now) } else { .None },
+    }
+    // The reply comes before the first fetch, and only its times have parts of a second.
+    let exact = exact_time(c.now, c.micros)
+    let shown = RssFeed {
+        last_fetch: .None,
+        created_at: exact.clone(),
+        updated_at: exact.clone(),
+        start_at: if dont { .Some(exact) } else { .None },
+        ..feed.clone()
+    }
+    w.rss.feeds.push(move feed)
+    ok("\"feed\":${rss_feed_json(shown)}")
+}
+
+priv fn rss_update(mut w: World, c: Call) -> Reply fails { Refusal } {
+    let .Some(at) = rss_index(w.rss, c.id) else { return not_found() }
+    if !rss_active(w) { fail rss_plan_refused() }
+    let new_title = if c.form.contains("title") {
+        let text = rss_form_text(c, "title")
+        if text.trim().is_empty() {
+            return api_error(400, "TITLE_REQUIRED", "Title is required")
+        }
+        text
+    } else { w.rss.feeds[at].title.clone() }
+    let new_url = if c.form.contains("rss_source_url") {
+        let text = rss_form_text(c, "rss_source_url").trim()
+        if text.is_empty() {
+            return api_error(400, "URL_REQUIRED", "URL is required")
+        }
+        if rss_url_error(text) is .Some(error) { return error.clone() }
+        text
+    } else { w.rss.feeds[at].source.clone() }
+    let new_parent = if c.form.contains("parent_dir_id") {
+        rss_parent_dir(mut w, c, new_title.clone())?
+    } else { w.rss.feeds[at].parent_dir }
+    // Without a title, an address or a folder the feed keeps its own. Everything else starts again.
+    let start: Option<str> = .None
+    if rss_bool(c, "dont_process_whole_feed") {
+        start = w.rss.feeds[at].start_at.clone()
+        if start.is_none() { start = .Some(time_text(c.now)) }
+    }
+    w.rss.feeds[at].title = new_title
+    w.rss.feeds[at].source = new_url
+    w.rss.feeds[at].parent_dir = new_parent
+    w.rss.feeds[at].start_at = start
+    w.rss.feeds[at].keyword = rss_keyword(c)
+    w.rss.feeds[at].unwanted_keywords = rss_form_text(c, "unwanted_keywords")
+    w.rss.feeds[at].delete_old_files = rss_bool(c, "delete_old_files")
+    w.rss.feeds[at].updated_at = time_text(c.now)
+    ok("")
+}
+
+priv fn rss_pause(mut w: World, c: Call) -> Reply {
+    let .Some(at) = rss_index(w.rss, c.id) else { return not_found() }
+    w.rss.feeds[at].paused = true
+    w.rss.feeds[at].paused_at = .Some(time_text(c.now))
+    ok("")
+}
+
+priv fn rss_resume(mut w: World, c: Call) -> Reply fails { Refusal } {
+    let .Some(at) = rss_index(w.rss, c.id) else { return not_found() }
+    if !rss_active(w) { fail rss_plan_refused() }
+    w.rss.feeds[at].paused = false
+    w.rss.feeds[at].paused_at = .None
+    ok("")
+}
+
+priv fn rss_delete(mut w: World, c: Call) -> Reply {
+    let .Some(at) = rss_index(w.rss, c.id) else { return not_found() }
+    let _ = w.rss.feeds.try_remove(at)
+    ok("")
+}
+
+priv fn rss_items(w: World, c: Call) -> Reply {
+    let .Some(at) = rss_index(w.rss, c.id) else { return not_found() }
+    let feed = w.rss.feeds[at]
+    let items: Vec<str> = []
+    for item in feed.items { items.push(rss_item_json(item)) }
+    ok("\"feed\":${rss_feed_json(feed)},\"items\":[${std.text.join(items, ",")}]")
+}
+
+priv fn rss_clear_log(mut w: World, c: Call) -> Reply {
+    let .Some(at) = rss_index(w.rss, c.id) else { return not_found() }
+    w.rss.feeds[at].items.clear()
+    ok("")
+}
+
+/// Gives an item the file of its transfer. The item can be gone by then.
+pub fn rss_link_file(mut r: Rss, item_id: u64, file: u64) {
+    for feed in mut r.feeds {
+        if rss_item_index(feed, item_id) is .Some(at) { feed.items[at].user_file_id = .Some(file) }
+    }
+}
+
+/// Makes a failed item a processed one and starts its transfer.
+priv fn rss_retry_item(mut w: World, feed_at: u64, item_at: u64, now: i64, micros: i64) {
+    let source = w.rss.feeds[feed_at].source.clone()
+    let name = w.rss.feeds[feed_at].items[item_at].title.clone()
+    let parent = w.rss.feeds[feed_at].parent_dir
+    let item = w.rss.feeds[feed_at].items[item_at].id
+    transfers_start_rss(mut w, item, source, name, parent, now, micros)
+    w.rss.feeds[feed_at].items[item_at].failed = false
+    w.rss.feeds[feed_at].items[item_at].failure_reason = ""
+    w.rss.feeds[feed_at].items[item_at].user_file_id = .None
+    w.rss.feeds[feed_at].items[item_at].processed_at = time_text(now)
+}
+
+priv fn rss_retry(mut w: World, c: Call) -> Reply fails { Refusal } {
+    let .Some(at) = rss_index(w.rss, c.id) else { return not_found() }
+    if !rss_active(w) { fail rss_plan_refused() }
+    let .Some(item_id) = whole_number(c.key.trim()) else { return not_found() }
+    let feed = w.rss.feeds[at]
+    let .Some(item_at) = rss_item_index(feed, item_id) else { return not_found() }
+    if !w.rss.feeds[at].items[item_at].failed { return not_found() }
+    rss_retry_item(mut w, at, item_at, c.now, c.micros)
+    ok("")
+}
+
+priv fn rss_retry_all(mut w: World, c: Call) -> Reply fails { Refusal } {
+    let .Some(at) = rss_index(w.rss, c.id) else { return not_found() }
+    if !rss_active(w) { fail rss_plan_refused() }
+    let i = 0
+    while i < w.rss.feeds[at].items.len() {
+        if w.rss.feeds[at].items[i].failed {
+            rss_retry_item(mut w, at, i, c.now, c.micros)
+        }
+        i += 1
+    }
+    ok("")
+}

@@ -18,6 +18,8 @@ priv struct Situation {
     has_files: bool = false
     /// Each folder comes before the files in it.
     files: Vec<SituationFile> = []
+    has_feeds: bool = false
+    feeds: Vec<SituationFeed> = []
     lost_files: Vec<u64> = []
     multi_audio: bool = false
     /// A JSON array.
@@ -38,6 +40,27 @@ priv struct SituationFile {
     text: Option<str> = .None
     /// JSON with `code`, `name` and `default`.
     language: Option<str> = .None
+}
+
+/// An RSS feed that a situation describes.
+priv struct SituationFeed {
+    id: Option<u64> = .None
+    title: Option<str> = .None
+    url: Option<str> = .None
+    folder: u64 = 0
+    keyword: Option<str> = .None
+    unwanted_keywords: str = ""
+    paused: bool = false
+    error: Option<str> = .None
+    items: Vec<SituationFeedItem> = []
+}
+
+/// One log item of a described feed.
+priv struct SituationFeedItem {
+    id: Option<u64> = .None
+    title: Option<str> = .None
+    failed: Option<str> = .None
+    file: Option<u64> = .None
 }
 
 /// Changes a new world that has the sample files. `raw` is the JSON that a test sent: null, the
@@ -93,6 +116,12 @@ priv fn situation_read(json: str) -> Situation fails { std.json.Bad, SituationRe
                 if !situation_is_null(member.value)? {
                     situation.has_files = true
                     situation_read_files(member.value, 0, mut situation.files)?
+                }
+            }
+            "feeds" => {
+                if !situation_is_null(member.value)? {
+                    situation.has_feeds = true
+                    situation_read_feeds(member.value, mut situation.feeds)?
                 }
             }
             "lost_files" => {
@@ -194,6 +223,103 @@ priv fn situation_read_file(
     if below is .Some(inside) { situation_read_files(inside, id, mut files)? }
 }
 
+priv fn situation_read_feeds(
+    c: std.json.Cursor,
+    mut feeds: Vec<SituationFeed>,
+) fails { std.json.Bad, SituationRefused } {
+    let items = c
+    while items.next_elem()? is .Some(item) {
+        situation_read_feed(item, mut feeds)?
+    }
+}
+
+priv fn situation_read_feed(
+    c: std.json.Cursor,
+    mut feeds: Vec<SituationFeed>,
+) fails { std.json.Bad, SituationRefused } {
+    let feed = SituationFeed {}
+    let below: Option<std.json.Cursor> = .None
+    let seen: Vec<str> = []
+    let members = c
+    while members.next_field()? is .Some(member) {
+        let name = member.key_str()?
+        situation_once(seen, name)?
+        let value = member.value
+        let is_null = situation_is_null(value)?
+        match name {
+            "id" => {
+                if !is_null { feed.id = .Some(situation_number(value, name, SITUATION_LAST_ID)?) }
+            }
+            "title" => { feed.title = .Some(situation_text(value, name)?) }
+            "url" => { feed.url = .Some(situation_text(value, name)?) }
+            "folder" => {
+                if !is_null { feed.folder = situation_number(value, name, std.u64.MAX)? }
+            }
+            "keyword" => {
+                if !is_null { feed.keyword = .Some(situation_text(value, name)?) }
+            }
+            "unwanted_keywords" => {
+                if !is_null { feed.unwanted_keywords = situation_text(value, name)? }
+            }
+            "paused" => { feed.paused = situation_flag(value, name)? }
+            "error" => {
+                if !is_null { feed.error = .Some(situation_text(value, name)?) }
+            }
+            "items" => { if !is_null { below = .Some(value) } }
+            _ => { fail situation_unknown_field(name) }
+        }
+        seen.push(move name)
+    }
+    if feed.title.is_none() { fail SituationRefused { message: "missing field `title`" } }
+    if feed.url.is_none() { fail SituationRefused { message: "missing field `url`" } }
+    if below is .Some(inside) { situation_read_feed_items(inside, mut feed.items)? }
+    feeds.push(move feed)
+}
+
+priv fn situation_read_feed_items(
+    c: std.json.Cursor,
+    mut items: Vec<SituationFeedItem>,
+) fails { std.json.Bad, SituationRefused } {
+    let cursor = c
+    while cursor.next_elem()? is .Some(item) {
+        situation_read_feed_item(item, mut items)?
+    }
+}
+
+priv fn situation_read_feed_item(
+    c: std.json.Cursor,
+    mut items: Vec<SituationFeedItem>,
+) fails { std.json.Bad, SituationRefused } {
+    let item = SituationFeedItem {}
+    let seen: Vec<str> = []
+    let members = c
+    while members.next_field()? is .Some(member) {
+        let name = member.key_str()?
+        situation_once(seen, name)?
+        let value = member.value
+        let is_null = situation_is_null(value)?
+        match name {
+            "id" => {
+                if !is_null { item.id = .Some(situation_number(value, name, SITUATION_LAST_ID)?) }
+            }
+            "title" => { item.title = .Some(situation_text(value, name)?) }
+            "failed" => {
+                if !is_null { item.failed = .Some(situation_text(value, name)?) }
+            }
+            "file" => {
+                if !is_null { item.file = .Some(situation_number(value, name, std.u64.MAX)?) }
+            }
+            _ => { fail situation_unknown_field(name) }
+        }
+        seen.push(move name)
+    }
+    if item.title.is_none() { fail SituationRefused { message: "missing field `title`" } }
+    if item.failed.is_some() && item.file.is_some() {
+        fail SituationRefused { message: "an item cannot have both failed and file" }
+    }
+    items.push(move item)
+}
+
 priv fn situation_read_language(c: std.json.Cursor) -> str fails { std.json.Bad, SituationRefused } {
     let code: Option<str> = .None
     let title: Option<str> = .None
@@ -270,11 +396,116 @@ priv fn situation_apply(
         }
     }
 
+    if situation.has_feeds {
+        situation_replace_feeds(mut w.rss, situation.feeds, w.files)?
+    }
+
     w.faults = faults_from_json(situation.faults)?
     w.lost_files = move lost
     w.multi_audio = situation.multi_audio
     w.account.status = situation.status.clone()
     w.account.days_until_files_are_deleted = situation.days_until_files_are_deleted
+}
+
+/// Puts the feeds of a situation into the world. The sample has none.
+priv fn situation_replace_feeds(
+    mut r: Rss,
+    own: Vec<SituationFeed>,
+    files: Files,
+) fails { SituationRefused } {
+    r.feeds.clear()
+    let taken_feeds: Set<u64> = Set.new()
+    let taken_items: Set<u64> = Set.new()
+    for described in own {
+        if described.id is .Some(id) {
+            if !taken_feeds.insert(id) {
+                fail SituationRefused { message: "two feeds have the ID $id" }
+            }
+            if id >= r.next_id { r.next_id = id + 1 }
+        }
+        for item in described.items {
+            if item.id is .Some(id) {
+                if !taken_items.insert(id) {
+                    fail SituationRefused { message: "two items have the ID $id" }
+                }
+                if id >= r.next_item_id { r.next_item_id = id + 1 }
+            }
+        }
+    }
+    for described in own {
+        let title = described.title.clone() ?? ""
+        let url = described.url.clone() ?? ""
+        let id: u64 = match described.id {
+            .Some(given) => given,
+            .None => {
+                while taken_feeds.contains(r.next_id) { r.next_id += 1 }
+                let made = r.next_id
+                let _ = taken_feeds.insert(made)
+                r.next_id += 1
+                made
+            },
+        }
+        let folder = described.folder
+        let .Some(folder_at) = file_index(files, folder) else {
+            fail SituationRefused { message: "folder $folder is not in the world" }
+        }
+        if files.items[folder_at].kind != "FOLDER" {
+            fail SituationRefused { message: "file $folder is not a folder" }
+        }
+        let items: Vec<RssItem> = []
+        for described_item in described.items {
+            let item_title = described_item.title.clone() ?? ""
+            let item_id: u64 = match described_item.id {
+                .Some(given) => given,
+                .None => {
+                    while taken_items.contains(r.next_item_id) { r.next_item_id += 1 }
+                    let made = r.next_item_id
+                    let _ = taken_items.insert(made)
+                    r.next_item_id += 1
+                    made
+                },
+            }
+            let file: Option<u64> = described_item.file
+            if file is .Some(file_id) {
+                let .Some(file_at) = file_index(files, file_id) else {
+                    fail SituationRefused { message: "file $file_id is not in the world" }
+                }
+                if files.items[file_at].kind == "FOLDER" {
+                    fail SituationRefused { message: "folder $file_id is not a file" }
+                }
+            }
+            let failed = described_item.failed.is_some()
+            let reason = described_item.failed.clone() ?? ""
+            items.push(RssItem {
+                id: item_id,
+                title: item_title,
+                detected_date: SITUATION_DATE.clone(),
+                processed_at: SITUATION_DATE.clone(),
+                publish_date: .None,
+                failed,
+                failure_reason: reason,
+                user_file_id: if failed { .None } else { file },
+            })
+        }
+        r.feeds.push(RssFeed {
+            id,
+            title,
+            source: url,
+            parent_dir: folder,
+            delete_old_files: false,
+            extract: false,
+            keyword: described.keyword.clone(),
+            unwanted_keywords: described.unwanted_keywords.clone(),
+            paused: described.paused,
+            paused_at: if described.paused { .Some(SITUATION_DATE.clone()) } else { .None },
+            last_error: described.error.clone(),
+            last_fetch: .Some(SITUATION_DATE.clone()),
+            created_at: SITUATION_DATE.clone(),
+            updated_at: SITUATION_DATE.clone(),
+            start_at: .None,
+            items,
+        })
+    }
 }
 
 /// Puts the files of a situation in place of the sample. Only the root stays.

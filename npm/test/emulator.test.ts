@@ -24,7 +24,10 @@ const list = (world: World) =>
 test("every world has its own data", async () => {
   await using world = await putilator.openWorld({
     record: true,
-    situation: { files: [{ id: 10, name: "Films", files: [{ id: 11, name: "Tide.mp4" }] }] },
+    situation: {
+      files: [{ id: 10, name: "Films", files: [{ id: 11, name: "Tide.mp4" }] }],
+      feeds: [{ title: "Tides", url: "https://example.com/tides.xml", folder: 10 }],
+    },
   });
   const reply = (await (await list(world)).json()) as { files: Array<{ name: string }> };
   assert.deepEqual(

@@ -48,6 +48,7 @@ a file that it did not make. Outside the folder its rules allow only these chang
 | What | Only |
 | --- | --- |
 | A config key | `putilator-compare` |
+| An RSS feed | Titled `putilator-fixture`. A run stops if one is already there |
 | A public link or an event | Of a file below the folder |
 | A missing event | The ID 2147483647, when every event of the account has a lower one |
 | A login | With the client name `putilator-compare`, and never the login of the account token |

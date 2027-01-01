@@ -58,6 +58,25 @@ Its `files` replace the sample files:
   `{ "code": "en", "name": "English", "default": true }`.
 - `"multi_audio": true` adds both audio tracks to HLS streams.
 
+- `feeds` adds RSS feeds. Only `title` and `url` are required, and the `title` of an
+  item. `folder` and `file` are IDs of this world:
+
+```json
+{
+  "feeds": [
+    { "id": 71, "title": "Linux ISOs", "url": "https://example.com/linux.xml",
+      "folder": 101, "keyword": "fedora", "unwanted_keywords": "beta",
+      "paused": true, "error": "Not found",
+      "items": [
+        { "id": 401, "title": "Fedora", "failed": "Download failed" },
+        { "id": 402, "title": "Ubuntu", "file": 1001 }
+      ] }
+  ]
+}
+```
+
+putilator never fetches a feed. A new one has an empty log.
+
 ## Break replies
 
 `putilator fault --help` lists the effects. Some examples:

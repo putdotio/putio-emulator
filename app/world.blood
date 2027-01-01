@@ -38,6 +38,7 @@ pub struct World {
     pub files: Files = Files {},
     pub transfers: Transfers = Transfers {},
     pub sharing: Sharing = Sharing {},
+    pub rss: Rss = Rss {},
     pub conversions: Conversions = Conversions {},
     pub updates: Updates = Updates {},
     pub uploads: Uploads = Uploads.new(0),

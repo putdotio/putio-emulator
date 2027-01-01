@@ -301,7 +301,6 @@ test "a full disk has nothing left" {
 test "small account answers keep their shape" {
     let w = World {}
     let answers: Vec<(str, str)> = [
-        ("rss.list", r#"{"status":"OK","feeds":[]}"#),
         ("account.ifttt", r#"{"status":"OK","enabled":false}"#),
         ("account.confirmations", r#"{"status":"OK","confirmations":[]}"#),
         ("account.routes", r#"{"status":"OK","routes":[{"description":"Default","hosts":["127.0.0.1:9000"],"name":"default"}]}"#),

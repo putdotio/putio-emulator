@@ -67,14 +67,14 @@ priv fn op_test_access(access: Access) -> u64 {
 }
 
 test "operations keep the evidence of every answer" {
-    assert operations().len() == 120
-    assert op_test_evidence(.Live) == 79
-    assert op_test_evidence(.Documented) == 24
-    assert op_test_evidence(.Assumed) == 17
+    assert operations().len() == 130
+    assert op_test_evidence(.Live) == 86
+    assert op_test_evidence(.Documented) == 25
+    assert op_test_evidence(.Assumed) == 19
 }
 
 test "operations keep who may use them" {
-    assert op_test_access(.Account) == 85
+    assert op_test_access(.Account) == 95
     assert op_test_access(.Media) == 16
     assert op_test_access(.Public) == 14
     assert op_test_access(.Guest) == 3
@@ -210,6 +210,36 @@ test "resolve finds an operation by method and path" {
     assert op_test_name("GET", "") == ""
 }
 
+test "resolve tells fixed words of RSS paths apart from ids" {
+    assert op_test_name("GET", "/v2/rss/list") == "rss.list"
+    assert op_test_name("POST", "/v2/rss/create") == "rss.create"
+    assert op_test_name("GET", "/v2/rss/12") == "rss.get"
+    assert op_test_name("POST", "/v2/rss/12") == "rss.update"
+    assert op_test_name("POST", "/v2/rss/12/pause") == "rss.pause"
+    assert op_test_name("POST", "/v2/rss/12/resume") == "rss.resume"
+    assert op_test_name("POST", "/v2/rss/12/delete") == "rss.delete"
+    assert op_test_name("GET", "/v2/rss/12/items") == "rss.items"
+    assert op_test_name("POST", "/v2/rss/12/clear-log") == "rss.clear-log"
+    assert op_test_name("POST", "/v2/rss/12/items/34/retry") == "rss.items.retry"
+    assert op_test_name("POST", "/v2/rss/12/retry-all") == "rss.retry-all"
+    assert op_test_name("GET", "/v2/rss/create") == ""
+    assert op_test_name("GET", "/v2/rss/abc") == ""
+    assert op_test_name("POST", "/v2/rss/12/items/abc/retry") == "rss.items.retry"
+    assert op_test_name("POST", "/v2/rss/12/items/34/retry-now") == ""
+}
+
+test "resolve reads a second id from the key of the call" {
+    let ops = operations()
+    let .Some(index) = resolve(ops, "POST", "/v2/rss/12/items/34/retry") else {
+        assert false
+        return
+    }
+    let c = Call { method: "POST", path: "/v2/rss/12/items/34/retry" }
+    bind_path(mut c, ops[index])
+    assert c.operation == "rss.items.retry"
+    assert c.id == 12 && c.key == "34"
+}
+
 test "resolve keeps both spellings of apps and sessions" {
     assert op_test_name("GET", "/v2/oauth/grants/") == "auth.apps"
     assert op_test_name("GET", "/v2/oauth/grants") == "auth.apps.short-path"
@@ -280,6 +310,8 @@ test "operations_json tells every kind of option apart" {
     assert op_test_json("files.upload").contains(r#""form":{"file":"file","filename":"text","parent_id":"number"}"#)
     assert op_test_json("files.next").contains(r#""file_type":{"one_of":["FOLDER","FILE","AUDIO","VIDEO","IMAGE","ARCHIVE","PDF","TEXT","SWF"]}"#)
     assert op_test_json("account.settings.save").contains(r#""theme":{"one_of":["dark","light","auto"]}"#)
+    assert op_test_json("rss.create").contains(r#""form":{"delete_old_files":"text","dont_process_whole_feed":"text","keyword":"text","parent_dir_id":"text","rss_source_url":"text","title":"text","unwanted_keywords":"text"}"#)
+    assert op_test_json("rss.update").contains(r#""path":"/v2/rss/{id}""#)
 }
 
 test "every operation has a handler" {

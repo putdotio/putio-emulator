@@ -16,6 +16,7 @@ priv fn setup_world(mut w: World, options: str, life: u64) -> str {
     w.options = options.clone()
     w.files = sample_files()
     w.sharing = sample_sharing()
+    w.rss = sample_rss()
     w.uploads = Uploads.new(life)
     let error = apply_situation(mut w, fields.get("situation") ?? "{}")
     if !error.is_empty() { return error }

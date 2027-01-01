@@ -66,6 +66,7 @@ pub enum Area {
     Transfers
     Updates
     Sharing
+    Rss
 }
 
 /// One request that putilator answers.
@@ -98,6 +99,7 @@ pub fn operations() -> Vec<Operation> {
     op_register(mut ops, .Files, op_area_trash())
     op_register(mut ops, .Transfers, op_area_history())
     op_register(mut ops, .Sharing, op_area_sharing())
+    op_register(mut ops, .Rss, op_area_rss())
     ops
 }
 
@@ -451,7 +453,6 @@ priv fn op_area_account() -> Vec<Operation> {
         op_entry("account.routes", "GET", "/v2/tunnel/routes", .Account, .Live, [], []),
         op_entry("account.plan", "GET", "/v2/payment/info", .Account, .Live, [], []),
         op_entry("account.ifttt", "GET", "/v2/ifttt-client/status", .Account, .Live, [], []),
-        op_entry("rss.list", "GET", "/v2/rss/list", .Account, .Live, [], []),
         op_entry("account.clear", "POST", "/v2/account/clear", .Account, .Assumed, [], op_cleared()),
         op_entry("config", "GET", "/v2/config", .Account, .Live, [], []),
         op_entry("config.save", "PUT", "/v2/config", .Account, .Documented, [], [op_option("config", .Text)]),
@@ -750,5 +751,33 @@ priv fn op_area_sharing() -> Vec<Operation> {
             [],
         ),
         op_entry("sharing.public.url", "GET", "/v2/public_share/files/{id}/url", .Guest, .Live, [], []),
+    ]
+}
+
+priv fn op_rss_params() -> Vec<OperationOption> {
+    [
+        op_option("delete_old_files", .Text),
+        op_option("dont_process_whole_feed", .Text),
+        op_option("keyword", .Text),
+        op_option("parent_dir_id", .Text),
+        op_option("rss_source_url", .Text),
+        op_option("title", .Text),
+        op_option("unwanted_keywords", .Text),
+    ]
+}
+
+priv fn op_area_rss() -> Vec<Operation> {
+    [
+        op_entry("rss.list", "GET", "/v2/rss/list", .Account, .Live, [], []),
+        op_entry("rss.create", "POST", "/v2/rss/create", .Account, .Live, [], op_rss_params()),
+        op_entry("rss.get", "GET", "/v2/rss/{id}", .Account, .Live, [], []),
+        op_entry("rss.update", "POST", "/v2/rss/{id}", .Account, .Live, [], op_rss_params()),
+        op_entry("rss.pause", "POST", "/v2/rss/{id}/pause", .Account, .Live, [], []),
+        op_entry("rss.resume", "POST", "/v2/rss/{id}/resume", .Account, .Live, [], []),
+        op_entry("rss.delete", "POST", "/v2/rss/{id}/delete", .Account, .Live, [], []),
+        op_entry("rss.items", "GET", "/v2/rss/{id}/items", .Account, .Documented, [], []),
+        op_entry("rss.clear-log", "POST", "/v2/rss/{id}/clear-log", .Account, .Live, [], []),
+        op_entry("rss.items.retry", "POST", "/v2/rss/{id}/items/{item}/retry", .Account, .Assumed, [], []),
+        op_entry("rss.retry-all", "POST", "/v2/rss/{id}/retry-all", .Account, .Assumed, [], []),
     ]
 }
