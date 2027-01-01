@@ -1,4 +1,4 @@
-// Packs the archives of a release for npm.
+// Packs the archives of a release into one npm package.
 // This is the only npm-specific JavaScript boundary: archives and byte scans go
 // through the prebuilt Blood helper named by PUTILATOR_ARCHIVE.
 import { execFileSync } from 'node:child_process'
@@ -9,11 +9,11 @@ import {
 import { extname, isAbsolute, join, resolve } from 'node:path'
 
 const NAME = '@putdotio/emulator'
-const MAIN = 'emulator'
+const PACKAGE = 'package.tgz'
 const BUNDLED = 'BUNDLED-LICENSES.txt'
-const SHARED = ['homepage', 'bugs', 'license', 'author', 'repository', 'publishConfig']
 const PROGRAM = 'putilator'
 const LICENSE = 'LICENSE'
+const LIBRARIES = 'LIBRARY-LICENSES.txt'
 const SYSTEMS = [
   { name: 'macos-arm64', npm: 'darwin-arm64' },
   { name: 'linux-arm64', npm: 'linux-arm64' },
@@ -57,58 +57,40 @@ function scan(name, file) {
   output(helper(), ['scan', name, file], process.cwd())
 }
 
-/**
- * Writes one package for each system and one that picks between them. The build
- * of `npm/` has to be there. The last package needs the others.
- */
-export function packPackages(root, version, folder) {
-  const packages = join(folder, 'npm')
-  if (existsSync(packages)) throw new Error(`${packages} exists already`)
+/** Writes one package with the programs of all systems. The build of `npm/` has to be there. */
+export function packPackage(root, version, folder) {
+  const work = join(folder, 'npm')
+  if (existsSync(work)) throw new Error(`${work} exists already`)
   try {
-    return writePackages(root, version, folder, packages)
+    const from = join(work, 'package')
+    writeMain(root, version, from)
+    for (const system of SYSTEMS) writeProgram(root, version, system, folder, work, from)
+    const env = { npm_config_cache: join(work, 'cache'), npm_config_offline: 'true' }
+    const args = ['pack', '--silent', '--ignore-scripts', '--pack-destination', '..']
+    const made = output('npm', args, from, env).trim()
+    const file = join(work, PACKAGE)
+    renameSync(join(work, made), file)
+    for (const name of ['archives', 'cache']) rmSync(join(work, name), { recursive: true, force: true })
+    return file
   } catch (error) {
-    // A part of the packages would only stop the next try.
-    rmSync(packages, { recursive: true, force: true })
+    // A part of the package would only stop the next try.
+    rmSync(work, { recursive: true, force: true })
     throw error
   }
 }
 
-function writePackages(root, version, folder, packages) {
-  const shared = readJson(join(root, 'npm/package.json'))
-  for (const system of SYSTEMS) {
-    writeSystem(root, shared, version, system, packages, folder)
-  }
-  writeMain(root, shared, version, join(packages, MAIN))
-  const env = { npm_config_cache: join(packages, 'cache'), npm_config_offline: 'true' }
-  const files = [...SYSTEMS.map(system => system.npm), MAIN].map(name => {
-    const from = join(packages, name)
-    for (const entry of readdirSync(from, { withFileTypes: true })) {
-      const file = join(from, entry.name)
-      if (entry.isFile() && entry.name !== PROGRAM) scan(file, file)
-    }
-    const args = ['pack', '--silent', '--ignore-scripts', '--pack-destination', '..']
-    const made = output('npm', args, from, env).trim()
-    const file = join(packages, `${name}.tgz`)
-    renameSync(join(packages, made), file)
-    return file
-  })
-  rmSync(join(packages, 'cache'), { recursive: true, force: true })
-  return files
-}
-
-/** Installs the packages of this system in an empty folder and uses them there. */
-export function checkPackages(version, folder, native = `${process.platform}-${process.arch}`) {
-  const packages = realpathSync(join(folder, 'npm'))
+/** Installs the package in an empty folder and uses it there. */
+export function checkPackage(version, folder, native = `${process.platform}-${process.arch}`) {
+  const work = realpathSync(join(folder, 'npm'))
   const system = SYSTEMS.find(system => system.npm === native)
-  if (!system) throw new Error('no package for this system')
-  const empty = mkdtempSync(join(packages, 'installed-'))
+  if (!system) throw new Error('no program for this system')
+  const empty = mkdtempSync(join(work, 'installed-'))
   try {
     writeFileSync(join(empty, 'package.json'), '{ "type": "module" }')
-    // Nothing here asks the registry: the packages are not there yet.
+    // Nothing here asks the registry.
     const env = { npm_config_cache: join(empty, 'cache'), npm_config_offline: 'true' }
-    const files = [system.npm, MAIN].map(name => join(packages, `${name}.tgz`))
     const install = ['install', '--silent', '--no-audit', '--no-fund', '--ignore-scripts']
-    output('npm', [...install, ...files], empty, env)
+    output('npm', [...install, join(work, PACKAGE)], empty, env)
     const shown = output('npx', ['--no-install', PROGRAM, '--version'], empty, env).trim()
     if (shown !== `${PROGRAM} ${version}`) throw new Error(`the installed ${PROGRAM} is ${shown}`)
     writeFileSync(join(empty, 'use.js'), `import { startPutilator } from '${NAME}';
@@ -126,28 +108,21 @@ export function checkPackages(version, folder, native = `${process.platform}-${p
   return system
 }
 
-function writeSystem(root, shared, version, system, packages, folder) {
-  const [os, cpu] = system.npm.split('-')
-  const name = `${NAME}-${system.npm}`
-  const destination = join(packages, system.npm)
-  unpack(root, system, version, folder, destination)
-  chmodSync(join(destination, PROGRAM), 0o755)
-  writeFileSync(join(destination, 'README.md'), `# ${name}\n\nInstall [${NAME}](https://www.npmjs.com/package/${NAME}). It picks the program for your system.\n`)
-  writePackage(destination, {
-    name,
-    version,
-    description: `The program of ${NAME} for ${system.npm}`,
-    ...Object.fromEntries(SHARED.map(key => [key, shared[key]])),
-    os: [os],
-    cpu: [cpu],
-    preferUnplugged: true,
-  })
+function writeProgram(root, version, system, folder, work, from) {
+  const opened = join(work, 'archives', system.npm)
+  unpack(root, system, version, folder, opened)
+  const destination = join(from, 'programs', system.npm)
+  mkdirSync(destination, { recursive: true })
+  for (const [name, mode] of [[PROGRAM, 0o755], [LIBRARIES, 0o644]]) {
+    copyFileSync(join(opened, name), join(destination, name))
+    chmodSync(join(destination, name), mode)
+  }
 }
 
-function writeMain(root, shared, version, folder) {
+function writeMain(root, version, folder) {
   const source = join(root, 'npm')
   const build = join(source, 'dist')
-  const { devDependencies: _, scripts: __, ...content } = shared
+  const { devDependencies: _, scripts: __, ...content } = readJson(join(source, 'package.json'))
   if (!content.bin?.[PROGRAM]) throw new Error(`npm/package.json misses the command ${PROGRAM}`)
   if (!existsSync(build)) throw new Error('build npm/ first')
   mkdirSync(join(folder, 'dist'), { recursive: true })
@@ -160,14 +135,11 @@ function writeMain(root, shared, version, folder) {
   copyFileSync(join(source, 'README.md'), join(folder, 'README.md'))
   copyFileSync(join(root, LICENSE), join(folder, LICENSE))
   writeFileSync(join(folder, BUNDLED), bundled(source))
-  writePackage(folder, {
-    ...content,
-    version,
-    optionalDependencies: Object.fromEntries(
-      SYSTEMS.map(system => [`${NAME}-${system.npm}`, version]),
-    ),
-    files: [...content.files, BUNDLED],
-  })
+  writePackage(folder, { ...content, version })
+  for (const entry of readdirSync(folder, { withFileTypes: true })) {
+    const file = join(folder, entry.name)
+    if (entry.isFile()) scan(file, file)
+  }
 }
 
 /** The license of every library inside the built files. */

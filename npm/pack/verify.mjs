@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import {
-  copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync,
+  copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync,
+  statSync, writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { test } from 'node:test'
 
-import { checkPackages, library, packPackages } from './npm.mjs'
+import { checkPackage, library, packPackage } from './npm.mjs'
 
 const VERSION = '1.2.3'
 const REPOSITORY = resolve(import.meta.dirname, '../..')
@@ -23,10 +24,10 @@ const BIN = `#!/usr/bin/env node
 import { basename } from 'node:path'
 console.log(basename(process.argv[1]) + ' ${VERSION}')
 `
-const INDEX = `import { createServer } from 'node:http'
-import { createRequire } from 'node:module'
+const INDEX = `import { accessSync, constants } from 'node:fs'
+import { createServer } from 'node:http'
 export const startPutilator = async () => {
-  createRequire(import.meta.url).resolve('@putdotio/emulator-' + process.platform + '-' + process.arch + '/putilator')
+  accessSync(new URL('../programs/' + process.platform + '-' + process.arch + '/putilator', import.meta.url), constants.X_OK)
   const log = []
   const server = createServer((_, reply) => { log.push({ status: 200 }); reply.end() })
   await new Promise(done => server.listen(0, '127.0.0.1', done))
@@ -76,7 +77,8 @@ function release(t, { bin = { putilator: 'dist/bin.js' }, index = INDEX } = {}) 
   json('npm/package.json', {
     name: '@putdotio/emulator', version: '0.0.0', license: 'MIT', type: 'module', bin,
     homepage: 'https://example.com', bugs: {}, author: 'Robin', repository: {},
-    publishConfig: { access: 'public' }, exports: { '.': './dist/index.js' }, files: ['dist/*.js'],
+    publishConfig: { access: 'public' }, exports: { '.': './dist/index.js' },
+    files: ['dist/*.js', 'programs', 'BUNDLED-LICENSES.txt'],
     scripts: { prepack: 'exit 1' }, devDependencies: { effect: '1' },
   })
   write(root, 'npm/README.md', 'Read me')
@@ -98,60 +100,54 @@ test('release::npm::finds_the_library_of_a_built_file', () => {
   }
 })
 
-test('the packages keep their names, and the last one installs the command', t => {
+test('one package has the program of every archive and installs the command', t => {
   const { root, folder } = release(t)
-  const files = packPackages(root, VERSION, folder)
-  assert.deepEqual(
-    files.map(file => file.slice(join(folder, 'npm/').length)),
-    ['darwin-arm64.tgz', 'linux-arm64.tgz', 'linux-x64.tgz', 'emulator.tgz'],
-  )
-  const packages = files.map(file => {
-    const open = temporary(t)
-    output('tar', ['-xzf', file, '--strip-components=1'], open)
-    return { open, content: JSON.parse(readFileSync(join(open, 'package.json'), 'utf8')) }
-  })
-  for (const [index, system] of SYSTEMS.entries()) {
+  const file = packPackage(root, VERSION, folder)
+  assert.equal(file, join(folder, 'npm/package.tgz'))
+  const open = temporary(t)
+  output('tar', ['-xzf', file, '--strip-components=1'], open)
+  const content = JSON.parse(readFileSync(join(open, 'package.json'), 'utf8'))
+  assert.deepEqual(readdirSync(join(open, 'programs')).sort(), SYSTEMS.map(({ npm }) => npm).sort())
+  for (const system of SYSTEMS) {
     const name = `putilator-${VERSION}-${system.name}`
     const source = temporary(t)
     output('tar', ['-xzf', join(folder, `${name}.tar.gz`)], source)
-    for (const file of [PROGRAM, 'LICENSE', 'LIBRARY-LICENSES.txt']) {
-      const original = readFileSync(join(source, name, file))
-      assert.ok(readFileSync(join(packages[index].open, file)).equals(original), `${name}/${file}`)
+    const programs = join('programs', system.npm)
+    for (const [original, packed] of [
+      [PROGRAM, join(programs, PROGRAM)],
+      ['LIBRARY-LICENSES.txt', join(programs, 'LIBRARY-LICENSES.txt')],
+      ['LICENSE', 'LICENSE'],
+    ]) {
+      const expected = readFileSync(join(source, name, original))
+      assert.ok(readFileSync(join(open, packed)).equals(expected), `${name}/${original}`)
     }
+    assert.equal(statSync(join(open, programs, PROGRAM)).mode & 0o111, 0o111, name)
   }
-  const [mac, , , main] = packages
-  assert.equal(mac.content.name, '@putdotio/emulator-darwin-arm64')
-  assert.deepEqual([mac.content.os, mac.content.cpu], [['darwin'], ['arm64']])
-  assert.ok(readFileSync(join(mac.open, 'LIBRARY-LICENSES.txt'), 'utf8').includes('- Blood\n'))
-  assert.equal(main.content.name, '@putdotio/emulator')
-  assert.equal(main.content.version, VERSION)
-  assert.deepEqual(main.content.optionalDependencies, {
-    '@putdotio/emulator-darwin-arm64': VERSION,
-    '@putdotio/emulator-linux-arm64': VERSION,
-    '@putdotio/emulator-linux-x64': VERSION,
-  })
-  assert.equal(main.content.scripts, undefined)
-  assert.equal(main.content.devDependencies, undefined)
-  assert.ok(readFileSync(join(main.open, 'BUNDLED-LICENSES.txt'), 'utf8').endsWith('- @a/b\n\nText of b\n'))
+  const libraries = readFileSync(join(open, 'programs/darwin-arm64/LIBRARY-LICENSES.txt'), 'utf8')
+  assert.ok(libraries.includes('- Blood\n'))
+  assert.equal(content.name, '@putdotio/emulator')
+  assert.equal(content.version, VERSION)
+  for (const key of ['scripts', 'devDependencies', 'optionalDependencies']) {
+    assert.equal(content[key], undefined, key)
+  }
+  assert.ok(readFileSync(join(open, 'BUNDLED-LICENSES.txt'), 'utf8').endsWith('- @a/b\n\nText of b\n'))
   const native = `${process.platform}-${process.arch}`
-  assert.equal(checkPackages(VERSION, folder).npm, native)
-  assert.throws(() => checkPackages('1.2.4', folder), /the installed putilator is putilator 1\.2\.3/)
-  assert.throws(() => checkPackages(VERSION, folder, 'win32-x64'), /no package for this system/)
-  assert.throws(() => packPackages(root, VERSION, folder), /exists already/)
+  assert.equal(checkPackage(VERSION, folder).npm, native)
+  assert.throws(() => checkPackage('1.2.4', folder), /the installed putilator is putilator 1\.2\.3/)
+  assert.throws(() => checkPackage(VERSION, folder, 'win32-x64'), /no program for this system/)
+  assert.throws(() => packPackage(root, VERSION, folder), /exists already/)
 })
 
-test('release::npm::the command packs and checks the packages from the checkout root', t => {
+test('release::npm::the command packs and checks the package from the checkout root', t => {
   const { root, folder } = release(t)
   mkdirSync(join(root, 'npm/pack'), { recursive: true })
   for (const name of ['main.mjs', 'npm.mjs']) {
     copyFileSync(join(REPOSITORY, 'npm/pack', name), join(root, 'npm/pack', name))
   }
   const printed = output(process.execPath, ['npm/pack/main.mjs', VERSION, folder], root)
-  const files = ['darwin-arm64', 'linux-arm64', 'linux-x64', 'emulator']
-    .map(name => join(folder, 'npm', `${name}.tgz`))
   const native = `${process.platform}-${process.arch}`
   const system = SYSTEMS.find(system => system.npm === native).name
-  assert.equal(printed, `${files.join('\n')}\nThe packages of ${system} work\n`)
+  assert.equal(printed, `${join(folder, 'npm/package.tgz')}\nThe package works on ${system}\n`)
 })
 
 test('packs again after an archive was missing', t => {
@@ -159,16 +155,16 @@ test('packs again after an archive was missing', t => {
   for (const { name } of SYSTEMS) {
     const archive = join(folder, `putilator-${VERSION}-${name}.tar.gz`)
     renameSync(archive, `${archive}.away`)
-    assert.throws(() => packPackages(root, VERSION, folder), new RegExp(`${name}.*`))
+    assert.throws(() => packPackage(root, VERSION, folder), new RegExp(`${name}.*`))
     assert.ok(!existsSync(join(folder, 'npm')), name)
     renameSync(`${archive}.away`, archive)
   }
-  assert.equal(packPackages(root, VERSION, folder).length, 4)
+  assert.ok(existsSync(packPackage(root, VERSION, folder)))
 })
 
 test('stops a package that misses a command or shows something private', t => {
   const old = release(t, { bin: { other: 'dist/bin.js' } })
-  assert.throws(() => packPackages(old.root, VERSION, old.folder), /misses the command putilator/)
+  assert.throws(() => packPackage(old.root, VERSION, old.folder), /misses the command putilator/)
   const open = release(t, { index: '// /home/robin/npm/src/index.ts' })
-  assert.throws(() => packPackages(open.root, VERSION, open.folder), /a home folder/)
+  assert.throws(() => packPackage(open.root, VERSION, open.folder), /a home folder/)
 })
