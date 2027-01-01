@@ -164,11 +164,6 @@ priv fn conv_no_copy(status: u16) -> MediaRefusal {
     .Plain { status, kind: "MP4_NOT_FOUND", message: "mp4 not found" }
 }
 
-/// The bytes of a finished copy. A guest of a public link gets the same ones.
-pub fn mp4_copy_reply(w: World, c: Call) -> Reply {
-    conv_stream(w, c) catch { e => media_refusal(e) }
-}
-
 priv fn conv_stream(w: World, c: Call) -> Reply fails { MediaRefusal } {
     let at = conv_completed_file(w, c.id, 404)?
     media_content("video/mp4", asset_bytes("counter.mp4"), "${media_stem(w.files.items[at].name)}.mp4")

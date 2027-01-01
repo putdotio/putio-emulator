@@ -46,18 +46,6 @@ pub enum Evidence {
     Assumed
 }
 
-/// The spelling of an access rule in the operation list.
-priv fn access_wire(access: Access) -> str {
-    match access {
-        .Public => "public"
-        .Account => "account"
-        .Media => "media"
-        .Subtitle => "subtitle"
-        .Guest => "guest"
-        .Torrent => "torrent"
-    }
-}
-
 /// The spelling of evidence in the operation list.
 pub fn evidence_wire(evidence: Evidence) -> str {
     match evidence {

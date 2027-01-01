@@ -82,13 +82,7 @@ test "operations keep who may use them" {
     assert op_test_access(.Torrent) == 1
 }
 
-test "operations spell access and evidence the same way on the wire" {
-    assert access_wire(.Public) == "public"
-    assert access_wire(.Account) == "account"
-    assert access_wire(.Media) == "media"
-    assert access_wire(.Subtitle) == "subtitle"
-    assert access_wire(.Guest) == "guest"
-    assert access_wire(.Torrent) == "torrent"
+test "operations spell evidence the same way on the wire" {
     assert evidence_wire(.Live) == "live"
     assert evidence_wire(.Documented) == "documented"
     assert evidence_wire(.Assumed) == "assumed"
