@@ -1,13 +1,13 @@
 # compare
 
-Asks two sides every question of the comparison and lists each field that differs. [`capture`](capture)
-asks, with Node.js 24 or newer and no packages. The rest compares, in
-[Blood](https://github.com/anomalyco/blood) 0.0.29.
+Asks two sides every question of the comparison and lists each field that differs. [`ask`](ask) asks.
+The rest compares. Both are in [Blood](https://github.com/anomalyco/blood). [`capture`](capture) is the
+Node.js version that `ask` replaces. The gate still runs its tests until it is removed.
 
 | Command | Sides | Reaches put.io |
 | --- | --- | --- |
-| `capture/main.mjs` | Two local emulators | Never |
-| `capture/live.mjs` | put.io and a local emulator | Only when an operator starts it with `--ask-put.io` and a token |
+| [`ask/local`](ask/local) | Two local emulators | Never: it has no TLS, and its code refuses every other host |
+| [`ask/live`](ask/live) | put.io and a local emulator | Only when an operator starts it with `--ask-put.io` and a token |
 | The comparison itself | Two files, or standard input | Never: [`package.blood`](package.blood) gives it no network access |
 
 These are tools of this repository. The emulator does not have them.
@@ -18,16 +18,20 @@ These are tools of this repository. The emulator does not have them.
 blood check && blood lint && blood test
 blood run -- examples/live.json examples/putemu.json
 blood build compare.main --release -o "$COMPARE"
-PUTEMU="$PUTEMU" COMPARE="$COMPARE" node --test capture/*.test.mjs
+cd ask
+blood pkg fetch
+blood check && blood lint && PUTEMU="$PUTEMU" blood test --release
+blood build local.main --release -o "$ASK_LOCAL"
+blood build live.main --release -o "$ASK_LIVE"
 ```
 
-`PUTEMU` and `COMPARE` are absolute paths of the two built programs. The tests use emulators on this
-machine and made-up tokens. A function takes the place of put.io, so no test can reach it.
+Each variable is the absolute path of a program. Start the tests in `ask`. They use emulators on this
+machine and made-up tokens. A layer takes the place of put.io, so no test can reach it.
 
 ## Compare two local emulators
 
 ```sh
-node capture/main.mjs "$PUTEMU" "$FOLDER"
+"$ASK_LOCAL" "$PUTEMU" "$FOLDER"
 "$COMPARE" "$FOLDER/live.json" "$FOLDER/putemu.json"
 ```
 
@@ -43,33 +47,36 @@ name or port of the run. An existing file is never replaced. Do not commit a cap
 It keeps copies of the sample files in a folder named `putemu-fixture` and changes nothing else in the
 account. It stops when that folder holds a file that it did not make.
 
-Build both programs first. Use a secret manager to provide `PUTIO_TEST_TOKEN` only to
+Build the three programs first. Use a secret manager to provide `PUTIO_TEST_TOKEN` only to
 this command. Keep the value out of shell history and build environments.
 
 ```sh
-node capture/live.mjs --ask-put.io "$PUTEMU" "$COMPARE"
+"$ASK_LIVE" --ask-put.io "$PUTEMU" "$COMPARE"
 ```
 
-- It is off without the switch and the token. It refuses to run in CI, and with a variable or an option
-  of Node.js that can print a request or weaken TLS.
-- It tries `COMPARE` with the example files before the first request.
-- It sends only the requests in [`guard.mjs`](capture/guard.mjs), only to put.io over TLS, and follows no
-  redirect. Storage hosts never get the token of the account.
+- It is off without the switch and the token. It refuses to run in CI, and with a variable that is for
+  saving keys or trusting other certificates.
+- It tries `COMPARE` with a made-up example before the first request.
+- It sends only the requests of `cap_rules` in [`capture.blood`](ask/capture/capture.blood), only to put.io,
+  and follows no redirect. Storage hosts never get the token of the account.
+- It needs TLS 1.3 and trusts the certificates of this machine. Blood has not had its TLS audited, so use
+  an account that holds nothing of value.
 - Before each change it asks the account where the file is, and refuses one that is not below the folder.
 - The emulator gets the sort order of the account, never the other way around.
 - `putemu` and `COMPARE` get no variable of yours. Replies stay in memory: `COMPARE` reads them through a
   pipe, with made-up tokens and a made-up user name. No file gets them.
 - It prints no live value, also not in an error.
 
-A run that stopped early leaves its files in the folder, and the next run goes on with them. After you
-change or remove a sample file, move the old one out of the folder by hand.
+Ctrl-C ends it: put.io gets no other request. A run that stopped early leaves its files in the folder,
+and the next run goes on with them. After you change or remove a sample file, move the old one out of
+the folder by hand.
 
 ## Result
 
 | Exit code | Meaning |
 | --- | --- |
 | 0 | No new difference, and nothing unproven |
-| 1 | A new difference, an unproven claim or a request that `putemu` did not know. `capture/main.mjs` also uses it for a failure |
+| 1 | A new difference, an unproven claim or a request that `putemu` did not know. `ask/local` also uses it for a failure |
 | 2 | The sides were not compared |
 
 The report has the place of a difference and how it differs, never a value of either side. A label, a
@@ -81,8 +88,8 @@ and never calls them proven. An error, or a reply that a known difference covers
 
 ## Add a question
 
-1. Ask it in its area in [`areas.mjs`](capture/areas.mjs).
-2. Put a new request in [`guard.mjs`](capture/guard.mjs), with every file that it changes.
+1. Ask it in its area in [`capture.blood`](ask/capture/capture.blood).
+2. Put a new request in `cap_rules` there, with every file that it changes.
 3. When only a part of the reply counts, give its label that part in
    [`question.blood`](question.blood). A label that is not there compares the whole reply.
 4. A difference that stays, or an option that no question sends, goes into

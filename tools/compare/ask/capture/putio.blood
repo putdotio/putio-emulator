@@ -1,10 +1,10 @@
-namespace capture_cli
+namespace capture
 
 pub const PUT_IO: str = "https://api.put.io"
 pub const PUT_IO_UPLOADS: str = "https://upload.put.io"
 
-/// The only way to put.io. This package cannot open a TLS connection, and its program provides
-/// `PutIo.Never`. Only the program in `../live` has another one.
+/// The only way to put.io. This package cannot open a TLS connection, and `../local`
+/// provides `PutIo.Never`. Only `../live` has another one.
 pub shareable service PutIo {
     /// Sends one request over TLS and follows no redirect. An error never has the path: it can hold a token.
     fn request(method: str, host: str, path: str, headers: Vec<(str, str)>, body: [u8]) -> CapReply fails { Failed }

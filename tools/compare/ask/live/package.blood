@@ -1,0 +1,14 @@
+Package {
+    name: "live"
+    entry: "live.main"
+    // Only this package can open a TLS connection. `capture` has the rules of what goes through it.
+    caps: [.Env, .Fs, .Stdio, .Net, .Process, .Clock, .Random, .Scheduler]
+    test_caps: [.Env, .Fs, .Stdio, .Net, .Process, .Clock, .Random, .Scheduler]
+    ffi: Ffi {}
+    deps: [
+        Dep { name: "capture", source: .Path { path: "../capture" }, caps: [.Env, .Fs, .Stdio, .Net, .Process, .Clock, .Scheduler] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "tls", source: .Blood, caps: [.Fs] }
+        Dep { name: "tls.awslc", source: .Blood, caps: [.Fs, .Random], allow_ffi: true }
+    ]
+}

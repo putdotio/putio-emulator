@@ -1,6 +1,6 @@
 /// live.blood against a made-up put.io. It is an emulator on this machine behind a layer that takes the
 /// place of TLS: no test here can open a connection to another host, and every token is made up.
-namespace capture_cli
+namespace capture
 
 const FAKE_TOKEN: str = "made-up-secret-account"
 const FAKE_DOWNLOAD: str = "made-up-secret-download"
@@ -209,7 +209,7 @@ priv fn live_operate(account: FakeAccount, plan: FakePlan, folder: str, args: Ve
         }
     }
     let text = "${seen.out}${seen.err}"
-    for secret in [FAKE_TOKEN, FAKE_DOWNLOAD, FAKE_USER, "robin@example.com", account.token.clone(), account.download.clone()] {
+    for secret in [FAKE_TOKEN, FAKE_DOWNLOAD, FAKE_USER, "robin@example.com", "111222333444", account.token.clone(), account.download.clone()] {
         if text.contains(secret) { fail Failed { message: "the output has a live value" } }
     }
     if !seen.broken.is_empty() { fail Failed { message: seen.broken.clone() } }
@@ -345,15 +345,34 @@ test "live compares through a pipe, takes over the sort order and changes only i
             let hosts: Vec<str> = []
             for one in seen.asked {
                 cap_add_str(mut hosts, one.host)
+                let uploads = one.path.starts_with(CAP_UPLOAD) || one.path.starts_with(CAP_TUS)
+                live_expect(uploads == (one.host == "upload.put.io"), "${one.method} went to ${one.host}")?
                 live_expect(!one.path.starts_with("/v2/account/settings") || one.method == "GET", "the settings changed")?
             }
             live_expect(hosts.len() == 3, "${hosts.len()} hosts")?
 
-            // The second run finds the folder of the first one.
-            let real = cap_test_build_compare(folder)?
-            let again = live_operate(account, .Plain, folder, [LIVE_SWITCH.clone(), binary.clone(), real], [])?
-            live_expect(again.code == 0, live_seen_text(again))?
-            live_expect(again.out.contains("0 new differences, 0 unproven\nLive side put.io, putemu side synthetic"), again.out)?
+        })?
+    }
+}
+
+test "live and the real comparison find no difference, also when the folder is there already" {
+    provide { LiveHost } {
+        live_with_fake(|account, binary, folder| {
+            let source_world = cap_test_start(binary)?
+            defer cap_stop(move source_world)
+            provide { PutIo.Fake(account, .Plain) } {
+                let source = cap_side_open(source_world)?
+                let side = CapSide { live: true, base: PUT_IO, port: 443, token: FAKE_TOKEN }
+                cap_side_enter(mut side)?
+                cap_copy(mut source, mut side)?
+            }
+            let compare = cap_test_build_compare(folder)?
+            let seen = live_operate(account, .Plain, folder, [LIVE_SWITCH.clone(), binary.clone(), compare], [])?
+            live_expect(seen.code == 0, live_seen_text(seen))?
+            live_expect(seen.out.contains("0 new differences, 0 unproven\nLive side put.io, putemu side synthetic"), seen.out)?
+            for one in seen.asked {
+                live_expect(!one.path.starts_with(CAP_CREATE_FOLDER) || one.form != "name=$CAP_FOLDER&parent_id=0", "it made the folder again")?
+            }
         })?
     }
 }
@@ -365,6 +384,30 @@ test "live shows nothing that a broken comparison says" {
             let seen = live_operate(account, .Plain, folder, [LIVE_SWITCH.clone(), binary.clone(), compare], [])?
             live_expect(live_seen_text(seen) == "2 live: $LIVE_UNFINISHED", "it said more")?
         })?
+    }
+}
+
+test "only a reason of the comparison itself comes through, and only with its exit code" {
+    provide { LiveHost } {
+        let folder = std.r#test.TempDir.with_prefix("putemu-live-")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let run = cap_run_new()?
+        defer cap_run_close(move run)
+        let cases: Vec<(str, str)> = [
+            ("echo 'compare: a reason' >&2; exit 2", "compare: a reason"),
+            ("echo 'a live value' >&2; exit 2", LIVE_UNFINISHED),
+            ("echo 'compare: a live value' >&2; exit 3", LIVE_UNFINISHED),
+            ("printf 'compare: a reason\\na live value\\n' >&2; exit 2", LIVE_UNFINISHED),
+        ]
+        for i in 0..cases.len() {
+            let one = cases[i].clone()
+            let path = std.path.join(folder.path(), "compare-$i")
+            cap_test_write_exec(path, "#!/bin/sh\ncat >/dev/null\n${one.0}\n")?
+            let reason = try { let _ = live_compare(run, path, "{}", "{}")?; "a report" } catch {
+                Failed { message } => message.clone(),
+            }
+            assert reason == one.1
+        }
     }
 }
 
@@ -458,6 +501,7 @@ test "live refuses requests that are not in the list" {
         ("GET", "https://api.put.io/v2/files/%2e%2E/stream"), ("GET", "https://api.put.io/v2/files/1%2Fmove/stream"),
         ("GET", "https://api.put.io/v2/files/1%5cmove/stream"), ("GET", "http://api.put.io/v2/files/list"),
         ("GET", "https://put.io.example.com/v2/files/list"), ("GET", "https://example.com/v2/files/list"),
+        ("GET", "https://notput.io/v2/files/list"), ("GET", "https://put.io/v2/files/list"),
         ("GET", "https://-a.put.io/v2/files/list"), ("GET", "https://API.put.io/v2/files/list"),
         ("GET", "https://.put.io/v2/files/list"), ("GET", "http://127.0.0.1:7888/v2/config"),
     ] { assert !live_accepts(PUT_IO, pair.0, pair.1) }

@@ -1,9 +1,7 @@
 Package {
-    name: "capture_cli"
-    entry: "capture_cli.main"
-    toolchain: "0.0.29"
+    name: "capture"
     deps: []
-    // Capture talks only to local emulators and writes only into its own folder.
+    // No TLS and no random access: `../live` adds the way to put.io.
     caps: [.Env, .Fs, .Stdio, .Net, .Process, .Clock, .Scheduler]
     test_caps: [.Env, .Fs, .Stdio, .Net, .Process, .Clock, .Scheduler]
 }

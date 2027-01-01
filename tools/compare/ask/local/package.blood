@@ -1,0 +1,10 @@
+Package {
+    name: "local"
+    entry: "local.main"
+    // No TLS: it can reach only emulators on this machine.
+    caps: [.Env, .Fs, .Stdio, .Net, .Process, .Clock, .Scheduler]
+    test_caps: []
+    deps: [
+        Dep { name: "capture", source: .Path { path: "../capture" }, caps: [.Env, .Fs, .Stdio, .Net, .Process, .Clock, .Scheduler] }
+    ]
+}

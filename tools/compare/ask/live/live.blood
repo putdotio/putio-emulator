@@ -1,0 +1,69 @@
+/// The comparison with put.io, for an operator with a test account:
+///
+///     live --ask-put.io PUTEMU COMPARE
+///
+/// Nothing else starts it: no test and no check. This package adds only the way to put.io.
+namespace live
+
+const AGENT: str = "putilator-compare"
+const REPLY_LIMIT: u64 = 33_554_432
+
+/// One request on a connection of its own, with the certificates of this machine. `http.ClientFetch`
+/// follows no redirect and sends nothing twice.
+pub layer PutIoOverTls: capture.PutIo needs { http.Client } {
+    fn request(method: str, host: str, path: str, headers: Vec<(str, str)>, body: [u8]) -> capture.CapReply
+        fails { capture.Failed } {
+        send(method, host, path, headers, body)?
+    }
+}
+
+priv fn method_of(name: str) -> http.Method fails { capture.Failed } {
+    match name {
+        "GET" => .Get,
+        "HEAD" => .Head,
+        "POST" => .Post,
+        "PATCH" => .Patch,
+        "OPTIONS" => .Options,
+        _ => fail capture.Failed { message: "a request has an unknown method" },
+    }
+}
+
+/// An error never has the address or the reply: both can hold a token.
+priv fn send(method: str, host: str, path: str, headers: Vec<(str, str)>, body: [u8]) -> capture.CapReply
+    needs { http.Client } fails { capture.Failed } {
+    if capture.put_io_host("https://$host") is .None || !path.starts_with("/") {
+        fail capture.Failed { message: "only put.io gets a request of this side" }
+    }
+    let request = http.ClientRequest.new(method_of(method)?, "https://${host}${path}")
+        .with_max_response_bytes(REPLY_LIMIT)
+    for pair in headers {
+        // The client counts the bytes itself.
+        if pair.0 == "content-length" { continue }
+        request = (move request).with_header(pair.0, pair.1) ?? {
+            fail capture.Failed { message: "$method request has a header that cannot be sent" }
+        }
+    }
+    request = (move request).with_header("user-agent", AGENT) ?? {
+        fail capture.Failed { message: "$method request has a header that cannot be sent" }
+    }
+    if body.len > 0 { request = (move request).with_bytes_body(body.to_vec()) }
+    let reply = try { http.Client.execute(request)? } catch {
+        http.ClientError.Request { kind: http.RequestError.Tls { .. }, .. } =>
+            fail capture.Failed { message: "$method request found no TLS connection that it can trust" },
+        http.ClientError.Request { .. } => fail capture.Failed { message: "$method request did not finish" },
+        http.ClientError.Response { .. } => fail capture.Failed { message: "$method request did not finish" },
+    }
+    let found: Map<str, str> = Map.new()
+    for one in reply.headers.entries() {
+        let text = std.text.from_utf8_slice(one.value.view_of()) ?? { continue }
+        found.insert(one.name.ascii_lower_str(), text)
+    }
+    capture.CapReply { status: reply.status.to_u64(), headers: found, body: reply.body.clone() }
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, std.tasks.PoolTasks, http.DnsLookup, tls.awslc.Sys, tls.awslc.Live,
+        http.ClientFetch(http.ClientFetchConfig.default()), PutIoOverTls,
+    } { capture.live(std.os.args()) }
+}

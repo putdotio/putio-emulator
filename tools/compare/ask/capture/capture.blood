@@ -1,6 +1,6 @@
-/// A Node-free capture of two local emulators, with the same arguments and questions as
-/// `tools/compare/capture/main.mjs`. It never reaches another host and writes no file that exists.
-namespace capture_cli
+/// Asks two sides the same questions. The programs are in `../local` and `../live`. Here are the questions,
+/// the list of requests that may be sent and the rules for tokens.
+namespace capture
 
 pub struct Failed {
     pub message: str
@@ -24,7 +24,7 @@ const CAP_LINES_NS: u64 = 10_000_000_000
 const CAP_START_NS: u64 = 10_000_000_000
 const CAP_STOP_NS: u64 = 3_000_000_000
 const CAP_REPLY_LIMIT: u64 = 33_554_432
-const CAP_USAGE: str = "Usage: capture PUTEMU FOLDER\n\n  PUTEMU is the absolute path of the program. FOLDER gets live.json and putemu.json"
+const CAP_USAGE: str = "Usage: local PUTEMU FOLDER\n\n  PUTEMU is the absolute path of the program. FOLDER gets live.json and putemu.json"
 const CAP_SUBTITLE: str = "1\n00:00:01,000 --> 00:00:04,000\nThe counter shows the current second.\n\n2\n00:00:05,000 --> 00:00:09,000\nNorthbound, first line.\n\n3\n00:00:30,000 --> 00:00:34,000\nHalfway.\n\n4\n00:00:50,000 --> 00:00:55,000\nTen seconds left.\n"
 const CAP_FLAG_VALUES: [str; 7] = ["1", "true", "True", "yes", "0", "false", ""]
 const CAP_LIST_FLAGS: [str; 16] = [
@@ -93,7 +93,7 @@ pub struct CapReply {
     pub body: Vec<u8>
 }
 
-pub struct CapAsked {
+priv struct CapAsked {
     pub question: str
     pub method: str
     pub path: str
@@ -101,7 +101,7 @@ pub struct CapAsked {
     pub answer: CapReply
 }
 
-pub struct CapSide {
+priv struct CapSide {
     /// This side is put.io itself. Only `cap_live_side` sets it.
     pub live: bool = false
     pub base: str
@@ -116,13 +116,13 @@ pub struct CapSide {
     pub begun: Vec<str> = []
 }
 
-pub struct CapAsk {
+priv struct CapAsk {
     pub side: CapSide
     pub operations: Vec<str>
     pub asked: Vec<CapAsked>
 }
 
-pub struct CapWorld {
+priv struct CapWorld {
     pub folder: str
     pub url: str
     pub port: u16
@@ -156,7 +156,7 @@ priv struct CapRule {
     places: Vec<CapPlace>
 }
 
-pub struct CapFileRef {
+priv struct CapFileRef {
     pub id: u64
     pub name: str
     pub kind: str
@@ -628,7 +628,7 @@ priv fn cap_http_request(
                     if std.sys.Clock.now() >= end {
                         fail Failed { message: "$method request did not finish" }
                     }
-                    std.sys.Clock.sleep(std.time.nanos(5_000_000))
+                    std.sys.Clock.sleep(std.time.nanos(250_000))
                 },
             }
         }
@@ -1020,7 +1020,7 @@ priv fn cap_stop_raw(move child: std.sys.IoChild) needs { std.sys.Process } {
 
 /// Starts one emulator with a private home, no caller variables and no stdout pipe to block it.
 /// `root` is the folder for temporary files.
-pub fn cap_start(program: str, root: str) -> CapWorld
+priv fn cap_start(program: str, root: str) -> CapWorld
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Failed } {
     if !std.path.OsPath.is_absolute(std.path.OsPath.from_str(program)) {
         fail Failed { message: "the path of putemu must be absolute" }
@@ -1117,7 +1117,7 @@ pub fn cap_start(program: str, root: str) -> CapWorld
     CapWorld { folder, url, port, token, child, temp }
 }
 
-pub fn cap_stop(move world: CapWorld) needs { std.sys.Process, std.sys.Fs } {
+priv fn cap_stop(move world: CapWorld) needs { std.sys.Process, std.sys.Fs } {
     let child = world.child
     let temp = world.temp
     cap_stop_raw(move child)
@@ -2204,7 +2204,7 @@ priv fn cap_log_entries(lines: Vec<str>) -> str fails { Failed } {
     out
 }
 
-pub fn cap_capture_text(
+priv fn cap_capture_text(
     role: str,
     side: CapSide,
     asked: Vec<CapAsked>,
@@ -2320,7 +2320,7 @@ priv fn cap_try_start(program: str, root: str) -> Result<CapWorld, Failed>
 }
 
 /// The way from a signal to a capture that runs.
-pub struct CapRun {
+priv struct CapRun {
     /// The folder for temporary files.
     root: str,
     /// The processes to end.
@@ -2330,7 +2330,7 @@ pub struct CapRun {
     done: std.sync.Atomic<bool>,
 }
 
-pub fn cap_run_new() -> CapRun needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+priv fn cap_run_new() -> CapRun needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
     CapRun {
         root: std.r#test.tmp_root()?,
         pids: std.sync.Channel.new<u64>(0),
@@ -2339,7 +2339,7 @@ pub fn cap_run_new() -> CapRun needs { std.sys.Env, std.sys.Fs } fails { std.sys
     }
 }
 
-pub fn cap_run_close(move run: CapRun) {
+priv fn cap_run_close(move run: CapRun) {
     let CapRun { pids, .. } = move run
     std.sync.Channel.release(move pids)
 }
@@ -2368,7 +2368,7 @@ priv fn cap_watch(signals: std.sys.SignalWatcher, run: CapRun, requests: Option<
     code
 }
 
-pub fn cap_capture(run: CapRun, program: str, folder: str) -> Result<u64, Failed>
+priv fn cap_capture(run: CapRun, program: str, folder: str) -> Result<u64, Failed>
     needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, PutIo } {
     if !std.path.OsPath.is_absolute(std.path.OsPath.from_str(program)) {
         return .Err(Failed { message: "the path of putemu must be absolute" })
@@ -2448,18 +2448,12 @@ pub fn cap_capture(run: CapRun, program: str, folder: str) -> Result<u64, Failed
     .Ok(count)
 }
 
-/// Runs the same command line as `tools/compare/capture/main.mjs`: PUTEMU FOLDER.
+/// The program of `../local`: PUTEMU FOLDER.
 pub fn capture(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Signals, std.tasks.Tasks, PutIo } {
     if args.len() != 2 {
         std.sys.Stdio.eprintln(CAP_USAGE)
         return 2
     }
-    capture_with(args[0].clone(), args[1].clone())
-}
-
-/// Asks two local emulators and writes `live.json` and `putemu.json` into `folder`.
-pub fn capture_with(program: str, folder: str) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Signals, std.tasks.Tasks, PutIo } {
     let signals = std.sys.Signals.open([.Int, .Term]) ?? {
         std.sys.Stdio.eprintln("capture: cannot watch for signals")
         return 1
@@ -2472,7 +2466,7 @@ pub fn capture_with(program: str, folder: str) -> u8
     let code: Option<u8> = .None
     let result = scope {
         let worker = fork {
-            let made = cap_capture(run, program, folder)
+            let made = cap_capture(run, args[0], args[1])
             run.done.store(true, .Release)
             made
         }
@@ -2496,9 +2490,4 @@ pub fn capture_with(program: str, folder: str) -> u8
             1
         },
     }
-}
-
-/// Standalone entry with the same command line as `tools/compare/capture/main.mjs`.
-pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Signals } {
-    provide { std.tasks.PoolTasks, PutIo.Never } { capture(std.os.args()) }
 }

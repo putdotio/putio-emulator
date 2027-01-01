@@ -1,5 +1,5 @@
 #!/bin/sh
-# Run from the checkout after blood pkg fetch in app/. Keep the lock unchanged.
+# Run from the checkout after blood pkg fetch in app/ and tools/compare/ask/. Keep the locks unchanged.
 set -eu
 cd "$(dirname "$0")/.."
 export BLOOD="${BLOOD:-blood}" BLOOD_TOOLCHAIN_AUTO=0 BLOOD_TOOLCHAIN=local
@@ -52,6 +52,16 @@ done
     "$BLOOD" build compare.main --release --offline --frozen -o "$work/compare"
     "$work/compare" examples/live.json examples/putemu.json
 )
+(
+    cd tools/compare/ask
+    "$BLOOD" check --offline --frozen
+    "$BLOOD" lint --frozen
+    "$BLOOD" test --release --offline --frozen
+    # Nothing here starts the two programs.
+    "$BLOOD" build local.main --release --offline --frozen -o "$work/ask-local"
+    "$BLOOD" build live.main --release --offline --frozen -o "$work/ask-live"
+)
+# The Node.js version that ask replaces. Both go together.
 COMPARE="$work/compare" node --test --test-concurrency=1 tools/compare/capture/*.test.mjs
 tools/package/test.sh
 export PUTILATOR_ARCHIVE="$work/archive" PUTILATOR_ARCHIVE_FIXTURE="$work/archive-fixture"

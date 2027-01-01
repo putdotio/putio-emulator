@@ -7,11 +7,13 @@ and Git. The full verification suite also needs [Node.js](https://nodejs.org/)
 24 or newer. Linux builds need Clang
 16 or newer and LLD. On Apple silicon use macOS 26 or newer and the Xcode 26
 Command Line Tools.
-From the repository root, fetch the packages in [the lockfile](app/package.lock):
+From the repository root, fetch the packages in the lockfiles of [the app](app/package.lock) and of
+[the comparison](tools/compare/ask/package.lock):
 
 ```sh
 (cd app && blood pkg fetch)
-git diff --exit-code -- app/package.lock
+(cd tools/compare/ask && blood pkg fetch)
+git diff --exit-code -- app/package.lock tools/compare/ask/package.lock
 ```
 
 ## Run locally

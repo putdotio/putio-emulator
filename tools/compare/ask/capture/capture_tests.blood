@@ -1,4 +1,4 @@
-namespace capture_cli
+namespace capture
 
 priv fn binary_from_env() -> str needs { std.sys.Env } fails { Failed } {
     let first = std.sys.Env.var("PUTILATOR")
@@ -767,7 +767,7 @@ test "the values of an option come from putemu, and no capture is kept here" {
             assert !cap_contains_str(keys, key)
             keys.push(key)
         }
-        let entries = std.sys.Fs.list("../capture")?
+        let entries = std.sys.Fs.list("capture")?
         for entry in entries { assert !entry.name.ends_with(".json") }
     }
 }

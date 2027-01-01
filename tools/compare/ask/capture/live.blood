@@ -2,7 +2,7 @@
 ///
 /// It keeps copies of the sample files in one folder of that account. Replies stay in memory and go to
 /// the comparison program through a pipe: nothing here writes a file.
-namespace capture_cli
+namespace capture
 
 const LIVE_TOKEN: str = "PUTIO_TEST_TOKEN"
 const LIVE_SWITCH: str = "--ask-put.io"
@@ -15,9 +15,9 @@ const LIVE_UNFINISHED: str = "the comparison program did not finish"
 
 /// What the operator gets: 0 for a clean comparison, 1 for a difference or a missing proof, and 2 when
 /// the sides were not compared.
-pub struct LiveEnd {
-    pub code: u8
-    pub text: str
+priv struct LiveEnd {
+    code: u8
+    text: str
 }
 
 priv struct LiveRequest {
