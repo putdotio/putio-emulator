@@ -51,6 +51,18 @@ priv fn cap_area_trash(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutI
         let _ = cap_ask_post(mut ask, "delete + skip_trash=${value}", "/v2/files/delete?skip_trash=${value}", "file_ids=${two}")?
         let _ = cap_ask_post(mut ask, "delete from the trash after skip_trash=${value}", "/v2/trash/delete", "file_ids=${two}")?
     }
+    let three = cap_ask_create(mut ask, "create Three", scratch, "Scratch/Three")?
+    let four = cap_ask_create(mut ask, "create Four", scratch, "Scratch/Four")?
+    let _ = cap_ask_post(mut ask, "move Three to the trash", "/v2/files/delete", "file_ids=${three}")?
+    cap_next_second()
+    let _ = cap_ask_post(mut ask, "move Four to the trash", "/v2/files/delete", "file_ids=${four}")?
+    let more = "/v2/trash/list/continue"
+    let page = cap_answer_json(cap_ask_get(mut ask, "first page of the trash", "/v2/trash/list?per_page=1")?)?
+    let cursor = cap_cursor_of(page)?
+    let _ = cap_ask_post(mut ask, "second page of the trash", more, cursor)?
+    let _ = cap_ask_post(mut ask, "second page of the trash + per_page", "${more}?per_page=1", cursor)?
+    let _ = cap_ask_post(mut ask, "second page of the trash + per_page in the form", more, "${cursor}&per_page=1")?
+    let _ = cap_ask_post(mut ask, "delete two from the trash", "/v2/trash/delete", "file_ids=${three},${four}")?
     let _ = cap_ask_post(mut ask, "a wrong trash cursor", "/v2/trash/list/continue", "cursor=zzz")?
     let _ = cap_ask_post(mut ask, "delete the folder at the end", CAP_FOR_GOOD, "file_ids=${scratch}")?
 }

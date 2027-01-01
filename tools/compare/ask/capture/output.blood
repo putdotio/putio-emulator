@@ -53,6 +53,34 @@ priv fn cap_question_text(one: CapAsked) -> str {
     out
 }
 
+/// Payment data stays out of the memory of this program: only names and types are left.
+priv fn cap_without_values(reply: CapReply) -> CapReply {
+    let body = match cap_parse_json(cap_reply_text(reply)) {
+        .Ok(value) => std.bytes.of_str(cap_empty_values(value).encode()),
+        .Err(_) => [],
+    }
+    CapReply { status: reply.status, headers: reply.headers.clone(), body }
+}
+
+priv fn cap_empty_values(value: std.json.Value) -> std.json.Value {
+    match value {
+        .Object { keys, values } => {
+            let found = std.json.object()
+            for i in 0..keys.len() { found.push(keys.get(i), cap_empty_values(values.get(i))) }
+            found.finish()
+        },
+        .List { items } => {
+            let found = std.buf.new<std.json.Value>()
+            for i in 0..items.len() { std.buf.push(mut found, cap_empty_values(items.get(i))) }
+            .List { items: found }
+        },
+        .Str(_) => .Str { value: "" },
+        .Number(_) => std.json.Value.from_u64(0),
+        .Bool(_) => .Bool { value: false },
+        .Null => .Null,
+    }
+}
+
 /// The names of a secret in a reply. `download_token` of the account has its own place in the file.
 const CAP_SECRETS: [str; 5] = ["access_token", "code", "oauth_token", "push_token", "token"]
 /// The same in every emulator, so it is no secret.

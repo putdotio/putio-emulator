@@ -47,6 +47,50 @@ priv fn cap_first_link(links: Vec<str>, what: str) -> str fails { Failed } {
     links[0].clone()
 }
 
+/// Whether an address of a reply is a picture of this kind that the rules allow. It gets no token.
+priv fn cap_is_picture(side: CapSide, address: Option<str>, shape: str) -> bool {
+    let .Some(url) = address else { return false }
+    try { cap_check(side.live, side.base, "GET", url)?.shape == shape && !cap_holds_token(side, url) } catch {
+        Failed { .. } => false,
+    }
+}
+
+/// Clients take the address of a picture from a reply. Any other address is not asked, so it proves nothing.
+priv fn cap_ask_picture(mut ask: CapAsk, question: str, address: Option<str>, shape: str) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    if address is .Some(url) && cap_is_picture(ask.side, address, shape) {
+        let _ = cap_ask_send(mut ask, question, "GET", url, .None, [], .None)?
+    } else {
+        cap_not_asked(mut ask, question, "GET")
+    }
+}
+
+priv fn cap_picture_of(mut side: CapSide, file: u64, name: str) -> Option<str> needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let reply = cap_side_json(mut side, "/v2/files/$file")?
+    let .Some(details) = reply.get_view("file") else { return .None }
+    cap_value_str(details, name)
+}
+
+/// put.io can make the pictures of a video some time after its upload.
+priv fn cap_wait_for_picture(mut side: CapSide, file: u64, name: str, shape: str) -> Option<str> needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    for _ in 0..40 {
+        let address = cap_picture_of(mut side, file, name)?
+        if cap_is_picture(side, address, shape) { return address }
+        std.sys.Clock.sleep(std.time.millis(500))
+    }
+    .None
+}
+
+priv fn cap_ask_pictures(mut ask: CapAsk, video: u64, folder: u64, text: u64) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let screenshot = cap_wait_for_picture(mut ask.side, video, "screenshot", "/screenshots/{}")?
+    cap_ask_picture(mut ask, "screenshot of a video", screenshot, "/screenshots/{}")?
+    let thumbnail = cap_wait_for_picture(mut ask.side, video, "icon", "/thumbnails/{}")?
+    cap_ask_picture(mut ask, "thumbnail of a video", thumbnail, "/thumbnails/{}")?
+    let folder_icon = cap_picture_of(mut ask.side, folder, "icon")?
+    cap_ask_picture(mut ask, "icon of a folder", folder_icon, "/images/file_types/{}")?
+    let text_icon = cap_picture_of(mut ask.side, text, "icon")?
+    cap_ask_picture(mut ask, "icon of a text file", text_icon, "/images/file_types/{}")?
+}
+
 priv fn cap_area_playback(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let missing = cap_side_id(ask.side, CAP_MISSING)?
     let films = cap_side_id(ask.side, "Films")?
@@ -152,4 +196,5 @@ priv fn cap_area_playback(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, P
     let cues_reply = cap_ask_send(mut ask, "HLS subtitle playlist", "GET", subtitles, .None, [], .None)?
     let cues = cap_answer_links(cues_reply)
     let _ = cap_ask_send(mut ask, "HLS subtitle", "GET", cap_first_link(cues, "subtitle segment")?, .None, [], .None)?
+    cap_ask_pictures(mut ask, video, films, subtitle)?
 }

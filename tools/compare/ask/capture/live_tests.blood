@@ -338,7 +338,7 @@ test "live compares through a pipe, takes over the sort order and changes only i
             live_expect(cap_value_str(live_side, "origin") == .Some("put.io"), "the live side is not put.io")?
             live_expect(cap_value_str(ours, "origin") == .Some("synthetic"), "the other side is not synthetic")?
             let count = cap_test_count(live_side, "questions")
-            live_expect(count >= 572 && cap_test_count(ours, "questions") == count && cap_test_count(ours, "log") >= count, "$count questions")?
+            live_expect(count >= 602 && cap_test_count(ours, "questions") == count && cap_test_count(ours, "log") >= count, "$count questions")?
             let made = std.json.encode(cap_test_question_value(ours, "create a folder"))
             live_expect(made.contains("\"sort_by\":\"SIZE_DESC\""), "putilator has another sort order")?
 

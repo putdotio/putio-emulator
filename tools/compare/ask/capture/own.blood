@@ -7,6 +7,8 @@ const CAP_OWN_NAME: str = "putilator-compare"
 const CAP_CODE: str = "/v2/oauth2/oob/code"
 const CAP_LINK: str = "/v2/public_share/{}"
 const CAP_SETTINGS: str = "/v2/account/settings"
+/// The SDK of put.io also deletes this event to show that a missing one is no error.
+const CAP_NO_EVENT: u64 = 2_147_483_647
 /// The only setting that changes. Others can hide files, lose history or lock the account.
 const CAP_SETTING: str = "theater_mode"
 
@@ -43,6 +45,16 @@ priv fn cap_own_events(mut side: CapSide) -> Vec<u64> needs { std.sys.Net, std.s
         if cap_is_below(mut side, file_id)? == .Some(true) { own.push(id) }
     }
     own
+}
+
+/// Whether this is the ID for a missing event, and every event of the account has a lower one.
+priv fn cap_is_no_event(mut side: CapSide, id: u64) -> bool needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    if id != CAP_NO_EVENT { return false }
+    for event in cap_items(mut side, "/v2/events/list?per_page=1000", "events")? {
+        let .Some(found) = cap_value_u64(event, "id") else { return false }
+        if found >= id { return false }
+    }
+    true
 }
 
 /// The logins with the name of this program, but never the one of the account token.

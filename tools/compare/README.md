@@ -50,6 +50,7 @@ a file that it did not make. Outside the folder its rules allow only these chang
 | --- | --- |
 | A config key | `putilator-compare` |
 | A public link or an event | Of a file below the folder |
+| A missing event | The ID 2147483647, when every event of the account has a lower one |
 | A login | With the client name `putilator-compare`, and never the login of the account token |
 | A setting | `theater_mode`. The run puts it back |
 
@@ -74,7 +75,7 @@ this command. Keep the value out of shell history and build environments.
 - The emulator gets the sort order of the account, never the other way around.
 - `putilator` and `COMPARE` get no variable of yours. Replies stay in memory: `COMPARE` reads them through a
   pipe, with made-up tokens, codes and a made-up user name. No file gets them.
-- It prints no live value, also not in an error.
+- It prints no live value, also not in an error. Of payment data it keeps only names and types.
 
 Ctrl-C ends it: put.io gets no other request. A run that stopped early leaves its files in the folder,
 and the next run goes on with them. It first removes the config key, the links and the logins that the
@@ -92,6 +93,9 @@ file, move the old one out of the folder by hand.
 The report has the place of a difference and how it differs, never a value of either side. A label, a
 field or an option that can hold an ID, a token or an address is hidden. The last line says where the
 replies of the live side come from. Only a clean run with put.io is evidence for `Live`.
+
+A question can need something that put.io does not give, such as the address of a picture that the rules
+allow. The run goes on without it. The report says that it was not asked, and it proves nothing.
 
 Only operations that `putilator` calls `live` need proof. The report counts `documented` and `assumed` ones,
 and never calls them proven. An error, or a reply that a known difference covers, proves nothing.
@@ -117,7 +121,7 @@ small letters looks like a field of the API, so take such names out of a file yo
 | `origin` | `synthetic` for made-up replies and for every emulator, or `sanitized` for a real reply with every value replaced. `put.io` is only for the live side on standard input: a file with it is refused |
 | `side` | `live` for the first side, `putilator` for the second |
 | `account` | `token`, `download_token` and `username`, each starting with `made-up-`. `root` is the ID of the folder that stands for the root folder, or 0. `names` gives each sample file one name on both sides |
-| `questions` | In the same order on both sides: `question`, `method`, `path`, `form`, `status`, `headers` with small letters, `body`. `form` has only the names of a JSON body. Every other token or code starts with `made-up-` too, and counts as a key |
+| `questions` | In the same order on both sides: `question`, `method`, `path`, `form`, `status`, `headers` with small letters, `body`. The status 0, without headers and with an empty body, stands for a question that was not asked. `form` has only the names of a JSON body. Every other token or code starts with `made-up-` too, and counts as a key |
 | `operations` | Only `putilator`: the lines of `putilator --json operations` |
 | `log` | Only `putilator`: from the lines of `putilator --json log`, at least `method`, `path`, `unknown` and `unknown_options` |
 
