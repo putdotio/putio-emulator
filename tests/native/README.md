@@ -50,8 +50,8 @@ The made-up program needs that build. `PUTILATOR_WIRE_LEAK` marks the caller's
 environment: a test checks that no started program sees it.
 
 `blood check --offline --frozen` and `blood lint --frozen` are the other local
-checks. The tests build and download nothing. From `PATH` they start only `bash` and
-`script`.
+checks. The tests build and download nothing. From `PATH` they start only `bash`,
+`mkfifo` and `script`.
 
 ## How the harness works
 
