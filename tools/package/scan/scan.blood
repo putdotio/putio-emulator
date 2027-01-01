@@ -214,7 +214,7 @@ priv fn has_capitals_token(word: [u8]) -> bool {
     false
 }
 
-/// The pinned Blood 0.0.29 std/unicode.blood tables contain three 20-character runs.
+/// The std/unicode.blood tables of the pinned Blood contain three 20-character runs.
 /// Only an entire, byte-identical, NUL-delimited table in the program can explain a match.
 priv fn unicode_table(data: [u8], from: u64, to: u64) -> bool {
     let a = from
