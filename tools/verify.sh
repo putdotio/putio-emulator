@@ -4,7 +4,7 @@ set -eu
 cd "$(dirname "$0")/.."
 export BLOOD="${BLOOD:-blood}" BLOOD_TOOLCHAIN_AUTO=0 BLOOD_TOOLCHAIN=local
 # The other packages use the version that the app pins.
-pinned=$(sed -n 's/^ *toolchain: "\(.*\)"$/\1/p' app/package.blood)
+pinned=$(sed -n 's/^ *toolchain: "\([^"]*\)".*/\1/p' app/package.blood)
 case $("$BLOOD" --version) in
     "blood $pinned"|"blood $pinned "*) ;;
     *) echo "Set BLOOD to Blood $pinned" >&2; exit 1 ;;

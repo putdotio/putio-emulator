@@ -18,7 +18,7 @@ mkdir "$tools" "$temp/tmp"
 TMPDIR=$temp/tmp
 FAKE_LOG=$temp/log
 # The driver reads the first from the app and declares the second.
-FAKE_PINNED=$(sed -n 's/^ *toolchain: "\(.*\)"$/\1/p' "$root/app/package.blood")
+FAKE_PINNED=$(sed -n 's/^ *toolchain: "\([^"]*\)".*/\1/p' "$root/app/package.blood")
 oldest=$(sed -n 's/^CLANG_OLDEST=//p' "$here/package.sh")
 older=$((oldest - 1))
 export TMPDIR FAKE_LOG FAKE_PINNED

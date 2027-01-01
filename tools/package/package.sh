@@ -9,7 +9,7 @@ CLANG_OLDEST=16
 MACOS_OLDEST=26.0
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 root=$(CDPATH='' cd -- "$here/../.." && pwd -P)
-BLOOD_VERSION=$(sed -n 's/^ *toolchain: "\(.*\)"$/\1/p' "$root/app/package.blood")
+BLOOD_VERSION=$(sed -n 's/^ *toolchain: "\([^"]*\)".*/\1/p' "$root/app/package.blood")
 work=
 
 usage() {

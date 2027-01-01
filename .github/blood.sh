@@ -2,7 +2,7 @@
 # Cache only the download. Verify it before every extraction.
 # app/package.blood has the version. A new one needs new checksums here.
 set -eu
-version=$(sed -n 's/^ *toolchain: "\(.*\)"$/\1/p' "$(dirname "$0")/../app/package.blood")
+version=$(sed -n 's/^ *toolchain: "\([^"]*\)".*/\1/p' "$(dirname "$0")/../app/package.blood")
 [ -n "$version" ] || { echo 'app/package.blood names no toolchain' >&2; exit 1; }
 case "$(uname -s)-$(uname -m)" in
   Linux-aarch64)
