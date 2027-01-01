@@ -114,6 +114,17 @@ test "names sort by their numbers" {
     assert files_test_names(down) == "Part 10.txt|Part 09b.txt|part 9.txt|Alpha.txt"
 }
 
+test "a number in a name comes before a text, and a tie goes by id" {
+    let files = Files {}
+    for (id, name) in [(9u64, "Same"), (4, "same"), (5, "a1"), (6, "a"), (7, "1"), (8, "99999999999999999999")] {
+        files.items.push(File { id, name: name.clone(), kind: "VIDEO" })
+    }
+    let order: Vec<str> = []
+    for at in files_sorted(files, [0, 1, 2, 3, 4, 5], "NAME_ASC") { order.push("${files.items[at].id}") }
+    // A number that is too large sorts as a text.
+    assert std.text.join(order, " ") == "7 8 6 5 4 9"
+}
+
 test "folders come last when the position sorts" {
     let w = files_test_world()
     let _ = files_add_folder(mut w.files, 103, "A folder", "NAME_ASC", FILES_TEST_NOON)

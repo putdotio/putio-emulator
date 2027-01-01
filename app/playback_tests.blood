@@ -147,13 +147,6 @@ test "cue ends skip clocks that are none" {
     assert play_last_cue_end("1 --> 99999999999:1:1:1:1:1:1,0\n --> x,1\n --> 00:01\n") == 0
 }
 
-test "playback names sort by their numbers" {
-    assert play_name_order("North 9.mp4", "north 10.mp4") is .Less
-    assert play_name_order("a", "1") is .Greater
-    assert play_name_order("a", "a1") is .Less
-    assert play_name_order("Same", "same") is .Equal
-}
-
 test "a folder playlist has its videos in order and an empty one is missing" {
     let w = pt_world()
     let r = pt_ask(mut w, "files.xspf", 101)

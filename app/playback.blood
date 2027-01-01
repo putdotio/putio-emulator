@@ -207,57 +207,7 @@ priv fn play_tracks(w: World, at: u64) -> Vec<u64> {
             found.push(i)
         }
     }
-    play_sort_by_name(w, mut found)
-    found
-}
-
-priv fn play_sort_by_name(w: World, mut found: Vec<u64>) {
-    found.sort_by_key { i => w.files.items[i].id }
-    found.sort_by { a, b => play_name_order(w.files.items[a].name, w.files.items[b].name) }
-}
-
-/// Puts `Episode 9` before `Episode 10`.
-priv fn play_name_order(a: str, b: str) -> Ordering {
-    let x = files_lower(a)
-    let y = files_lower(b)
-    let i: u64 = 0
-    let j: u64 = 0
-    while i < x.len() && j < y.len() {
-        let i_end = play_run_end(x, i)
-        let j_end = play_run_end(y, j)
-        let p: str = x[i..i_end]
-        let q: str = y[j..j_end]
-        // A run of digits that is too long for a number counts as text.
-        let order = play_part_order(p, media_number(p), q, media_number(q))
-        if !(order is .Equal) { return order }
-        i = i_end
-        j = j_end
-    }
-    if i < x.len() { return Ordering.Greater }
-    if j < y.len() { return Ordering.Less }
-    std.text.cmp(x, y)
-}
-
-priv fn play_part_order(p: str, p_number: Option<u64>, q: str, q_number: Option<u64>) -> Ordering {
-    if p_number is .Some(m) {
-        if q_number is .Some(n) {
-            if m < n { return Ordering.Less }
-            if m > n { return Ordering.Greater }
-            return Ordering.Equal
-        }
-        return Ordering.Less
-    }
-    if q_number is .Some(_) { return Ordering.Greater }
-    std.text.cmp(p, q)
-}
-
-/// Where the digits, or the other signs, that begin at `from` end.
-priv fn play_run_end(text: str, from: u64) -> u64 {
-    let digits = std.text.is_ascii_digit(text.byte(from))
-    for i in from..text.len() {
-        if std.text.is_ascii_digit(text.byte(i)) != digits { return i }
-    }
-    text.len()
+    files_sorted(w.files, found, "NAME_ASC")
 }
 
 /// The first one that wants it, because a stream can have only one.
@@ -358,7 +308,7 @@ priv fn play_xspf(w: World, c: Call) -> Reply fails { MediaRefusal } {
         for i in 0..w.files.items.len() {
             if w.files.items[i].id != 0 && w.files.items[i].parent == c.id && w.files.items[i].kind == "VIDEO" { played.push(i) }
         }
-        play_sort_by_name(w, mut played)
+        played = files_sorted(w.files, played, "NAME_ASC")
     } else {
         played.push(at)
     }
