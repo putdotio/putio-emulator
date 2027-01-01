@@ -619,11 +619,6 @@ pub fn faults_log_unknown_options(entry: std.json.Value) -> Vec<str> fails { Fai
     out
 }
 
-pub fn faults_log_operation_count(mut world: World, view: AccountView, operation: str) -> u64
-    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
-    faults_log_entry_count(mut world, view, operation)?
-}
-
 pub fn faults_status_of(mut world: World, view: AccountView, path: str) -> u64
     needs { std.sys.Net, std.sys.Clock } fails { Failed } {
     account_get(mut world, view, path, .None)?.status

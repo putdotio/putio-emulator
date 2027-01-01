@@ -452,21 +452,6 @@ priv fn wire_conn_continued(
     }
 }
 
-/// True when a reply byte or a close has arrived within `timeout_ns`.
-priv fn wire_conn_has_bytes(
-    mut conn: WireConn,
-    timeout_ns: u64,
-) -> bool needs { std.sys.Net, std.sys.Clock } fails { Failed } {
-    if conn.buffer.len() > 0 || conn.eof { return true }
-    let end = std.sys.Clock.now() + timeout_ns
-    while std.sys.Clock.now() < end {
-        let remain = end - std.sys.Clock.now()
-        let _ = wire_fill(mut conn, std.num.min(remain, WIRE_SLICE_NS))?
-        if conn.buffer.len() > 0 || conn.eof { return true }
-    }
-    false
-}
-
 priv fn wire_send_all_blocking(fd: std.os.Fd, bytes: [u8]) needs { std.sys.Net } {
     let tx = std.bytes.Bytes.new()
     tx.push_bytes(bytes)

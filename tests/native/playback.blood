@@ -1,7 +1,6 @@
 /// Native contract cases for playback and conversions.
 namespace putilator_native
 
-const PLAY_VIDEO_ID: u64 = 1001
 const PLAY_VIDEO_PATH: str = "/v2/files/1001"
 const PLAY_SAFE_INTEGER: u64 = 9_007_199_254_740_991
 const PLAY_REDIRECT_STEPS: u64 = 10
@@ -53,17 +52,6 @@ priv struct PlayMp4Reply {
     has_mp4: bool = false
     extra: bool = false
     duplicate: bool = false
-}
-
-priv struct PlayTransfer {
-    status: str
-    percent: u64
-    completion: u64
-    raw: str
-}
-
-priv fn play_fail(message: str) fails { Failed } {
-    fail Failed { message: message.clone() }
 }
 
 priv fn play_expect(ok: bool, message: str) fails { Failed } {
@@ -334,16 +322,6 @@ priv fn play_all_answer(world: World, links: Vec<str>) -> ()
     }
 }
 
-priv fn play_json_file_id(text: str) -> u64 fails { Failed } {
-    let c = std.json.Cursor.new(text)
-    let file = try { c.field("file")? } catch {
-        std.json.Bad { .. } => fail Failed { message: "the reply has no file object" },
-    }
-    try { file.field("id")?.as_u64()? } catch {
-        std.json.Bad { .. } => fail Failed { message: "the file has no id" },
-    }
-}
-
 priv fn play_json_list_file_ids(text: str) -> Vec<u64> fails { Failed } {
     let c = std.json.Cursor.new(text)
     let files = try { c.field("files")? } catch {
@@ -407,17 +385,6 @@ priv fn play_json_cursor_field_u64(text: str, outer: str, inner: str) -> u64 fai
     try { object.field(inner)?.as_u64()? } catch {
         std.json.Bad { .. } => fail Failed { message: "$outer has no whole number $inner" },
     }
-}
-
-priv fn play_json_cursor_field_str(text: str, outer: str, inner: str) -> str fails { Failed } {
-    let c = std.json.Cursor.new(text)
-    let object = try { c.field(outer)? } catch {
-        std.json.Bad { .. } => fail Failed { message: "the reply has no $outer object" },
-    }
-    let value = try { object.field(inner)?.as_str()? } catch {
-        std.json.Bad { .. } => fail Failed { message: "$outer has no string $inner" },
-    }
-    value.clone()
 }
 
 priv fn play_download_token(world: World) -> str

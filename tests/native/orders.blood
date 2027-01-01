@@ -1,7 +1,6 @@
 /// Real event orders against fresh emulator worlds.
 namespace putilator_native
 
-const ORDERS_VIDEO: u64 = 1001
 const ORDERS_SET_POSITION: str = "files.start-from.set"
 const ORDERS_COUNTER_PATH: str = "../../assets/counter.mp4"
 

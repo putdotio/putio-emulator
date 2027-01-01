@@ -165,12 +165,6 @@ pub fn fw_u64_c(c: std.json.Cursor) -> u64 fails { Failed } {
     }
 }
 
-pub fn fw_null_c(c: std.json.Cursor) fails { Failed } {
-    try { c.as_null()? } catch {
-        std.json.Bad { .. } => fail Failed { message: "the reply is not null" },
-    }
-}
-
 pub fn fw_get_str(c: std.json.Cursor, key: str) -> str fails { Failed } {
     fw_str_c(fw_field(c, key))?
 }
@@ -632,14 +626,6 @@ pub fn fw_links(world: World) -> Vec<FwLink>
     fw_ok(reply, 200, "GET /v2/public_share/list")?
     let text = reply_text(reply)
     fw_links_from_text(text)?
-}
-
-pub fn fw_links_match(actual: Vec<FwLink>, expected: Vec<FwLink>) -> bool {
-    if actual.len() != expected.len() { return false }
-    for i in 0..actual.len() {
-        if !same_json(actual[i].raw, expected[i].raw) { return false }
-    }
-    true
 }
 
 pub fn fw_expect_link_raws(actual: Vec<FwLink>, expected: Vec<str>, what: str) fails { Failed } {

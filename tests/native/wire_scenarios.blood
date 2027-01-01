@@ -999,17 +999,6 @@ priv fn wire_scenario_apart(launcher: WireLauncher) -> Result<(), Failed>
     }
 }
 
-/// A runner that fails after starting one program, to check that cleanup keeps the error.
-priv fn wire_scenario_made_up(launcher: WireLauncher) -> Result<(), Failed>
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
-    let run = match wire_run_start(launcher, "putilator-wire-fail") {
-        .Ok(found) => found,
-        .Err(Failed { message }) => return .Err(Failed { message }),
-    }
-    let outcome: Result<(), Failed> = .Err(Failed { message: "made up" })
-    wire_finish_run(move run, outcome, launcher.deadline_ns)
-}
-
 pub const WIRE_FIXTURE_SHORT_NS: u64 = 1_500_000_000
 
 priv fn wire_fixture_launcher_for(defect: str, deadline_ns: u64) -> Result<WireLauncher, Failed>

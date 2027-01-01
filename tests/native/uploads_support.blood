@@ -641,17 +641,6 @@ pub fn upl_error_type(ans: UplAnswer) -> Option<str> {
     }
 }
 
-pub fn upl_error_message(ans: UplAnswer) -> Option<str> {
-    let .Some(body) = ans.json else {
-        return .None
-    }
-    if body.get_view("error_message") is .Some(field) {
-        field.as_str()
-    } else {
-        .None
-    }
-}
-
 // Controls
 
 pub fn upl_control(site: UplSite, method: str, name: str, body_json: str) -> Reply needs { std.sys.Net, std.sys.Clock } fails { Failed } {

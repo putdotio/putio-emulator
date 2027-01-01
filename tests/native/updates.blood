@@ -303,7 +303,3 @@ pub fn updates_client_wait_for(mut client: UpdatesClient, name: str) -> Result<s
     }
     .Err(Failed { message: "no $name" })
 }
-
-pub fn updates_fault_first(account: TearAccount) -> Result<FaultState, Failed> needs { std.sys.Net, std.sys.Clock } {
-    tear_faults_first(account)
-}
