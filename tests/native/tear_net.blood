@@ -1,7 +1,7 @@
 /// Shared loopback socket and emulator account helpers for the native contract tests.
 namespace putilator_native
 
-const TEAR_NET_POLL_NS: u64 = 5_000_000
+const TEAR_NET_POLL_NS: u64 = 1_000_000
 const TEAR_NET_CHUNK: u64 = 65_536
 
 pub struct TearAccount {
