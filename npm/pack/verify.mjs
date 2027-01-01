@@ -111,7 +111,7 @@ test('the packages keep their names, and the last one installs the command', t =
     return { open, content: JSON.parse(readFileSync(join(open, 'package.json'), 'utf8')) }
   })
   for (const [index, system] of SYSTEMS.entries()) {
-    const name = `putemu-${VERSION}-${system.name}`
+    const name = `putilator-${VERSION}-${system.name}`
     const source = temporary(t)
     output('tar', ['-xzf', join(folder, `${name}.tar.gz`)], source)
     for (const file of [PROGRAM, 'LICENSE', 'LIBRARY-LICENSES.txt']) {
@@ -157,7 +157,7 @@ test('release::npm::the command packs and checks the packages from the checkout 
 test('packs again after an archive was missing', t => {
   const { root, folder } = release(t)
   for (const { name } of SYSTEMS) {
-    const archive = join(folder, `putemu-${VERSION}-${name}.tar.gz`)
+    const archive = join(folder, `putilator-${VERSION}-${name}.tar.gz`)
     renameSync(archive, `${archive}.away`)
     assert.throws(() => packPackages(root, VERSION, folder), new RegExp(`${name}.*`))
     assert.ok(!existsSync(join(folder, 'npm')), name)

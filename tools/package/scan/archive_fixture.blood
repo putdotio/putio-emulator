@@ -97,7 +97,6 @@ priv fn contents(folder: str, move program: Vec<u8>, move license: Vec<u8>, move
         Member { path: "${folder}/", kind: FOLDER, mode: 493 },
         Member { path: "${folder}/${LIBRARIES}", kind: REGULAR, mode: 420, content: texts },
         Member { path: "${folder}/${LICENSE}", kind: REGULAR, mode: 420, content: license },
-        Member { path: "${folder}/${ALIAS}", kind: SYMLINK, mode: 511, link: PROGRAM },
         Member { path: "${folder}/${PROGRAM}", kind: REGULAR, mode: 493, content: program },
     ]
 }

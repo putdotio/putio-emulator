@@ -1,5 +1,4 @@
 /// Stops a package that shows something private, needs a library it should not or misses a license.
-/// The host and token rules are also in tools/release/planner/scan.blood. Change both.
 namespace putilator_scan
 
 pub struct Refused {
@@ -33,7 +32,6 @@ pub struct Member {
 }
 
 const PROGRAM: str = "putilator"
-const ALIAS: str = "putemu"
 const LICENSE: str = "LICENSE"
 const LIBRARIES: str = "LIBRARY-LICENSES.txt"
 
@@ -61,7 +59,6 @@ const SYSTEM_LIBRARIES: [str; 3] = ["/ld-linux", "/ld-musl", "libc.so."]
 const MAX_ARCHIVE: u64 = 268_435_456
 const BLOCK: u64 = 512
 const REGULAR: u8 = '0'
-const SYMLINK: u8 = '2'
 const FOLDER: u8 = '5'
 
 const EHDR_SIZE: u64 = 64
@@ -615,8 +612,8 @@ pub fn read_members(tar: [u8]) -> Vec<Member> fails { Refused } {
     members
 }
 
-/// The only member with this path, which must have this kind, mode and link.
-priv fn only(members: Vec<Member>, path: str, kind: u8, mode: u64, link: str) -> u64 fails { Refused } {
+/// The only member with this path, which must have this kind and mode and link to nothing.
+priv fn only(members: Vec<Member>, path: str, kind: u8, mode: u64) -> u64 fails { Refused } {
     let found = members.len()
     for i in 0..members.len() {
         if members[i].path == path {
@@ -625,11 +622,10 @@ priv fn only(members: Vec<Member>, path: str, kind: u8, mode: u64, link: str) ->
         }
     }
     if found == members.len() { fail Refused { why: "the archive misses $path" } }
-    if members[found].kind != kind || members[found].link != link {
+    if members[found].kind != kind || !members[found].link.is_empty() {
         fail Refused { why: "$path has another kind or target" }
     }
-    // The system decides the mode of a link.
-    if kind != SYMLINK && members[found].mode != mode {
+    if members[found].mode != mode {
         fail Refused { why: "$path has other permissions" }
     }
     found
@@ -638,12 +634,11 @@ priv fn only(members: Vec<Member>, path: str, kind: u8, mode: u64, link: str) ->
 pub fn check_tar(tar: [u8], want: Expected) fails { Refused } {
     let members = read_members(tar)?
     let folder = want.folder
-    let _ = only(members, "$folder/", FOLDER, 493, "")?
-    let _ = only(members, "$folder/${ALIAS}", SYMLINK, 511, PROGRAM)?
-    let program = only(members, "$folder/${PROGRAM}", REGULAR, 493, "")?
-    let license = only(members, "$folder/${LICENSE}", REGULAR, 420, "")?
-    let libraries = only(members, "$folder/${LIBRARIES}", REGULAR, 420, "")?
-    if members.len() != 5 { fail Refused { why: "the archive holds something else" } }
+    let _ = only(members, "$folder/", FOLDER, 493)?
+    let program = only(members, "$folder/${PROGRAM}", REGULAR, 493)?
+    let license = only(members, "$folder/${LICENSE}", REGULAR, 420)?
+    let libraries = only(members, "$folder/${LIBRARIES}", REGULAR, 420)?
+    if members.len() != 4 { fail Refused { why: "the archive holds something else" } }
 
     for m in members {
         let content = tar[m.from..m.to]

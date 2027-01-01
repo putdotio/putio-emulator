@@ -179,11 +179,12 @@ priv fn with_member_link(members: Vec<Member>, name: str, link: str) -> Vec<Memb
     out
 }
 
+/// The member becomes a link, which has no content.
 priv fn with_member_kind_link(members: Vec<Member>, name: str, kind: u8, link: str) -> Vec<Member> {
     let out: Vec<Member> = []
     for m in members {
         if m.path.ends_with("/${name}") {
-            out.push(Member { path: m.path.clone(), kind: kind, mode: m.mode, link: link.clone(), content: m.content.clone() })
+            out.push(Member { path: m.path.clone(), kind: kind, mode: m.mode, link: link.clone() })
         } else {
             out.push(clone_member(m))
         }
@@ -398,14 +399,14 @@ test "release::gate::the_program_has_the_license_of_the_repository" {
     }
 }
 
-test "other programs open the archive, and putemu is putilator" {
+test "other programs open the archive" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("putilator-release-")?
         defer std.r#test.TempDir.close_quiet(move temp)
         let w = workspace(temp.path())
         for system in [MAC, LINUX_ARM, LINUX_X64] {
             let p = packed(mut w, system, program(system))?
-            let name = "putemu-${TEST_VERSION}-${system_name(system)}"
+            let name = "putilator-${TEST_VERSION}-${system_name(system)}"
             assert p.file == std.path.join(std.path.join(p.root, "out"), "${name}.tar.gz")
             let listed = run_command("tar", ["-tzf", p.file.clone()], p.root)?
             let lines: Vec<str> = []
@@ -415,15 +416,13 @@ test "other programs open the archive, and putemu is putilator" {
                 "${name}/",
                 "${name}/LIBRARY-LICENSES.txt",
                 "${name}/LICENSE",
-                "${name}/putemu",
                 "${name}/putilator",
             ]
             assert std.text.join(lines, "\n") == std.text.join(expected, "\n")
             let open = fresh(mut w, "open")?
             let _ = run_command("tar", ["-xzf", p.file.clone()], open)?
-            assert std.sys.Fs.read_link(std.path.join(std.path.join(open, name), "putemu"))? == "putilator"
             assert std.bytes.eq(
-                read_file(std.path.join(std.path.join(open, name), "putemu"))?,
+                read_file(std.path.join(std.path.join(open, name), "putilator"))?,
                 program(system),
             )
             assert (std.sys.Fs.lstat(std.path.join(std.path.join(open, name), "putilator"))?.mode & 0o777) == 0o755
@@ -474,7 +473,7 @@ test "two packs are equal, and a pack never replaces or leaves an archive" {
         assert !std.sys.Fs.exists(std.path.join(p.root, "other"))?
         let entries = std.sys.Fs.list(std.path.join(p.root, "out"))?
         assert entries.len() == 1
-        assert entries[0].name == "putemu-${TEST_VERSION}-macos-arm64.tar.gz"
+        assert entries[0].name == "putilator-${TEST_VERSION}-macos-arm64.tar.gz"
     }
 }
 
@@ -485,9 +484,9 @@ test "stops a member that is missing, repeated or of another kind, target, owner
         let w = workspace(temp.path())
         let p = packed(mut w, LINUX_X64, program(LINUX_X64))?
         let members = archive_members(p.file)?
-        let missing = without_member(members, "putemu")
+        let missing = without_member(members, "putilator")
         assert why_archive(p.root, LINUX_X64, tar_archive(missing)?, [])?.contains("misses")
-        let original = member_named(members, "putemu")?
+        let original = member_named(members, "putilator")?
         let repeated = append_member(
             members,
             Member {
@@ -499,9 +498,9 @@ test "stops a member that is missing, repeated or of another kind, target, owner
             },
         )
         assert why_archive(p.root, LINUX_X64, tar_archive(repeated)?, [])?.contains("twice")
-        let changed = with_member_link(members, "putemu", "/bin/sh")
+        let changed = with_member_link(members, "putilator", "/bin/sh")
         assert why_archive(p.root, LINUX_X64, tar_archive(changed)?, [])?.contains("another kind or target")
-        let changed = with_member_kind_link(members, "putemu", '0', "")
+        let changed = with_member_kind_link(members, LICENSE, '2', "/bin/sh")
         assert why_archive(p.root, LINUX_X64, tar_archive(changed)?, [])?.contains("another kind or target")
         let changed = with_member_mode(members, "putilator", 0o644)
         assert why_archive(p.root, LINUX_X64, tar_archive(changed)?, [])?.contains("other permissions")
@@ -697,18 +696,6 @@ test "boundary::each locked dependency is checked" {
     }
 }
 
-test "boundary::a link takes the mode of the system" {
-    provide { std.sys.Host } {
-        let temp = std.r#test.TempDir.with_prefix("putilator-release-")?
-        defer std.r#test.TempDir.close_quiet(move temp)
-        let w = workspace(temp.path())
-        let p = packed(mut w, LINUX_X64, program(LINUX_X64))?
-        let members = archive_members(p.file)?
-        let changed = with_member_mode(members, "putemu", 0o644)
-        assert why_archive(p.root, LINUX_X64, tar_archive(changed)?, [])? == "not refused"
-    }
-}
-
 test "boundary::gzip refuses bytes before its trailer" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("putilator-release-")?
@@ -725,7 +712,7 @@ test "boundary::gzip refuses bytes before its trailer" {
     }
 }
 
-test "boundary::the command lists licenses and checks archives" {
+test "boundary::the command lists licenses and refuses a wrong version" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("putilator-release-")?
         defer std.r#test.TempDir.close_quiet(move temp)
@@ -738,9 +725,8 @@ test "boundary::the command lists licenses and checks archives" {
             write_file(built, program(system))?
             let _ = pack(root, system, TEST_VERSION, built, out, [])?
         }
-        assert dispatch(["check", TEST_VERSION, out.clone(), root.clone()])? == "The archives are fine\n"
         let why = try {
-            let _ = dispatch(["check", "1.2", out.clone(), root.clone()])?
+            let _ = dispatch(["unpack", "linux-x64", "1.2", out.clone(), std.path.join(root, "open"), root.clone()])?
             "not refused"
         } catch {
             Refused { why } => why.clone(),
@@ -749,7 +735,7 @@ test "boundary::the command lists licenses and checks archives" {
         assert why.contains("is not a version")
         assert !known(["nope"])
         assert !known(["licenses"])
-        assert !known(["check", TEST_VERSION])
+        assert !known(["unpack", "linux-x64", TEST_VERSION])
     }
 }
 
@@ -766,7 +752,6 @@ test "unpack writes only the verified regular files" {
         assert std.bytes.eq(read_file(std.path.join(destination, PROGRAM))?, files.program)
         assert std.bytes.eq(read_file(std.path.join(destination, LICENSE))?, files.license)
         assert std.bytes.eq(read_file(std.path.join(destination, LIBRARIES))?, files.libraries)
-        assert !std.sys.Fs.exists(std.path.join(destination, ALIAS))?
         assert (std.sys.Fs.lstat(std.path.join(destination, PROGRAM))?.mode & 0o777) == 0o755
         let entries = std.sys.Fs.list(destination)?
         let names: Vec<str> = []

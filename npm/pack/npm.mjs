@@ -1,4 +1,4 @@
-// Packs the archives of a release for npm. The packages keep their old name.
+// Packs the archives of a release for npm.
 // This is the only npm-specific JavaScript boundary: archives and byte scans go
 // through the prebuilt Blood helper named by PUTILATOR_ARCHIVE.
 import { execFileSync } from 'node:child_process'

@@ -2,9 +2,9 @@ name: Verify
 
 on:
   pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
+  # The release runs it on main.
+  workflow_call:
 
 permissions: {}
 
@@ -35,7 +35,8 @@ jobs:
           git diff --exit-code -- app/package.lock
           sh .github/check-package.sh macos-arm64 0.0.0
   verify:
-    runs-on: ${{ vars.CI_RUNNER_ARM64 }}
+    # GitHub passes no variables to pull requests from forks.
+    runs-on: ${{ vars.CI_RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
     timeout-minutes: 15
     permissions:
       contents: read

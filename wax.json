@@ -1,0 +1,29 @@
+{
+  "version": 1,
+  "tracks": [
+    {
+      "name": "stable",
+      "prefix": "v",
+      "preset": "conventionalcommits",
+      "patch": [],
+      "preOne": true,
+      "latest": true,
+      "initialVersion": "0.13.0",
+      "title": "{tag}",
+      "notes": "The first public release of Putilator, an offline put.io API emulator for building and testing clients. Built from {sha}.",
+      "manifest": "SHA256SUMS",
+      "assets": [
+        "putilator-{version}-linux-arm64.tar.gz",
+        "putilator-{version}-linux-x64.tar.gz",
+        "putilator-{version}-macos-arm64.tar.gz"
+      ],
+      "package": "",
+      "destination": "tap",
+      "formula": [
+        { "os": "macos", "arch": "arm", "archive": "putilator-{version}-macos-arm64.tar.gz" },
+        { "os": "linux", "arch": "arm", "archive": "putilator-{version}-linux-arm64.tar.gz" },
+        { "os": "linux", "arch": "intel", "archive": "putilator-{version}-linux-x64.tar.gz" }
+      ]
+    }
+  ]
+}
