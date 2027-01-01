@@ -78,6 +78,8 @@ priv fn known_differences() -> Vec<Known> {
         known("create a feed with no title", [MESSAGE], OWN_WORDS),
         known("create a feed with no url", [MESSAGE], OWN_WORDS),
         known("create a feed with a bad url", [MESSAGE], OWN_WORDS),
+        known("create a feed with a word as url", [MESSAGE], OWN_WORDS),
+        known("create a feed on a missing host", [MESSAGE], OWN_WORDS),
     ]
 }
 
@@ -111,6 +113,7 @@ priv fn answers_not_compared() -> Vec<Excuse> {
         excuse("uploads.append", "a .torrent file", TORRENT),
         excuse("sharing.public.files", "the address of an MP4 copy", "no sample video needs a copy"),
         excuse("history.list", "a finished transfer", "the test account has none, and the comparison starts none"),
+        excuse("rss.get", "when a new feed was fetched", "put.io does that when it likes"),
         excuse("files.search", "the order of equal matches", "put.io orders them in another way than putilator"),
     ]
 }

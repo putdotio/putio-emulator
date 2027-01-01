@@ -129,10 +129,14 @@ test "creating a feed answers every field from the world clock" {
     assert json_raw(feed, "paused_at") == "null"
     assert json_raw(feed, "last_error") == "null"
     assert json_raw(feed, "failed_item_count") == "0"
-    assert json_text(feed, "created_at") == time_text(RSS_TEST_NOON)
-    assert json_text(feed, "updated_at") == time_text(RSS_TEST_NOON)
-    assert json_text(feed, "last_fetch") == time_text(RSS_TEST_NOON)
-    assert json_text(feed, "start_at") == time_text(RSS_TEST_NOON)
+    for name in ["created_at", "updated_at", "start_at"] {
+        assert json_text(feed, name) == "2030-01-01T12:00:00.000000"
+    }
+    assert json_raw(feed, "last_fetch") == "null"
+    let later = rss_test_feed_of(rss_test_get(mut w, 1, RSS_TEST_NOON))
+    for name in ["created_at", "updated_at", "start_at", "last_fetch"] {
+        assert json_text(later, name) == "2030-01-01T12:00:00"
+    }
 
     let plain = rss_test_feed(mut w, RSS_TEST_NOON, "Plain", "https://example.com/plain.xml")
     let got = rss_test_feed_of(rss_test_get(mut w, plain, RSS_TEST_NOON))
@@ -173,12 +177,12 @@ test "creating refuses missing or bad fields in order" {
     assert missing.status == 400 && rss_test_error(missing) == "URL_REQUIRED"
     let empty_url: Vec<(str, str)> = [("title", "Linux ISOs"), ("rss_source_url", "")]
     assert rss_test_error(rss_test_send(mut w, "rss.create", 0, RSS_TEST_NOON, empty_url)) == "URL_REQUIRED"
-    for url in ["ftp://example.com/x", "example.com/feed", "http://"] {
+    for url in ["example.com/feed", "http://"] {
         let fields: Vec<(str, str)> = [("title", "Linux ISOs"), ("rss_source_url", url.clone())]
         let r = rss_test_send(mut w, "rss.create", 0, RSS_TEST_NOON, fields)
         assert r.status == 400 && rss_test_error(r) == "URL_NOT_VALID"
     }
-    for url in ["https://example.invalid/feed", "http://EXAMPLE.INVALID/x"] {
+    for url in ["ftp://example.com/x", "https://example.invalid/feed", "http://EXAMPLE.INVALID/x"] {
         let fields: Vec<(str, str)> = [("title", "Linux ISOs"), ("rss_source_url", url.clone())]
         let r = rss_test_send(mut w, "rss.create", 0, RSS_TEST_NOON, fields)
         assert r.status == 400 && rss_test_error(r) == "FEED_CANNOT_FETCHED"
@@ -191,7 +195,7 @@ test "an account can make twenty feeds and no more" {
     for i in 0..RSS_FEED_LIMIT {
         let _ = rss_test_feed(mut w, RSS_TEST_NOON, "Feed $i", "https://example.com/$i.xml")
     }
-    let bad_url: Vec<(str, str)> = [("title", "One more"), ("rss_source_url", "ftp://example.com/x")]
+    let bad_url: Vec<(str, str)> = [("title", "One more"), ("rss_source_url", "example.com")]
     assert rss_test_error(rss_test_send(mut w, "rss.create", 0, RSS_TEST_NOON, bad_url)) == "URL_NOT_VALID"
     let fields: Vec<(str, str)> = [("title", "One more"), ("rss_source_url", "https://example.com/more.xml")]
     let refused = rss_test_send(mut w, "rss.create", 0, RSS_TEST_NOON, fields)
@@ -199,7 +203,7 @@ test "an account can make twenty feeds and no more" {
     assert w.rss.feeds.len() == RSS_FEED_LIMIT
 }
 
-test "JSON bodies carry typed values and partial updates keep the rest" {
+test "JSON bodies carry typed values, and an update keeps the address that it does not send" {
     let w = rss_test_world()
     let body = r#"{"title":"Linux ISOs","rss_source_url":"https://example.com/linux.xml","parent_dir_id":0,"delete_old_files":true,"dont_process_whole_feed":true,"keyword":null,"unwanted_keywords":""}"#
     let made = rss_test_json(mut w, "rss.create", 0, RSS_TEST_NOON, body)
@@ -207,11 +211,10 @@ test "JSON bodies carry typed values and partial updates keep the rest" {
     let feed = rss_test_feed_of(made)
     assert json_raw(feed, "delete_old_files") == "true"
     assert json_raw(feed, "keyword") == "null"
-    assert json_text(feed, "start_at") == time_text(RSS_TEST_NOON)
     let id = std.num.parse_u64(json_raw(feed, "id")) ?? 0
 
     let later = RSS_TEST_NOON + 60
-    let changed = rss_test_json(mut w, "rss.update", id, later, r#"{"keyword":"stable","delete_old_files":false}"#)
+    let changed = rss_test_json(mut w, "rss.update", id, later, r#"{"keyword":"stable","delete_old_files":false,"dont_process_whole_feed":true}"#)
     assert changed.status == 200
     assert rss_test_text(changed) == r#"{"status":"OK"}"#
     let got = rss_test_feed_of(rss_test_get(mut w, id, later))
@@ -252,13 +255,14 @@ test "updating changes what it sends and sets updated_at" {
     assert json_text(got, "rss_source_url") == "https://example.com/new.xml"
     assert json_raw(got, "parent_dir_id") == "102"
     assert json_text(got, "keyword") == "new"
-    assert json_text(got, "unwanted_keywords") == "beta"
-    assert json_raw(got, "delete_old_files") == "true"
+    // An update turns off what it does not send.
+    assert json_text(got, "unwanted_keywords") == ""
+    assert json_raw(got, "delete_old_files") == "false"
     assert json_raw(got, "start_at") == "null"
     assert json_text(got, "created_at") == time_text(RSS_TEST_NOON)
     assert json_text(got, "updated_at") == time_text(later)
 
-    let bad_url: Vec<(str, str)> = [("rss_source_url", "ftp://example.com/x")]
+    let bad_url: Vec<(str, str)> = [("rss_source_url", "example.com")]
     let refused = rss_test_send(mut w, "rss.update", id, later, bad_url)
     assert refused.status == 400 && rss_test_error(refused) == "URL_NOT_VALID"
     let no_title: Vec<(str, str)> = [("title", "")]

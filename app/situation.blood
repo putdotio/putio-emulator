@@ -407,7 +407,7 @@ priv fn situation_apply(
     w.account.days_until_files_are_deleted = situation.days_until_files_are_deleted
 }
 
-/// Puts the feeds of a situation in place of the sample feeds (none).
+/// Puts the feeds of a situation into the world. The sample has none.
 priv fn situation_replace_feeds(
     mut r: Rss,
     own: Vec<SituationFeed>,

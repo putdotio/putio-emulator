@@ -382,12 +382,12 @@ test "an RSS feed: only the one of the comparison, and it is removed after a fai
             let made = own_send(mut side, "POST", CAP_RSS_CREATE, .Account, .Form(CAP_RSS_FIXTURE_FORM.clone()))?
             let .Some(feed) = made.get_view("feed") else { fail Failed { message: "no feed" } }
             let own_id = cap_value_u64(feed, "id") ?? { fail Failed { message: "no feed id" } }
-            live_expect(side.own_feed == .Some(own_id), "the feed id is not remembered")?
+            live_expect(side.own_feeds == [own_id], "the feed id is not remembered")?
             own_expect_refused(mut side, "POST", "/v2/rss/$stranger_id/pause", .Account, .Form(""))?
             let _ = own_send(mut side, "POST", "/v2/rss/$own_id", .Account, .Form("keyword=putilator-never-matches-2"))?
             live_expect(own_account(account)?.contains("putilator-fixture"), "the feed is not there")?
             cap_clean_up(mut side)?
-            live_expect(side.own_feed.is_none(), "the feed id is still remembered")?
+            live_expect(side.own_feeds.is_empty(), "the feed id is still remembered")?
             live_expect(own_account(account)? == before, "the feed of the comparison is left")?
             own_expect_refused(mut side, "POST", "/v2/rss/$own_id/delete", .Account, .Form(""))?
             own_expect_refused(mut side, "POST", "/v2/rss/$stranger_id/pause", .Account, .Form(""))?

@@ -39,11 +39,15 @@ priv fn cap_area_rss(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutIo 
     let update = "keyword=putilator-never-matches-2"
     let _ = cap_ask_post(mut ask, "update the new feed", feed_path, update)?
     let _ = cap_ask_get(mut ask, "get the updated feed", feed_path)?
+    let _ = cap_ask_post(mut ask, "update every field of the new feed", feed_path, CAP_RSS_FIXTURE_FORM)?
+    let _ = cap_ask_get(mut ask, "get the feed after that", feed_path)?
     let _ = cap_ask_post(mut ask, "retry a missing item", "$feed_path/items/1/retry", "")?
     let _ = cap_ask_post(mut ask, "clear the log of the new feed", "$feed_path/clear-log", "")?
     let _ = cap_ask_post(mut ask, "retry all items of the new feed", "$feed_path/retry-all", "")?
     let _ = cap_ask_post(mut ask, "delete the new feed", "$feed_path/delete", "")?
     let _ = cap_ask_get(mut ask, "get the deleted feed", feed_path)?
+    let _ = cap_ask_post(mut ask, "create a feed with a word as url", CAP_RSS_CREATE, CAP_RSS_NOT_URL)?
+    let _ = cap_ask_post(mut ask, "create a feed on a missing host", CAP_RSS_CREATE, CAP_RSS_NO_HOST)?
     // A feed that this run did not make is only read, never a write.
     let _ = cap_ask_get(mut ask, "get feed 1", "/v2/rss/1")?
     let _ = cap_ask_get(mut ask, "items of feed 1", "/v2/rss/1/items")?

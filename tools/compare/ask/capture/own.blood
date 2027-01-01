@@ -94,14 +94,14 @@ priv fn cap_remember_made(mut side: CapSide, rule: CapRule, url: str, answer: Ca
     }
     if is_feed_create {
         if value.get_view("feed") is .Some(feed) {
-            if cap_value_u64(feed, "id") is .Some(id) { side.own_feed = .Some(id) }
+            if cap_value_u64(feed, "id") is .Some(id) { side.own_feeds.push(id) }
         }
     }
     if is_feed_delete {
         let parts = path.split("/")
         if parts.len() >= 5 {
             let id = std.num.parse_u64(parts[3]) ?? 0
-            if side.own_feed == .Some(id) { side.own_feed = .None }
+            side.own_feeds.retain { own => own != id }
         }
     }
     if is_new_code && cap_contains_str(query.split("&"), "client_name=$CAP_OWN_NAME") {
@@ -114,12 +114,10 @@ priv fn cap_remember_made(mut side: CapSide, rule: CapRule, url: str, answer: Ca
     }
 }
 
-/// Removes the feed, config key, links and logins of this program. A run also starts with it.
+/// Removes the feeds, config key, links and logins of this program. A run also starts with it.
 priv fn cap_remove_own(mut side: CapSide) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
-    if side.own_feed is .Some(feed) {
-        cap_side_change(mut side, "POST", "/v2/rss/$feed/delete")?
-        side.own_feed = .None
-    }
+    for feed in side.own_feeds.clone() { cap_side_change(mut side, "POST", "/v2/rss/$feed/delete")? }
+    side.own_feeds.clear()
     let key = "/v2/config/$CAP_OWN_NAME"
     let config = cap_side_json(mut side, key)?
     if config.get_view("value") is .Some(value) && !value.is_null() { cap_side_change(mut side, "DELETE", key)? }

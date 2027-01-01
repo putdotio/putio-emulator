@@ -10,14 +10,15 @@ const CAP_TUS: str = "/files/"
 const CAP_PLAN: str = "/v2/payment/info"
 const CAP_FOR_GOOD: str = "/v2/files/delete?skip_trash=true"
 const CAP_RSS_CREATE: str = "/v2/rss/create"
+const CAP_RSS_UPDATE: str = "/v2/rss/{}"
 const CAP_RSS_DELETE: str = "/v2/rss/{}/delete"
 const CAP_RSS_FIXTURE: str = "putilator-fixture"
-const CAP_RSS_URL: str = "https://github.com/putdotio/putio-emulator/releases.atom"
-const CAP_RSS_KEYWORD: str = "putilator-never-matches"
-const CAP_RSS_FIXTURE_FORM: str = "title=putilator-fixture&rss_source_url=https://github.com/putdotio/putio-emulator/releases.atom&dont_process_whole_feed=true&keyword=putilator-never-matches"
+const CAP_RSS_FIXTURE_FORM: str = "title=putilator-fixture&rss_source_url=https://github.com/putdotio/putio-emulator/releases.atom&dont_process_whole_feed=true&keyword=putilator-never-matches&unwanted_keywords=putilator&parent_dir_id=0&delete_old_files=on"
 const CAP_RSS_NO_TITLE: str = "rss_source_url=https://github.com/putdotio/putio-emulator/releases.atom"
 const CAP_RSS_NO_URL: str = "title=putilator-fixture"
 const CAP_RSS_BAD_URL: str = "title=putilator-fixture&rss_source_url=ftp://example.com/x"
+const CAP_RSS_NOT_URL: str = "title=putilator-fixture&rss_source_url=putilator"
+const CAP_RSS_NO_HOST: str = "title=putilator-fixture&rss_source_url=https://putilator.invalid/feed"
 
 const CAP_HARMLESS: [str; 10] = [
     "keyword",
@@ -133,7 +134,7 @@ priv fn cap_rules() -> Vec<CapRule> {
     rules.push(cap_change("POST", CAP_LINK, [cap_place(.Below, "{}")]))
     rules.push(cap_change("DELETE", CAP_LINK, [cap_place(.Link, "{}")]))
     rules.push(cap_change("POST", CAP_RSS_CREATE, []))
-    rules.push(cap_change("POST", "/v2/rss/{}", [cap_place(.Feed, "{}")]))
+    rules.push(cap_change("POST", CAP_RSS_UPDATE, [cap_place(.Feed, "{}")]))
     rules.push(cap_change("POST", "/v2/rss/{}/pause", [cap_place(.Feed, "{}")]))
     rules.push(cap_change("POST", "/v2/rss/{}/resume", [cap_place(.Feed, "{}")]))
     rules.push(cap_change("POST", CAP_RSS_DELETE, [cap_place(.Feed, "{}")]))
@@ -387,6 +388,7 @@ priv fn cap_guard(
         let (_, _, query) = cap_split_url(url)?
         let allowed = form == CAP_RSS_FIXTURE_FORM || form == CAP_RSS_NO_TITLE
             || form == CAP_RSS_NO_URL || form == CAP_RSS_BAD_URL
+            || form == CAP_RSS_NOT_URL || form == CAP_RSS_NO_HOST
         if query.is_empty() && allowed {
             side.is_outside = true
             return []
@@ -394,7 +396,9 @@ priv fn cap_guard(
         fail Failed { message: "${rule.method} ${rule.shape} was refused: it is not the fixture feed" }
     }
     let (_, path, query) = cap_split_url(url)?
-    let joined = "${query}&${form}"
+    // The fixture feed may get its own values again.
+    let is_fixture = rule.shape == CAP_RSS_UPDATE && form == CAP_RSS_FIXTURE_FORM
+    let joined = if is_fixture { query.clone() } else { "${query}&${form}" }
     if rule.effect is .SignsOut && !(token is .Login) {
         fail Failed { message: "${rule.method} ${rule.shape} was refused: it is not with a login of this run" }
     }
@@ -428,8 +432,8 @@ priv fn cap_is_own(mut side: CapSide, one: CapNamed) -> bool needs { std.sys.Net
         .Code => cap_contains_str(side.codes, one.text),
         .Login => cap_contains_u64(cap_own_logins(mut side)?, one.id),
         .Setting => cap_can_change_setting(mut side, one.text)?,
-        .Feed => side.own_feed == .Some(one.id),
-        .FeedItem => side.own_feed.is_some(),
+        .Feed => cap_contains_u64(side.own_feeds, one.id),
+        .FeedItem => !side.own_feeds.is_empty(),
     }
 }
 

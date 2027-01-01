@@ -757,7 +757,7 @@ priv fn op_area_sharing() -> Vec<Operation> {
 priv fn op_rss_params() -> Vec<OperationOption> {
     [
         op_option("delete_old_files", .Text),
-        op_option("dont_process_whole_feed", .Flag),
+        op_option("dont_process_whole_feed", .Text),
         op_option("keyword", .Text),
         op_option("parent_dir_id", .Text),
         op_option("rss_source_url", .Text),
@@ -769,15 +769,15 @@ priv fn op_rss_params() -> Vec<OperationOption> {
 priv fn op_area_rss() -> Vec<Operation> {
     [
         op_entry("rss.list", "GET", "/v2/rss/list", .Account, .Live, [], []),
-        op_entry("rss.create", "POST", "/v2/rss/create", .Account, .Documented, [], op_rss_params()),
-        op_entry("rss.get", "GET", "/v2/rss/{id}", .Account, .Documented, [], []),
-        op_entry("rss.update", "POST", "/v2/rss/{id}", .Account, .Documented, [], op_rss_params()),
-        op_entry("rss.pause", "POST", "/v2/rss/{id}/pause", .Account, .Documented, [], []),
-        op_entry("rss.resume", "POST", "/v2/rss/{id}/resume", .Account, .Documented, [], []),
-        op_entry("rss.delete", "POST", "/v2/rss/{id}/delete", .Account, .Documented, [], []),
+        op_entry("rss.create", "POST", "/v2/rss/create", .Account, .Live, [], op_rss_params()),
+        op_entry("rss.get", "GET", "/v2/rss/{id}", .Account, .Live, [], []),
+        op_entry("rss.update", "POST", "/v2/rss/{id}", .Account, .Live, [], op_rss_params()),
+        op_entry("rss.pause", "POST", "/v2/rss/{id}/pause", .Account, .Live, [], []),
+        op_entry("rss.resume", "POST", "/v2/rss/{id}/resume", .Account, .Live, [], []),
+        op_entry("rss.delete", "POST", "/v2/rss/{id}/delete", .Account, .Live, [], []),
         op_entry("rss.items", "GET", "/v2/rss/{id}/items", .Account, .Documented, [], []),
-        op_entry("rss.clear-log", "POST", "/v2/rss/{id}/clear-log", .Account, .Documented, [], []),
-        op_entry("rss.items.retry", "POST", "/v2/rss/{id}/items/{item}/retry", .Account, .Documented, [], []),
-        op_entry("rss.retry-all", "POST", "/v2/rss/{id}/retry-all", .Account, .Documented, [], []),
+        op_entry("rss.clear-log", "POST", "/v2/rss/{id}/clear-log", .Account, .Live, [], []),
+        op_entry("rss.items.retry", "POST", "/v2/rss/{id}/items/{item}/retry", .Account, .Assumed, [], []),
+        op_entry("rss.retry-all", "POST", "/v2/rss/{id}/retry-all", .Account, .Assumed, [], []),
     ]
 }

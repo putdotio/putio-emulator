@@ -93,15 +93,8 @@ priv fn rss_bool(c: Call, name: str) -> bool {
 }
 
 priv fn rss_keyword(c: Call) -> Option<str> {
-    if json_raw(c.json, "keyword") == "null" { return .None }
-    let text = c.form.get_cloned("keyword") ?? ""
-    if text.is_empty() { return .None }
-    .Some(move text)
-}
-
-priv fn rss_unwanted(c: Call) -> str {
-    if json_raw(c.json, "unwanted_keywords") == "null" { return "" }
-    c.form.get_cloned("unwanted_keywords") ?? ""
+    let text = rss_form_text(c, "keyword")
+    if text.is_empty() { .None } else { .Some(move text) }
 }
 
 // Errors and checks
@@ -132,11 +125,11 @@ priv fn rss_url_error(url: str) -> Option<Reply> {
         return .Some(api_error(400, "URL_NOT_VALID", "Invalid URL"))
     }
     let scheme = std.text.ascii_lower_str(parsed.scheme)
-    if (scheme != "http" && scheme != "https") || parsed.host.is_empty() {
+    if parsed.host.is_empty() {
         return .Some(api_error(400, "URL_NOT_VALID", "Invalid URL"))
     }
     let host = std.text.ascii_lower_str(parsed.host)
-    if host.ends_with(".invalid") {
+    if (scheme != "http" && scheme != "https") || host.ends_with(".invalid") {
         return .Some(api_error(400, "FEED_CANNOT_FETCHED", "The feed cannot be fetched"))
     }
     .None
@@ -181,10 +174,7 @@ priv fn rss_feed_json(feed: RssFeed) -> str {
     let paused_at = rss_opt_json(feed.paused_at)
     let last_error = rss_opt_json(feed.last_error)
     let last_fetch = rss_opt_json(feed.last_fetch)
-    let keyword = match feed.keyword {
-        .Some(text) => quote(text),
-        .None => "null",
-    }
+    let keyword = rss_opt_json(feed.keyword)
     "{\"created_at\":${quote(feed.created_at)},\"delete_old_files\":${rss_bool_json(feed.delete_old_files)},\"extract\":${rss_bool_json(feed.extract)},\"failed_item_count\":${rss_failed_count(feed)},\"id\":${feed.id},\"keyword\":$keyword,\"last_error\":$last_error,\"last_fetch\":$last_fetch,\"parent_dir_id\":${feed.parent_dir},\"parentdirid\":${feed.parent_dir},\"paused\":${rss_bool_json(feed.paused)},\"paused_at\":$paused_at,\"rss_source_url\":${quote(feed.source)},\"start_at\":$start_at,\"title\":${quote(feed.title)},\"unwanted_keywords\":${quote(feed.unwanted_keywords)},\"updated_at\":${quote(feed.updated_at)}}"
 }
 
@@ -231,10 +221,8 @@ priv fn rss_create(mut w: World, c: Call) -> Reply fails { Refusal } {
     if !rss_active(w) { fail rss_plan_refused() }
     let parent = rss_parent_dir(mut w, c, title.clone())?
     let now = time_text(c.now)
-    let delete_old_files = c.form.contains("delete_old_files") && rss_bool(c, "delete_old_files")
-    let dont = c.form.contains("dont_process_whole_feed") && rss_bool(c, "dont_process_whole_feed")
-    let keyword: Option<str> = if c.form.contains("keyword") { rss_keyword(c) } else { .None }
-    let unwanted = if c.form.contains("unwanted_keywords") { rss_unwanted(c) } else { "" }
+    let delete_old_files = rss_bool(c, "delete_old_files")
+    let dont = rss_bool(c, "dont_process_whole_feed")
     let id = w.rss.next_id
     w.rss.next_id += 1
     let feed = RssFeed {
@@ -243,21 +231,24 @@ priv fn rss_create(mut w: World, c: Call) -> Reply fails { Refusal } {
         source: url,
         parent_dir: parent,
         delete_old_files,
-        extract: false,
-        keyword,
-        unwanted_keywords: unwanted,
-        paused: false,
-        paused_at: .None,
-        last_error: .None,
+        keyword: rss_keyword(c),
+        unwanted_keywords: rss_form_text(c, "unwanted_keywords"),
         last_fetch: .Some(now.clone()),
         created_at: now.clone(),
         updated_at: now.clone(),
         start_at: if dont { .Some(now) } else { .None },
-        items: [],
     }
-    let at = w.rss.feeds.len()
+    // The reply comes before the first fetch, and only its times have parts of a second.
+    let exact = exact_time(c.now, c.micros)
+    let shown = RssFeed {
+        last_fetch: .None,
+        created_at: exact.clone(),
+        updated_at: exact.clone(),
+        start_at: if dont { .Some(exact) } else { .None },
+        ..feed.clone()
+    }
     w.rss.feeds.push(move feed)
-    ok("\"feed\":${rss_feed_json(w.rss.feeds[at])}")
+    ok("\"feed\":${rss_feed_json(shown)}")
 }
 
 priv fn rss_update(mut w: World, c: Call) -> Reply fails { Refusal } {
@@ -281,21 +272,19 @@ priv fn rss_update(mut w: World, c: Call) -> Reply fails { Refusal } {
     let new_parent = if c.form.contains("parent_dir_id") {
         rss_parent_dir(mut w, c, new_title.clone())?
     } else { w.rss.feeds[at].parent_dir }
-    let start = w.rss.feeds[at].start_at.clone()
-    if c.form.contains("dont_process_whole_feed") {
-        if rss_bool(c, "dont_process_whole_feed") {
-            if start.is_none() { start = .Some(time_text(c.now)) }
-        } else { start = .None }
+    // Without a title, an address or a folder the feed keeps its own. Everything else starts again.
+    let start: Option<str> = .None
+    if rss_bool(c, "dont_process_whole_feed") {
+        start = w.rss.feeds[at].start_at.clone()
+        if start.is_none() { start = .Some(time_text(c.now)) }
     }
     w.rss.feeds[at].title = new_title
     w.rss.feeds[at].source = new_url
     w.rss.feeds[at].parent_dir = new_parent
     w.rss.feeds[at].start_at = start
-    if c.form.contains("keyword") { w.rss.feeds[at].keyword = rss_keyword(c) }
-    if c.form.contains("unwanted_keywords") { w.rss.feeds[at].unwanted_keywords = rss_unwanted(c) }
-    if c.form.contains("delete_old_files") {
-        w.rss.feeds[at].delete_old_files = rss_bool(c, "delete_old_files")
-    }
+    w.rss.feeds[at].keyword = rss_keyword(c)
+    w.rss.feeds[at].unwanted_keywords = rss_form_text(c, "unwanted_keywords")
+    w.rss.feeds[at].delete_old_files = rss_bool(c, "delete_old_files")
     w.rss.feeds[at].updated_at = time_text(c.now)
     ok("")
 }
@@ -361,12 +350,12 @@ priv fn rss_retry(mut w: World, c: Call) -> Reply fails { Refusal } {
 priv fn rss_retry_all(mut w: World, c: Call) -> Reply fails { Refusal } {
     let .Some(at) = rss_index(w.rss, c.id) else { return not_found() }
     if !rss_active(w) { fail rss_plan_refused() }
-    let mut_i = 0
-    while mut_i < w.rss.feeds[at].items.len() {
-        if w.rss.feeds[at].items[mut_i].failed {
-            rss_retry_item(mut w, at, mut_i, c.now, c.micros)
+    let i = 0
+    while i < w.rss.feeds[at].items.len() {
+        if w.rss.feeds[at].items[i].failed {
+            rss_retry_item(mut w, at, i, c.now, c.micros)
         }
-        mut_i += 1
+        i += 1
     }
     ok("")
 }

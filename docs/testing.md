@@ -58,25 +58,24 @@ Its `files` replace the sample files:
   `{ "code": "en", "name": "English", "default": true }`.
 - `"multi_audio": true` adds both audio tracks to HLS streams.
 
-A situation can also describe RSS feeds with `feeds`. Only `title` and `url` are
-required, and `title` of an item:
+- `feeds` adds RSS feeds. Only `title` and `url` are required, and the `title` of an
+  item. `folder` and `file` are IDs of this world:
 
 ```json
 {
   "feeds": [
     { "id": 71, "title": "Linux ISOs", "url": "https://example.com/linux.xml",
-      "folder": 11, "keyword": "fedora", "unwanted_keywords": "beta",
-      "paused": true, "error": "Download failed",
+      "folder": 101, "keyword": "fedora", "unwanted_keywords": "beta",
+      "paused": true, "error": "Not found",
       "items": [
-        { "id": 401, "title": "Fedora 42", "failed": "Download failed" },
-        { "id": 402, "title": "Ubuntu", "file": 21 }
+        { "id": 401, "title": "Fedora", "failed": "Download failed" },
+        { "id": 402, "title": "Ubuntu", "file": 1001 }
       ] }
   ]
 }
 ```
 
-- `folder` is the ID of a folder in the world. `file` is the ID of a file in the world.
-- Unknown fields, a doubled ID and a missing folder or file are refused.
+putilator never fetches a feed. A new one has an empty log.
 
 ## Break replies
 
