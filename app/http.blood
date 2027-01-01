@@ -127,7 +127,7 @@ priv fn range_reply(mut r: Reply, header: str) {
         r.body.push_str("invalid range: failed to overlap\n")
     } else {
         r.status = 206
-        r.headers.insert("content-range", "bytes $start-${end - 1}/$length")
+        r.headers.insert("content-range", "bytes $start-${end}/$length")
         let part = r.body.view_range(start, end).to_vec()
         r.body = std.bytes.Bytes.from_vec(move part)
     }
