@@ -847,20 +847,20 @@ test "native capture: two emulators answer every question with no value of the r
         let unchanged = std.sys.Fs.read_text(std.path.join(folder_path, "live.json")) ?? ""
         std.r#test.TempDir.close_quiet(move folder)
 
-        assert count == 695
+        assert count == 701
         assert refused && unchanged == live_text
         assert (live_mode & 0o777) == 0o600
         assert (putilator_mode & 0o777) == 0o600
         let live = std.json.Value.parse(live_text) ?? std.json.Value.Null
         let ours = std.json.Value.parse(putilator_text) ?? std.json.Value.Null
-        assert cap_test_count(live, "questions") == 695
-        assert cap_test_count(ours, "questions") == 695
+        assert cap_test_count(live, "questions") == 701
+        assert cap_test_count(ours, "questions") == 701
         assert cap_test_count(ours, "operations") == 130
-        assert cap_test_count(ours, "log") == 987
+        assert cap_test_count(ours, "log") == 993
         assert live.get_view("operations") is .None
         assert live.get_view("log") is .None
         assert cap_test_question(ours, 0) == "validate"
-        assert cap_test_question(ours, 694) == "guest stream of a link that ended"
+        assert cap_test_question(ours, 700) == "guest stream of a link that ended"
         assert cap_test_question_form(ours, "create a folder") == "name=Scratch&parent_id=0"
         assert cap_test_question_form(ours, "set the position") == "time=42"
         let page = cap_test_question_form(ours, "second page of a search")

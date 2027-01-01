@@ -114,6 +114,15 @@ priv fn cap_ask_link(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutIo 
         let _ = cap_ask_send(mut ask, "guest stream, ${range_names[i]}", "GET", content, .None, headers, .None)?
     }
 
+    // The player of a guest asks for these with the token of the link.
+    let player_names = ["a video", "a video outside", "a missing file"]
+    let player_ids: [u64; 3] = [video, film, missing]
+    for i in 0..3 {
+        let file = "/v2/files/${player_ids[i]}"
+        let _ = cap_ask_guest(mut ask, "guest subtitles of ${player_names[i]}", "$file/subtitles")?
+        let _ = cap_ask_send(mut ask, "guest HLS of ${player_names[i]}", "GET", "$file/hls/media.m3u8?oauth_token=$token", .None, [], .None)?
+    }
+
     let _ = cap_ask_send(mut ask, "remove the public link", "DELETE", "/v2/public_share/$link_id", .Account, [], .None)?
     let _ = cap_ask_get(mut ask, "public links after that", "/v2/public_share/list")?
     let _ = cap_ask_guest(mut ask, "open a link that ended", open)?

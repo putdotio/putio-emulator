@@ -311,8 +311,35 @@ test "a guest gets the bytes of files below the link and of no others" {
         }
     }
     // The other ways to a file are for its owner.
-    for operation in ["files.stream", "files.download", "files.hls", "files.xspf"] {
+    for operation in ["files.stream", "files.download", "files.xspf"] {
         assert sharing_test_read(mut w, operation, "putilator-link-1", 1001).status == 401
+    }
+}
+
+test "a guest's player gets subtitles and HLS below the link, with the token of the link" {
+    let w = sharing_test_world()
+    let _ = sharing_test_share(mut w, 101)
+    for operation in ["files.subtitles", "files.hls"] {
+        let reply = sharing_test_read(mut w, operation, "putilator-link-1", 1001)
+        assert reply.status == 200
+        let text = sharing_test_text(reply)
+        assert text.contains("oauth_token=putilator-link-1")
+        assert !text.contains("putilator-download-token") && !text.contains("putilator-token")
+        for (id, extra) in [(1003u64, "{}"), (999_999, "{\"file_id\":999999}")] {
+            let refused = sharing_test_read(mut w, operation, "putilator-link-1", id)
+            assert refused.status == 404
+            assert json_raw(sharing_test_text(refused), "extra") == extra
+        }
+    }
+    let .Some(place) = file_index(w.files, 1001) else { fail NotFound {} }
+    assert w.files.items[place].first_accessed_at == ""
+    for (operation, status) in [("media.hls.video", 200u16), ("media.hls.keyframes", 200)] {
+        for (key, expected) in [("video-1001", status), ("video-1003", 401)] {
+            let c = Call { method: "GET", token: "putilator-link-1", key: key.clone(), operation: operation.clone(), base: "http://putilator", now: SHARING_TEST_NOON }
+            let reply = identify(w, mut c, .Media) ?? playback_reply(mut w, c)
+            assert reply.status == expected
+            if expected == 200 { assert sharing_test_text(reply).contains("oauth_token=putilator-link-1") }
+        }
     }
 }
 
