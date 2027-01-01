@@ -12,14 +12,6 @@ pub const ACCOUNT_LOGIN_PATH: str = "/v2/oauth2/authorizations/clients/7?client_
 pub const ACCOUNT_HLS_PATH: str = "/v2/files/1001/hls/media.m3u8"
 pub const ACCOUNT_VIDEO: u64 = 1001
 
-pub struct AccountView {
-    pub url: str
-    pub port: u16
-    pub token: str
-    pub secret: str
-    pub video: str
-}
-
 pub struct RecoveryCode {
     pub code: str
     pub used_at: str
@@ -47,28 +39,6 @@ priv fn account_apply(mut world: World, view: AccountView) {
     world.token = view.token.clone()
     world.secret = view.secret.clone()
     world.video = view.video.clone()
-}
-
-priv fn account_parse_started(text: str) -> AccountView fails { Failed } {
-    let value = account_value(text)?
-    let url = account_string(account_field(value, "url")?)?
-    let token = account_string(account_field(value, "token")?)?
-    let secret = account_string(account_field(value, "secret")?)?
-    let video = account_string(account_field(value, "video")?)?
-    let prefix = "http://127.0.0.1:"
-    if !url.starts_with(prefix) { fail Failed { message: "the emulator names a host other than 127.0.0.1" } }
-    let digits = url[prefix.len()..].clone()
-    if digits.is_empty() { fail Failed { message: "the emulator start line has no port" } }
-    for i in 0..digits.len() {
-        let b = digits.byte(i)
-        if b < '0' || b > '9' { fail Failed { message: "the emulator start line has a port that is not a number" } }
-    }
-    let port = std.num.parse_u16(digits) ?? { fail Failed { message: "the emulator start line has a bad port" } }
-    if port == 0 { fail Failed { message: "the emulator start line has port 0" } }
-    if token.is_empty() { fail Failed { message: "the emulator start line has an empty token" } }
-    if secret.len() < 32 { fail Failed { message: "the control secret is too short" } }
-    if video.is_empty() { fail Failed { message: "the emulator start line has an empty video" } }
-    AccountView { url, port, token, secret, video }
 }
 
 /// Runs one scenario with a fresh world; tests provide ContractHost once.
@@ -180,7 +150,7 @@ pub fn account_reset(mut world: World, view: AccountView) -> () needs { std.sys.
 
 pub fn account_world(mut world: World, view: AccountView, options: str) -> AccountView needs { std.sys.Net, std.sys.Clock } fails { Failed } {
     let reply = account_control_ok(mut world, view, "POST", "world", .Some(options.clone()))?
-    account_parse_started(reply_text(reply))?
+    parse_started(reply_text(reply))?
 }
 
 // JSON, assertions and shared helpers

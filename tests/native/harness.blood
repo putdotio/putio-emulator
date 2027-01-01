@@ -46,12 +46,13 @@ pub struct World {
     pub times: u64
 }
 
-priv struct Started {
-    url: str
-    token: str
-    secret: str
-    video: str
-    port: u16
+/// The address and secrets of one world, as the start line and `world` give them.
+pub struct AccountView {
+    pub url: str
+    pub port: u16
+    pub token: str
+    pub secret: str
+    pub video: str
 }
 
 /// The binary that the caller named, as an absolute path.
@@ -229,7 +230,17 @@ priv fn collect_stderr(mut child: std.sys.IoChild, mut err: std.bytes.Bytes) -> 
     std.text.from_utf8_lossy(err.view_of()).trim()
 }
 
-priv fn parse_started(text: str) -> Started fails { Failed } {
+/// The world of a start line or of a `world` reply, with its video.
+priv fn parse_started(text: str) -> AccountView fails { Failed } {
+    let started = parse_world(text)?
+    if started.video.is_empty() {
+        fail Failed { message: "the emulator start line has an empty video" }
+    }
+    started
+}
+
+/// A world without files has no video, so its `video` is empty.
+priv fn parse_world(text: str) -> AccountView fails { Failed } {
     let c = std.json.Cursor.new(text)
     let url = try { c.field("url")?.as_str()? } catch {
         std.json.Bad { .. } => fail Failed { message: "the start line has no url string" },
@@ -240,7 +251,10 @@ priv fn parse_started(text: str) -> Started fails { Failed } {
     let secret = try { c.field("secret")?.as_str()? } catch {
         std.json.Bad { .. } => fail Failed { message: "the start line has no secret string" },
     }
-    let video = try { c.field("video")?.as_str()? } catch {
+    let video = try {
+        let field = c.field("video")?
+        if field.kind()? is .Null { "" } else { field.as_str()? }
+    } catch {
         std.json.Bad { .. } => fail Failed { message: "the start line has no video string" },
     }
     let prefix = "http://127.0.0.1:"
@@ -270,10 +284,7 @@ priv fn parse_started(text: str) -> Started fails { Failed } {
     if secret.len() < 32 {
         fail Failed { message: "the control secret is too short" }
     }
-    if video.is_empty() {
-        fail Failed { message: "the emulator start line has an empty video" }
-    }
-    Started { url, token, secret, video, port }
+    AccountView { url, port, token, secret, video }
 }
 
 // HTTP over loopback

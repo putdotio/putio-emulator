@@ -305,50 +305,12 @@ pub fn cli_json_object_value_raw(text: str, outer: str, inner: str) -> Result<st
 // Starting and stopping an emulator.
 
 pub fn cli_started_from_text(folder: str, text: str) -> Result<CliWorld, Failed> {
-    let c = std.json.Cursor.new(text)
-    let url = try { c.field("url")?.as_str()? } catch {
-        std.json.Bad { .. } => return .Err(Failed { message: "the start line has no url string" }),
+    try {
+        let AccountView { url, port, token, secret, video } = parse_started(text)?
+        .Ok(CliWorld { folder: folder.clone(), url, port, token, secret, video })
+    } catch {
+        Failed { message } => .Err(Failed { message }),
     }
-    let token = try { c.field("token")?.as_str()? } catch {
-        std.json.Bad { .. } => return .Err(Failed { message: "the start line has no token string" }),
-    }
-    let secret = try { c.field("secret")?.as_str()? } catch {
-        std.json.Bad { .. } => return .Err(Failed { message: "the start line has no secret string" }),
-    }
-    let video = try { c.field("video")?.as_str()? } catch {
-        std.json.Bad { .. } => return .Err(Failed { message: "the start line has no video string" }),
-    }
-    let prefix = "http://127.0.0.1:"
-    if !url.starts_with(prefix) {
-        return .Err(Failed { message: "the emulator names a host other than 127.0.0.1" })
-    }
-    let digits = url[prefix.len()..].clone()
-    if digits.is_empty() {
-        return .Err(Failed { message: "the emulator start line has no port" })
-    }
-    for i in 0..digits.len() {
-        let b = digits.byte(i)
-        if b < '0' || b > '9' {
-            return .Err(Failed { message: "the emulator start line has a port that is not a number" })
-        }
-    }
-    let port = try { std.num.parse_u16(digits)? } catch {
-        std.Malformed { .. } => return .Err(Failed { message: "the emulator start line has a malformed port" }),
-        std.Overflow { .. } => return .Err(Failed { message: "the emulator start line has an out-of-range port" }),
-    }
-    if port == 0 {
-        return .Err(Failed { message: "the emulator start line has port 0" })
-    }
-    if token.is_empty() {
-        return .Err(Failed { message: "the emulator start line has an empty token" })
-    }
-    if secret.len() < 32 {
-        return .Err(Failed { message: "the control secret is too short" })
-    }
-    if video.is_empty() {
-        return .Err(Failed { message: "the emulator start line has an empty video" })
-    }
-    .Ok(CliWorld { folder: folder.clone(), url, port, token, secret, video })
 }
 
 fn cli_collect_child_stderr(mut child: std.sys.IoChild, mut err: std.bytes.Bytes) -> str needs { std.sys.Clock } {

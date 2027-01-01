@@ -23,14 +23,6 @@ pub struct FwLink {
     pub file_name: str
 }
 
-priv struct FwStarted {
-    url: str
-    token: str
-    secret: str
-    video: str
-    port: u16
-}
-
 // Test case runner
 
 pub fn files_case(run: (mut World) -> Result<(), Failed>) -> Result<(), Failed>
@@ -66,54 +58,7 @@ pub fn files_case_args(
 pub fn fw_next(mut world: World, options: str) -> ()
     needs { std.sys.Net, std.sys.Clock } fails { Failed } {
     let reply = control(world, "POST", "world", options)?
-    let started = fw_parse_started(reply_text(reply))?
-    world.url = started.url
-    world.port = started.port
-    world.token = started.token
-    world.secret = started.secret
-    world.video = started.video
-}
-
-priv fn fw_parse_started(text: str) -> FwStarted fails { Failed } {
-    let c = std.json.Cursor.new(text)
-    let url = fw_get_str(c, "url")?
-    let token = fw_get_str(c, "token")?
-    let secret = fw_get_str(c, "secret")?
-    let video_field = fw_opt_field(c, "video")?
-    let video = match video_field {
-        .Some(field) => {
-            if fw_kind(field)? is .Null { "" } else { fw_str_c(field)? }
-        },
-        .None => "",
-    }
-    let prefix = "http://127.0.0.1:"
-    if !url.starts_with(prefix) {
-        fail Failed { message: "the emulator names a host other than 127.0.0.1" }
-    }
-    let digits = url[prefix.len()..].clone()
-    if digits.is_empty() {
-        fail Failed { message: "the emulator start line has no port" }
-    }
-    for i in 0..digits.len() {
-        let b = digits.byte(i)
-        if b < '0' || b > '9' {
-            fail Failed { message: "the emulator start line has a port that is not a number" }
-        }
-    }
-    let port = try { std.num.parse_u16(digits)? } catch {
-        std.Malformed { .. } => fail Failed { message: "the emulator start line has a malformed port" },
-        std.Overflow { .. } => fail Failed { message: "the emulator start line has an out-of-range port" },
-    }
-    if port == 0 {
-        fail Failed { message: "the emulator start line has port 0" }
-    }
-    if token.is_empty() {
-        fail Failed { message: "the emulator start line has an empty token" }
-    }
-    if secret.len() < 32 {
-        fail Failed { message: "the control secret is too short" }
-    }
-    FwStarted { url, token, secret, video, port }
+    account_apply(mut world, parse_world(reply_text(reply))?)
 }
 
 // JSON

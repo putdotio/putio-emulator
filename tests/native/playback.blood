@@ -410,59 +410,10 @@ priv fn play_download_token(world: World) -> str
     token.clone()
 }
 
-priv fn play_new_world_fields(world: World, options: str) -> Result<PlayFields, Failed>
-    needs { std.sys.Net, std.sys.Clock } {
-    let reply = try { control(world, "POST", "world", options)? } catch {
-        Failed { message } => return .Err(Failed { message: message.clone() }),
-    }
-    let text = reply_text(reply)
-    let url = try { json_str_field(text, "url")? } catch {
-        Failed { message } => return .Err(Failed { message: message.clone() }),
-    }
-    let token = try { json_str_field(text, "token")? } catch {
-        Failed { message } => return .Err(Failed { message: message.clone() }),
-    }
-    let secret = try { json_str_field(text, "secret")? } catch {
-        Failed { message } => return .Err(Failed { message: message.clone() }),
-    }
-    let video = try { json_str_field(text, "video")? } catch {
-        Failed { message } => return .Err(Failed { message: message.clone() }),
-    }
-    let prefix = "http://127.0.0.1:"
-    if !url.starts_with(prefix) {
-        return .Err(Failed { message: "a new world names another host" })
-    }
-    let port = try { std.num.parse_u16(url[prefix.len()..].clone())? } catch {
-        std.Malformed { .. } => return .Err(Failed { message: "a new world has a malformed port" }),
-        std.Overflow { .. } => return .Err(Failed { message: "a new world has an out-of-range port" }),
-    }
-    .Ok(PlayFields { url, port, token, secret, video })
-}
-
-priv struct PlayFields {
-    url: str
-    port: u16
-    token: str
-    secret: str
-    video: str
-}
-
-priv fn play_snapshot(world: World) -> PlayFields {
-    PlayFields {
-        url: world.url.clone(),
-        port: world.port,
-        token: world.token.clone(),
-        secret: world.secret.clone(),
-        video: world.video.clone(),
-    }
-}
-
-priv fn play_apply_fields(mut world: World, fields: PlayFields) {
-    world.url = fields.url.clone()
-    world.port = fields.port
-    world.token = fields.token.clone()
-    world.secret = fields.secret.clone()
-    world.video = fields.video.clone()
+priv fn play_new_world(world: World, options: str) -> AccountView
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reply = control(world, "POST", "world", options)?
+    parse_started(reply_text(reply))?
 }
 
 priv fn play_read_mp4(c: std.json.Cursor) -> PlayMp4 fails { Failed } {
@@ -943,11 +894,7 @@ pub fn playback_the_default_master_has_no_second_audio_track() -> Result<(), Fai
 
 priv fn play_switch_world(mut world: World, options: str) -> ()
     needs { std.sys.Net, std.sys.Clock } fails { Failed } {
-    let fields = match play_new_world_fields(world, options) {
-        .Ok(fields) => fields,
-        .Err(Failed { message }) => fail Failed { message: message.clone() },
-    }
-    play_apply_fields(mut world, fields)
+    account_apply(mut world, play_new_world(world, options)?)
 }
 
 priv fn play_checked_playlist(world: World, url: str) -> str
@@ -1108,11 +1055,8 @@ pub fn playback_an_expired_link_answers_401_until_the_client_asks_for_a_new_toke
         },
     }
     let outcome: Result<(), Failed> = try {
-        let original_fields = play_snapshot(world)
-        let other_fields = match play_new_world_fields(world, "{}") {
-            .Ok(fields) => fields,
-            .Err(Failed { message }) => fail Failed { message: message.clone() },
-        }
+        let original_fields = account_view(world)
+        let other_fields = play_new_world(world, "{}")?
         let original = play_download_token(world)?
         let known: Vec<str> = [original.clone()]
         for _round in 0..2 {
@@ -1130,9 +1074,9 @@ pub fn playback_an_expired_link_answers_401_until_the_client_asks_for_a_new_toke
             known.push(renewed)
         }
         play_expect(play_answer(world, world.video)? == 401, "the old world video link did not answer 401")?
-        play_apply_fields(mut world, other_fields)
+        account_apply(mut world, other_fields)
         play_expect(play_answer(world, world.video)? == 200, "the other world video link did not answer 200")?
-        play_apply_fields(mut world, original_fields)
+        account_apply(mut world, original_fields)
         reset(world)?
         play_expect(play_download_token(world)? == original, "reset did not restore the original download token")?
         play_expect(play_answer(world, world.video)? == 200, "the reset video link did not answer 200")?
@@ -1743,11 +1687,7 @@ priv fn play_alone_view() -> Result<str, Failed>
         },
     }
     let outcome: Result<str, Failed> = try {
-        let fields = match play_new_world_fields(world, "{}") {
-            .Ok(fields) => fields,
-            .Err(Failed { message }) => fail Failed { message: message.clone() },
-        }
-        play_apply_fields(mut world, fields)
+        play_switch_world(mut world, "{}")?
         play_journey(world)?
         let view = play_view(world)?
         play_expect(
@@ -1778,7 +1718,7 @@ priv fn play_broken_view() -> Result<str, Failed>
         },
     }
     let outcome: Result<str, Failed> = try {
-        let original_fields = play_snapshot(world)
+        let original_fields = account_view(world)
         let operations = play_operations_from(play_run_args(world, ["--json", "operations"])?)?
         let paths: Vec<str> = []
         for index in 0..operations.len() {
@@ -1799,11 +1739,7 @@ priv fn play_broken_view() -> Result<str, Failed>
                 play_crowd_all(paths, root_port, done)
             }
             let second: Result<str, Failed> = try {
-                let child_fields = match play_new_world_fields(world, "{}") {
-                    .Ok(fields) => fields,
-                    .Err(Failed { message }) => fail Failed { message: message.clone() },
-                }
-                play_apply_fields(mut world, child_fields)
+                play_switch_world(mut world, "{}")?
                 play_journey(world)?
                 .Ok(play_view(world)?)
             } catch {
@@ -1813,7 +1749,7 @@ priv fn play_broken_view() -> Result<str, Failed>
             let _ = std.tasks.Task.join(move crowd)
             second
         }
-        play_apply_fields(mut world, original_fields)
+        account_apply(mut world, original_fields)
         let view = match view_result {
             .Ok(view) => view,
             .Err(Failed { message }) => fail Failed { message: message.clone() },

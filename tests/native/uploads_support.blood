@@ -718,25 +718,8 @@ pub fn upl_wait_held(site: UplSite) -> () needs { std.sys.Net, std.sys.Clock } f
 pub fn upl_new_world(site: UplSite, options_json: str) -> UplSite needs { std.sys.Net, std.sys.Clock } fails { Failed } {
     let reply = upl_control(site, "POST", "world", options_json)?
     let text = std.text.from_utf8_lossy(reply.body.view_of())
-    upl_site_from_json(site.folder, text)?
-}
-
-priv fn upl_site_from_json(folder: str, text: str) -> UplSite fails { Failed } {
-    let body = upl_parse_value(text)?
-    let url = upl_vstr(body, "url")?
-    let token = upl_vstr(body, "token")?
-    let secret = upl_vstr(body, "secret")?
-    let video = upl_vstr(body, "video")?
-    let prefix = "http://127.0.0.1:"
-    if !url.starts_with(prefix) {
-        fail Failed { message: "the emulator names a host other than 127.0.0.1" }
-    }
-    let digits = url[prefix.len()..].clone()
-    let port = try { std.num.parse_u16(digits)? } catch {
-        std.Malformed { .. } => fail Failed { message: "the emulator start line has a malformed port" },
-        std.Overflow { .. } => fail Failed { message: "the emulator start line has an out-of-range port" },
-    }
-    UplSite { folder: folder.clone(), url, port, token, secret, video }
+    let AccountView { url, port, token, secret, video } = parse_started(text)?
+    UplSite { folder: site.folder.clone(), url, port, token, secret, video }
 }
 
 // Log and records

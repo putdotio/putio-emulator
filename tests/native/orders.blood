@@ -24,7 +24,7 @@ struct OrdersHeld {
 }
 
 struct OrdersTrial {
-    account: TearAccount
+    account: AccountView
     fault: OrdersFault = .None
     begun: Vec<OrdersBegun> = []
     held: Vec<OrdersHeld> = []
@@ -205,7 +205,7 @@ fn orders_trial_clear_faults(mut trial: OrdersTrial) -> Result<(), Failed> needs
     orders_trial_expect_held_land(mut trial)
 }
 
-fn orders_read_start(account: TearAccount) -> Result<u64, Failed> needs { std.sys.Net, std.sys.Clock } {
+fn orders_read_start(account: AccountView) -> Result<u64, Failed> needs { std.sys.Net, std.sys.Clock } {
     let path = "/v2/files/1001/start-from?oauth_token=${account.token}"
     let reply = tear_request(account, "GET", path, [], [])?
     if reply.status != 200u64 {
@@ -283,7 +283,7 @@ pub fn orders_cleanup_result(body: Result<(), Failed>, close: Result<(), Failed>
     }
 }
 
-fn orders_view(account: TearAccount) -> Result<str, Failed> needs { std.sys.Net, std.sys.Clock } {
+fn orders_view(account: AccountView) -> Result<str, Failed> needs { std.sys.Net, std.sys.Clock } {
     let log_reply = tear_control(account, "GET", "log", "")?
     let fault_reply = tear_control(account, "GET", "fault", "")?
     let parts: Vec<str> = [tear_reply_text(log_reply), tear_reply_text(fault_reply)]
@@ -316,7 +316,7 @@ fn orders_view(account: TearAccount) -> Result<str, Failed> needs { std.sys.Net,
     .Ok(replaced.replace(name, "NAME"))
 }
 
-fn orders_fresh_view(root: TearAccount) -> Result<str, Failed> needs { std.sys.Net, std.sys.Clock } {
+fn orders_fresh_view(root: AccountView) -> Result<str, Failed> needs { std.sys.Net, std.sys.Clock } {
     let account = tear_world_open(root, "{}")?
     let viewed = orders_view(account)
     let closed = tear_world_close(account)
@@ -353,7 +353,7 @@ fn orders_trial_play(
 }
 
 fn orders_run_trial(
-    account: TearAccount,
+    account: AccountView,
     steps: Vec<str>,
     fresh: str,
     mut collect: TearCollector,
@@ -364,7 +364,7 @@ fn orders_run_trial(
     outcome
 }
 
-fn orders_property_body(root: TearAccount, settings: TearSettings) -> Result<(), Failed>
+fn orders_property_body(root: AccountView, settings: TearSettings) -> Result<(), Failed>
     needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.tasks.Tasks } {
     let fresh = orders_fresh_view(root)?
     let prop = TearProperty {
@@ -411,7 +411,7 @@ pub fn orders_test_property() -> Result<(), Failed>
             return .Err(Failed { message })
         },
     }
-    let root = tear_account_of(world)
+    let root = account_view(world)
     let settings = match tear_settings_from_env() {
         .Ok(value) => value,
         .Err(Failed { message }) => {
