@@ -60,6 +60,10 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then
             root=$(mktemp -d "$RUNNER_TEMP/musl.XXXXXXXX")
             (cd "$root" && apt-get download musl-dev && dpkg-deb -x musl-dev_*.deb .)
+            # Clang finds no GCC of its own for arm64 and musl, so the sysroot brings these files.
+            for file in crtbeginT.o crtend.o libgcc.a libgcc_eh.a; do
+              ln -s "$(gcc -print-file-name="$file")" "$root/usr/lib/$(uname -m)-linux-musl/$file"
+            done
             echo "BLOOD_MUSL_SYSROOT=$root" >>"$GITHUB_ENV"
           fi
       - name: Build the archive and test the program in it
