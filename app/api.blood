@@ -24,6 +24,8 @@ pub struct Reply {
     pub headers: Map<str, str> = Map.new(),
     pub content_type: str = "application/json",
     pub body: std.bytes.Bytes = std.bytes.Bytes.new(),
+    /// `putilator` does not know the request or a part of it.
+    pub unknown: bool = false,
 }
 
 pub fn quote(s: str) -> str { std.json.encode(s) }
@@ -48,7 +50,11 @@ pub fn api_error(status: u16, kind: str, message: str) -> Reply {
     api_error_extra(status, kind, message, "{}")
 }
 
-pub fn unknown(message: str) -> Reply { api_error(501, "PUTILATOR_UNKNOWN_REQUEST", message) }
+pub fn unknown(message: str) -> Reply {
+    let reply = api_error(501, "PUTILATOR_UNKNOWN_REQUEST", message)
+    reply.unknown = true
+    move reply
+}
 pub fn invalid_value(key: str) -> Reply { api_error(400, "BadRequest", "Invalid value for key: '$key'") }
 pub fn not_found() -> Reply {
     api_error(404, "NotFound", "The requested URL was not found on the server. If you entered the URL manually please check your spelling and try again.")

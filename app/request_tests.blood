@@ -1,0 +1,35 @@
+namespace putilator
+
+priv fn request_test_finish(mut w: World, mut q: Request) -> LogEntry {
+    advance_request(mut w, mut q, operations(), 1, false)
+    w.log.entries[0].clone()
+}
+
+test "only a request that putilator does not know is unknown, not one with a made-up 501" {
+    let made_up = World {}
+    fault_add(mut made_up.faults, fault_from_json(r#"{"operation":"files.list","effect":{"status":501}}"#)?)
+    let ops = operations()
+    let .Some(i) = resolve(ops, "GET", "/v2/files/list") else { fail NotFound {} }
+    let faulty = Request {
+        world: 1,
+        generation: 0,
+        index: .Some(i),
+        logged: true,
+        entry: log_begin("GET", "/v2/files/list", "files.list", .None, .None),
+    }
+    select_fault(mut made_up, mut faulty, ops[i], 1)
+    let entry = request_test_finish(mut made_up, mut faulty)
+    assert entry.status == .Some(501) && entry.fault == "{\"status\":501}"
+    assert !entry.unknown
+
+    let w = World {}
+    let strange = Request {
+        world: 1,
+        generation: 0,
+        phase: .Body,
+        logged: true,
+        entry: log_begin("GET", "/v2/nothing", "", .None, .None),
+    }
+    let missing = request_test_finish(mut w, mut strange)
+    assert missing.status == .Some(501) && missing.unknown
+}
