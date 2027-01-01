@@ -419,29 +419,6 @@ pub fn connection_finish(mut conn: Connection, deadline_ns: u64) -> Reply needs 
     parse_reply(conn.method, conn.buffer)?
 }
 
-pub fn request_raw(
-    world: World,
-    method: str,
-    path: str,
-    headers: Vec<(str, str)>,
-    body: [u8],
-) -> std.bytes.Bytes needs { std.sys.Net, std.sys.Clock } fails { Failed } {
-    let conn = begin(world, method, path, headers, body)?
-    let outcome: Result<std.bytes.Bytes, Failed> = try {
-        drain_to_eof(mut conn, DEADLINE_NS)?
-        let out = std.bytes.Bytes.new()
-        out.push_bytes(conn.buffer.view_of())
-        .Ok(out)
-    } catch {
-        Failed { message } => .Err(Failed { message }),
-    }
-    connection_close(move conn)
-    match outcome {
-        .Ok(bytes) => bytes,
-        .Err(Failed { message }) => fail Failed { message },
-    }
-}
-
 pub fn request(
     world: World,
     method: str,
@@ -569,16 +546,6 @@ pub fn fault_waiting(world: World, operation: str) -> u64 needs { std.sys.Net, s
     json_fault_waiting(reply_text(reply), operation)?
 }
 
-pub fn faults_count(world: World) -> u64 needs { std.sys.Net, std.sys.Clock } fails { Failed } {
-    let reply = control(world, "GET", "fault", "")?
-    json_fault_count(reply_text(reply))?
-}
-
-pub fn fault_state(world: World, operation: str) -> FaultState needs { std.sys.Net, std.sys.Clock } fails { Failed } {
-    let reply = control(world, "GET", "fault", "")?
-    json_fault_state(reply_text(reply), operation)?
-}
-
 /// Asks again until the named fault holds exactly `count` requests.
 pub fn wait_fault_waiting(world: World, operation: str, count: u64) -> () needs { std.sys.Net, std.sys.Clock } fails { Failed } {
     let end = std.sys.Clock.now() + DEADLINE_NS
@@ -628,77 +595,4 @@ priv fn json_fault_waiting(text: str, operation: str) -> u64 fails { Failed } {
         }
     }
     total
-}
-
-priv fn json_fault_state(text: str, operation: str) -> FaultState fails { Failed } {
-    let c = std.json.Cursor.new(text)
-    let faults = try { c.field("faults")? } catch {
-        std.json.Bad { .. } => fail Failed { message: "the fault reply has no faults array" },
-    }
-    let items = faults
-    loop {
-        let next = try { items.next_elem()? } catch {
-            std.json.Bad { .. } => fail Failed { message: "the faults array is not JSON" },
-        }
-        let .Some(item) = next else { break }
-        let name = try { item.field("operation")?.as_str()? } catch {
-            std.json.Bad { .. } => fail Failed { message: "a fault has no operation" },
-        }
-        if name == operation {
-            let acted = try { item.field("acted")?.as_u64()? } catch {
-                std.json.Bad { .. } => fail Failed { message: "a fault has no acted count" },
-            }
-            let waiting = try { item.field("waiting")?.as_u64()? } catch {
-                std.json.Bad { .. } => fail Failed { message: "a fault has no waiting count" },
-            }
-            let times = try { item.field("times")?.as_u64()? } catch {
-                std.json.Bad { .. } => fail Failed { message: "a fault has no times count" },
-            }
-            return FaultState { acted, waiting, times }
-        }
-    }
-    fail Failed { message: "no $operation fault is on" }
-}
-
-priv fn json_fault_count(text: str) -> u64 fails { Failed } {
-    let c = std.json.Cursor.new(text)
-    let faults = try { c.field("faults")? } catch {
-        std.json.Bad { .. } => fail Failed { message: "the fault reply has no faults array" },
-    }
-    let items = faults
-    let count: u64 = 0
-    loop {
-        let next = try { items.next_elem()? } catch {
-            std.json.Bad { .. } => fail Failed { message: "the faults array is not JSON" },
-        }
-        if next is .None { break }
-        count += 1
-    }
-    count
-}
-
-pub fn log_operation_count(world: World, operation: str) -> u64 needs { std.sys.Net, std.sys.Clock } fails { Failed } {
-    let reply = control(world, "GET", "log", "")?
-    let text = reply_text(reply)
-    let c = std.json.Cursor.new(text)
-    let requests = try { c.field("requests")? } catch {
-        std.json.Bad { .. } => fail Failed { message: "the log reply has no requests array" },
-    }
-    let items = requests
-    let count: u64 = 0
-    loop {
-        let next = try { items.next_elem()? } catch {
-            std.json.Bad { .. } => fail Failed { message: "the log requests are not JSON" },
-        }
-        let .Some(entry) = next else { break }
-        let matched = try {
-            if entry.get_field("operation")? is .Some(field) {
-                field.as_str()? == operation
-            } else { false }
-        } catch {
-            std.json.Bad { .. } => false,
-        }
-        if matched { count += 1 }
-    }
-    count
 }

@@ -90,6 +90,10 @@ priv fn hold_run_end_case(
     defer faults_stream_close(mut next)
     let next_reply = faults_stream_reply(mut next)?
     faults_check(next_reply.status == 200, "${end}: the next write answered ${next_reply.status}")?
+    if end == "reset" {
+        let fresh = hold_state(mut world, view, operation)?
+        faults_check(fresh == changed, "the first write of the new world left $fresh")?
+    }
 }
 
 priv fn hold_end_flow(mut world: World, view: AccountView, operation: str, effect: str) -> Result<(), Failed> needs { std.os.Libc, std.sys.Clock, std.sys.Net } {
