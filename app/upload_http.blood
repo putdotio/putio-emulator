@@ -35,8 +35,6 @@ priv enum UploadStep {
     End
 }
 
-priv struct UploadRefusal { reply: Reply }
-
 /// Where a header starts and ends.
 @derive(Copy)
 priv struct UploadSpan { from: u64, to: u64 }
@@ -71,7 +69,7 @@ pub fn upload_begin(mut w: World, mut state: UploadRequest, c: Call) -> Option<R
     try {
         upload_start(mut w, mut state, c)?
         .None
-    } catch { UploadRefusal { reply } => .Some(reply) }
+    } catch { Refusal { reply } => .Some(reply) }
 }
 
 /// Takes the next bytes of the body. A reply refuses the request, as in `upload_begin`.
@@ -79,14 +77,14 @@ pub fn upload_piece(mut w: World, mut state: UploadRequest, piece: [u8]) -> Opti
     let refused: Option<Reply> = try {
         upload_take(mut w, mut state, piece)?
         .None
-    } catch { UploadRefusal { reply } => .Some(reply) }
+    } catch { Refusal { reply } => .Some(reply) }
     if refused.is_some() { upload_leave(mut w, mut state) }
     refused
 }
 
 /// Answers a request whose whole body is here. The fields of a form are in `c.form` afterwards.
 pub fn upload_end(mut w: World, mut state: UploadRequest, mut c: Call) -> Reply {
-    let reply = upload_answer(mut w, mut state, mut c) catch { UploadRefusal { reply } => reply }
+    let reply = upload_answer(mut w, mut state, mut c) catch { Refusal { reply } => reply }
     upload_leave(mut w, mut state)
     reply
 }
@@ -105,7 +103,7 @@ pub fn upload_leave(mut w: World, mut state: UploadRequest) {
 
 // The steps of a request
 
-priv fn upload_start(mut w: World, mut state: UploadRequest, c: Call) fails { UploadRefusal } {
+priv fn upload_start(mut w: World, mut state: UploadRequest, c: Call) fails { Refusal } {
     let content_type = c.headers.get("content-type") ?? ""
     match c.operation {
         "files.upload" => {
@@ -122,18 +120,18 @@ priv fn upload_start(mut w: World, mut state: UploadRequest, c: Call) fails { Up
             state.kind = .Rest
         }
         "uploads.create" | "uploads.offset" => { state.kind = .Small }
-        _ => fail UploadRefusal { reply: unknown("putilator does not know ${c.operation} of an upload yet") },
+        _ => fail Refusal { reply: unknown("putilator does not know ${c.operation} of an upload yet") },
     }
 }
 
-priv fn upload_take(mut w: World, mut state: UploadRequest, piece: [u8]) fails { UploadRefusal } {
-    if state.generation != w.generation { fail UploadRefusal { reply: reset_error() } }
+priv fn upload_take(mut w: World, mut state: UploadRequest, piece: [u8]) fails { Refusal } {
+    if state.generation != w.generation { fail Refusal { reply: reset_error() } }
     match state.kind {
         .Form => upload_form_piece(mut w, mut state, piece)?,
         .Rest => upload_store(mut w, state.turn, piece)?,
         .Small => {
             if piece.len() > UPLOAD_SMALL_LIMIT - state.waiting.len() {
-                fail UploadRefusal { reply: too_large() }
+                fail Refusal { reply: too_large() }
             }
             state.waiting.push_bytes(piece)
         }
@@ -141,8 +139,8 @@ priv fn upload_take(mut w: World, mut state: UploadRequest, piece: [u8]) fails {
     }
 }
 
-priv fn upload_answer(mut w: World, mut state: UploadRequest, mut c: Call) -> Reply fails { UploadRefusal } {
-    if state.generation != w.generation { fail UploadRefusal { reply: reset_error() } }
+priv fn upload_answer(mut w: World, mut state: UploadRequest, mut c: Call) -> Reply fails { Refusal } {
+    if state.generation != w.generation { fail Refusal { reply: reset_error() } }
     match state.kind {
         .Form => {
             if !(state.step is .End) { fail upload_broken() }
@@ -150,7 +148,7 @@ priv fn upload_answer(mut w: World, mut state: UploadRequest, mut c: Call) -> Re
             upload_make_file(mut w, state.turn, c)?
         }
         .Rest => {
-            let .Some(turn) = state.turn else { fail UploadRefusal { reply: not_found() } }
+            let .Some(turn) = state.turn else { fail Refusal { reply: not_found() } }
             let progress = w.uploads.finish_turn(turn) catch { e => fail upload_refusal(e) }
             let done = upload_settle(mut w, move progress, c)?
             let reply = upload_reply(204, done)
@@ -159,37 +157,37 @@ priv fn upload_answer(mut w: World, mut state: UploadRequest, mut c: Call) -> Re
         }
         .Small => {
             let refused = read_fields(mut c, state.waiting)
-            if refused is .Some(reply) { fail UploadRefusal { reply: reply.clone() } }
+            if refused is .Some(reply) { fail Refusal { reply: reply.clone() } }
             if c.operation == "uploads.create" { upload_create(mut w, c)? } else { upload_offset(mut w, c)? }
         }
-        .Idle | .Ended => fail UploadRefusal { reply: not_found() },
+        .Idle | .Ended => fail Refusal { reply: not_found() },
     }
 }
 
 // Answers
 
-priv fn upload_make_file(mut w: World, turn: Option<Uploads.Turn>, c: Call) -> Reply fails { UploadRefusal } {
-    let .Some(form) = turn else { fail UploadRefusal { reply: not_found() } }
-    if !c.form.contains("file") { fail UploadRefusal { reply: invalid_value("file") } }
+priv fn upload_make_file(mut w: World, turn: Option<Uploads.Turn>, c: Call) -> Reply fails { Refusal } {
+    let .Some(form) = turn else { fail Refusal { reply: not_found() } }
+    if !c.form.contains("file") { fail Refusal { reply: invalid_value("file") } }
     let parent = upload_parent(w, c.form)?
     let given = c.form.get("filename") ?? ""
     let name = if given.is_empty() { c.form.get("file") ?? "" } else { given }
     let handoff = w.uploads.finish_form(form, name, parent) catch { e => fail upload_refusal(e) }
     match upload_keep(mut w, handoff, parent, c)? {
         .File(id) => {
-            let .Some(i) = file_index(w.files, id) else { fail UploadRefusal { reply: not_found() } }
+            let .Some(i) = file_index(w.files, id) else { fail Refusal { reply: not_found() } }
             ok("\"file\":${new_file_json(w, c, w.files.items[i])}")
         }
         .Transfer(id) => ok("\"transfer\":${transfer_json(w, id, c.now)}"),
     }
 }
 
-priv fn upload_create(mut w: World, c: Call) -> Reply fails { UploadRefusal } {
+priv fn upload_create(mut w: World, c: Call) -> Reply fails { Refusal } {
     let .Some(length) = whole_number(c.headers.get("upload-length") ?? "") else {
-        fail UploadRefusal { reply: invalid_value("Upload-Length") }
+        fail Refusal { reply: invalid_value("Upload-Length") }
     }
     let .Some(fields) = upload_metadata(c.headers.get("upload-metadata") ?? "") else {
-        fail UploadRefusal { reply: invalid_value("Upload-Metadata") }
+        fail Refusal { reply: invalid_value("Upload-Metadata") }
     }
     // The web app sends a type too. The file gets its type from its name.
     let unknown_names: Vec<str> = []
@@ -198,7 +196,7 @@ priv fn upload_create(mut w: World, c: Call) -> Reply fails { UploadRefusal } {
     }
     unknown_names.sort()
     if !unknown_names.is_empty() {
-        fail UploadRefusal { reply: unknown("putilator does not know ${unknown_names[0]} of an upload yet") }
+        fail Refusal { reply: unknown("putilator does not know ${unknown_names[0]} of an upload yet") }
     }
     let parent = upload_parent(w, fields)?
     upload_set_limit(mut w)
@@ -212,7 +210,7 @@ priv fn upload_create(mut w: World, c: Call) -> Reply fails { UploadRefusal } {
 
 /// The client goes on from here, so its old connection adds nothing more. All bytes can be there
 /// without a file, when that connection broke before its end.
-priv fn upload_offset(mut w: World, c: Call) -> Reply fails { UploadRefusal } {
+priv fn upload_offset(mut w: World, c: Call) -> Reply fails { Refusal } {
     let progress = w.uploads.probe(c.key) catch { e => fail upload_refusal(e) }
     let done = upload_settle(mut w, move progress, c)?
     let reply = upload_reply(200, done)
@@ -235,19 +233,12 @@ priv fn upload_reply(status: u16, progress: Uploads.Progress) -> Reply {
 }
 
 /// The folder that `parent_id` names, or the root folder.
-priv fn upload_parent(w: World, fields: Map<str, str>) -> u64 fails { UploadRefusal } {
+priv fn upload_parent(w: World, fields: Map<str, str>) -> u64 fails { Refusal } {
     if !fields.contains("parent_id") { return 0 }
     let .Some(id) = whole_number(fields.get("parent_id") ?? "") else {
-        fail UploadRefusal { reply: invalid_value("parent_id") }
+        fail Refusal { reply: invalid_value("parent_id") }
     }
-    let extra = "{\"file_id\":${id}}"
-    let .Some(i) = file_index(w.files, id) else {
-        fail UploadRefusal { reply: api_error_extra(404, "FileNotFound", "File not found.", extra) }
-    }
-    if w.files.items[i].kind != "FOLDER" {
-        let message = "The ID does not belong to a folder."
-        fail UploadRefusal { reply: api_error_extra(400, "NotFolder", message, extra) }
-    }
+    let _ = files_folder_at(w.files, id)?
     id
 }
 
@@ -261,8 +252,8 @@ priv fn upload_set_limit(mut w: World) {
     w.uploads.limit = std.num.max(room, uploads_usage(w.uploads))
 }
 
-priv fn upload_store(mut w: World, turn: Option<Uploads.Turn>, piece: [u8]) fails { UploadRefusal } {
-    let .Some(current) = turn else { fail UploadRefusal { reply: not_found() } }
+priv fn upload_store(mut w: World, turn: Option<Uploads.Turn>, piece: [u8]) fails { Refusal } {
+    let .Some(current) = turn else { fail Refusal { reply: not_found() } }
     upload_set_limit(mut w)
     w.uploads.store(current, piece) catch { e => fail upload_refusal(e) }
 }
@@ -273,8 +264,8 @@ priv fn upload_keep(
     handoff: Uploads.Handoff,
     parent: u64,
     c: Call,
-) -> Uploads.Owner fails { UploadRefusal } {
-    let .Some(taken) = w.uploads.take(handoff.blob) else { fail UploadRefusal { reply: not_found() } }
+) -> Uploads.Owner fails { Refusal } {
+    let .Some(taken) = w.uploads.take(handoff.blob) else { fail Refusal { reply: not_found() } }
     let bytes = std.bytes.Bytes.from_vec(move taken)
     if handoff.is_torrent {
         return .Transfer(add_torrent(mut w, handoff.name, parent, c.now, move bytes, c.micros))
@@ -288,7 +279,7 @@ priv fn upload_settle(
     mut w: World,
     move progress: Uploads.Progress,
     c: Call,
-) -> Uploads.Progress fails { UploadRefusal } {
+) -> Uploads.Progress fails { Refusal } {
     if progress.state is .Ready(handoff) {
         let parent = if file_index(w.files, handoff.parent).is_some() { handoff.parent } else { 0 }
         let owner = upload_keep(mut w, handoff, parent, c)?
@@ -299,7 +290,7 @@ priv fn upload_settle(
 
 // Refusals
 
-priv fn upload_refusal(error: Uploads.Error) -> UploadRefusal {
+priv fn upload_refusal(error: Uploads.Error) -> Refusal {
     let reply = match error {
         .NotFound | .NotReady => not_found(),
         .Reset => reset_error(),
@@ -313,24 +304,24 @@ priv fn upload_refusal(error: Uploads.Error) -> UploadRefusal {
         .NoName => invalid_value("filename"),
         .UnknownName => unknown("putilator does not know what put.io does with this name"),
     }
-    UploadRefusal { reply }
+    Refusal { reply }
 }
 
-priv fn upload_unknown_type() -> UploadRefusal {
-    UploadRefusal { reply: unknown("putilator does not know this type of upload") }
+priv fn upload_unknown_type() -> Refusal {
+    Refusal { reply: unknown("putilator does not know this type of upload") }
 }
 
-priv fn upload_broken() -> UploadRefusal {
-    UploadRefusal { reply: not_understood(400, "BadRequest") }
+priv fn upload_broken() -> Refusal {
+    Refusal { reply: not_understood(400, "BadRequest") }
 }
 
-priv fn upload_too_much() -> UploadRefusal {
-    UploadRefusal { reply: api_error(413, "PUTILATOR_TOO_LARGE", "The form of the upload is too large") }
+priv fn upload_too_much() -> Refusal {
+    Refusal { reply: api_error(413, "PUTILATOR_TOO_LARGE", "The form of the upload is too large") }
 }
 
 // Forms
 
-priv fn upload_form_piece(mut w: World, mut state: UploadRequest, piece: [u8]) fails { UploadRefusal } {
+priv fn upload_form_piece(mut w: World, mut state: UploadRequest, piece: [u8]) fails { Refusal } {
     // Nothing after the end of a form counts.
     if state.step is .End { return }
     state.total += piece.len()
@@ -343,7 +334,7 @@ priv fn upload_form_piece(mut w: World, mut state: UploadRequest, piece: [u8]) f
 }
 
 /// Reads as far as it can and says how many bytes it needs no more.
-priv fn upload_form_read(mut w: World, mut state: UploadRequest, data: [u8]) -> u64 fails { UploadRefusal } {
+priv fn upload_form_read(mut w: World, mut state: UploadRequest, data: [u8]) -> u64 fails { Refusal } {
     let marker = state.marker.clone()
     // The first boundary needs no line break.
     let opening = marker[2..].clone()
@@ -400,7 +391,7 @@ priv fn upload_tail(at: u64, length: u64, keep: u64) -> u64 {
 }
 
 /// Starts a part with its headers.
-priv fn upload_form_part(mut state: UploadRequest, head: [u8]) fails { UploadRefusal } {
+priv fn upload_form_part(mut state: UploadRequest, head: [u8]) fails { Refusal } {
     let .Some(span) = upload_disposition(head) else { fail upload_broken() }
     let disposition = head[span.from..span.to]
     state.name = upload_attribute(disposition, "name=")
@@ -409,7 +400,7 @@ priv fn upload_form_part(mut state: UploadRequest, head: [u8]) fails { UploadRef
     if state.is_file { state.text.push_str(upload_attribute(disposition, "filename=")) }
 }
 
-priv fn upload_form_content(mut w: World, mut state: UploadRequest, bytes: [u8]) fails { UploadRefusal } {
+priv fn upload_form_content(mut w: World, mut state: UploadRequest, bytes: [u8]) fails { Refusal } {
     if bytes.is_empty() { return }
     if state.is_file {
         upload_store(mut w, state.turn, bytes)?
@@ -421,10 +412,10 @@ priv fn upload_form_content(mut w: World, mut state: UploadRequest, bytes: [u8])
 }
 
 /// Ends a part. The field of a file has the name of the file.
-priv fn upload_form_field(mut state: UploadRequest) fails { UploadRefusal } {
+priv fn upload_form_field(mut state: UploadRequest) fails { Refusal } {
     let text = std.text.from_utf8_lossy(state.text)
     if state.fields.contains(state.name) {
-        fail UploadRefusal { reply: unknown("putilator reads each field of an upload only once") }
+        fail Refusal { reply: unknown("putilator reads each field of an upload only once") }
     }
     state.fields.insert(state.name.clone(), move text)
     if state.fields.len() > UPLOAD_FIELD_LIMIT { fail upload_too_much() }

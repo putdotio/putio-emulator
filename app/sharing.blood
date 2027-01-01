@@ -19,11 +19,6 @@ pub struct ShareLink {
     pub made_at: i64 = 0,
 }
 
-/// Ends a request early with the error that the client gets.
-priv struct SharingRefusal {
-    reply: Reply
-}
-
 pub fn sample_sharing() -> Sharing { Sharing { friends: ["kim"] } }
 
 pub fn clear_friends(mut s: Sharing) { s.friends.clear() }
@@ -41,10 +36,10 @@ pub fn guest_session(w: World, token: str, now: i64) -> Option<u64> {
 }
 
 pub fn sharing_reply(mut w: World, c: Call) -> Reply {
-    sharing_answer(mut w, c) catch { SharingRefusal { reply } => reply }
+    sharing_answer(mut w, c) catch { Refusal { reply } => reply }
 }
 
-priv fn sharing_answer(mut w: World, c: Call) -> Reply fails { SharingRefusal } {
+priv fn sharing_answer(mut w: World, c: Call) -> Reply fails { Refusal } {
     match c.operation {
         "friends.list" => sharing_friends(w, c),
         "friends.requests" => ok("\"friends\":[]"),
@@ -73,11 +68,11 @@ priv fn sharing_friends(w: World, c: Call) -> Reply {
     ok("\"total\":${friends.len()},\"friends\":[${std.text.join(friends, ",")}]")
 }
 
-priv fn sharing_shared_with(w: World, c: Call) -> Reply fails { SharingRefusal } {
+priv fn sharing_shared_with(w: World, c: Call) -> Reply fails { Refusal } {
     let message = "putilator only knows shared-with-v2 for owned folders below the root"
     if c.id == 0 { return unknown(message) }
     let .Some(place) = file_index(w.files, c.id) else {
-        fail SharingRefusal { reply: not_found() }
+        fail Refusal { reply: not_found() }
     }
     if w.files.items[place].kind != "FOLDER" || sharing_is_friends(w.files, place) {
         return unknown(message)
@@ -108,13 +103,13 @@ priv fn sharing_links(w: World) -> Reply {
 }
 
 /// Each request makes another link, also for the same file.
-priv fn sharing_create_link(mut w: World, c: Call) -> Reply fails { SharingRefusal } {
+priv fn sharing_create_link(mut w: World, c: Call) -> Reply fails { Refusal } {
     if c.id == 0 {
         return api_error(400, "PUBLIC_SHARE_FOLDER_ROOT_NOT_ALLOWED", "The root folder cannot have a link")
     }
     let link = ShareLink { id: w.sharing.links_made + 1, file: c.id, made_at: c.now }
     let .Some(json) = sharing_link_json(w, link) else {
-        fail SharingRefusal { reply: sharing_file_error(404, "FileNotFound", "File not found.", c.id) }
+        fail Refusal { reply: sharing_file_error(404, "FileNotFound", "File not found.", c.id) }
     }
     w.sharing.links_made += 1
     w.sharing.links.push(link)
@@ -122,36 +117,36 @@ priv fn sharing_create_link(mut w: World, c: Call) -> Reply fails { SharingRefus
 }
 
 /// Other links to the same file go on.
-priv fn sharing_revoke_link(mut w: World, c: Call) -> Reply fails { SharingRefusal } {
+priv fn sharing_revoke_link(mut w: World, c: Call) -> Reply fails { Refusal } {
     let id = c.id
     let before = w.sharing.links.len()
     w.sharing.links.retain { link => link.id != id }
-    if w.sharing.links.len() == before { fail SharingRefusal { reply: not_found() } }
+    if w.sharing.links.len() == before { fail Refusal { reply: not_found() } }
     ok("")
 }
 
-priv fn sharing_public(w: World, c: Call) -> Reply fails { SharingRefusal } {
+priv fn sharing_public(w: World, c: Call) -> Reply fails { Refusal } {
     let link = sharing_guest_link(w, c)?
     let .Some(json) = sharing_link_json(w, link) else {
-        fail SharingRefusal { reply: not_found() }
+        fail Refusal { reply: not_found() }
     }
     ok("\"public_share\":$json")
 }
 
-priv fn sharing_guest_list(w: World, c: Call) -> Reply fails { SharingRefusal } {
+priv fn sharing_guest_list(w: World, c: Call) -> Reply fails { Refusal } {
     let link = sharing_guest_link(w, c)?
     let wanted: Option<u64> = match c.query.lookup("parent_id") {
         .None => .Some(link.file),
         .Some(text) => whole_number(text),
     }
-    let .Some(parent_id) = wanted else { fail SharingRefusal { reply: not_found() } }
+    let .Some(parent_id) = wanted else { fail Refusal { reply: not_found() } }
     let .Some(parent) = sharing_file_below(w.files, link.file, parent_id) else {
-        fail SharingRefusal { reply: not_found() }
+        fail Refusal { reply: not_found() }
     }
     let types = c.query.lookup("file_type") ?? ""
     let wanted_types: Vec<str> = if types.is_empty() { [] } else { types.split(",") }
     for kind in wanted_types {
-        if !files_is_kind(kind) { fail SharingRefusal { reply: invalid_value("file_type") } }
+        if !files_is_kind(kind) { fail Refusal { reply: invalid_value("file_type") } }
     }
     let children: Vec<u64> = []
     for i in 0..w.files.items.len() {
@@ -173,17 +168,17 @@ priv fn sharing_guest_list(w: World, c: Call) -> Reply fails { SharingRefusal } 
     ok(fields)
 }
 
-priv fn sharing_guest_url(w: World, c: Call) -> Reply fails { SharingRefusal } {
+priv fn sharing_guest_url(w: World, c: Call) -> Reply fails { Refusal } {
     let link = sharing_guest_content(w, c)?
     ok("\"url\":${quote(sharing_stream_url(w, c, link, c.id, "stream"))}")
 }
 
 /// Sends the same bytes and ranges as `/stream`, but a guest does not change when the owner
 /// first opened the file.
-priv fn sharing_guest_stream(mut w: World, c: Call) -> Reply fails { SharingRefusal } {
+priv fn sharing_guest_stream(mut w: World, c: Call) -> Reply fails { Refusal } {
     let _ = sharing_guest_content(w, c)?
     let .Some(place) = file_index(w.files, c.id) else {
-        fail SharingRefusal { reply: not_found() }
+        fail Refusal { reply: not_found() }
     }
     let accessed = w.files.items[place].first_accessed_at.clone()
     let reply = playback_reply(mut w, Call { operation: "media.content", ..c.clone() })
@@ -191,33 +186,33 @@ priv fn sharing_guest_stream(mut w: World, c: Call) -> Reply fails { SharingRefu
     move reply
 }
 
-priv fn sharing_guest_mp4(mut w: World, c: Call) -> Reply fails { SharingRefusal } {
+priv fn sharing_guest_mp4(mut w: World, c: Call) -> Reply fails { Refusal } {
     let _ = sharing_guest_content(w, c)?
     playback_reply(mut w, Call { operation: "files.mp4.stream", ..c.clone() })
 }
 
 /// The link of a guest who may have the bytes of the file in the path.
-priv fn sharing_guest_content(w: World, c: Call) -> ShareLink fails { SharingRefusal } {
+priv fn sharing_guest_content(w: World, c: Call) -> ShareLink fails { Refusal } {
     let link = sharing_guest_link(w, c)?
     let .Some(place) = sharing_file_below(w.files, link.file, c.id) else {
-        fail SharingRefusal { reply: not_found() }
+        fail Refusal { reply: not_found() }
     }
     if w.files.items[place].kind == "FOLDER" {
-        fail SharingRefusal { reply: sharing_file_error(400, "NotFile", "The ID does not belong to a file.", c.id) }
+        fail Refusal { reply: sharing_file_error(400, "NotFile", "The ID does not belong to a file.", c.id) }
     }
     if w.lost_files.contains(c.id) {
-        fail SharingRefusal { reply: sharing_file_error(410, "FILE_LOST", "The content of this file is lost", c.id) }
+        fail Refusal { reply: sharing_file_error(410, "FILE_LOST", "The content of this file is lost", c.id) }
     }
     link
 }
 
 /// The number of a login can equal the id of a link, so the scope decides first.
-priv fn sharing_guest_link(w: World, c: Call) -> ShareLink fails { SharingRefusal } {
-    if c.scope != "guest" { fail SharingRefusal { reply: unauthorized() } }
+priv fn sharing_guest_link(w: World, c: Call) -> ShareLink fails { Refusal } {
+    if c.scope != "guest" { fail Refusal { reply: unauthorized() } }
     for link in w.sharing.links {
         if link.id == c.session { return link }
     }
-    fail SharingRefusal { reply: not_found() }
+    fail Refusal { reply: not_found() }
 }
 
 /// The place of a file, if it is what the link opens or somewhere below it.

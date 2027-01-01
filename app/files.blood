@@ -24,17 +24,12 @@ pub struct Trashed {
     pub deleted_at: i64 = 0,
 }
 
-/// Why a request about files gets no answer.
-pub struct FilesRefusal {
-    pub reply: Reply
-}
-
 /// Answers everything about files, their folders and the trash.
 pub fn files_reply(mut w: World, c: Call) -> Reply {
-    files_answer(mut w, c) catch { FilesRefusal { reply } => reply }
+    files_answer(mut w, c) catch { Refusal { reply } => reply }
 }
 
-priv fn files_answer(mut w: World, c: Call) -> Reply fails { FilesRefusal } {
+priv fn files_answer(mut w: World, c: Call) -> Reply fails { Refusal } {
     match c.operation {
         "files.list" => files_list(w, c)?,
         "files.list.shared-with-you" => files_list_shared(w, c)?,
@@ -52,11 +47,11 @@ priv fn files_answer(mut w: World, c: Call) -> Reply fails { FilesRefusal } {
 
 // Errors
 
-pub fn files_error(status: u16, kind: str, message: str, id: u64) -> FilesRefusal {
-    FilesRefusal { reply: api_error_extra(status, kind, message, "{\"file_id\":${id}}") }
+pub fn files_error(status: u16, kind: str, message: str, id: u64) -> Refusal {
+    Refusal { reply: api_error_extra(status, kind, message, "{\"file_id\":${id}}") }
 }
 
-pub fn files_missing(id: u64) -> FilesRefusal {
+pub fn files_missing(id: u64) -> Refusal {
     files_error(404, "FileNotFound", "File not found.", id)
 }
 
@@ -429,9 +424,9 @@ pub fn listing_ids(w: World, cursor: str) -> Option<Vec<u64>> {
     .Some(ids)
 }
 
-priv fn files_continued(c: Call) -> FilesListing fails { FilesRefusal } {
+priv fn files_continued(c: Call) -> FilesListing fails { Refusal } {
     let .Some(listing) = files_of_cursor(c.form.get("cursor") ?? "") else {
-        fail FilesRefusal { reply: not_understood(400, "BadRequest") }
+        fail Refusal { reply: not_understood(400, "BadRequest") }
     }
     let size = files_page_size(c) ?? listing.size
     FilesListing { size, ..listing.clone() }
@@ -442,11 +437,11 @@ pub fn files_page_size(c: Call) -> Option<u64> {
     if size > 0 { .Some(size) } else { .None }
 }
 
-priv fn files_types(c: Call) -> str fails { FilesRefusal } {
+priv fn files_types(c: Call) -> str fails { Refusal } {
     let types = c.query.get("file_type") ?? ""
     if types.is_empty() { return types }
     for kind in types.split(",") {
-        if !files_is_kind(kind) { fail FilesRefusal { reply: invalid_value("file_type") } }
+        if !files_is_kind(kind) { fail Refusal { reply: invalid_value("file_type") } }
     }
     types
 }
@@ -597,11 +592,11 @@ priv fn files_listed_folder(c: Call) -> i64 {
     }
 }
 
-priv fn files_list(w: World, c: Call) -> Reply fails { FilesRefusal } {
+priv fn files_list(w: World, c: Call) -> Reply fails { Refusal } {
     let folder = files_listed_folder(c)
     if folder == FILES_SHARED_WITH_YOU { return files_list_shared(w, c)? }
-    if folder < 0 { fail FilesRefusal { reply: unknown("putilator has no folder $folder") } }
-    let .Some(at) = file_index(w.files, folder.to_u64()) else { fail FilesRefusal { reply: not_found() } }
+    if folder < 0 { fail Refusal { reply: unknown("putilator has no folder $folder") } }
+    let .Some(at) = file_index(w.files, folder.to_u64()) else { fail Refusal { reply: not_found() } }
     let listing = FilesListing {
         size: files_page_size(c) ?? FILES_DEFAULT_PAGE,
         sort_by: c.query.get("sort_by") ?? files_folder_sort(w, w.files.items[at]),
@@ -625,8 +620,8 @@ priv fn files_list(w: World, c: Call) -> Reply fails { FilesRefusal } {
 }
 
 /// Only a situation has files that a friend shared.
-priv fn files_list_shared(w: World, c: Call) -> Reply fails { FilesRefusal } {
-    let .Some(root) = file_index(w.files, 0) else { fail FilesRefusal { reply: not_found() } }
+priv fn files_list_shared(w: World, c: Call) -> Reply fails { Refusal } {
+    let .Some(root) = file_index(w.files, 0) else { fail Refusal { reply: not_found() } }
     let listing = FilesListing {
         size: files_page_size(c) ?? FILES_DEFAULT_PAGE,
         sort_by: c.query.get("sort_by") ?? "NAME_ASC",
@@ -645,15 +640,15 @@ priv fn files_list_shared(w: World, c: Call) -> Reply fails { FilesRefusal } {
     ok(fields)
 }
 
-priv fn files_details(w: World, c: Call) -> Reply fails { FilesRefusal } {
-    let .Some(at) = file_index(w.files, c.id) else { fail FilesRefusal { reply: not_found() } }
+priv fn files_details(w: World, c: Call) -> Reply fails { Refusal } {
+    let .Some(at) = file_index(w.files, c.id) else { fail Refusal { reply: not_found() } }
     ok("\"file\":${file_json(w, c, w.files.items[at])}")
 }
 
-priv fn files_search(w: World, c: Call) -> Reply fails { FilesRefusal } {
+priv fn files_search(w: World, c: Call) -> Reply fails { Refusal } {
     let text = c.query.get("query") ?? ""
     if text.len() > FILES_TEXT_LIMIT {
-        fail FilesRefusal { reply: api_error(400, "SEARCH_TOO_LONG_QUERY", "The search text is too long") }
+        fail Refusal { reply: api_error(400, "SEARCH_TOO_LONG_QUERY", "The search text is too long") }
     }
     let size = files_page_size(c) ?? FILES_DEFAULT_PAGE
     files_found(w, c, FilesListing { size, sort_by: "BEST", source: .Search(move text) })
@@ -663,9 +658,9 @@ priv fn files_found(w: World, c: Call, listing: FilesListing) -> Reply {
     ok("${files_page(w, c, listing)},\"total\":${files_listed(w.files, listing).len()}")
 }
 
-priv fn files_next(w: World, c: Call) -> Reply fails { FilesRefusal } {
+priv fn files_next(w: World, c: Call) -> Reply fails { Refusal } {
     let .Some(at) = file_index(w.files, c.id) else { fail files_missing(c.id) }
-    let .Some(kind) = c.query.get_cloned("file_type") else { fail FilesRefusal { reply: invalid_value("file_type") } }
+    let .Some(kind) = c.query.get_cloned("file_type") else { fail Refusal { reply: invalid_value("file_type") } }
     if c.id != 0 {
         let is_after = false
         for other in files_children(w.files, w.files.items[at].parent) {
@@ -676,7 +671,7 @@ priv fn files_next(w: World, c: Call) -> Reply fails { FilesRefusal } {
             if other == at { is_after = true }
         }
     }
-    fail FilesRefusal { reply: not_found() }
+    fail Refusal { reply: not_found() }
 }
 
 /// The `cursor` and the `files` of one page, without braces.

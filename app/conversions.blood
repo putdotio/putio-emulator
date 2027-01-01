@@ -37,7 +37,8 @@ pub struct ConversionText {
 /// Why a file has no answer. `media_refusal` turns it into the reply of put.io.
 pub enum MediaRefusal {
     Missing
-    BadCursor
+    /// What `files_selected` refused.
+    Files { reply: Reply }
     BadValue { key: str }
     Unknown { message: str }
     Plain { status: u16, kind: str, message: str }
@@ -47,7 +48,7 @@ pub enum MediaRefusal {
 pub fn media_refusal(e: MediaRefusal) -> Reply {
     match e {
         .Missing => not_found(),
-        .BadCursor => not_understood(400, "BadRequest"),
+        .Files { reply } => reply.clone(),
         .BadValue { key } => invalid_value(key),
         .Unknown { message } => unknown(message),
         .Plain { status, kind, message } => api_error(status, kind, message),
@@ -198,7 +199,7 @@ pub fn conversion_answer(mut w: World, c: Call) -> Reply fails { MediaRefusal } 
 
 /// Takes the chosen videos and the ones in chosen folders, if they need a copy.
 priv fn conv_start_many(mut w: World, c: Call) -> Reply fails { MediaRefusal } {
-    let next = conv_selected(w, c)?
+    let next = files_selected(w, c) catch { Refusal { reply } => fail .Files { reply } }
     let seen: Set<u64> = Set.new()
     let count: u64 = 0
     let done: u64 = 0
@@ -217,30 +218,6 @@ priv fn conv_start_many(mut w: World, c: Call) -> Reply fails { MediaRefusal } {
         }
     }
     ok("\"count\":${count}")
-}
-
-/// The files that a cursor lists, or the ones that the request names.
-priv fn conv_selected(w: World, c: Call) -> Vec<u64> fails { MediaRefusal } {
-    let cursor = c.form.get("cursor") ?? ""
-    if cursor.is_empty() { return conv_ids(c, "file_ids")? }
-    let .Some(listed) = listing_ids(w, cursor) else { fail .BadCursor }
-    let excluded = conv_ids(c, "exclude_ids")?
-    let chosen: Vec<u64> = []
-    for id in listed {
-        if !excluded.contains(id) { chosen.push(id) }
-    }
-    chosen
-}
-
-priv fn conv_ids(c: Call, key: str) -> Vec<u64> fails { MediaRefusal } {
-    let ids: Vec<u64> = []
-    let text = c.form.get(key) ?? ""
-    for part in text.split(",") {
-        if part.is_empty() { continue }
-        let .Some(id) = whole_number(part.trim()) else { fail .BadValue { key: key.clone() } }
-        ids.push(id)
-    }
-    ids
 }
 
 priv fn conv_queue(w: World, now: i64) -> Reply {

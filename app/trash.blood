@@ -21,7 +21,7 @@ priv const TRASH_FIELDS: [str; 11] = [
     "screenshot",
 ]
 
-priv fn trash_answer(mut w: World, c: Call) -> Reply fails { FilesRefusal } {
+priv fn trash_answer(mut w: World, c: Call) -> Reply fails { Refusal } {
     match c.operation {
         "trash.list" => trash_list(w, c),
         "trash.list.continue" => {
@@ -54,14 +54,14 @@ priv fn trash_list(w: World, c: Call) -> Reply {
 }
 
 /// Where the next page starts, and the size of the page before it.
-priv fn trash_cursor(c: Call) -> (u64, u64) fails { FilesRefusal } {
+priv fn trash_cursor(c: Call) -> (u64, u64) fails { Refusal } {
     let parts = (c.form.get("cursor") ?? "").splitn(":", 3)
     if parts.len() == 3 && parts[0] == "putilator-trash" {
         if whole_number(parts[1]) is .Some(start) {
             if whole_number(parts[2]) is .Some(size) { return (start, size) }
         }
     }
-    fail FilesRefusal { reply: not_understood(400, "BadRequest") }
+    fail Refusal { reply: not_understood(400, "BadRequest") }
 }
 
 /// The `cursor` and the `files` of one page, the newest first.
@@ -97,12 +97,12 @@ priv fn trash_index(files: Files, id: u64) -> Option<u64> {
 }
 
 /// The chosen entries, or an error when one of them is not in the trash.
-priv fn trash_selected(w: World, c: Call) -> Vec<u64> fails { FilesRefusal } {
+priv fn trash_selected(w: World, c: Call) -> Vec<u64> fails { Refusal } {
     if (c.form.get("cursor") ?? "").is_empty() {
         let ids = files_ids(c, "file_ids")?
         for id in ids {
             if trash_index(w.files, id) is .None {
-                fail FilesRefusal { reply: api_error(404, "TRASH_FILE_NOT_FOUND", "File not found in trash") }
+                fail Refusal { reply: api_error(404, "TRASH_FILE_NOT_FOUND", "File not found in trash") }
             }
         }
         return ids
@@ -118,7 +118,7 @@ priv fn trash_selected(w: World, c: Call) -> Vec<u64> fails { FilesRefusal } {
 }
 
 /// Puts files back where they were, or into the root when that is gone.
-priv fn trash_restore(mut w: World, c: Call) -> Reply fails { FilesRefusal } {
+priv fn trash_restore(mut w: World, c: Call) -> Reply fails { Refusal } {
     let restored: Vec<u64> = []
     for id in trash_selected(w, c)? {
         let .Some(at) = trash_index(w.files, id) else { continue }
@@ -136,7 +136,7 @@ priv fn trash_restore(mut w: World, c: Call) -> Reply fails { FilesRefusal } {
     organize_done()
 }
 
-priv fn trash_delete(mut w: World, c: Call) -> Reply fails { FilesRefusal } {
+priv fn trash_delete(mut w: World, c: Call) -> Reply fails { Refusal } {
     for id in trash_selected(w, c)? {
         let .Some(at) = trash_index(w.files, id) else { continue }
         let _ = w.files.trash.try_remove(at)

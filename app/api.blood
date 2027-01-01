@@ -30,6 +30,9 @@ pub struct Reply {
     pub unknown: bool = false,
 }
 
+/// Ends a request early with the error that the client gets.
+pub struct Refusal { pub reply: Reply }
+
 /// The whole number that a text is, or nothing when it is no number or too large.
 pub fn whole_number(text: str) -> Option<u64> { try std.num.parse_u64(text) }
 
