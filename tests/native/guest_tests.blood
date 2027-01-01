@@ -7,7 +7,7 @@ test "a zero-timeout probe detects a guest reply and preserves it" {
 priv fn probe_guest_reply(mut world: World) -> Result<(), Failed>
     needs { std.sys.Net, std.sys.Clock } {
     try {
-        let link = guest_share(world, FILES_FILMS)?
+        let link = fw_share(world, FILES_FILMS)?
         let conn = fw_begin(world, "GET", GUEST_LIST, fw_bearer(link.token), "")?
         defer connection_close(move conn)
         let end = std.sys.Clock.now() + DEADLINE_NS

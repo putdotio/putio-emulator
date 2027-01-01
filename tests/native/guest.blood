@@ -8,35 +8,6 @@ pub fn guest_bearer(world: World, path: str, token: str) -> Reply
     fw_send(world, "GET", path, fw_bearer(token), "")?
 }
 
-pub fn guest_share(world: World, file: u64) -> FwLink
-    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
-    let reply = fw_send(world, "POST", "/v2/public_share/$file", fw_bearer(world.token), "")?
-    fw_ok(reply, 200, "POST /v2/public_share/$file")?
-    let text = reply_text(reply)
-    let root = std.json.Cursor.new(text)
-    let share = fw_field(root, "public_share")?
-    fw_link_from_cursor(share)?
-}
-
-pub fn guest_revoke_reply(world: World, link_id: u64) -> Reply
-    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
-    fw_send(world, "DELETE", "/v2/public_share/$link_id", fw_bearer(world.token), "")?
-}
-
-pub fn guest_revoke(world: World, link_id: u64) -> u64
-    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
-    let reply = guest_revoke_reply(world, link_id)?
-    reply.status
-}
-
-pub fn guest_links(world: World) -> Vec<FwLink>
-    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
-    let reply = fw_send(world, "GET", "/v2/public_share/list", fw_bearer(world.token), "")?
-    fw_ok(reply, 200, "GET /v2/public_share/list")?
-    let text = reply_text(reply)
-    fw_links_from_text(text)?
-}
-
 pub fn guest_saved(world: World, link: FwLink, file: u64) -> Vec<str>
     needs { std.sys.Net, std.sys.Clock } fails { Failed } {
     let token = link.token.clone()
@@ -87,7 +58,7 @@ pub fn guest_files_have_id(text: str, id: u64) -> bool fails { Failed } {
 pub fn guest_scenario_sees_only_link(mut world: World) -> Result<(), Failed>
     needs { std.sys.Net, std.sys.Clock } {
     try {
-        let link = guest_share(world, FILES_SHOWS)?
+        let link = fw_share(world, FILES_SHOWS)?
         let token = link.token.clone()
         let page = guest_bearer(world, "/v2/public_share", token)?
         fw_ok(page, 200, "GET /v2/public_share")?
@@ -145,7 +116,7 @@ pub fn guest_scenario_sees_only_link(mut world: World) -> Result<(), Failed>
 pub fn guest_scenario_one_file_not_folder(mut world: World) -> Result<(), Failed>
     needs { std.sys.Net, std.sys.Clock } {
     try {
-        let link = guest_share(world, FILES_VIDEO)?
+        let link = fw_share(world, FILES_VIDEO)?
         let token = link.token.clone()
         let own = guest_bearer(world, "/v2/public_share/files/${FILES_VIDEO}/url", token)?
         fw_check(own.status == 200, "the linked file URL returned ${own.status}")?
@@ -164,7 +135,7 @@ pub fn guest_scenario_one_file_not_folder(mut world: World) -> Result<(), Failed
 pub fn guest_scenario_token_cannot_change_account(mut world: World) -> Result<(), Failed>
     needs { std.sys.Net, std.sys.Clock } {
     try {
-        let link = guest_share(world, FILES_FILMS)?
+        let link = fw_share(world, FILES_FILMS)?
         let token = link.token.clone()
         let cases: Vec<(str, str, str)> = [
             ("GET", "/v2/account/info?download_token=1", ""),
@@ -190,7 +161,7 @@ pub fn guest_scenario_token_cannot_change_account(mut world: World) -> Result<()
         let files_by_id = fw_get(world, "${GUEST_LIST}?id=$token")?
         fw_refused(files_by_id, 401, "Unauthorized")?
         fw_check(fw_position(world)? == 0, "the guest changed the position")?
-        fw_expect_link_raws(guest_links(world)?, [link.raw.clone()], "the links after guest attempts")?
+        fw_expect_link_raws(fw_links(world)?, [link.raw.clone()], "the links after guest attempts")?
         let files_reply = fw_send(world, "GET", "/v2/files/list?parent_id=${FILES_FILMS}", fw_bearer(world.token), "")?
         fw_check(files_reply.status == 200, "the owner file list returned ${files_reply.status}")?
         let files_text = reply_text(files_reply)
@@ -204,7 +175,7 @@ pub fn guest_scenario_token_cannot_change_account(mut world: World) -> Result<()
 pub fn guest_scenario_owner_not_guest_other_world(mut world: World) -> Result<(), Failed>
     needs { std.sys.Net, std.sys.Clock } {
     try {
-        let link = guest_share(world, FILES_VIDEO)?
+        let link = fw_share(world, FILES_VIDEO)?
         let link_token = link.token.clone()
         for path in ["/v2/public_share", GUEST_LIST, "/v2/public_share/files/${FILES_VIDEO}/url"] {
             let owner = fw_send(world, "GET", path, fw_bearer(world.token), "")?
@@ -215,7 +186,7 @@ pub fn guest_scenario_owner_not_guest_other_world(mut world: World) -> Result<()
             fw_refused(nope, 401, "Unauthorized")?
         }
         fw_next(mut world, "{}")?
-        let other_link = guest_share(world, FILES_VIDEO)?
+        let other_link = fw_share(world, FILES_VIDEO)?
         fw_check(other_link.token != link_token, "two worlds share a link token")?
         let crossed = guest_bearer(world, "/v2/public_share", link_token)?
         fw_refused(crossed, 401, "Unauthorized")?
@@ -229,7 +200,7 @@ pub fn guest_scenario_link_expires_48_hours(mut world: World) -> Result<(), Fail
     needs { std.sys.Net, std.sys.Clock } {
     try {
         let _ = fw_at(world, "2030-01-01T12:00:00Z")?
-        let link = guest_share(world, FILES_FILMS)?
+        let link = fw_share(world, FILES_FILMS)?
         fw_check(link.expiration_date == "2030-01-03T12:00:00", "the expiration date is ${link.expiration_date}")?
         let paths = guest_saved(world, link, FILES_VIDEO)?
         let _ = fw_at(world, "2030-01-03T11:59:59Z")?
@@ -239,10 +210,10 @@ pub fn guest_scenario_link_expires_48_hours(mut world: World) -> Result<(), Fail
             let reply = fw_get(world, path)?
             fw_refused(reply, 401, "Unauthorized")?
         }
-        fw_expect_link_raws(guest_links(world)?, [link.raw.clone()], "links after expiry")?
-        let revoked = guest_revoke_reply(world, link.id)?
+        fw_expect_link_raws(fw_links(world)?, [link.raw.clone()], "links after expiry")?
+        let revoked = fw_revoke_reply(world, link.id)?
         fw_check(revoked.status == 200, "revoking the expired link returned ${revoked.status}")?
-        fw_expect_link_raws(guest_links(world)?, [], "links after revoking the expired link")?
+        fw_expect_link_raws(fw_links(world)?, [], "links after revoking the expired link")?
         .Ok(())
     } catch {
         Failed { message } => .Err(Failed { message }),
@@ -252,22 +223,23 @@ pub fn guest_scenario_link_expires_48_hours(mut world: World) -> Result<(), Fail
 pub fn guest_scenario_revocation_ends_one_link(mut world: World) -> Result<(), Failed>
     needs { std.sys.Net, std.sys.Clock } {
     try {
-        let one = guest_share(world, FILES_FILMS)?
-        let two = guest_share(world, FILES_FILMS)?
+        let one = fw_share(world, FILES_FILMS)?
+        let two = fw_share(world, FILES_FILMS)?
         fw_check(one.token != two.token, "two links share a token")?
         let first = guest_saved(world, one, FILES_VIDEO)?
         let second = guest_saved(world, two, FILES_VIDEO)?
-        fw_check(guest_revoke(world, one.id)? == 200, "revoking the first link failed")?
+        let ended = fw_send(world, "DELETE", "/v2/public_share/${one.id}", fw_bearer(world.token), "")?
+        fw_check(ended.status == 200, "revoking the first link returned ${ended.status}")?
         for path in first.clone() {
             let reply = fw_get(world, path)?
             fw_refused(reply, 401, "Unauthorized")?
         }
         fw_statuses_eq(guest_statuses(world, second)?, fw_all(200), "the second link")?
-        let again = guest_revoke_reply(world, one.id)?
+        let again = fw_revoke_reply(world, one.id)?
         fw_refused(again, 404, "NotFound")?
-        fw_expect_link_raws(guest_links(world)?, [two.raw.clone()], "the links after revoking one")?
-        fw_check(guest_revoke(world, two.id)? == 200, "revoking the second link failed")?
-        let three = guest_share(world, FILES_FILMS)?
+        fw_expect_link_raws(fw_links(world)?, [two.raw.clone()], "the links after revoking one")?
+        fw_check(fw_revoke(world, two.id)? == 200, "revoking the second link failed")?
+        let three = fw_share(world, FILES_FILMS)?
         fw_check(three.token != one.token && three.token != two.token, "the new link repeats a revoked token")?
         let all_paths: Vec<str> = []
         for path in first { all_paths.push(path.clone()) }
@@ -284,14 +256,14 @@ pub fn guest_scenario_revocation_ends_one_link(mut world: World) -> Result<(), F
 pub fn guest_scenario_link_ends_with_file_and_reset(mut world: World) -> Result<(), Failed>
     needs { std.sys.Net, std.sys.Clock } {
     try {
-        let link = guest_share(world, FILES_VIDEO)?
+        let link = fw_share(world, FILES_VIDEO)?
         let paths = guest_saved(world, link, FILES_VIDEO)?
         let deleted = fw_post(world, "/v2/files/delete", "{\"file_ids\":\"${FILES_VIDEO}\"}")?
         fw_check(deleted.status == 200, "deleting the shared file returned ${deleted.status}")?
         fw_statuses_eq(guest_statuses(world, paths)?, fw_all(401), "the deleted file link")?
-        fw_expect_link_raws(guest_links(world)?, [], "the links after deleting the file")?
+        fw_expect_link_raws(fw_links(world)?, [], "the links after deleting the file")?
         let _ = fw_reset(world)?
-        fw_expect_link_raws(guest_links(world)?, [], "the links after reset")?
+        fw_expect_link_raws(fw_links(world)?, [], "the links after reset")?
         fw_statuses_eq(guest_statuses(world, paths)?, fw_all(401), "the old paths after reset")?
         .Ok(())
     } catch {
@@ -302,7 +274,7 @@ pub fn guest_scenario_link_ends_with_file_and_reset(mut world: World) -> Result<
 pub fn guest_scenario_file_leaves_shared_folder(mut world: World) -> Result<(), Failed>
     needs { std.sys.Net, std.sys.Clock } {
     try {
-        let link = guest_share(world, FILES_FILMS)?
+        let link = fw_share(world, FILES_FILMS)?
         let paths = guest_saved(world, link, FILES_VIDEO)?
         let moved = fw_post(world, "/v2/files/move", "{\"file_ids\":\"${FILES_VIDEO}\",\"parent_id\":${FILES_SHOWS}}")?
         fw_check(moved.status == 200, "moving the shared file returned ${moved.status}")?
@@ -325,13 +297,13 @@ pub fn guest_scenario_held_loses_access(mut world: World) -> Result<(), Failed>
         for round in 0..2 {
             let _ = fw_reset(world)?
             let _ = fw_at(world, "2030-01-01T12:00:00Z")?
-            let link = guest_share(world, FILES_FILMS)?
+            let link = fw_share(world, FILES_FILMS)?
             let _ = fw_fault(world, operation, "\"hold\"", ",\"times\":1")?
             let held = fw_begin(world, "GET", GUEST_LIST, fw_bearer(link.token), "")?
             let outcome: Result<(), Failed> = try {
                 fw_wait_waiting(world, operation, 1)?
                 if round == 0 {
-                    let _ = guest_revoke(world, link.id)?
+                    let _ = fw_revoke(world, link.id)?
                 } else {
                     let _ = fw_at(world, "2030-01-03T12:00:00Z")?
                 }
@@ -360,13 +332,13 @@ pub fn guest_scenario_ready_reply_arrives_once(mut world: World) -> Result<(), F
     needs { std.sys.Net, std.sys.Clock } {
     try {
         let operation = "sharing.public.files"
-        let link = guest_share(world, FILES_FILMS)?
+        let link = fw_share(world, FILES_FILMS)?
         let token = link.token.clone()
         let _ = fw_fault(world, operation, "\"hold_reply\"", ",\"times\":1")?
         let held = fw_begin(world, "GET", GUEST_LIST, fw_bearer(token), "")?
         let outcome: Result<(), Failed> = try {
             fw_wait_waiting(world, operation, 1)?
-            let revoked = guest_revoke_reply(world, link.id)?
+            let revoked = fw_revoke_reply(world, link.id)?
             fw_check(revoked.status == 200, "revoking the link returned ${revoked.status}")?
             let after = guest_bearer(world, GUEST_LIST, token)?
             fw_refused(after, 401, "Unauthorized")?
@@ -394,7 +366,7 @@ pub fn guest_scenario_ready_reply_arrives_once(mut world: World) -> Result<(), F
 pub fn guest_scenario_revocation_blocks_new_download(mut world: World) -> Result<(), Failed>
     needs { std.sys.Net, std.sys.Clock } {
     try {
-        let link = guest_share(world, FILES_FILMS)?
+        let link = fw_share(world, FILES_FILMS)?
         let paths = guest_saved(world, link, FILES_VIDEO)?
         let download = paths[3].clone()
         let expected = fw_get(world, download)?
@@ -409,7 +381,7 @@ pub fn guest_scenario_revocation_blocks_new_download(mut world: World) -> Result
                     fail Failed { message: "the first guest bytes never arrived" }
                 }
             }
-            let revoked = guest_revoke_reply(world, link.id)?
+            let revoked = fw_revoke_reply(world, link.id)?
             fw_check(revoked.status == 200, "revoking the link returned ${revoked.status}")?
             let denied = fw_get(world, download)?
             fw_refused(denied, 401, "Unauthorized")?
