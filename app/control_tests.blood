@@ -1,0 +1,25 @@
+namespace putilator
+
+test "a reset starts again with the same options" {
+    provide { std.sys.Random.Fixed } {
+        let w = World {}
+        assert setup_world(mut w, r#"{"record":true,"approve_codes":true,"situation":"multi-audio"}"#, 1) == ""
+        w.multi_audio = false
+        for generation in 1..3 {
+            assert control(mut w, "POST", "reset", "", 0).status == 200
+            assert w.generation == generation
+            assert w.record && w.approve_codes && w.multi_audio
+        }
+    }
+}
+
+test "a reset without options starts a plain emulator again" {
+    provide { std.sys.Random.Fixed } {
+        let w = World {}
+        assert setup_world(mut w, "{}", 1) == ""
+        w.files.items.clear()
+        assert control(mut w, "POST", "reset", "", 0).status == 200
+        assert !w.record && !w.approve_codes && !w.multi_audio
+        assert w.files.items.len() == sample_files().items.len()
+    }
+}
