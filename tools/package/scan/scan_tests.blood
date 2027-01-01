@@ -1,11 +1,12 @@
 namespace archive
 
 const FOLDER_NAME: str = "putilator-1.2.3-linux-x64"
+
 /// The parts of a made-up program that a test changes.
+@derive(Copy)
 struct Shape {
-    machine: u16 = 62
     kind: u16 = 3
-    /// The type of a second segment. It covers the dynamic table.
+    /// The type of a second segment.
     segment: u32 = 2
     tag: u64 = 0x6ffffffb
     value: u64 = 0x08000000
@@ -13,112 +14,18 @@ struct Shape {
     section: u32 = 0
 }
 
-/// A small ELF file: header, two segments, a dynamic table, a section and text.
-priv fn scan_elf(s: Shape, text: str) -> Vec<u8> {
-    let b = std.bytes.Bytes.new()
-    b.push_bytes(b"\x7fELF\x02\x01\x01\x00")
-    b.push_u64_le(0)
-    b.push_u16_le(s.kind)
-    b.push_u16_le(s.machine)
-    b.push_u32_le(1)
-    b.push_u64_le(4096)
-    b.push_u64_le(64)
-    b.push_u64_le(if s.section == 0 { 0 } else { 208 })
-    b.push_u32_le(0)
-    b.push_u16_le(64)
-    b.push_u16_le(56)
-    b.push_u16_le(2)
-    b.push_u16_le(64)
-    b.push_u16_le(if s.section == 0 { 0 } else { 1 })
-    b.push_u16_le(0)
-    push_segment(mut b, 1, 0, 208)
-    push_segment(mut b, s.segment, 176, 32)
-    b.push_u64_le(s.tag)
-    b.push_u64_le(s.value)
-    b.push_u64_le(0)
-    b.push_u64_le(0)
-    b.push_u32_le(0)
-    b.push_u32_le(s.section)
-    for _ in 0..7 { b.push_u64_le(0) }
-    b.push_str(text)
-    b.into_vec()
+priv fn shaped(s: Shape, text: str, system: System = System.LinuxX64) -> Vec<u8> {
+    elf(system, ElfShape {
+        text: text.clone(),
+        kind: s.kind,
+        segments: [1, s.segment],
+        dynamic: [(s.tag, s.value), (0, 0)],
+        section: s.section,
+    })
 }
 
-priv fn push_segment(mut b: std.bytes.Bytes, kind: u32, offset: u64, size: u64) {
-    b.push_u32_le(kind)
-    b.push_u32_le(4)
-    b.push_u64_le(offset)
-    b.push_u64_le(0)
-    b.push_u64_le(0)
-    b.push_u64_le(size)
-    b.push_u64_le(size)
-    b.push_u64_le(8)
-}
-
-struct ScanEntry {
-    path: str
-    kind: u8 = '0'
-    mode: str = "0000644"
-    link: str = ""
-    owner: str = "root"
-    content: Vec<u8> = []
-}
-
-priv fn push_field(mut b: std.bytes.Bytes, text: str, size: u64) {
-    b.push_str(text)
-    for _ in text.len()..size { b.push_byte(0) }
-}
-
-priv fn octal_text(value: u64, width: u64) -> str {
-    let digits: Vec<u8> = Vec.filled(width, '0')
-    let left = value
-    for i in 0..width {
-        digits[width - 1 - i] = '0' + (left % 8).to_u8()
-        left /= 8
-    }
-    std.text.from_utf8_lossy(digits)
-}
-
-priv fn push_entry(mut b: std.bytes.Bytes, e: ScanEntry) {
-    let h = std.bytes.Bytes.new()
-    push_field(mut h, e.path, 100)
-    push_field(mut h, e.mode, 8)
-    push_field(mut h, "0000000", 8)
-    push_field(mut h, "0000000", 8)
-    push_field(mut h, octal_text(e.content.len(), 11), 12)
-    push_field(mut h, "00000000000", 12)
-    h.push_str("        ")
-    h.push_byte(e.kind)
-    push_field(mut h, e.link, 100)
-    push_field(mut h, "ustar", 6)
-    h.push_str("00")
-    push_field(mut h, e.owner, 32)
-    push_field(mut h, "root", 32)
-    push_field(mut h, "", 183)
-    let sum: u64 = 0
-    for i in 0..h.len() { sum += h.byte(i).to_u64() }
-    let digits = octal_text(sum, 6)
-    for i in 0..6 { h.set(148 + i, digits.byte(i)) }
-    h.set(154, 0)
-    b.push_bytes(h)
-    b.push_bytes(e.content)
-    while b.len() % 512 != 0 { b.push_byte(0) }
-}
-
-priv fn entries(program: Vec<u8>) -> Vec<ScanEntry> {
-    [
-        ScanEntry { path: "${FOLDER_NAME}/", kind: '5', mode: "0000755" },
-        ScanEntry { path: "${FOLDER_NAME}/LIBRARY-LICENSES.txt", content: std.bytes.of_str("- musl\n") },
-        ScanEntry { path: "${FOLDER_NAME}/LICENSE", content: std.bytes.of_str("MIT License\n") },
-        ScanEntry { path: "${FOLDER_NAME}/putilator", mode: "0000755", content: program.clone() },
-    ]
-}
-
-priv fn tar_of(all: Vec<ScanEntry>) -> std.bytes.Bytes {
-    let b = std.bytes.Bytes.new()
-    for e in all { push_entry(mut b, e) }
-    for _ in 0..1024 { b.push_byte(0) }
-    b
+priv fn entries(program: Vec<u8>) -> Vec<Entry> {
+    contents(FOLDER_NAME, move program.clone(), move std.bytes.of_str("MIT License\n"), move std.bytes.of_str("- musl\n"))
 }
 
 /// Why the check refuses this archive, or nothing.
@@ -138,17 +45,18 @@ priv fn refused_tar(tar: [u8], system: System = System.LinuxX64) -> str {
     }
 }
 
-priv fn refused_entries(all: Vec<ScanEntry>) -> str {
-    refused_tar(tar_of(all))
+priv fn refused_entries(all: Vec<Entry>) -> str {
+    refused_tar(write_tar(all))
 }
 
 priv fn refused_text(text: str) -> str {
-    refused_entries(entries(scan_elf(Shape {}, text)))
+    refused_entries(entries(shaped(Shape {}, text)))
 }
 
-priv fn refused_shape(system: System, s: Shape) -> str {
+/// The program is for `machine`, which is the system unless a test says so.
+priv fn refused_shape(system: System, s: Shape, machine: Option<System> = .None) -> str {
     try {
-        check_program(system, "it", scan_elf(s, "x"))?
+        check_program(system, "it", shaped(s, "x", machine ?? system))?
         ""
     } catch {
         Refused { why } => why.clone(),
@@ -216,9 +124,9 @@ test "a program passes with what only looks private" {
 
 test "each Linux system takes only its own machine" {
     assert refused_shape(System.LinuxX64, Shape {}) == ""
-    assert refused_shape(System.LinuxArm64, Shape { machine: 183 }) == ""
-    assert refused_shape(System.LinuxX64, Shape { machine: 183 }).contains("another machine")
-    assert refused_shape(System.LinuxArm64, Shape {}).contains("another machine")
+    assert refused_shape(System.LinuxArm64, Shape {}) == ""
+    assert refused_shape(System.LinuxX64, Shape {}, .Some(System.LinuxArm64)).contains("another machine")
+    assert refused_shape(System.LinuxArm64, Shape {}, .Some(System.LinuxX64)).contains("another machine")
 }
 
 test "stops a program that is not static" {
@@ -236,7 +144,7 @@ test "stops a program that is not static" {
 }
 
 test "a cut program is refused and does not trap" {
-    let whole = scan_elf(Shape { section: 1 }, "")
+    let whole = shaped(Shape { section: 1 }, "")
     for size in 0..whole.len() {
         let cut = try {
             check_elf(System.LinuxX64, "it", whole.view_of()[0..size])?
@@ -249,18 +157,18 @@ test "a cut program is refused and does not trap" {
 }
 
 test "stops an archive that holds something else" {
-    let program = scan_elf(Shape {}, "x")
+    let program = shaped(Shape {}, "x")
 
     let more = entries(program)
-    more.push(ScanEntry { path: "${FOLDER_NAME}/notes.txt" })
+    more.push(Entry { path: "${FOLDER_NAME}/notes.txt" })
     assert refused_entries(more).contains("something else")
 
     let twice = entries(program)
-    twice.push(ScanEntry { path: "${FOLDER_NAME}/LICENSE" })
+    twice.push(Entry { path: "${FOLDER_NAME}/LICENSE" })
     assert refused_entries(twice).contains("twice")
 
     for i in 0..4 {
-        let less: Vec<ScanEntry> = []
+        let less: Vec<Entry> = []
         let all = entries(program)
         for at in 0..all.len() {
             if at != i { less.push(all[at].clone()) }
@@ -270,7 +178,7 @@ test "stops an archive that holds something else" {
 }
 
 test "stops a member with another kind, target, owner or mode" {
-    let program = scan_elf(Shape {}, "x")
+    let program = shaped(Shape {}, "x")
 
     let target = entries(program)
     target[3].link = "/bin/sh"
@@ -287,12 +195,12 @@ test "stops a member with another kind, target, owner or mode" {
     assert refused_entries(owner).contains("the user who packed it")
 
     let mode = entries(program)
-    mode[3].mode = "0004755"
+    mode[3].mode = 0o4755
     assert refused_entries(mode).contains("other permissions")
 }
 
 test "stops an archive with another license" {
-    let program = scan_elf(Shape {}, "x")
+    let program = shaped(Shape {}, "x")
     let license = entries(program)
     license[2].content = std.bytes.of_str("Another\n")
     assert refused_entries(license).contains("another license")
@@ -303,114 +211,19 @@ test "stops an archive with another license" {
 }
 
 test "stops a broken archive" {
-    let fine = tar_of(entries(scan_elf(Shape {}, "x")))
+    let fine = write_tar(entries(shaped(Shape {}, "x")))
 
     let after = fine.clone()
-    after.push_str("hidden")
+    after.push_bytes(b"hidden")
     assert refused_tar(after).contains("no clean end")
 
     let changed = fine.clone()
-    changed.set(0, 'q')
+    changed[0] = 'q'
     assert refused_tar(changed).contains("a wrong checksum")
 
     let cut = fine.clone()
     cut.truncate(fine.len() - 1024)
     assert refused_tar(cut).contains("no clean end")
-}
-
-/// The parts of a made-up program for macOS that a test changes.
-struct Mach {
-    magic: u32 = 0xfeedfacf
-    cpu: u32 = 0x0100000c
-    subtype: u32 = 0
-    kind: u32 = 2
-    /// Added to the number of load commands and to their size.
-    more_commands: u32 = 0
-    more_size: u32 = 0
-    segment: str = "__TEXT"
-    segment_size: u64 = 1024
-    sections: u32 = 0
-    symbol: u8 = 0x01
-    symbols: u32 = 1
-    loader: str = "/usr/lib/dyld"
-    library: str = "/usr/lib/libSystem.B.dylib"
-    /// Where the name of the library starts in its command.
-    library_at: u32 = 24
-    platform: u32 = 1
-    oldest: u32 = 0x001a0000
-    start: u64 = 768
-    signature: u32 = 0xfade0cc0
-    signature_size: u32 = 16
-    /// The length that the signature itself names.
-    signature_length: u32 = 16
-    /// Each load command fills up to a multiple of this.
-    align: u64 = 8
-    /// One more load command with this text, or 0 for none.
-    extra: u32 = 0
-    extra_text: str = ""
-    /// The load command to leave out, or 0 for none.
-    without: u32 = 0
-}
-
-priv fn push_command(mut all: std.bytes.Bytes, m: Mach, command: u32, content: [u8]) -> u32 {
-    if m.without == command { return 0 }
-    let padded = (content.len() + m.align - 1) / m.align * m.align
-    all.push_u32_le(command)
-    all.push_u32_le((padded + 8).to_u32())
-    all.push_bytes(content)
-    for _ in content.len()..padded { all.push_byte(0) }
-    1
-}
-
-/// A small Mach-O file: 1024 bytes of header, commands and code, then a symbol, its name, a
-/// signature and text. Its last segment covers everything after the code.
-priv fn mach(m: Mach, text: str) -> Vec<u8> {
-    let c = std.bytes.Bytes.new()
-    let count: u32 = 0
-    count += push_command(mut c, m, 0x19, mach_segment(m.segment, 0, m.segment_size, m.sections))
-    count += push_command(mut c, m, 0x19, mach_segment("__LINKEDIT", 1024, 40 + text.len(), 0))
-    count += push_command(mut c, m, 0x02, mach_numbers([1024, m.symbols, 1040, 8]))
-    count += push_command(mut c, m, 0x0e, mach_named(12, 0, m.loader))
-    count += push_command(mut c, m, 0x32, mach_numbers([m.platform, m.oldest, 0x001a0000, 0]))
-    let start = std.bytes.Bytes.new()
-    start.push_u64_le(m.start)
-    start.push_u64_le(0)
-    count += push_command(mut c, m, 0x80000028, start)
-    count += push_command(mut c, m, 0x0c, mach_named(m.library_at, 12, m.library))
-    count += push_command(mut c, m, 0x1d, mach_numbers([1048, m.signature_size]))
-    if m.extra != 0 { count += push_command(mut c, m, m.extra, mach_named(m.extra_at(), m.extra_gap(), m.extra_text)) }
-
-    let b = std.bytes.Bytes.new()
-    for value in [m.magic, m.cpu, m.subtype, m.kind, count + m.more_commands] { b.push_u32_le(value) }
-    b.push_u32_le(c.len().to_u32() + m.more_size)
-    b.push_u32_le(0x00200085)
-    b.push_u32_le(0)
-    b.push_bytes(c)
-    while b.len() < 1024 { b.push_byte(0) }
-    b.push_u32_le(1)
-    b.push_byte(m.symbol)
-    b.push_byte(0)
-    b.push_u16_le(0)
-    b.push_u64_le(0)
-    b.push_str("\0_exit\0\0")
-    b.push_u32_be(m.signature)
-    b.push_u32_be(m.signature_length)
-    b.push_u64_le(0)
-    b.push_str(text)
-    b.into_vec()
-}
-
-/// A library has three numbers between the place of its name and the name.
-priv fn Mach.is_library(m: Mach) -> bool {
-    m.extra != 0x8000001c && m.extra != 0x27
-}
-
-priv fn Mach.extra_at(m: Mach) -> u32 {
-    if m.is_library() { 24 } else { 12 }
-}
-
-priv fn Mach.extra_gap(m: Mach) -> u64 {
-    if m.is_library() { 12 } else { 0 }
 }
 
 priv fn refused_mach(m: Mach, text: str = "x") -> str {
@@ -423,10 +236,10 @@ priv fn refused_mach(m: Mach, text: str = "x") -> str {
 }
 
 test "a fine archive for macOS passes" {
-    let fine = tar_of(entries(mach(Mach {}, FINE)))
+    let fine = write_tar(entries(mach(Mach {}, FINE)))
     assert refused_tar(fine, System.MacosArm64) == ""
     assert refused_tar(fine).contains("not an ELF program")
-    let linux = tar_of(entries(scan_elf(Shape {}, FINE)))
+    let linux = write_tar(entries(shaped(Shape {}, FINE)))
     assert refused_tar(linux, System.MacosArm64).contains("not a 64-bit Mach-O program")
 }
 
@@ -441,7 +254,7 @@ test "stops a program for macOS that shows something" {
         ("\0__ZN4core3fmt\0", "symbols"),
         ("\0/srv/build/main.blood", "the machine that built it"),
     ] {
-        let why = refused_tar(tar_of(entries(mach(Mach {}, case.0))), System.MacosArm64)
+        let why = refused_tar(write_tar(entries(mach(Mach {}, case.0))), System.MacosArm64)
         assert why.contains(case.1)
     }
     // The names of Linux libraries mean nothing on macOS.

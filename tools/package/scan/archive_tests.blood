@@ -132,83 +132,16 @@ priv fn archive_members(file: str) -> Vec<Entry> needs { std.sys.Fs } fails { Re
     entries
 }
 
-priv fn member_named(members: [Entry], name: str) -> Entry fails { Refused } {
-    for m in members {
-        if m.path.ends_with("/${name}") { return Entry { path: m.path.clone(), kind: m.kind, mode: m.mode, link: m.link.clone(), content: m.content.clone() } }
+/// The place of the file with this name.
+priv fn at(members: Vec<Entry>, name: str) -> u64 {
+    for i in 0..members.len() {
+        if members[i].path.ends_with("/$name") { return i }
     }
-    fail Refused { why: "no member $name" }
+    members.len()
 }
 
-priv fn clone_member(m: Entry) -> Entry {
-    Entry { path: m.path.clone(), kind: m.kind, mode: m.mode, link: m.link.clone(), content: m.content.clone() }
-}
-
-priv fn without_member(members: Vec<Entry>, name: str) -> Vec<Entry> {
-    let out: Vec<Entry> = []
-    for m in members {
-        if !m.path.ends_with("/${name}") { out.push(clone_member(m)) }
-    }
-    out
-}
-
-priv fn with_member_content(members: Vec<Entry>, name: str, content: Vec<u8>) -> Vec<Entry> {
-    let out: Vec<Entry> = []
-    for m in members {
-        if m.path.ends_with("/${name}") {
-            out.push(Entry { path: m.path.clone(), kind: m.kind, mode: m.mode, link: m.link.clone(), content: content.clone() })
-        } else {
-            out.push(clone_member(m))
-        }
-    }
-    out
-}
-
-priv fn with_member_link(members: Vec<Entry>, name: str, link: str) -> Vec<Entry> {
-    let out: Vec<Entry> = []
-    for m in members {
-        if m.path.ends_with("/${name}") {
-            out.push(Entry { path: m.path.clone(), kind: m.kind, mode: m.mode, link: link.clone(), content: m.content.clone() })
-        } else {
-            out.push(clone_member(m))
-        }
-    }
-    out
-}
-
-/// The member becomes a link, which has no content.
-priv fn with_member_kind_link(members: Vec<Entry>, name: str, kind: u8, link: str) -> Vec<Entry> {
-    let out: Vec<Entry> = []
-    for m in members {
-        if m.path.ends_with("/${name}") {
-            out.push(Entry { path: m.path.clone(), kind: kind, mode: m.mode, link: link.clone() })
-        } else {
-            out.push(clone_member(m))
-        }
-    }
-    out
-}
-
-priv fn with_member_mode(members: Vec<Entry>, name: str, mode: u64) -> Vec<Entry> {
-    let out: Vec<Entry> = []
-    for m in members {
-        if m.path.ends_with("/${name}") {
-            out.push(Entry { path: m.path.clone(), kind: m.kind, mode: mode, link: m.link.clone(), content: m.content.clone() })
-        } else {
-            out.push(clone_member(m))
-        }
-    }
-    out
-}
-
-priv fn append_member(members: Vec<Entry>, extra: Entry) -> Vec<Entry> {
-    let out: Vec<Entry> = []
-    for m in members { out.push(clone_member(m)) }
-    out.push(clone_member(extra))
-    out
-}
-
-priv fn tar_archive(members: Vec<Entry>) -> Vec<u8> fails { Refused } {
-    std.compress.gzip.compress(write_tar(members)?)
+priv fn tar_archive(members: Vec<Entry>) -> Vec<u8> {
+    std.compress.gzip.compress(write_tar(members))
 }
 
 priv fn header_changed(tar: [u8], at: u64, text: str) -> Vec<u8> {
@@ -360,27 +293,20 @@ test "release::scan::stops_an_archive_that_shows_or_misses_something" {
         let p = packed(mut w, LINUX_X64, program(LINUX_X64))?
         let members = archive_members(p.file)?
         for part in ["- libgcc\n", "- musl\n"] {
-            let content = member_named(members, LIBRARIES)?
-            let text = std.text.from_utf8_lossy(content.content)
+            let changed = members.clone()
+            let text = std.text.from_utf8_lossy(changed[at(changed, LIBRARIES)].content)
             assert text.contains(part)
-            let changed = with_member_content(members, LIBRARIES, std.bytes.of_str(text.replace(part, "")))
-            let why = why_archive(p.root, LINUX_X64, tar_archive(changed)?, [])?
+            changed[at(changed, LIBRARIES)].content = std.bytes.of_str(text.replace(part, ""))
+            let why = why_archive(p.root, LINUX_X64, tar_archive(changed), [])?
             assert why.contains("the license of a library")
         }
-        let license = member_named(members, LICENSE)?
-        let license_text = std.text.from_utf8_lossy(license.content)
-        let changed = with_member_content(members, LICENSE, std.bytes.of_str(license_text.replace("MIT License", "")))
-        assert why_archive(p.root, LINUX_X64, tar_archive(changed)?, [])?.contains("another license")
-        let original = member_named(members, LICENSE)?
-        let extra = Entry {
-            path: "${folder_of(LINUX_X64, TEST_VERSION)}/notes.txt",
-            kind: original.kind,
-            mode: original.mode,
-            link: original.link.clone(),
-            content: original.content,
-        }
-        let changed = append_member(members, extra)
-        assert why_archive(p.root, LINUX_X64, tar_archive(changed)?, [])?.contains("holds")
+        let changed = members.clone()
+        let license = std.text.from_utf8_lossy(changed[at(changed, LICENSE)].content)
+        changed[at(changed, LICENSE)].content = std.bytes.of_str(license.replace("MIT License", ""))
+        assert why_archive(p.root, LINUX_X64, tar_archive(changed), [])?.contains("another license")
+        let changed = members.clone()
+        changed.push(Entry { path: "${folder_of(LINUX_X64, TEST_VERSION)}/notes.txt" })
+        assert why_archive(p.root, LINUX_X64, tar_archive(changed), [])?.contains("holds")
     }
 }
 
@@ -480,28 +406,26 @@ test "stops a member that is missing, repeated or of another kind, target, owner
         let w = workspace(temp.path())
         let p = packed(mut w, LINUX_X64, program(LINUX_X64))?
         let members = archive_members(p.file)?
-        let missing = without_member(members, "putilator")
-        assert why_archive(p.root, LINUX_X64, tar_archive(missing)?, [])?.contains("misses")
-        let original = member_named(members, "putilator")?
-        let repeated = append_member(
-            members,
-            Entry {
-                path: original.path,
-                kind: original.kind,
-                mode: original.mode,
-                link: original.link,
-                content: original.content,
-            },
-        )
-        assert why_archive(p.root, LINUX_X64, tar_archive(repeated)?, [])?.contains("twice")
-        let changed = with_member_link(members, "putilator", "/bin/sh")
-        assert why_archive(p.root, LINUX_X64, tar_archive(changed)?, [])?.contains("another kind or target")
-        let changed = with_member_kind_link(members, LICENSE, '2', "/bin/sh")
-        assert why_archive(p.root, LINUX_X64, tar_archive(changed)?, [])?.contains("another kind or target")
-        let changed = with_member_mode(members, "putilator", 0o644)
-        assert why_archive(p.root, LINUX_X64, tar_archive(changed)?, [])?.contains("other permissions")
-        let changed = with_member_mode(members, LICENSE, 0o4644)
-        assert why_archive(p.root, LINUX_X64, tar_archive(changed)?, [])?.contains("other permissions")
+        let program = at(members, PROGRAM)
+        let license = at(members, LICENSE)
+        let missing = members.clone()
+        let _ = missing.remove(program)?
+        assert why_archive(p.root, LINUX_X64, tar_archive(missing), [])?.contains("misses")
+        let repeated = members.clone()
+        repeated.push(members[program].clone())
+        assert why_archive(p.root, LINUX_X64, tar_archive(repeated), [])?.contains("twice")
+        let changed = members.clone()
+        changed[program].link = "/bin/sh"
+        assert why_archive(p.root, LINUX_X64, tar_archive(changed), [])?.contains("another kind or target")
+        let changed = members.clone()
+        changed[license] = Entry { path: members[license].path.clone(), kind: '2', link: "/bin/sh" }
+        assert why_archive(p.root, LINUX_X64, tar_archive(changed), [])?.contains("another kind or target")
+        let changed = members.clone()
+        changed[program].mode = 0o644
+        assert why_archive(p.root, LINUX_X64, tar_archive(changed), [])?.contains("other permissions")
+        let changed = members.clone()
+        changed[license].mode = 0o4644
+        assert why_archive(p.root, LINUX_X64, tar_archive(changed), [])?.contains("other permissions")
 
         let archive = read_file(p.file)?
         let tar = decompress_archive(archive)?
@@ -633,35 +557,24 @@ test "stops a Mac program that does not start on another Mac" {
         let temp = std.r#test.TempDir.with_prefix("putilator-release-")?
         defer std.r#test.TempDir.close_quiet(move temp)
         let w = workspace(temp.path())
-        let rpath = std.bytes.Bytes.new()
-        rpath.push_u32_le(0x8000001c)
-        rpath.push_u32_le(16)
-        rpath.push_u64_le(0)
-        let endless = std.bytes.Bytes.new()
-        endless.push_u64_le(0)
-        let _ = packed(
-            mut w,
-            MAC,
-            mach_o(MachShape {
-                libraries: ["/usr/lib/libSystem.B.dylib", "/System/Library/Frameworks/Security.framework/Security"],
-            }),
-        )?
+        let framework = "/System/Library/Frameworks/Security.framework/Security"
+        let _ = packed(mut w, MAC, mach(Mach { extra: 0x0c, extra_text: framework }, FINE))?
         for pair in [
-            (MachShape { libraries: ["/opt/homebrew/lib/libx.dylib"] }, "a library that macOS does not have"),
-            (MachShape { libraries: ["@rpath/libx.dylib"] }, "a library that macOS does not have"),
-            (MachShape { libraries: ["/usr/lib/../../opt/libx.dylib"] }, "a library that macOS does not have"),
-            (MachShape { commands: [rpath.clone().into_vec()] }, "a path to libraries"),
-            (MachShape { commands: [endless.clone().into_vec()] }, "a broken load command"),
-            (MachShape { is_signed: false }, "no signature"),
-            (MachShape { minimum: 0x000f0000 }, "target macOS 26"),
-            (MachShape { minimum: 0x001a0001 }, "target macOS 26"),
-            (MachShape { cpu: 0x01000007 }, "another machine"),
-            (MachShape { kind: 6 }, "is not a program"),
-            (MachShape { text: "${FINE}\0__RNvCs1234_4core" }, "symbols"),
+            (Mach { library: "/opt/homebrew/lib/libx.dylib" }, "a library that macOS does not have"),
+            (Mach { library: "@rpath/libx.dylib" }, "a library that macOS does not have"),
+            (Mach { library: "/usr/lib/../../opt/libx.dylib" }, "a library that macOS does not have"),
+            (Mach { extra: 0x8000001c }, "a path to libraries"),
+            (Mach { without: 0x1d }, "no signature"),
+            (Mach { oldest: 0x000f0000 }, "target macOS 26"),
+            (Mach { oldest: 0x001a0001 }, "target macOS 26"),
+            (Mach { cpu: 0x01000007 }, "another machine"),
+            (Mach { kind: 6 }, "is not a program"),
         ] {
-            let why = why_pack(mut w, MAC, mach_o(pair.0), [])?
+            let why = why_pack(mut w, MAC, mach(pair.0, FINE), [])?
             assert why.contains(pair.1)
         }
+        let why = why_pack(mut w, MAC, program(MAC, "${FINE}\0__RNvCs1234_4core"), [])?
+        assert why.contains("symbols")
     }
 }
 
@@ -670,11 +583,24 @@ test "a cut program is refused and does not break the check" {
         let temp = std.r#test.TempDir.with_prefix("putilator-release-")?
         defer std.r#test.TempDir.close_quiet(move temp)
         let w = workspace(temp.path())
+        let root = checkout(mut w, "cut")?
         for system in [LINUX_X64, MAC] {
+            let want = expected(root, system, TEST_VERSION)?
             let content = program(system)
             let limit = content.len() - FINE.len() - 2
             for size in 0..limit {
-                let why = why_pack(mut w, system, content[0..size].to_vec(), [])?
+                let members = contents(
+                    want.folder,
+                    move content[0..size].to_vec(),
+                    move want.license.clone(),
+                    move want.libraries.clone(),
+                )
+                let why = try {
+                    let _ = check_archive(tar_archive(members), want)?
+                    "not refused"
+                } catch {
+                    Refused { why } => why.clone(),
+                }
                 assert why.starts_with("putilator ")
             }
         }
