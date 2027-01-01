@@ -43,8 +43,17 @@ name or port of the run. An existing file is never replaced. Do not commit a cap
 > [!WARNING]
 > This changes the account of the token. Use a test account.
 
-It keeps copies of the sample files in a folder named `putilator-fixture` and changes nothing else in the
-account. It stops when that folder holds a file that it did not make.
+It keeps copies of the sample files in a folder named `putilator-fixture`. It stops when that folder holds
+a file that it did not make. Outside the folder its rules allow only these changes:
+
+| What | Only |
+| --- | --- |
+| A config key | `putilator-compare` |
+| A public link or an event | Of a file below the folder |
+| A login | With the client name `putilator-compare`, and never the login of the account token |
+| A setting | `theater_mode`. The run puts it back |
+
+Use an account that nothing else uses: put.io cannot refuse a change when something else changed first.
 
 Build the three programs first. Use a secret manager to provide `PUTIO_TEST_TOKEN` only to
 this command. Keep the value out of shell history and build environments.
@@ -57,18 +66,20 @@ this command. Keep the value out of shell history and build environments.
   saving keys or trusting other certificates.
 - It tries `COMPARE` with a made-up example before the first request.
 - It sends only the requests of `cap_rules` in [`guard.blood`](ask/capture/guard.blood), only to put.io,
-  and follows no redirect. Storage hosts never get the token of the account.
+  and follows no redirect. Storage hosts never get the token of the account, of a login or of a public link.
 - It needs TLS 1.3 and trusts the certificates of this machine. Blood has not had its TLS audited, so use
   an account that holds nothing of value.
 - Before each change it asks the account where the file is, and refuses one that is not below the folder.
+  It asks the same way for a link, an event and a login.
 - The emulator gets the sort order of the account, never the other way around.
 - `putilator` and `COMPARE` get no variable of yours. Replies stay in memory: `COMPARE` reads them through a
-  pipe, with made-up tokens and a made-up user name. No file gets them.
+  pipe, with made-up tokens, codes and a made-up user name. No file gets them.
 - It prints no live value, also not in an error.
 
 Ctrl-C ends it: put.io gets no other request. A run that stopped early leaves its files in the folder,
-and the next run goes on with them. After you change or remove a sample file, move the old one out of
-the folder by hand.
+and the next run goes on with them. It first removes the config key, the links and the logins that the
+stopped run left. `theater_mode` can stay changed: put it back by hand. After you change or remove a sample
+file, move the old one out of the folder by hand.
 
 ## Result
 
@@ -88,8 +99,8 @@ and never calls them proven. An error, or a reply that a known difference covers
 ## Add a question
 
 1. Ask it in the file of its area, such as [`area_files.blood`](ask/capture/area_files.blood).
-2. Put a new request in `cap_rules` in [`guard.blood`](ask/capture/guard.blood), with every file that it
-   changes.
+2. Put a new request in `cap_rules` in [`guard.blood`](ask/capture/guard.blood), with everything that it
+   changes. [`own.blood`](ask/capture/own.blood) has what can change outside the folder.
 3. When only a part of the reply counts, give its label that part in
    [`question.blood`](question.blood). A label that is not there compares the whole reply.
 4. A difference that stays, or an option that no question sends, goes into
@@ -106,7 +117,7 @@ small letters looks like a field of the API, so take such names out of a file yo
 | `origin` | `synthetic` for made-up replies and for every emulator, or `sanitized` for a real reply with every value replaced. `put.io` is only for the live side on standard input: a file with it is refused |
 | `side` | `live` for the first side, `putilator` for the second |
 | `account` | `token`, `download_token` and `username`, each starting with `made-up-`. `root` is the ID of the folder that stands for the root folder, or 0. `names` gives each sample file one name on both sides |
-| `questions` | In the same order on both sides: `question`, `method`, `path`, `form`, `status`, `headers` with small letters, `body` |
+| `questions` | In the same order on both sides: `question`, `method`, `path`, `form`, `status`, `headers` with small letters, `body`. `form` has only the names of a JSON body. Every other token or code starts with `made-up-` too, and counts as a key |
 | `operations` | Only `putilator`: the lines of `putilator --json operations` |
 | `log` | Only `putilator`: from the lines of `putilator --json log`, at least `method`, `path`, `unknown` and `unknown_options` |
 

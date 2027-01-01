@@ -34,13 +34,29 @@ test "a request goes out once over TLS, with its headers, and keeps the reply as
     }
 }
 
+test "a key is set with PUT and removed with DELETE" {
+    let config = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.ok(.Put, .Any, 200, http.ClientHeaders.new(), []))
+        .with_route(http.StubRoute.ok(.Delete, .Any, 200, http.ClientHeaders.new(), []))
+    provide { http.Client.Stub(config) } {
+        let set = ask("PUT", "api.put.io", "/v2/config/a", [("content-type", "application/json")], "{\"value\":1}")
+        assert set is .Ok(_)
+        assert ask("DELETE", "api.put.io", "/v2/config/a", [], "") is .Ok(_)
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 2
+        assert sent[0].body.len() == 11
+        assert sent[0].headers.get("content-type") == .Some("application/json")
+        assert sent[1].body.len() == 0
+    }
+}
+
 test "only put.io gets a request" {
     provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
         for host in ["example.com", "put.io.example.com", "notput.io", "put.io", "api.put.io:8443", "user@api.put.io", "127.0.0.1", ""] {
             assert reason(ask("GET", host, "/v2/config", [], "")) == "only put.io gets a request of this side"
         }
         assert reason(ask("GET", "api.put.io", "@example.com/", [], "")) == "only put.io gets a request of this side"
-        assert reason(ask("DELETE", "api.put.io", "/v2/config", [], "")) == "a request has an unknown method"
+        assert reason(ask("TRACE", "api.put.io", "/v2/config", [], "")) == "a request has an unknown method"
         assert reason(ask("GET", "api.put.io", "/v2/config", [("x", "a\r\nb: c")], "")) == "GET request has a header that cannot be sent"
         assert http.ClientStubCtrl.request_count() == 0
     }

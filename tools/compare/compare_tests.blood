@@ -86,6 +86,14 @@ test "a wrong token or a wrong use of a key differs" {
     assert !report.text.contains("body a key")
 }
 
+test "other tokens and codes are keys: only how they are used counts" {
+    let live = r#"{"token": "made-up-live-secret-2", "push_token": "made-up-live-secret-1", "qr": "https://api.put.io/v2/oauth2/oob/qr/made-up-live-secret-3", "again": "made-up-live-secret-2"}"#
+    let ours = r#"{"token": "made-up-putilator-secret-1", "push_token": "made-up-putilator-secret-4", "qr": "http://127.0.0.1:7888/v2/oauth2/oob/qr/made-up-putilator-secret-2", "again": "made-up-putilator-secret-1"}"#
+    assert compare_one("list a folder", live, ours)?.is_clean
+    let wrong = ours.replace("\"again\": \"made-up-putilator-secret-1\"", "\"again\": \"made-up-putilator-secret-4\"")
+    assert compare_one("list a folder", live, wrong)?.text.contains("body push_token has another value")
+}
+
 test "a difference shows its place and no value of either side" {
     let live = r#"{"files": [{"name": "secret-live", "size": 987654, "crc32": "1a2b", "on": true, "gone": null}], "more": [1, 2, 3], "user-81726354": 1}"#
     let ours = r#"{"files": [{"name": "secret-ours", "size": "123456", "on": false, "extra": 5}], "more": [1, 2]}"#

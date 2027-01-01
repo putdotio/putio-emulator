@@ -53,8 +53,40 @@ priv fn cap_question_text(one: CapAsked) -> str {
     out
 }
 
-priv fn cap_token_safe(text: str) -> bool {
-    if text.len() < 8 { return false }
+/// The names of a secret in a reply. `download_token` of the account has its own place in the file.
+const CAP_SECRETS: [str; 5] = ["access_token", "code", "oauth_token", "push_token", "token"]
+/// The same in every emulator, so it is no secret.
+const CAP_PUSH_TOKEN: str = "putilator-push-token"
+const CAP_CODE_LENGTH: u64 = 4
+
+/// Keeps the tokens and codes of a reply, the longest first, because one can be a part of another.
+priv fn cap_keep_secrets(mut side: CapSide, reply: CapReply) {
+    let media = cap_header(reply, "content-type") ?? ""
+    if !media.starts_with(CAP_JSON_TYPE) { return }
+    if cap_parse_json(cap_reply_text(reply)) is .Ok(value) {
+        cap_find_secrets(mut side, "", value)
+        side.secrets.sort_by({ a, b => b.len().cmp(a.len()) })
+    }
+}
+
+priv fn cap_find_secrets(mut side: CapSide, name: str, value: std.json.Value) {
+    match value {
+        .Object { keys, values } => {
+            for i in 0..keys.len() { cap_find_secrets(mut side, keys.get(i), values.get(i)) }
+        },
+        .List(items) => { for item in items.view_of() { cap_find_secrets(mut side, name, item) } },
+        .Str(text) => {
+            let is_known = text == side.token || text == side.download_token || (!side.live && text == CAP_PUSH_TOKEN)
+            let is_secret = for one in CAP_SECRETS { if one == name { break true } } else { false }
+            if is_secret && !is_known && !text.is_empty() { cap_add_str(mut side.secrets, text) }
+        },
+        _ => {},
+    }
+}
+
+/// Whether a text that takes its place cannot break the file. A code is shorter than a token.
+priv fn cap_token_safe(text: str, least: u64 = 8) -> bool {
+    if text.len() < least { return false }
     for i in 0..text.len() {
         let b = text.byte(i)
         let ok = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
@@ -103,6 +135,9 @@ priv fn cap_clean_text(text: str, side: CapSide, role: str) -> str {
     let out = text.clone()
     if cap_local_host(side.base) is .Some(host) {
         out = std.text.replace(out, host, CAP_HOST)
+    }
+    for i in 0..side.secrets.len() {
+        out = std.text.replace(out, side.secrets[i], "made-up-${role}-secret-${i + 1}")
     }
     if side.download_token.len() > side.token.len() {
         out = std.text.replace(out, side.download_token, "made-up-${role}-download")
@@ -158,6 +193,9 @@ priv fn cap_capture_text(
     if !cap_token_safe(side.token) || !cap_token_safe(side.download_token) || side.token == side.download_token {
         fail Failed { message: "a token of this account cannot be replaced safely" }
     }
+    for secret in side.secrets {
+        if !cap_token_safe(secret, CAP_CODE_LENGTH) { fail Failed { message: "a token or code in a reply cannot be replaced safely" } }
+    }
     let names = "["
     for i in 0..side.names.len() {
         if i > 0 { names.push(",") }
@@ -194,6 +232,9 @@ priv fn cap_capture_text(
     }
     if text.contains(side.token) || text.contains(side.download_token) {
         fail Failed { message: "the file still holds a token or an address of this account" }
+    }
+    for secret in side.secrets {
+        if text.contains(secret) { fail Failed { message: "the file still holds a token or an address of this account" } }
     }
     match cap_parse_json(text) {
         .Ok(_) => {},

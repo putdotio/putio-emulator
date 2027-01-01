@@ -68,7 +68,7 @@ priv fn cap_test_ids(base: str, method: str, path: str, query: str, form: str) -
     let rule = cap_check(false, base, method, "${base}${path}") ?? { return [] }
     let files = cap_named(rule.places, rule.shape, path, "${query}&${form}") ?? { return [] }
     let ids: Vec<u64> = []
-    for file in files { ids.push(file.1) }
+    for file in files { ids.push(file.id) }
     ids
 }
 
@@ -213,7 +213,10 @@ test "refuses every request that is not in the list" {
     for pair in [
         ("POST", "/v2/trash/empty"),
         ("POST", "/v2/events/delete"),
-        ("POST", "/v2/account/settings"),
+        ("PUT", "/v2/account/settings"),
+        ("PUT", "/v2/config"),
+        ("POST", "/v2/account/clear"),
+        ("POST", "/v2/oauth/grants/1/delete"),
         ("POST", "/v2/oauth/clients/delete-all"),
         ("DELETE", "/v2/files/list"),
         ("POST", "/v2/files/1/stream"),

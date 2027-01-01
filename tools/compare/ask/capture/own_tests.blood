@@ -1,0 +1,387 @@
+/// What the comparison may make and change outside its folder, against emulators on this machine.
+namespace capture
+
+const OWN_REFUSED: str = "was refused"
+
+/// A request of someone else, which no rule checks.
+priv fn own_direct(account: FakeAccount, method: str, path: str, json: str = "") -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let headers: Vec<(str, str)> = [("authorization", "Bearer ${account.token}")]
+    if !json.is_empty() { headers.push(("content-type", "application/json")) }
+    cap_answer_json(cap_http_request(account.port, method, path, headers, std.bytes.of_str(json).view_of())?)?
+}
+
+priv fn own_text(value: std.json.Value, part: str, name: str) -> str {
+    let .Some(found) = value.get_view(part) else { return "" }
+    cap_value_str(found, name) ?? ""
+}
+
+/// Signs in as a client with this name.
+priv fn own_login(account: FakeAccount, name: str) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let made = own_direct(account, "GET", "/v2/oauth2/oob/code?app_id=7&client_name=$name")?
+    let _ = fake_direct(account, "POST", CAP_CODE, "code=${cap_value_str(made, "code") ?? ""}")?
+}
+
+/// Everything in the account that a change outside the folder can touch. The time of the last use changes with every request.
+priv fn own_account(account: FakeAccount) -> str needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let out = ""
+    for path in ["/v2/config", "/v2/public_share/list", "/v2/events/list?per_page=1000", CAP_SETTINGS] {
+        out.push("${std.json.encode(own_direct(account, "GET", path)?)}\n")
+    }
+    let logins = own_direct(account, "GET", "/v2/oauth/clients/")?
+    let .Some(list) = logins.get_view("clients") else { fail Failed { message: "no logins" } }
+    for i in 0..list.len() {
+        let .Some(login) = list.at_view(i) else { continue }
+        out.push("${cap_value_u64(login, "id") ?? 0} ${cap_value_str(login, "client_name") ?? ""}\n")
+    }
+    out
+}
+
+/// A link, a login and a config key of someone else.
+priv fn own_strangers(account: FakeAccount) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let _ = own_direct(account, "POST", "/v2/public_share/1001")?
+    own_login(account, "someone-else")?
+    let _ = own_direct(account, "PUT", "/v2/config/someone-else", "{\"value\":1}")?
+}
+
+/// One emulator. Only its folder Shows belongs to the comparison, so its Films are of someone else.
+priv fn own_with_side(work: (mut CapSide, FakeAccount, CapWorld, str) -> () fails E)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, PutIo } fails { Failed, E } {
+    let binary = binary_from_env()?
+    let world = cap_test_start(binary)?
+    defer cap_stop(move world)
+    let account = fake_account(world)?
+    own_strangers(account)?
+    let side = cap_side_open(world)?
+    cap_name_files(mut side, 0)?
+    side.root = .Some(cap_side_id(side, "Shows")?)
+    work(mut side, account, world, binary)?
+}
+
+priv fn own_expect_refused(mut side: CapSide, method: str, path: str, token: CapToken, body: CapBody)
+    needs { std.sys.Stdio, std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let reason = cap_test_send_reason(mut side, method, path, token, body)
+    live_expect(reason.contains(OWN_REFUSED), "$method $path ${cap_body_form(body) ?? ""}: $reason")?
+}
+
+priv fn own_send(mut side: CapSide, method: str, path: str, token: CapToken, body: CapBody) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    cap_answer_json(cap_side_send(mut side, method, path, token, [], body)?)?
+}
+
+/// Signs in as the comparison does.
+priv fn own_sign_in(mut side: CapSide) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let made = cap_side_json(mut side, "$CAP_CODE?app_id=7&client_name=$CAP_OWN_NAME")?
+    let code = cap_value_str(made, "code") ?? ""
+    let _ = own_send(mut side, "POST", CAP_CODE, .Account, .Form("code=$code"))?
+    let _ = cap_side_json(mut side, "$CAP_CODE/$code")?
+}
+
+/// Everything that a run can leave outside its folder.
+priv fn own_make_all(mut side: CapSide, folder: u64) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let _ = own_send(mut side, "PUT", "/v2/config/$CAP_OWN_NAME", .Account, .Json("{\"value\":{\"a\":1}}"))?
+    let _ = own_send(mut side, "POST", "/v2/public_share/$folder", .Account, .Form(""))?
+    own_sign_in(mut side)?
+}
+
+priv fn own_nothing_sent(world: CapWorld, binary: str, before: str, account: FakeAccount, start: u64)
+    needs { std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Clock } fails { Failed } {
+    let reads: Vec<str> = ["files.list", "sharing.links", "history.list", "auth.sessions", "account.settings", "auth.code.create"]
+    for operation in cap_test_log_operations(binary, world.folder, world.port, start)? {
+        live_expect(reads.contains(operation), "$operation was sent")?
+    }
+    live_expect(own_account(account)? == before, "something of someone else changed")?
+}
+
+test "a config key: only the one of the comparison, and only its value" {
+    provide { LiveHost, PutIo.Never } {
+        own_with_side(|mut side, account, world, binary| {
+            let before = own_account(account)?
+            let start = cap_lines(binary, world.folder, world.port, "log")?.len()
+            let own = "/v2/config/$CAP_OWN_NAME"
+            let value = "{\"value\":true}"
+            for key in ["someone-else", "autoplay_next_video", "${CAP_OWN_NAME}2", "$CAP_OWN_NAME,someone-else"] {
+                own_expect_refused(mut side, "PUT", "/v2/config/$key", .Account, .Json(value.clone()))?
+                own_expect_refused(mut side, "DELETE", "/v2/config/$key", .Account, .None)?
+            }
+            for body in ["", "1", "[]", "{\"value\":1,\"config\":{}}", "{\"value\":1,\"parent_id\":0}"] {
+                own_expect_refused(mut side, "PUT", own, .Account, .Json(body.clone()))?
+            }
+            own_expect_refused(mut side, "DELETE", "$own?key=someone-else", .Account, .None)?
+            own_nothing_sent(world, binary, before, account, start)?
+
+            let _ = own_send(mut side, "PUT", own, .Account, .Json(value.clone()))?
+            live_expect(cap_value_bool(cap_side_json(mut side, own)?, "value") == .Some(true), "the key has no value")?
+            let _ = own_send(mut side, "DELETE", own, .Account, .None)?
+            live_expect(own_account(account)? == before, "the key is still there")?
+        })?
+    }
+}
+
+test "a public link: only of a file below the folder" {
+    provide { LiveHost, PutIo.Never } {
+        own_with_side(|mut side, account, world, binary| {
+            let before = own_account(account)?
+            let start = cap_lines(binary, world.folder, world.port, "log")?.len()
+            let shows = side.root ?? 0
+            for id in ["1", "99", "0", "x", "1,2"] { own_expect_refused(mut side, "DELETE", "/v2/public_share/$id", .Account, .None)? }
+            for id in ["1001", "0", "$shows", "99999"] { own_expect_refused(mut side, "POST", "/v2/public_share/$id", .Account, .Form(""))? }
+            own_expect_refused(mut side, "GET", "/v2/public_share", .Guest, .None)?
+            own_nothing_sent(world, binary, before, account, start)?
+
+            let folder = cap_side_id(side, "Shows/Low Tide")?
+            let _ = own_send(mut side, "POST", "/v2/public_share/$folder", .Account, .Form(""))?
+            let links = cap_own_links(mut side)?
+            live_expect(links.len() == 1, "${links.len()} links")?
+            let guest = own_send(mut side, "GET", "/v2/public_share", .Guest, .None)?
+            live_expect(guest.get_view("public_share") is .Some(_), "the link does not open")?
+            own_expect_refused(mut side, "DELETE", "/v2/public_share/${links[0]}?file_ids=1001", .Account, .None)?
+            own_expect_refused(mut side, "DELETE", "/v2/public_share/1", .Account, .None)?
+            let _ = own_send(mut side, "DELETE", "/v2/public_share/${links[0]}", .Account, .None)?
+            own_expect_refused(mut side, "DELETE", "/v2/public_share/${links[0]}", .Account, .None)?
+            live_expect(own_account(account)? == before, "another link changed")?
+
+            // Also when the link is the only thing that the run made.
+            side.is_outside = false
+            let _ = own_send(mut side, "POST", "/v2/public_share/$folder", .Account, .Form(""))?
+            cap_clean_up(mut side)?
+            live_expect(own_account(account)? == before, "the link is still there")?
+        })?
+    }
+}
+
+test "an event: only of a file below the folder" {
+    provide { LiveHost, PutIo.Never } {
+        own_with_side(|mut side, account, world, binary| {
+            let before = own_account(account)?
+            let start = cap_lines(binary, world.folder, world.port, "log")?.len()
+            // The film has the event 1. The episodes have 2 and 3.
+            for id in ["1", "99", "x", "2,1", "2?file_ids=1001"] { own_expect_refused(mut side, "POST", "/v2/events/delete/$id", .Account, .Form(""))? }
+            own_nothing_sent(world, binary, before, account, start)?
+            let _ = own_send(mut side, "POST", "/v2/events/delete/2", .Account, .Form(""))?
+            live_expect(cap_own_events(mut side)? == [3], "another event is gone")?
+            live_expect(own_account(account)?.contains("Northbound"), "the event of someone else is gone")?
+        })?
+    }
+}
+
+test "a code and a login: only those of the comparison" {
+    provide { LiveHost, PutIo.Never } {
+        own_with_side(|mut side, account, world, binary| {
+            let other = cap_side_json(mut side, "$CAP_CODE?app_id=7&client_name=someone-else")?
+            let other_code = cap_value_str(other, "code") ?? ""
+            let before = own_account(account)?
+            let start = cap_lines(binary, world.folder, world.port, "log")?.len()
+            for form in ["code=$other_code", "code=ABCDEF", "code=", ""] { own_expect_refused(mut side, "POST", CAP_CODE, .Account, .Form(form.clone()))? }
+            // The first login is the one of the account token.
+            for id in ["1", "2", "99", "x", "1,2"] { own_expect_refused(mut side, "POST", "/v2/oauth/clients/$id/delete", .Account, .Form(""))? }
+            own_nothing_sent(world, binary, before, account, start)?
+
+            let made = cap_side_json(mut side, "$CAP_CODE?app_id=7&client_name=$CAP_OWN_NAME")?
+            let code = cap_value_str(made, "code") ?? ""
+            for form in ["code=$code&code=$other_code", "code=$code&app_id=1"] { own_expect_refused(mut side, "POST", CAP_CODE, .Account, .Form(form.clone()))? }
+            own_sign_in(mut side)?
+            let logins = cap_own_logins(mut side)?
+            live_expect(logins == [3], "${logins.len()} logins")?
+            own_expect_refused(mut side, "POST", "/v2/oauth/clients/2/delete", .Account, .Form(""))?
+            let _ = own_send(mut side, "POST", "/v2/oauth/clients/3/delete", .Account, .Form(""))?
+            live_expect(own_account(account)? == before, "another login changed")?
+        })?
+    }
+}
+
+test "the login of the account token is never one of the comparison, also with its name" {
+    provide { LiveHost } {
+        live_with_fake(|account, _, _| {
+            for active in [",\"active\":true", ""] {
+                let body = "{\"clients\":[{\"id\":5,\"client_name\":\"$CAP_OWN_NAME\"$active}]}"
+                provide { PutIo.Fake(account, .Answers { path: "/v2/oauth/clients/", status: 200, body }) } {
+                    let side = CapSide { live: true, base: PUT_IO, port: 443, token: FAKE_TOKEN }
+                    own_expect_refused(mut side, "POST", "/v2/oauth/clients/5/delete", .Account, .Form(""))?
+                }
+            }
+            provide { PutIo.Fake(account, .Answers { path: "$CAP_CODE/", status: 200, body: "{\"oauth_token\":\"$FAKE_TOKEN\"}" }) } {
+                let side = CapSide { live: true, base: PUT_IO, port: 443, token: FAKE_TOKEN }
+                own_sign_in(mut side)?
+                own_expect_refused(mut side, "POST", "/v2/oauth/grants/logout", .Login, .Form(""))?
+            }
+        })?
+    }
+}
+
+test "only a login of this run signs out" {
+    provide { LiveHost, PutIo.Never } {
+        own_with_side(|mut side, account, world, binary| {
+            let logout = "/v2/oauth/grants/logout"
+            let before = own_account(account)?
+            let start = cap_lines(binary, world.folder, world.port, "log")?.len()
+            for token in [CapToken.Account, CapToken.Download, CapToken.None, CapToken.Wrong, CapToken.Guest, CapToken.Login] {
+                own_expect_refused(mut side, "POST", logout, token, .Form(""))?
+            }
+            own_nothing_sent(world, binary, before, account, start)?
+
+            own_sign_in(mut side)?
+            own_expect_refused(mut side, "POST", logout, .Account, .Form(""))?
+            own_expect_refused(mut side, "POST", logout, .Login, .Form("id=1"))?
+            let _ = own_send(mut side, "POST", logout, .Login, .Form(""))?
+            let after = own_send(mut side, "GET", "/v2/oauth2/validate", .Login, .None)?
+            live_expect(cap_value_bool(after, "result") == .Some(false), "the login still works")?
+            live_expect(own_account(account)? == before, "another login changed")?
+        })?
+    }
+}
+
+test "the setting: only one, on or off, and it is put back" {
+    provide { LiveHost, PutIo.Never } {
+        own_with_side(|mut side, account, world, binary| {
+            let before = own_account(account)?
+            let start = cap_lines(binary, world.folder, world.port, "log")?.len()
+            for form in [
+                "", "theme=dark", "trash_enabled=false", "theater_mode=", "theater_mode=yes", "theater_mode=true&theme=dark",
+                "theater_mode=true&theater_mode=false", "theater_mode=true&two_factor_enabled=true",
+            ] { own_expect_refused(mut side, "POST", CAP_SETTINGS, .Account, .Form(form.clone()))? }
+            own_expect_refused(mut side, "POST", "$CAP_SETTINGS?theme=dark", .Account, .Form("theater_mode=true"))?
+            own_expect_refused(mut side, "POST", CAP_SETTINGS, .Account, .Json("{\"theater_mode\":true}"))?
+            own_nothing_sent(world, binary, before, account, start)?
+
+            for value in ["true", "false", "true"] {
+                let _ = own_send(mut side, "POST", CAP_SETTINGS, .Account, .Form("theater_mode=$value"))?
+            }
+            live_expect(own_account(account)?.contains("\"theater_mode\":true"), "the setting did not change")?
+            cap_clean_up(mut side)?
+            live_expect(own_account(account)? == before, "the setting is not as it was")?
+        })?
+    }
+}
+
+test "a setting whose old value is not known does not change" {
+    provide { LiveHost } {
+        live_with_fake(|account, _, _| {
+            provide { PutIo.Fake(account, .Answers { path: CAP_SETTINGS, status: 200, body: "{\"settings\":{}}" }) } {
+                let side = CapSide { live: true, base: PUT_IO, port: 443, token: FAKE_TOKEN }
+                own_expect_refused(mut side, "POST", CAP_SETTINGS, .Account, .Form("theater_mode=true"))?
+            }
+        })?
+    }
+}
+
+test "a failed run leaves nothing outside its folder" {
+    provide { LiveHost, PutIo.Never } {
+        own_with_side(|mut side, account, _, _| {
+            let before = own_account(account)?
+            own_make_all(mut side, cap_side_id(side, "Shows/Low Tide")?)?
+            let _ = own_send(mut side, "POST", CAP_SETTINGS, .Account, .Form("theater_mode=true"))?
+            side.names.clear()
+            let ask = CapAsk { side: side.clone(), operations: [], asked: [] }
+            let reason = try { cap_journey(mut ask)?; "no failure" } catch { Failed { message } => message.clone() }
+            live_expect(reason == "there is no Films", reason)?
+            live_expect(own_account(account)? == before, "something is left")?
+        })?
+    }
+}
+
+test "the next run removes what an interrupted one left, and nothing else" {
+    provide { LiveHost } {
+        live_with_fake(|account, binary, folder| {
+            own_strangers(account)?
+            let before = own_account(account)?
+            let source_world = cap_test_start(binary)?
+            defer cap_stop(move source_world)
+            provide { PutIo.Fake(account, .Plain) } {
+                let source = cap_side_open(source_world)?
+                let side = CapSide { live: true, base: PUT_IO, port: 443, token: FAKE_TOKEN }
+                cap_side_enter(mut side)?
+                cap_copy(mut source, mut side)?
+                own_make_all(mut side, cap_side_id(side, "Films")?)?
+            }
+            let left = own_account(account)?
+            live_expect(left.contains("3 $CAP_OWN_NAME") && left.contains("\"$CAP_OWN_NAME\":{\"a\":1}"), "nothing was left")?
+            let compare = fake_compare(folder, "exit 0")?
+            let seen = live_operate(account, .Plain, folder, [LIVE_SWITCH.clone(), binary.clone(), compare], [])?
+            live_expect(seen.code == 0, live_seen_text(seen))?
+            live_expect(own_account(account)? == before, "the account is not as it was")?
+        })?
+    }
+}
+
+test "a signal stops also the change of what is outside the folder" {
+    provide { LiveHost } {
+        live_with_fake(|account, _, _| {
+            provide { PutIo.Fake(account, .Plain) } {
+                let side = CapSide { live: true, base: PUT_IO, port: 443, token: FAKE_TOKEN }
+                let _ = own_send(mut side, "POST", CAP_SETTINGS, .Account, .Form("theater_mode=true"))?
+                let count = FakeLog.asked().len()
+                let reason = scope {
+                    let token = std.tasks.scope_token()
+                    token.cancel()
+                    try { cap_clean_up(mut side)?; "cleaned" } catch { Failed { message } => message.clone() }
+                }
+                live_expect(reason == "a signal stopped it", reason)?
+                live_expect(FakeLog.asked().len() == count, "put.io got another request")?
+            }
+        })?
+    }
+}
+
+test "no storage host gets a token that the comparison made" {
+    provide { LiveHost } {
+        live_with_fake(|account, _, _| {
+            provide { PutIo.Fake(account, .Plain) } {
+                let side = CapSide { live: true, base: PUT_IO, port: 443, token: FAKE_TOKEN, login_token: "new-login", guest_token: "new-guest" }
+                for token in [CapToken.Login, CapToken.Guest] {
+                    let reason = cap_test_send_reason(mut side, "GET", "https://s1.put.io/stream/1", token, .None)
+                    live_expect(reason.contains("does not get a token"), reason)?
+                }
+                for secret in ["new-login", "new-guest", FAKE_TOKEN] {
+                    own_expect_refused(mut side, "GET", "https://s1.put.io/stream/1?oauth_token=$secret", .None, .None)?
+                }
+                live_expect(FakeLog.asked().len() == 0, "a refused request was sent")?
+            }
+        })?
+    }
+}
+
+test "no capture has a token, a push token or a code of a link or a login" {
+    provide { LiveHost, PutIo.Never } {
+        own_with_side(|mut side, account, _, _| {
+            let ask = CapAsk { side: side.clone(), operations: [], asked: [] }
+            let folder = cap_side_id(ask.side, "Shows/Low Tide")?
+            let made = cap_answer_json(cap_ask_get(mut ask, "a code", "$CAP_CODE?app_id=7&client_name=$CAP_OWN_NAME")?)?
+            let code = cap_value_str(made, "code") ?? ""
+            let _ = cap_ask_post(mut ask, "link a code", CAP_CODE, "code=$code")?
+            let _ = cap_ask_get(mut ask, "check a code", "$CAP_CODE/$code")?
+            let _ = cap_ask_post(mut ask, "make a link", "/v2/public_share/$folder", "")?
+            let links = cap_answer_json(cap_ask_get(mut ask, "the links", "/v2/public_share/list")?)?
+            let _ = cap_ask_send(mut ask, "a guest", "GET", "/v2/public_share", .Guest, [], .None)?
+            let _ = cap_ask_send(mut ask, "a key", "PUT", "/v2/config/$CAP_OWN_NAME", .Account, [], .Json("{\"value\":1}"))?
+            let secrets: Vec<str> = [code, ask.side.login_token.clone(), ask.side.guest_token.clone(), account.token.clone()]
+            let .Some(list) = links.get_view("public_shares") else { fail Failed { message: "no links" } }
+            for i in 0..list.len() {
+                let .Some(link) = list.at_view(i) else { continue }
+                for name in ["token", "push_token"] { secrets.push(cap_value_str(link, name) ?? "") }
+            }
+            live_expect(secrets.len() == 8, "${secrets.len()} secrets")?
+            let text = cap_capture_text("live", ask.side, ask.asked, [], [])?
+            for secret in secrets { live_expect(!secret.is_empty() && !text.contains(secret), "the capture has a secret")? }
+            live_expect(text.contains("\"form\":\"value=&\""), "the capture does not show the field of the key")?
+        })?
+    }
+}
+
+test "a code that cannot be replaced safely is refused, and only an emulator has a known push token" {
+    for pair in [("code", "abc"), ("token", "with space"), ("push_token", "a+b/c=")] {
+        let side = cap_test_side()
+        cap_keep_secrets(mut side, cap_test_answer("application/json", "{\"a\":[{\"${pair.0}\":\"${pair.1}\"}]}"))
+        let reason = try { let _ = cap_capture_text("live", side, [], [], [])?; "not refused" } catch {
+            Failed { message } => message.clone(),
+        }
+        assert reason == "a token or code in a reply cannot be replaced safely"
+    }
+    let side = cap_test_side()
+    let reply = cap_test_answer("application/json", "{\"push_token\":\"$CAP_PUSH_TOKEN\"}")
+    cap_keep_secrets(mut side, reply)
+    assert side.secrets.is_empty()
+    side.live = true
+    cap_keep_secrets(mut side, reply)
+    assert side.secrets == [CAP_PUSH_TOKEN]
+}
