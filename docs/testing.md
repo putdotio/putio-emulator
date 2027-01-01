@@ -58,6 +58,26 @@ Its `files` replace the sample files:
   `{ "code": "en", "name": "English", "default": true }`.
 - `"multi_audio": true` adds both audio tracks to HLS streams.
 
+A situation can also describe RSS feeds with `feeds`. Only `title` and `url` are
+required, and `title` of an item:
+
+```json
+{
+  "feeds": [
+    { "id": 71, "title": "Linux ISOs", "url": "https://example.com/linux.xml",
+      "folder": 11, "keyword": "fedora", "unwanted_keywords": "beta",
+      "paused": true, "error": "Download failed",
+      "items": [
+        { "id": 401, "title": "Fedora 42", "failed": "Download failed" },
+        { "id": 402, "title": "Ubuntu", "file": 21 }
+      ] }
+  ]
+}
+```
+
+- `folder` is the ID of a folder in the world. `file` is the ID of a file in the world.
+- Unknown fields, a doubled ID and a missing folder or file are refused.
+
 ## Break replies
 
 `putilator fault --help` lists the effects. Some examples:

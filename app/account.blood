@@ -108,7 +108,6 @@ pub fn account_reply(mut w: World, c: Call) -> Reply {
         // The sample account has no plan, and nothing else about payments is known.
         "account.plan" => ok("\"expiration_date\":null,\"extend_30\":null,\"extend_365\":null,\"has_pending_payment\":false,\"last_payment\":null,\"pending_bitpay\":null,\"plan\":null"),
         "account.ifttt" => ok("\"enabled\":false"),
-        "rss.list" => ok("\"feeds\":[]"),
         "account.clear" => account_clear(mut w, c),
         "config" => ok("\"config\":${account_object_json(w.account.config)}"),
         "config.save" => account_save_config(mut w, c),
@@ -306,7 +305,7 @@ priv fn account_clear_positions(mut files: Files) {
 
 // Clear
 
-/// Clears only what the client names. No feeds exist, so their flags change nothing.
+/// Clears only what the client names.
 priv fn account_clear(mut w: World, c: Call) -> Reply {
     if account_form_flag(c, "files") {
         // The root stays. Everything else is below it.
@@ -318,6 +317,8 @@ priv fn account_clear(mut w: World, c: Call) -> Reply {
     let finished = account_form_flag(c, "finished_transfers")
     if active || finished { clear_transfers(mut w.transfers, active, finished) }
     if account_form_flag(c, "friends") { clear_friends(mut w.sharing) }
+    if account_form_flag(c, "rss_feeds") { clear_rss_feeds(mut w.rss) }
+    if account_form_flag(c, "rss_logs") { clear_rss_logs(mut w.rss) }
     ok("")
 }
 

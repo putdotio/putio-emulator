@@ -1,0 +1,569 @@
+namespace putilator
+
+/// 2030-01-01T12:00:00Z
+priv const RSS_TEST_NOON: i64 = 1_893_499_200
+
+priv fn rss_test_world() -> World {
+    let w = World {}
+    w.files = sample_files()
+    w
+}
+
+priv fn rss_test_call(operation: str, id: u64, now: i64) -> Call {
+    Call {
+        operation: operation.clone(),
+        id,
+        base: "http://putilator",
+        scope: "account",
+        session: 1,
+        now,
+    }
+}
+
+priv fn rss_test_text(r: Reply) -> str { r.body.to_str() ?? "not UTF-8" }
+
+priv fn rss_test_error(r: Reply) -> str { json_text(rss_test_text(r), "error_type") }
+
+priv fn rss_test_send(
+    mut w: World,
+    operation: str,
+    id: u64,
+    now: i64,
+    fields: Vec<(str, str)>,
+) -> Reply {
+    let c = rss_test_call(operation, id, now)
+    for pair in fields { c.form.insert(pair.0.clone(), pair.1.clone()) }
+    rss_reply(mut w, c)
+}
+
+priv fn rss_test_json(mut w: World, operation: str, id: u64, now: i64, body: str) -> Reply {
+    let c = rss_test_call(operation, id, now)
+    c.json = body.clone()
+    c.headers.insert("content-type", "application/json")
+    let pairs = json_pairs(body)
+    for name in pairs.keys() {
+        let raw = pairs.get_cloned(name) ?? ""
+        c.form.insert(name.clone(), std.json.Cursor.new(raw).as_str() ?? raw)
+    }
+    rss_reply(mut w, c)
+}
+
+priv fn rss_test_feed(mut w: World, now: i64, title: str, url: str) -> u64 {
+    let fields: Vec<(str, str)> = [
+        ("title", title.clone()),
+        ("rss_source_url", url.clone()),
+    ]
+    let r = rss_test_send(mut w, "rss.create", 0, now, fields)
+    assert r.status == 200
+    let feed = json_raw(rss_test_text(r), "feed")
+    std.num.parse_u64(json_raw(feed, "id")) ?? 0
+}
+
+priv fn rss_test_get(mut w: World, id: u64, now: i64) -> Reply {
+    rss_reply(mut w, rss_test_call("rss.get", id, now))
+}
+
+priv fn rss_test_feed_of(r: Reply) -> str {
+    json_raw(rss_test_text(r), "feed")
+}
+
+priv fn rss_test_retry(mut w: World, feed: u64, item: str, now: i64) -> Reply {
+    let c = rss_test_call("rss.items.retry", feed, now)
+    c.key = item.clone()
+    rss_reply(mut w, c)
+}
+
+priv fn rss_test_situation() -> str {
+    r#"{"files":[
+        {"id":11,"name":"Feed","files":[]},
+        {"id":21,"name":"Ubuntu.mp4"}
+    ],"feeds":[
+        {"id":71,"title":"Linux ISOs","url":"https://example.com/linux.xml","folder":11,
+         "keyword":"fedora","unwanted_keywords":"beta","paused":true,"error":"Download failed",
+         "items":[
+            {"id":401,"title":"Fedora 42","failed":"Download failed"},
+            {"id":402,"title":"Ubuntu","file":21}
+         ]}
+    ]}"#
+}
+
+priv fn rss_test_situation_world() -> World {
+    let w = rss_test_world()
+    assert apply_situation(mut w, rss_test_situation()) == ""
+    w
+}
+
+test "a new world has an empty feed list" {
+    assert sample_rss().feeds.is_empty()
+    let w = rss_test_world()
+    let r = rss_reply(mut w, rss_test_call("rss.list", 0, RSS_TEST_NOON))
+    assert r.status == 200
+    assert rss_test_text(r) == r#"{"status":"OK","feeds":[]}"#
+    assert rss_reply(mut w, rss_test_call("rss.get", 7, RSS_TEST_NOON)).status == 404
+}
+
+test "creating a feed answers every field from the world clock" {
+    let w = rss_test_world()
+    let fields: Vec<(str, str)> = [
+        ("title", "Linux ISOs"),
+        ("rss_source_url", "https://example.com/linux.xml"),
+        ("parent_dir_id", "101"),
+        ("delete_old_files", "on"),
+        ("dont_process_whole_feed", "true"),
+        ("keyword", "fedora"),
+        ("unwanted_keywords", "beta"),
+    ]
+    let r = rss_test_send(mut w, "rss.create", 0, RSS_TEST_NOON, fields)
+    assert r.status == 200
+    let feed = rss_test_feed_of(r)
+    assert json_pairs(feed).len() == 17
+    assert json_raw(feed, "id") == "1"
+    assert json_text(feed, "title") == "Linux ISOs"
+    assert json_text(feed, "rss_source_url") == "https://example.com/linux.xml"
+    assert json_raw(feed, "parent_dir_id") == "101" && json_raw(feed, "parentdirid") == "101"
+    assert json_raw(feed, "delete_old_files") == "true"
+    assert json_raw(feed, "extract") == "false"
+    assert json_text(feed, "keyword") == "fedora"
+    assert json_text(feed, "unwanted_keywords") == "beta"
+    assert json_raw(feed, "paused") == "false"
+    assert json_raw(feed, "paused_at") == "null"
+    assert json_raw(feed, "last_error") == "null"
+    assert json_raw(feed, "failed_item_count") == "0"
+    assert json_text(feed, "created_at") == time_text(RSS_TEST_NOON)
+    assert json_text(feed, "updated_at") == time_text(RSS_TEST_NOON)
+    assert json_text(feed, "last_fetch") == time_text(RSS_TEST_NOON)
+    assert json_text(feed, "start_at") == time_text(RSS_TEST_NOON)
+
+    let plain = rss_test_feed(mut w, RSS_TEST_NOON, "Plain", "https://example.com/plain.xml")
+    let got = rss_test_feed_of(rss_test_get(mut w, plain, RSS_TEST_NOON))
+    assert json_raw(got, "keyword") == "null"
+    assert json_text(got, "unwanted_keywords") == ""
+    assert json_raw(got, "start_at") == "null"
+    assert json_raw(got, "parent_dir_id") == "0"
+}
+
+test "a feed can make its folder in the root with newf" {
+    let w = rss_test_world()
+    let fields: Vec<(str, str)> = [
+        ("title", "Linux ISOs"),
+        ("rss_source_url", "https://example.com/linux.xml"),
+        ("parent_dir_id", "newf"),
+    ]
+    let r = rss_test_send(mut w, "rss.create", 0, RSS_TEST_NOON, fields)
+    assert r.status == 200
+    let feed = rss_test_feed_of(r)
+    let folder = std.num.parse_u64(json_raw(feed, "parent_dir_id")) ?? 0
+    assert folder > 0 && json_raw(feed, "parentdirid") == "$folder"
+    let .Some(at) = file_index(w.files, folder) else { assert false; return }
+    assert w.files.items[at].kind == "FOLDER"
+    assert w.files.items[at].parent == 0
+    assert w.files.items[at].name == "Linux ISOs"
+}
+
+test "creating refuses missing or bad fields in order" {
+    let w = rss_test_world()
+    let none: Vec<(str, str)> = []
+    let no_title = rss_test_send(mut w, "rss.create", 0, RSS_TEST_NOON, none)
+    assert no_title.status == 400 && rss_test_error(no_title) == "TITLE_REQUIRED"
+    let both_bad: Vec<(str, str)> = [("title", ""), ("rss_source_url", "ftp://example.com/x")]
+    let no_title_first = rss_test_send(mut w, "rss.create", 0, RSS_TEST_NOON, both_bad)
+    assert rss_test_error(no_title_first) == "TITLE_REQUIRED"
+    let no_url: Vec<(str, str)> = [("title", "Linux ISOs")]
+    let missing = rss_test_send(mut w, "rss.create", 0, RSS_TEST_NOON, no_url)
+    assert missing.status == 400 && rss_test_error(missing) == "URL_REQUIRED"
+    let empty_url: Vec<(str, str)> = [("title", "Linux ISOs"), ("rss_source_url", "")]
+    assert rss_test_error(rss_test_send(mut w, "rss.create", 0, RSS_TEST_NOON, empty_url)) == "URL_REQUIRED"
+    for url in ["ftp://example.com/x", "example.com/feed", "http://"] {
+        let fields: Vec<(str, str)> = [("title", "Linux ISOs"), ("rss_source_url", url.clone())]
+        let r = rss_test_send(mut w, "rss.create", 0, RSS_TEST_NOON, fields)
+        assert r.status == 400 && rss_test_error(r) == "URL_NOT_VALID"
+    }
+    for url in ["https://example.invalid/feed", "http://EXAMPLE.INVALID/x"] {
+        let fields: Vec<(str, str)> = [("title", "Linux ISOs"), ("rss_source_url", url.clone())]
+        let r = rss_test_send(mut w, "rss.create", 0, RSS_TEST_NOON, fields)
+        assert r.status == 400 && rss_test_error(r) == "FEED_CANNOT_FETCHED"
+    }
+    assert w.rss.feeds.is_empty()
+}
+
+test "an account can make twenty feeds and no more" {
+    let w = rss_test_world()
+    for i in 0..RSS_FEED_LIMIT {
+        let _ = rss_test_feed(mut w, RSS_TEST_NOON, "Feed $i", "https://example.com/$i.xml")
+    }
+    let bad_url: Vec<(str, str)> = [("title", "One more"), ("rss_source_url", "ftp://example.com/x")]
+    assert rss_test_error(rss_test_send(mut w, "rss.create", 0, RSS_TEST_NOON, bad_url)) == "URL_NOT_VALID"
+    let fields: Vec<(str, str)> = [("title", "One more"), ("rss_source_url", "https://example.com/more.xml")]
+    let refused = rss_test_send(mut w, "rss.create", 0, RSS_TEST_NOON, fields)
+    assert refused.status == 403 && rss_test_error(refused) == "TOO_MANY_RSS_FEEDS"
+    assert w.rss.feeds.len() == RSS_FEED_LIMIT
+}
+
+test "JSON bodies carry typed values and partial updates keep the rest" {
+    let w = rss_test_world()
+    let body = r#"{"title":"Linux ISOs","rss_source_url":"https://example.com/linux.xml","parent_dir_id":0,"delete_old_files":true,"dont_process_whole_feed":true,"keyword":null,"unwanted_keywords":""}"#
+    let made = rss_test_json(mut w, "rss.create", 0, RSS_TEST_NOON, body)
+    assert made.status == 200
+    let feed = rss_test_feed_of(made)
+    assert json_raw(feed, "delete_old_files") == "true"
+    assert json_raw(feed, "keyword") == "null"
+    assert json_text(feed, "start_at") == time_text(RSS_TEST_NOON)
+    let id = std.num.parse_u64(json_raw(feed, "id")) ?? 0
+
+    let later = RSS_TEST_NOON + 60
+    let changed = rss_test_json(mut w, "rss.update", id, later, r#"{"keyword":"stable","delete_old_files":false}"#)
+    assert changed.status == 200
+    assert rss_test_text(changed) == r#"{"status":"OK"}"#
+    let got = rss_test_feed_of(rss_test_get(mut w, id, later))
+    assert json_text(got, "title") == "Linux ISOs"
+    assert json_text(got, "rss_source_url") == "https://example.com/linux.xml"
+    assert json_text(got, "keyword") == "stable"
+    assert json_raw(got, "delete_old_files") == "false"
+    assert json_text(got, "start_at") == time_text(RSS_TEST_NOON)
+    assert json_text(got, "created_at") == time_text(RSS_TEST_NOON)
+    assert json_text(got, "updated_at") == time_text(later)
+}
+
+test "updating changes what it sends and sets updated_at" {
+    let w = rss_test_world()
+    let fields: Vec<(str, str)> = [
+        ("title", "Old"),
+        ("rss_source_url", "https://example.com/old.xml"),
+        ("parent_dir_id", "101"),
+        ("unwanted_keywords", "beta"),
+        ("delete_old_files", "on"),
+        ("dont_process_whole_feed", "true"),
+        ("keyword", "old"),
+    ]
+    let made = rss_test_send(mut w, "rss.create", 0, RSS_TEST_NOON, fields)
+    let id = std.num.parse_u64(json_raw(rss_test_feed_of(made), "id")) ?? 0
+    let later = RSS_TEST_NOON + 60
+    let update: Vec<(str, str)> = [
+        ("title", "New"),
+        ("rss_source_url", "https://example.com/new.xml"),
+        ("parent_dir_id", "102"),
+        ("keyword", "new"),
+        ("dont_process_whole_feed", "false"),
+    ]
+    let changed = rss_test_send(mut w, "rss.update", id, later, update)
+    assert changed.status == 200 && rss_test_text(changed) == r#"{"status":"OK"}"#
+    let got = rss_test_feed_of(rss_test_get(mut w, id, later))
+    assert json_text(got, "title") == "New"
+    assert json_text(got, "rss_source_url") == "https://example.com/new.xml"
+    assert json_raw(got, "parent_dir_id") == "102"
+    assert json_text(got, "keyword") == "new"
+    assert json_text(got, "unwanted_keywords") == "beta"
+    assert json_raw(got, "delete_old_files") == "true"
+    assert json_raw(got, "start_at") == "null"
+    assert json_text(got, "created_at") == time_text(RSS_TEST_NOON)
+    assert json_text(got, "updated_at") == time_text(later)
+
+    let bad_url: Vec<(str, str)> = [("rss_source_url", "ftp://example.com/x")]
+    let refused = rss_test_send(mut w, "rss.update", id, later, bad_url)
+    assert refused.status == 400 && rss_test_error(refused) == "URL_NOT_VALID"
+    let no_title: Vec<(str, str)> = [("title", "")]
+    assert rss_test_error(rss_test_send(mut w, "rss.update", id, later, no_title)) == "TITLE_REQUIRED"
+    assert rss_reply(mut w, rss_test_call("rss.update", 999, later)).status == 404
+    let still = rss_test_feed_of(rss_test_get(mut w, id, later))
+    assert json_text(still, "rss_source_url") == "https://example.com/new.xml"
+
+    let newf: Vec<(str, str)> = [("title", "Folder feed"), ("parent_dir_id", "newf")]
+    assert rss_test_send(mut w, "rss.update", id, later + 60, newf).status == 200
+    let moved = rss_test_feed_of(rss_test_get(mut w, id, later + 60))
+    let folder = std.num.parse_u64(json_raw(moved, "parent_dir_id")) ?? 0
+    assert folder != 102 && folder > 0
+    assert json_raw(moved, "start_at") == "null"
+    let .Some(at) = file_index(w.files, folder) else { assert false; return }
+    assert w.files.items[at].name == "Folder feed" && w.files.items[at].parent == 0
+}
+
+test "every option that the clients send is known" {
+    let ops = operations()
+    let .Some(index) = resolve(ops, "POST", "/v2/rss/create") else { assert false; return }
+    let fields: Map<str, str> = Map.new()
+    for pair in [
+        ("title", "Linux ISOs"),
+        ("rss_source_url", "https://example.com/linux.xml"),
+        ("parent_dir_id", "newf"),
+        ("delete_old_files", "on"),
+        ("dont_process_whole_feed", "true"),
+        ("keyword", "fedora"),
+        ("unwanted_keywords", "beta"),
+    ] { fields.insert(pair.0.clone(), pair.1.clone()) }
+    assert unknown_fields(ops[index].form, fields, false).is_empty()
+    let json_update: Vec<(str, str)> = [
+        ("delete_old_files", "false"),
+        ("parent_dir_id", "101"),
+    ]
+    for pair in json_update {
+        let only: Map<str, str> = Map.new()
+        only.insert(pair.0.clone(), pair.1.clone())
+        assert unknown_fields(ops[index].form, only, false).is_empty()
+    }
+}
+
+test "pause and resume change paused state and answer only okay" {
+    let w = rss_test_world()
+    let id = rss_test_feed(mut w, RSS_TEST_NOON, "Linux ISOs", "https://example.com/linux.xml")
+    let paused = rss_reply(mut w, rss_test_call("rss.pause", id, RSS_TEST_NOON + 60))
+    assert paused.status == 200 && rss_test_text(paused) == r#"{"status":"OK"}"#
+    let got = rss_test_feed_of(rss_test_get(mut w, id, RSS_TEST_NOON + 60))
+    assert json_raw(got, "paused") == "true"
+    assert json_text(got, "paused_at") == time_text(RSS_TEST_NOON + 60)
+    let again = rss_reply(mut w, rss_test_call("rss.pause", id, RSS_TEST_NOON + 120))
+    assert again.status == 200
+    let resumed = rss_reply(mut w, rss_test_call("rss.resume", id, RSS_TEST_NOON + 180))
+    assert resumed.status == 200 && rss_test_text(resumed) == r#"{"status":"OK"}"#
+    let after = rss_test_feed_of(rss_test_get(mut w, id, RSS_TEST_NOON + 180))
+    assert json_raw(after, "paused") == "false"
+    assert json_raw(after, "paused_at") == "null"
+    for operation in ["rss.pause", "rss.resume", "rss.delete", "rss.items", "rss.clear-log"] {
+        assert rss_reply(mut w, rss_test_call(operation, 999, RSS_TEST_NOON)).status == 404
+    }
+}
+
+test "delete removes a feed and its id never comes back" {
+    let w = rss_test_world()
+    let first = rss_test_feed(mut w, RSS_TEST_NOON, "First", "https://example.com/1.xml")
+    let gone = rss_reply(mut w, rss_test_call("rss.delete", first, RSS_TEST_NOON))
+    assert gone.status == 200 && rss_test_text(gone) == r#"{"status":"OK"}"#
+    assert rss_test_get(mut w, first, RSS_TEST_NOON).status == 404
+    assert rss_reply(mut w, rss_test_call("rss.delete", first, RSS_TEST_NOON)).status == 404
+    let list = rss_reply(mut w, rss_test_call("rss.list", 0, RSS_TEST_NOON))
+    assert rss_test_text(list) == r#"{"status":"OK","feeds":[]}"#
+    let second = rss_test_feed(mut w, RSS_TEST_NOON, "Second", "https://example.com/2.xml")
+    assert second != first && second > first
+}
+
+test "a situation describes feeds, their fields and their log items" {
+    let w = rss_test_situation_world()
+    assert w.rss.feeds.len() == 1
+    let list = rss_reply(mut w, rss_test_call("rss.list", 0, RSS_TEST_NOON))
+    assert rss_test_text(list).contains("\"title\":\"Linux ISOs\"")
+    let items = rss_reply(mut w, rss_test_call("rss.items", 71, RSS_TEST_NOON))
+    assert items.status == 200
+    let feed = rss_test_feed_of(items)
+    assert json_text(feed, "created_at") == SITUATION_DATE
+    assert json_text(feed, "updated_at") == SITUATION_DATE
+    assert json_text(feed, "last_fetch") == SITUATION_DATE
+    assert json_text(feed, "last_error") == "Download failed"
+    assert json_text(feed, "keyword") == "fedora"
+    assert json_text(feed, "unwanted_keywords") == "beta"
+    assert json_raw(feed, "parent_dir_id") == "11" && json_raw(feed, "parentdirid") == "11"
+    assert json_raw(feed, "paused") == "true"
+    assert json_text(feed, "paused_at") == SITUATION_DATE
+    assert json_raw(feed, "failed_item_count") == "1"
+    assert json_raw(feed, "delete_old_files") == "false"
+    assert json_raw(feed, "extract") == "false"
+    assert json_raw(feed, "start_at") == "null"
+
+    let body = std.json.Value.parse(rss_test_text(items)) ?? std.json.Value.Null
+    let .Some(list_json) = body.get_view("items") else { assert false; return }
+    assert list_json.len() == 2
+    let .Some(first) = list_json.at_view(0) else { assert false; return }
+    assert json_pairs(std.json.encode(first)).len() == 7
+    assert json_raw(std.json.encode(first), "id") == "401"
+    assert json_text(std.json.encode(first), "title") == "Fedora 42"
+    assert json_raw(std.json.encode(first), "is_failed") == "true"
+    assert json_text(std.json.encode(first), "failure_reason") == "Download failed"
+    assert json_raw(std.json.encode(first), "user_file_id") == ""
+    assert json_text(std.json.encode(first), "detected_date") == SITUATION_DATE
+    assert json_text(std.json.encode(first), "processed_at") == SITUATION_DATE
+    assert json_raw(std.json.encode(first), "publish_date") == "null"
+    let .Some(second) = list_json.at_view(1) else { assert false; return }
+    let second_text = std.json.encode(second)
+    assert json_pairs(second_text).len() == 7
+    assert json_raw(second_text, "id") == "402"
+    assert json_raw(second_text, "is_failed") == "false"
+    assert json_raw(second_text, "user_file_id") == "21"
+    assert json_raw(second_text, "failure_reason") == ""
+    assert w.rss.next_id > 71 && w.rss.next_item_id > 402
+}
+
+test "a minimal situation feed gets ids and empty fields" {
+    let w = rss_test_world()
+    let text = "{\"feeds\":[{\"title\":\"A\",\"url\":\"https://example.com/a.xml\",\"items\":[{\"title\":\"One\"}]}]}"
+    assert apply_situation(mut w, text) == ""
+    assert w.rss.feeds.len() == 1
+    let feed = rss_test_feed_of(rss_reply(mut w, rss_test_call("rss.get", 1, RSS_TEST_NOON)))
+    assert json_raw(feed, "parent_dir_id") == "0"
+    assert json_raw(feed, "keyword") == "null"
+    assert json_text(feed, "unwanted_keywords") == ""
+    assert json_raw(feed, "paused") == "false" && json_raw(feed, "paused_at") == "null"
+    assert json_raw(feed, "last_error") == "null"
+    let items = rss_reply(mut w, rss_test_call("rss.items", 1, RSS_TEST_NOON))
+    let body = std.json.Value.parse(rss_test_text(items)) ?? std.json.Value.Null
+    let .Some(list) = body.get_view("items") else { assert false; return }
+    let .Some(one) = list.at_view(0) else { assert false; return }
+    assert json_raw(std.json.encode(one), "id") == "1"
+    assert json_raw(std.json.encode(one), "is_failed") == "false"
+    assert json_raw(std.json.encode(one), "user_file_id") == "null"
+}
+
+test "a situation refuses bad feeds with a clear message" {
+    let cases: Vec<(str, str)> = [
+        (r#"{"feeds":[{"title":"A","url":"https://example.com/a.xml","extra":1}]}"#, "unknown field `extra`"),
+        (r#"{"feeds":[{"title":"A","title":"B","url":"https://example.com/a.xml"}]}"#, "duplicate field `title`"),
+        (r#"{"feeds":[{"url":"https://example.com/a.xml"}]}"#, "missing field `title`"),
+        (r#"{"feeds":[{"title":"A"}]}"#, "missing field `url`"),
+        (r#"{"feeds":[{"title":1,"url":"https://example.com/a.xml"}]}"#, "title is a text"),
+        (r#"{"feeds":[{"title":"A","url":1}]}"#, "url is a text"),
+        (r#"{"feeds":[{"title":"A","url":"https://example.com/a.xml","id":-1}]}"#, "id is a whole number"),
+        (r#"{"feeds":[{"title":"A","url":"https://example.com/a.xml","paused":"yes"}]}"#, "paused is true or false"),
+        (r#"{"feeds":[{"title":"A","url":"https://example.com/a.xml","keyword":5}]}"#, "keyword is a text"),
+        (r#"{"feeds":[{"title":"A","url":"https://example.com/a.xml","error":5}]}"#, "error is a text"),
+        (r#"{"feeds":[{"title":"A","url":"https://example.com/a.xml","folder":-1}]}"#, "folder is a whole number"),
+        (r#"{"feeds":[{"title":"A","url":"https://example.com/a.xml","folder":999}]}"#, "folder 999 is not in the world"),
+        (r#"{"feeds":[{"title":"A","url":"https://example.com/a.xml","folder":1001}]}"#, "file 1001 is not a folder"),
+        (r#"{"feeds":[{"id":71,"title":"A","url":"https://example.com/a.xml"},{"id":71,"title":"B","url":"https://example.com/b.xml"}]}"#, "two feeds have the ID 71"),
+        (r#"{"feeds":[{"title":"A","url":"https://example.com/a.xml","items":[{"id":1,"title":"One"}]},{"title":"B","url":"https://example.com/b.xml","items":[{"id":1,"title":"Two"}]}]}"#, "two items have the ID 1"),
+        (r#"{"feeds":[{"title":"A","url":"https://example.com/a.xml","items":[{"title":"One"}]}]}"#, ""),
+        (r#"{"feeds":[{"title":"A","url":"https://example.com/a.xml","items":[{"id":4,"title":"One","failed":"bad"},{"id":4,"title":"Two"}]}]}"#, "two items have the ID 4"),
+        (r#"{"feeds":[{"title":"A","url":"https://example.com/a.xml","items":[{"title":"One","failed":5}]}]}"#, "failed is a text"),
+        (r#"{"feeds":[{"title":"A","url":"https://example.com/a.xml","items":[{"title":"One","file":-1}]}]}"#, "file is a whole number"),
+        (r#"{"feeds":[{"title":"A","url":"https://example.com/a.xml","items":[{"title":"One","file":999}]}]}"#, "file 999 is not in the world"),
+        (r#"{"feeds":[{"title":"A","url":"https://example.com/a.xml","items":[{"title":"One","file":101}]}]}"#, "folder 101 is not a file"),
+        (r#"{"feeds":[{"title":"A","url":"https://example.com/a.xml","items":[{"title":"One","failed":"bad","file":1001}]}]}"#, "both failed and file"),
+        (r#"{"feeds":[{"title":"A","url":"https://example.com/a.xml","items":[{"title":"One","extra":1}]}]}"#, "unknown field `extra`"),
+        (r#"{"feeds":[{"title":"A","url":"https://example.com/a.xml","items":[{"title":1}]}]}"#, "title is a text"),
+    ]
+    for one in cases {
+        let w = rss_test_world()
+        let error = apply_situation(mut w, one.0)
+        if one.1.is_empty() {
+            assert error == ""
+        } else {
+            assert !error.is_empty() && error.contains(one.1)
+        }
+    }
+}
+
+test "retry turns a failed item into a processed one and starts a transfer" {
+    let w = rss_test_situation_world()
+    let r = rss_test_retry(mut w, 71, "401", RSS_TEST_NOON)
+    assert r.status == 200 && rss_test_text(r) == r#"{"status":"OK"}"#
+    assert w.transfers.items.len() == 1
+    let transfer = w.transfers.items[0]
+    assert transfer.name == "Fedora 42"
+    assert transfer.source == "https://example.com/linux.xml"
+    assert transfer.parent == 11
+    assert transfer.created_at == RSS_TEST_NOON
+    let items = rss_reply(mut w, rss_test_call("rss.items", 71, RSS_TEST_NOON))
+    assert rss_test_feed_of(items).contains("\"failed_item_count\":0")
+    let body = std.json.Value.parse(rss_test_text(items)) ?? std.json.Value.Null
+    let .Some(list) = body.get_view("items") else { assert false; return }
+    let .Some(first) = list.at_view(0) else { assert false; return }
+    let first_text = std.json.encode(first)
+    assert json_raw(first_text, "is_failed") == "false"
+    assert json_raw(first_text, "user_file_id") == "null"
+    assert json_text(first_text, "processed_at") == time_text(RSS_TEST_NOON)
+    assert json_raw(first_text, "failure_reason") == ""
+
+    assert rss_test_retry(mut w, 71, "401", RSS_TEST_NOON).status == 404
+    assert rss_test_retry(mut w, 71, "402", RSS_TEST_NOON).status == 404
+    assert rss_test_retry(mut w, 71, "999", RSS_TEST_NOON).status == 404
+    assert rss_test_retry(mut w, 71, "abc", RSS_TEST_NOON).status == 404
+    assert rss_test_retry(mut w, 999, "401", RSS_TEST_NOON).status == 404
+    assert w.transfers.items.len() == 1
+}
+
+test "retry-all retries each failed item of one feed" {
+    let w = rss_test_world()
+    let situation = r#"{"files":[
+        {"id":11,"name":"Feed","files":[]},
+        {"id":21,"name":"Ubuntu.mp4"}
+    ],"feeds":[
+        {"id":71,"title":"Linux ISOs","url":"https://example.com/linux.xml","folder":11,"items":[
+            {"id":401,"title":"Fedora 42","failed":"Download failed"},
+            {"id":402,"title":"Ubuntu","file":21},
+            {"id":403,"title":"Debian","failed":"Bad item"}
+        ]},
+        {"id":72,"title":"Other","url":"https://example.com/other.xml","items":[
+            {"id":404,"title":"Other item","failed":"Bad item"}
+        ]}
+    ]}"#
+    assert apply_situation(mut w, situation) == ""
+    let r = rss_reply(mut w, rss_test_call("rss.retry-all", 71, RSS_TEST_NOON))
+    assert r.status == 200 && rss_test_text(r) == r#"{"status":"OK"}"#
+    assert w.transfers.items.len() == 2
+    assert w.transfers.items[0].name == "Fedora 42"
+    assert w.transfers.items[1].name == "Debian"
+    let first = rss_test_feed_of(rss_reply(mut w, rss_test_call("rss.items", 71, RSS_TEST_NOON)))
+    assert json_raw(first, "failed_item_count") == "0"
+    let second = rss_test_feed_of(rss_reply(mut w, rss_test_call("rss.items", 72, RSS_TEST_NOON)))
+    assert json_raw(second, "failed_item_count") == "1"
+    let none = rss_reply(mut w, rss_test_call("rss.retry-all", 71, RSS_TEST_NOON + 60))
+    assert none.status == 200 && w.transfers.items.len() == 2
+    assert rss_reply(mut w, rss_test_call("rss.retry-all", 999, RSS_TEST_NOON)).status == 404
+}
+
+test "clear-log empties only the log of the named feed" {
+    let w = rss_test_world()
+    let situation = r#"{"files":[
+        {"id":11,"name":"Feed","files":[]}
+    ],"feeds":[
+        {"id":71,"title":"One","url":"https://example.com/one.xml","folder":11,"items":[
+            {"id":401,"title":"Item one","failed":"bad"}
+        ]},
+        {"id":72,"title":"Two","url":"https://example.com/two.xml","folder":11,"items":[
+            {"id":402,"title":"Item two","failed":"bad"},
+            {"id":403,"title":"Item three"}
+        ]}
+    ]}"#
+    assert apply_situation(mut w, situation) == ""
+    let r = rss_reply(mut w, rss_test_call("rss.clear-log", 71, RSS_TEST_NOON))
+    assert r.status == 200 && rss_test_text(r) == r#"{"status":"OK"}"#
+    let cleared = rss_reply(mut w, rss_test_call("rss.items", 71, RSS_TEST_NOON))
+    assert rss_test_text(cleared).contains("\"items\":[]")
+    assert rss_test_text(cleared).contains("\"failed_item_count\":0")
+    let other = rss_reply(mut w, rss_test_call("rss.items", 72, RSS_TEST_NOON))
+    assert !rss_test_text(other).contains("\"items\":[]")
+    assert w.rss.feeds.len() == 2
+}
+
+test "an expired account gets 402 on create, update, resume, retry and retry-all" {
+    let w = rss_test_situation_world()
+    w.account.status = "inactive"
+    let fields: Vec<(str, str)> = [("title", "New"), ("rss_source_url", "https://example.com/new.xml")]
+    let created = rss_test_send(mut w, "rss.create", 0, RSS_TEST_NOON, fields)
+    assert created.status == 402
+    let updated = rss_test_json(mut w, "rss.update", 71, RSS_TEST_NOON, r#"{"keyword":"new"}"#)
+    assert updated.status == 402
+    assert rss_reply(mut w, rss_test_call("rss.resume", 71, RSS_TEST_NOON)).status == 402
+    assert rss_test_retry(mut w, 71, "401", RSS_TEST_NOON).status == 402
+    assert rss_reply(mut w, rss_test_call("rss.retry-all", 71, RSS_TEST_NOON)).status == 402
+    assert rss_reply(mut w, rss_test_call("rss.pause", 71, RSS_TEST_NOON)).status == 200
+    assert rss_reply(mut w, rss_test_call("rss.delete", 71, RSS_TEST_NOON)).status == 200
+}
+
+test "account.clear clears feeds or logs only when asked" {
+    let w = rss_test_situation_world()
+    let c = rss_test_call("account.clear", 0, RSS_TEST_NOON)
+    c.form.insert("rss_logs", "1")
+    assert account_reply(mut w, c).status == 200
+    assert w.rss.feeds.len() == 1 && w.rss.feeds[0].items.is_empty()
+    let c2 = rss_test_call("account.clear", 0, RSS_TEST_NOON)
+    c2.form.insert("rss_logs", "false")
+    assert account_reply(mut w, c2).status == 200
+    assert w.rss.feeds.len() == 1
+    let next_id = w.rss.next_id
+    let c3 = rss_test_call("account.clear", 0, RSS_TEST_NOON)
+    c3.form.insert("rss_feeds", "1")
+    assert account_reply(mut w, c3).status == 200
+    assert w.rss.feeds.is_empty() && w.rss.next_id == next_id
+    let made = rss_test_feed(mut w, RSS_TEST_NOON, "After", "https://example.com/after.xml")
+    assert made == next_id
+}
+
+test "a reset restores the feeds of its situation" {
+    provide { std.sys.Random.Fixed } {
+        let w = World {}
+        let options = r#"{"situation":{"feeds":[{"id":71,"title":"A","url":"https://example.com/a.xml"}]}}"#
+        assert setup_world(mut w, options, 1) == ""
+        assert w.rss.feeds.len() == 1
+        assert rss_reply(mut w, rss_test_call("rss.delete", 71, RSS_TEST_NOON)).status == 200
+        assert w.rss.feeds.is_empty()
+        assert control(mut w, "POST", "reset", "", RSS_TEST_NOON).status == 200
+        assert w.rss.feeds.len() == 1 && w.rss.feeds[0].id == 71
+    }
+}

@@ -71,6 +71,18 @@ pub fn transfers_reply(mut w: World, c: Call) -> Reply {
     }
 }
 
+/// Starts a transfer for an RSS item, whose title names it.
+pub fn transfers_start_rss(mut w: World, source: str, name: str, parent: u64, now: i64, micros: i64 = 0) -> u64 {
+    transfers_push(mut w.transfers, Transfer {
+        source: source.clone(),
+        name: name.clone(),
+        parent,
+        created_at: now,
+        begins_at: now,
+        start_micros: micros,
+    })
+}
+
 /// Starts a transfer from an uploaded torrent file and owns its bytes from now on.
 pub fn add_torrent(mut w: World, name: str, parent: u64, now: i64, move data: std.bytes.Bytes, micros: i64 = 0) -> u64 {
     transfers_push(mut w.transfers, Transfer {
