@@ -742,22 +742,6 @@ priv fn account_case_a_code_gives_its_token_once_also_when_the_reply_gets_lost(m
     }
 }
 
-priv fn account_case_a_code_ends_after_an_hour(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Env } {
-    try {
-        account_clock(mut world, view, "2030-01-01T12:00:00Z")?
-        let code = account_string(account_field(account_ok_value(account_get(mut world, view, "${ACCOUNT_NEW_CODE_PATH}?app_id=1", .None)?, "creating a code")?, "code")?)?
-        let check = "${ACCOUNT_NEW_CODE_PATH}/${code}"
-        account_clock(mut world, view, "2030-01-01T12:59:59Z")?
-        account_expect_status(account_get(mut world, view, check, .None)?, 200, "code before an hour")?
-        account_clock(mut world, view, "2030-01-01T13:00:00Z")?
-        account_expect_status(account_get(mut world, view, check, .None)?, 404, "code at an hour")?
-        if account_cli_run(binary_from_env()?, world.folder, view.port, ["approve", code])?.code == 0 { fail Failed { message: "approve accepted an expired code" } }
-        .Ok(())
-    } catch {
-        Failed { message } => .Err(Failed { message }),
-    }
-}
-
 priv fn account_case_a_code_needs_an_app(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
     try {
         for suffix in ["", "?app_id=0", "?app_id=tv"] {

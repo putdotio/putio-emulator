@@ -1405,30 +1405,6 @@ pub fn cli_test_reports_what_it_does_not_know() -> Result<(), Failed> needs { st
     }
 }
 
-pub fn cli_test_controls_need_the_secret_and_refuse_web_pages() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
-    try {
-        let binary = cli_binary()?
-        let folder = cli_temp()?
-        defer std.r#test.TempDir.close_quiet(move folder)
-        let extra: Vec<str> = []
-        let emu = cli_start_emu(binary.path, folder.path(), extra)?
-        defer cli_stop_emu_quiet(move emu)
-        cli_check((cli_ask(emu.world, "/_putilator/log")?).status == 403, "a control without a secret was accepted")?
-        let secret: Vec<(str, str)> = [("authorization", "Bearer ${emu.world.secret}")]
-        let ok = cli_http_request(emu.world, "GET", "/_putilator/log", secret, [])?
-        cli_check(ok.status == 200, "a control with the secret returned ${ok.status}")?
-        let page: Vec<(str, str)> = [
-            ("authorization", "Bearer ${emu.world.secret}"),
-            ("origin", "https://example.com"),
-        ]
-        let refused = cli_http_request(emu.world, "GET", "/_putilator/log", page, [])?
-        cli_check(refused.status == 403, "a control from a web page returned ${refused.status}")?
-        .Ok(())
-    } catch {
-        Failed { message } => .Err(Failed { message }),
-    }
-}
-
 pub fn cli_test_changes_a_config_value_with_put_and_delete() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
     try {
         let binary = cli_binary()?

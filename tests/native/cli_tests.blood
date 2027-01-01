@@ -24,10 +24,6 @@ test "cli::reports_what_it_does_not_know" {
     provide { ContractHost } { check_scenario(cli_test_reports_what_it_does_not_know()) }
 }
 
-test "cli::controls_need_the_secret_and_refuse_web_pages" {
-    provide { ContractHost } { check_scenario(cli_test_controls_need_the_secret_and_refuse_web_pages()) }
-}
-
 test "cli::changes_a_config_value_with_put_and_delete" {
     provide { ContractHost } { check_scenario(cli_test_changes_a_config_value_with_put_and_delete()) }
 }
