@@ -52,8 +52,6 @@ For a focused check against the local build:
 ```
 
 `PUTILATOR` expects version `0.0.0` unless you set `PUTILATOR_VERSION`.
-To compare with the frozen 0.12.0, which has the old names, run
-`tests/native/frozen.sh /absolute/path/to/putemu`.
 
 To check that the tests catch specific regressions, run this after the gate:
 

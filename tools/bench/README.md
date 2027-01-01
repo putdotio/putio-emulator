@@ -9,7 +9,6 @@ on validation errors, not on timing, and is not part of `tools/verify.sh`.
 
 ```sh
 tools/bench/bench.sh /path/to/putilator
-CONTROLS=/_putemu tools/bench/bench.sh /path/to/putemu # The frozen 0.12.0
 ```
 
 Each workload runs a fixed 10 samples. The script creates one private temporary

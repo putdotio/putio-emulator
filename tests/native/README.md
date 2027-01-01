@@ -46,13 +46,6 @@ export PUTILATOR_WIRE_FIXTURE=/absolute/path/to/wire-fixture PUTILATOR_WIRE_LEAK
 PUTILATOR=/absolute/path/to/putilator blood test --release --offline --frozen
 ```
 
-The frozen 0.12.0 has the names of `putemu`. This script puts them into a copy of
-the tests and runs that:
-
-```sh
-tests/native/frozen.sh /absolute/path/to/putemu
-```
-
 The made-up program needs that build. `PUTILATOR_WIRE_LEAK` marks the caller's
 environment: a test checks that no started program sees it.
 
