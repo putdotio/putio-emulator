@@ -10,7 +10,7 @@
       "latest": true,
       "initialVersion": "0.13.0",
       "title": "{tag}",
-      "notes": "The first public release of Putilator, an offline put.io API emulator for building and testing clients. Built from {sha}.",
+      "notes": "The first public release of putilator, an offline put.io API emulator for building and testing clients. Built from {sha}.",
       "manifest": "SHA256SUMS",
       "assets": [
         "putilator-{version}-linux-arm64.tar.gz",

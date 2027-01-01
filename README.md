@@ -3,7 +3,7 @@
     <img src="https://static.put.io/images/putio-boncuk.png" width="72">
   </p>
 
-  <h1>Putilator</h1>
+  <h1>putilator</h1>
 
   <p>An offline put.io API emulator for building and testing clients</p>
 </div>
@@ -11,7 +11,7 @@
 > [!NOTE]
 > In development. You can sign in, manage and upload files, add transfers and play a video.
 
-Putilator is one program that behaves like the put.io API, so you can build and
+putilator is one program that behaves like the put.io API, so you can build and
 test a put.io client without an account or a network connection.
 
 ## Use it

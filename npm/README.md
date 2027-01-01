@@ -1,6 +1,6 @@
 # @putdotio/emulator
 
-Putilator runs the put.io API offline for client tests.
+putilator runs the put.io API offline for client tests.
 
 ```sh
 npm install --save-dev @putdotio/emulator
