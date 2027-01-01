@@ -67,9 +67,23 @@ pub fn evidence_wire(evidence: Evidence) -> str {
     }
 }
 
+/// The code that answers an operation.
+@derive(Copy, Eq)
+pub enum Area {
+    Auth
+    Account
+    Files
+    Playback
+    Uploads
+    Transfers
+    Updates
+    Sharing
+}
+
 /// One request that putilator answers.
 pub struct Operation {
-    pub area: str = ""
+    /// `op_register` sets it.
+    pub area: Area = .Auth
     pub name: str
     pub method: str
     pub path: str
@@ -84,23 +98,23 @@ pub struct Operation {
 /// Every operation, in the order that `putilator operations` lists them.
 pub fn operations() -> Vec<Operation> {
     let ops: Vec<Operation> = []
-    op_register(mut ops, "auth", op_area_auth())
-    op_register(mut ops, "account", op_area_account())
-    op_register(mut ops, "files", op_area_files())
-    op_register(mut ops, "playback", op_area_playback())
-    op_register(mut ops, "files", op_area_organize())
-    op_register(mut ops, "uploads", op_area_uploads())
-    op_register(mut ops, "transfers", op_area_transfers())
-    op_register(mut ops, "playback", op_area_conversions())
-    op_register(mut ops, "updates", op_area_updates())
-    op_register(mut ops, "files", op_area_trash())
-    op_register(mut ops, "transfers", op_area_history())
-    op_register(mut ops, "sharing", op_area_sharing())
+    op_register(mut ops, .Auth, op_area_auth())
+    op_register(mut ops, .Account, op_area_account())
+    op_register(mut ops, .Files, op_area_files())
+    op_register(mut ops, .Playback, op_area_playback())
+    op_register(mut ops, .Files, op_area_organize())
+    op_register(mut ops, .Uploads, op_area_uploads())
+    op_register(mut ops, .Transfers, op_area_transfers())
+    op_register(mut ops, .Playback, op_area_conversions())
+    op_register(mut ops, .Updates, op_area_updates())
+    op_register(mut ops, .Files, op_area_trash())
+    op_register(mut ops, .Transfers, op_area_history())
+    op_register(mut ops, .Sharing, op_area_sharing())
     ops
 }
 
-priv fn op_register(mut ops: Vec<Operation>, area: str, move entries: Vec<Operation>) {
-    for i in 0..entries.len() { entries[i].area = area.clone() }
+priv fn op_register(mut ops: Vec<Operation>, area: Area, move entries: Vec<Operation>) {
+    for i in 0..entries.len() { entries[i].area = area }
     ops.append_move(move entries)
 }
 

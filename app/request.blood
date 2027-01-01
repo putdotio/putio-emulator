@@ -153,7 +153,7 @@ priv fn before_work(mut w: World, mut q: Request, op: Operation) {
         prepare_reply(mut w, mut q, move reply)
         return
     }
-    if op.area == "uploads" {
+    if op.area is .Uploads {
         if identify(w, mut q.call, op.access) is .Some(err) {
             prepare_reply(mut w, mut q, move err)
             return
