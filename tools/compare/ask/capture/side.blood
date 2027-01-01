@@ -309,6 +309,7 @@ priv fn cap_side_send(
     if is_begin && answer.status == 201 && cap_header(answer, "location") is .Some(location) {
         cap_add_str(mut side.begun, location)
     }
+    if rule.shape == CAP_PLAN { answer = cap_without_values(answer) }
     cap_keep_secrets(mut side, answer)
     if answer.status == 200 {
         cap_remember(mut side, rule.shape, for_good, changed)

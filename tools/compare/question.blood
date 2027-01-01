@@ -17,6 +17,8 @@ pub enum Part {
     Transfers
     Conversions
     OwnEntries
+    OwnPage
+    Plan
     RestoredList
     TakenName
     TusPart
@@ -30,7 +32,8 @@ const OWN_LOGIN: str = "putilator-compare"
 
 priv fn part_of(label: str) -> Part {
     match label {
-        "account" | "account + platform" | "confirmations" | "confirmations + type" | "routes" | "RSS feeds" | "a config value" | "settings" => .Types
+        "account" | "account + platform" | "confirmations" | "confirmations + type" | "routes" | "RSS feeds" | "a config value" | "settings" | "IFTTT" => .Types
+        "plan" => .Plan
         "validate" | "details of the root" | "number of transfers" | "friends" | "friend requests" | "number of friend requests" | "shared files" | "public links" => .Types
         "config" => .Config
         "list the root" | "list the root + parent_id" => .RootList
@@ -41,7 +44,8 @@ priv fn part_of(label: str) -> Part {
         "history without a size" => .EventFrame
         "transfers" | "a page of transfers" => .Transfers
         "videos on their way to MP4" => .Conversions
-        "trash" | "trash after a restore" => .OwnEntries
+        "trash" | "trash after a restore" | "first page of the trash" => .OwnEntries
+        "second page of the trash" | "second page of the trash + per_page" | "second page of the trash + per_page in the form" => .OwnPage
         "list after that restore" => .RestoredList
         "upload to a taken name" => .TakenName
         "begin a tus upload" | "send half of a tus upload" | "ask how far a tus upload came" | "send a wrong part of a tus upload" | "send the rest of a tus upload" => .TusPart
@@ -97,6 +101,9 @@ priv fn compared_part(question: Question, plain: Node) -> Node {
             let own = with_named_files(body)
             types_if_there(own, ["cursor", "total", "trash_size"])
         }
+        // Older entries of the account can follow.
+        .OwnPage => with_optional(with_named_files(body), body, "cursor", "text")
+        .Plan => plan_types(body)
         .RestoredList => with_restored_names(body)
         .TakenName => {
             let file = body.field("file")
@@ -142,6 +149,24 @@ priv fn types_if_there(node: Node, names: [str]) -> Node {
         if !(value is .Null) { left = left.with(name, value.types()) }
     }
     left
+}
+
+/// The sample account has no plan, and the test account can have one. So a part that an account without a
+/// plan does not have counts only as there or not there.
+priv fn plan_types(body: Node) -> Node {
+    let left = body.types()
+    for name in ["plan", "last_payment"] { left = with_optional(left, body, name, "an object") }
+    for name in ["expiration_date", "extend_30", "extend_365", "pending_bitpay"] { left = with_optional(left, body, name, "text") }
+    left
+}
+
+/// Makes null and a value of this kind equal. A missing one and one of another kind still differ.
+priv fn with_optional(left: Node, body: Node, name: str, kind: str) -> Node {
+    let .Object(members) = body else { return left.clone() }
+    if place_of(members, name) is .None { return left.clone() }
+    let value = body.field(name)
+    if !(value is .Null) && value.kind() != kind { return left.clone() }
+    left.with(name, .Text("$kind or null"))
 }
 
 /// The account has other files too. This leaves only the ones that have a name instead of a number.

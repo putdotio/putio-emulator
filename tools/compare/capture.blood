@@ -56,6 +56,7 @@ pub enum Body {
 
 pub struct Header { pub name: str, pub value: str }
 
+/// Status 0 stands for a question that its side did not ask.
 pub struct Reply { pub status: u64, pub headers: Vec<Header>, pub body: Body }
 
 pub struct Question { pub label: str, pub method: str, pub path: str, pub form: str, pub reply: Reply }
@@ -224,7 +225,7 @@ priv fn load_account(node: Node) -> Account fails { Refused } {
 priv fn load_question(node: Node) -> Question fails { Refused } {
     expect_names(node, ["question", "method", "path", "form", "status", "headers", "body"])?
     let status = whole_field(node, "status")?
-    if status < 100 || status > 599 { fail refused("a status is not one of HTTP") }
+    if status != 0 && (status < 100 || status > 599) { fail refused("a status is not one of HTTP") }
     let members = members_of(node.field("headers"), "headers is not an object")?
     let headers: Vec<Header> = []
     for one in members {
@@ -237,6 +238,7 @@ priv fn load_question(node: Node) -> Question fails { Refused } {
     let body = load_body(node.field("body"))?
     let reply = Reply { status, headers: move headers, body: move body }
     expect_body(reply)?
+    if status == 0 && !is_empty(reply) { fail refused("a question that was not asked has a reply") }
     let label = text_field(node, "question")?
     let method = text_field(node, "method")?
     let path = text_field(node, "path")?
@@ -265,6 +267,10 @@ priv fn load_body(node: Node) -> Body fails { Refused } {
         }
         _ => fail refused("a body has a form that the format does not have")
     }
+}
+
+priv fn is_empty(reply: Reply) -> bool {
+    reply.headers.is_empty() && match reply.body { .Bytes { length, .. } => length == 0, _ => false }
 }
 
 /// The type says how a body is compared, so the file must have the body in that form.

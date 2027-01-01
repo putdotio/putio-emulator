@@ -22,4 +22,21 @@ priv fn cap_area_account(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, Pu
     let _ = cap_ask_get(mut ask, "a missing config value", "/v2/config/putilator-missing")?
     let _ = cap_ask_get(mut ask, "settings", "/v2/account/settings")?
     let _ = cap_ask_get(mut ask, "config", "/v2/config")?
+    let _ = cap_ask_get(mut ask, "plan", CAP_PLAN)?
+    let _ = cap_ask_get(mut ask, "IFTTT", "/v2/ifttt-client/status")?
+
+    let key = "/v2/config/$CAP_OWN_NAME"
+    let value_names = ["a text", "a number", "a flag", "an object", "null"]
+    let values = ["\"dark\"", "7", "true", "{\"enabled\":true,\"tags\":[\"one\",\"two\"],\"last\":null}", "null"]
+    for i in 0..5 {
+        let _ = cap_ask_send(mut ask, "set a config key to ${value_names[i]}", "PUT", key, .Account, [], .Json("{\"value\":${values[i]}}"))?
+        let _ = cap_ask_get(mut ask, "a config key with ${value_names[i]}", key)?
+    }
+    let _ = cap_ask_send(mut ask, "delete a config key", "DELETE", key, .Account, [], .None)?
+    let _ = cap_ask_get(mut ask, "a deleted config key", key)?
+    let _ = cap_ask_send(mut ask, "delete a missing config key", "DELETE", key, .Account, [], .None)?
+
+    let account = cap_side_json(mut ask.side, info)?
+    let avatar: Option<str> = if account.get_view("info") is .Some(found) { cap_value_str(found, "avatar_url") } else { .None }
+    cap_ask_picture(mut ask, "picture of the account", avatar, "/avatars/{}")?
 }

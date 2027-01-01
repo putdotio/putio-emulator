@@ -92,6 +92,13 @@ priv fn compare_captures(live: Capture, ours: Capture, tables: Tables) -> Report
     let out = ""
     let (live_answers, live_asked) = answers_of(live, tables)
     let (our_answers, our_asked) = answers_of(ours, tables)
+    let problems: Vec<str> = []
+    for index in 0..std.num.min(live_answers.len(), our_answers.len()) {
+        if live.questions[index].reply.status != 0 && ours.questions[index].reply.status != 0 { continue }
+        problems.push("question ${index + 1} (${safe_text(live.questions[index].label)}) was not asked")
+        live_answers[index].plain = .Null
+        our_answers[index].plain = .Null
+    }
     let known_count: u64 = 0
     let news: Vec<str> = []
     for one in differences(live_answers, our_answers) {
@@ -108,7 +115,6 @@ priv fn compare_captures(live: Capture, ours: Capture, tables: Tables) -> Report
     for one in tables.not_sent { out.push("not sent  ${one.operation} ${one.option}: ${one.reason}\n") }
     for one in tables.not_compared { out.push("not compared  ${one.operation} ${one.option}: ${one.reason}\n") }
 
-    let problems: Vec<str> = []
     for one in ours.unknown { problems.push(describe_unknown(one)) }
     if ours.logged < our_asked.len() { problems.push("the log has fewer requests than the questions, so it can miss an unknown one") }
     let both = answered_by_both(our_asked, live_asked)

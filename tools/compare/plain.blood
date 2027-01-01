@@ -83,8 +83,9 @@ priv fn plain_body(account: Account, reply: Reply, mut keys: Vec<str>) -> Node {
         let locations = tagged(account, text, "location", mut keys)
         return .List([.List(move titles), .List(move locations)])
     }
-    if media.starts_with("text/html") || media.starts_with("image/") { return .Text("not compared") }
+    if media.starts_with("text/html") { return .Text("not compared") }
     let bytes = body_bytes(reply)
+    if media.starts_with("image/") { return object([member("empty", .Bool(bytes.length == 0))]) }
     if media == "video/MP2T" {
         let first: Node = match bytes.first_byte { .Some(value) => number(value), .None => .Null }
         return object([member("first_byte", move first), member("empty", .Bool(bytes.length == 0))])

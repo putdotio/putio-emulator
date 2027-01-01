@@ -867,8 +867,8 @@ test "native capture: two emulators answer every question with no value of the r
         assert page.starts_with("cursor=putilator%3A")
         assert cap_test_operation(ours, 0) == "auth.code.create"
         assert cap_test_operation(ours, 121) == "sharing.public.mp4"
-        assert cap_test_account_names(live) == 54
-        assert cap_test_account_names(ours) == 54
+        assert cap_test_account_names(live) == 56
+        assert cap_test_account_names(ours) == 56
         assert live_text.contains("\"side\":\"live\"") && live_text.contains("\"side\":\"live\"")
         assert putilator_text.contains("\"side\":\"putilator\"")
         assert live_text.contains("\"token\":\"made-up-live-account\"")
@@ -1128,7 +1128,7 @@ test "two emulators do not differ and prove every live operation" {
             assert news.len() == 0
             assert status == 0
             assert stderr == ""
-            assert count >= 572
+            assert count >= 602
             assert stdout.contains("${count} questions, 0 known and 0 new differences, 0 unproven")
             .Ok(())
         } catch {

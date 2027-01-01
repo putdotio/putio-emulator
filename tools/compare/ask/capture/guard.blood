@@ -7,6 +7,7 @@ const CAP_FOLDER: str = "putilator-fixture"
 const CAP_CREATE_FOLDER: str = "/v2/files/create-folder"
 const CAP_UPLOAD: str = "/v2/files/upload"
 const CAP_TUS: str = "/files/"
+const CAP_PLAN: str = "/v2/payment/info"
 const CAP_FOR_GOOD: str = "/v2/files/delete?skip_trash=true"
 
 const CAP_HARMLESS: [str; 9] = [
@@ -88,7 +89,8 @@ priv fn cap_rules() -> Vec<CapRule> {
         "/v2/trash/list", "/v2/events/list",
         "/v2/friends/list", "/v2/friends/waiting-requests", "/v2/friends/waiting-requests-count", "/v2/files/shared",
         "/v2/files/{}/shared-with-v2", "/v2/public_share/list",
-        "/v2/payment/info", "/v2/ifttt-client/status", "/v2/oauth/apps/{}/icon",
+        CAP_PLAN, "/v2/ifttt-client/status", "/v2/oauth/apps/{}/icon",
+        "/avatars/{}", "/screenshots/{}", "/thumbnails/{}", "/images/file_types/{}",
         "/v2/public_share", "/v2/public_share/files/list", "/v2/public_share/files/{}/url",
         "/v2/public_share/files/{}/stream", CAP_CODE, "/v2/oauth2/oob/code/{}",
     ] { rules.push(cap_read("GET", shape)) }
@@ -388,7 +390,7 @@ priv fn cap_is_own(mut side: CapSide, one: CapNamed) -> bool needs { std.sys.Net
         .Below => cap_is_own_file(mut side, one.id)?,
         .Key => one.text == CAP_OWN_NAME,
         .Link => cap_contains_u64(cap_own_links(mut side)?, one.id),
-        .Event => cap_contains_u64(cap_own_events(mut side)?, one.id),
+        .Event => cap_is_no_event(mut side, one.id)? || cap_contains_u64(cap_own_events(mut side)?, one.id),
         .Code => cap_contains_str(side.codes, one.text),
         .Login => cap_contains_u64(cap_own_logins(mut side)?, one.id),
         .Setting => cap_can_change_setting(mut side, one.text)?,

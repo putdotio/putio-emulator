@@ -196,6 +196,52 @@ test "a new login and its app keep what a client acts on" {
     assert !compare_one("link a code", app, other.replace("\"name\": \"d\", ", ""))?.is_clean
 }
 
+test "a plan shows what kind of value differs, and no value or amount" {
+    let none = r#"{"plan": null, "last_payment": null, "expiration_date": null, "extend_30": null, "has_pending_payment": false}"#
+    let some = r#"{"plan": {"code": "secret-plan", "price": "12.34"}, "last_payment": {"amount": 987654}, "expiration_date": "2031-01-02", "extend_30": "secret-plan", "has_pending_payment": true}"#
+    assert compare_one("plan", some, none)?.is_clean
+    let missing = compare_one("plan", r#"{"last_payment": [987654], "expiration_date": 987654, "extend_30": null, "has_pending_payment": "12.34", "secret-amount-987654": 1}"#, none)?
+    assert missing.text.contains("body plan is only in putilator\n")
+    for name in ["last_payment", "expiration_date", "has_pending_payment"] { assert missing.text.contains("body $name ") }
+    for value in ["secret", "12.34", "987654", "2031"] { assert !missing.text.contains(value) }
+}
+
+test "a page of the trash keeps only the files of the run, and can have more after it" {
+    let live = r#"{"files": [{"id": 12, "name": "a"}, {"id": 777, "name": "own"}], "cursor": "abc"}"#
+    let ours = r#"{"files": [{"id": 1002, "name": "a"}], "cursor": null}"#
+    assert compare_one("second page of the trash", live, ours)?.is_clean
+    assert !compare_one("first page of the trash", live, ours)?.is_clean
+    let gone = r#"{"files": [{"id": 777, "name": "own"}], "cursor": null}"#
+    assert compare_one("second page of the trash", gone, ours)?.text.contains("body files has fewer items live than in putilator")
+}
+
+test "a question that was not asked is reported and proves nothing" {
+    let none = r#"{"question": "list a folder", "method": "GET", "path": "", "form": "", "status": 0, "headers": {}, "body": {"bytes": {"length": 0, "crc32": 0, "first_byte": null}}}"#
+    let asked_one = ask("list a folder", "/v2/files/list", 200, "{\"a\": 1}")
+    for sides in [(none.clone(), asked_one.clone()), (asked_one.clone(), none.clone()), (none.clone(), none.clone())] {
+        let live = load(live_file(sides.0), Role.Live)?
+        let ours = load(our_file(sides.1, LIST, KNOWN_LOG), Role.Putilator)?
+        let report = compare_captures(live, ours, small_tables())
+        assert !report.is_clean
+        assert report.text.contains("NEW    question 1 (list a folder) was not asked\n")
+        assert report.text.contains("NEW    no question covers files.list\n")
+        assert report.text.contains("0 new differences, 2 unproven")
+    }
+    let full = none.replace("\"headers\": {}", JSON_TYPE)
+    assert why_refused(live_file(full), Role.Live) == "a question that was not asked has a reply"
+    assert why_refused(live_file(none.replace("\"status\": 0", "\"status\": 1")), Role.Live) == "a status is not one of HTTP"
+}
+
+test "an empty picture differs from a picture" {
+    let start = r#"{"question": "icon of a folder", "method": "GET", "path": "/v2/files/list", "form": "", "status": 200, "headers": {"content-type": "image/png"}, "body": {"bytes": "#
+    let one = "$start{\"length\": 9, \"crc32\": 1, \"first_byte\": 1}}}"
+    let other = "$start{\"length\": 5, \"crc32\": 2, \"first_byte\": 2}}}"
+    let empty = "$start{\"length\": 0, \"crc32\": 0, \"first_byte\": null}}}"
+    let ours = load(our_file(one, LIST, KNOWN_LOG), Role.Putilator)?
+    assert compare_captures(load(live_file(other), Role.Live)?, ours, small_tables()).is_clean
+    assert compare_captures(load(live_file(empty), Role.Live)?, ours, small_tables()).text.contains("body empty has another value")
+}
+
 test "a list that is missing is not a list" {
     assert compare_one("transfers", r#"{"transfers": [{"id": 1}]}"#, r#"{"transfers": []}"#)?.is_clean
     assert !compare_one("transfers", r#"{"transfers": [{"id": 1}]}"#, "{\"status\": \"OK\"}")?.is_clean
