@@ -265,6 +265,9 @@ priv fn cap_named(places: Vec<CapPlace>, shape: str, path: str, joined: str) -> 
             fields.push((pair.clone(), ""))
         }
     }
+    let is_setting = for place in places {
+        if place.kind is .Setting { break true }
+    } else { false }
     let named: Vec<CapNamed> = []
     for field in fields {
         let found: Option<CapPlace> = .None
@@ -286,6 +289,9 @@ priv fn cap_named(places: Vec<CapPlace>, shape: str, path: str, joined: str) -> 
             named.push(CapNamed { place: place.clone(), text: field.1.clone(), id })
         } else if !cap_harmless(field.0) {
             fail Failed { message: "${field.0} can name a file" }
+        } else if is_setting {
+            // `sort_by` is harmless for a folder, but here it is a setting too.
+            fail Failed { message: "${field.0} is another setting" }
         }
     }
     for place in places {

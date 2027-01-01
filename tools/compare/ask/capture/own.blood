@@ -102,14 +102,21 @@ priv fn cap_side_change(mut side: CapSide, method: str, path: str) needs { std.s
     let _ = cap_answer_json(reply)?
 }
 
-/// Leaves the account outside the folder as it was. Does nothing when nothing there changed.
+/// Leaves the account outside the folder as it was. Does nothing when nothing there changed. A setting that
+/// cannot go back does not keep the rest from going.
 priv fn cap_clean_up(mut side: CapSide) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     if !side.is_outside { return }
-    if side.old_setting is .Some(old) {
-        let reply = cap_side_post(mut side, CAP_SETTINGS, "$CAP_SETTING=$old")?
-        let _ = cap_answer_json(reply)?
-        side.old_setting = .None
+    let restored: Result<(), Failed> = try { .Ok(cap_restore_setting(mut side)?) } catch {
+        Failed { message } => .Err(Failed { message: message.clone() }),
     }
     cap_remove_own(mut side)?
+    if restored is .Err(error) { fail error }
     side.is_outside = false
+}
+
+priv fn cap_restore_setting(mut side: CapSide) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let .Some(old) = side.old_setting else { return }
+    let reply = cap_side_post(mut side, CAP_SETTINGS, "$CAP_SETTING=$old")?
+    let _ = cap_answer_json(reply)?
+    side.old_setting = .None
 }

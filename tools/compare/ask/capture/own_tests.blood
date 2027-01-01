@@ -238,7 +238,7 @@ test "the setting: only one, on or off, and it is put back" {
             let start = cap_lines(binary, world.folder, world.port, "log")?.len()
             for form in [
                 "", "theme=dark", "trash_enabled=false", "theater_mode=", "theater_mode=yes", "theater_mode=true&theme=dark",
-                "theater_mode=true&theater_mode=false", "theater_mode=true&two_factor_enabled=true",
+                "theater_mode=true&theater_mode=false", "theater_mode=true&two_factor_enabled=true", "theater_mode=true&sort_by=SIZE_ASC",
             ] { own_expect_refused(mut side, "POST", CAP_SETTINGS, .Account, .Form(form.clone()))? }
             own_expect_refused(mut side, "POST", "$CAP_SETTINGS?theme=dark", .Account, .Form("theater_mode=true"))?
             own_expect_refused(mut side, "POST", CAP_SETTINGS, .Account, .Json("{\"theater_mode\":true}"))?
@@ -275,6 +275,25 @@ test "a failed run leaves nothing outside its folder" {
             let ask = CapAsk { side: side.clone(), operations: [], asked: [] }
             let reason = try { cap_journey(mut ask)?; "no failure" } catch { Failed { message } => message.clone() }
             live_expect(reason == "there is no Films", reason)?
+            live_expect(own_account(account)? == before, "something is left")?
+        })?
+    }
+}
+
+test "a setting that cannot go back does not keep the rest in the account" {
+    provide { LiveHost } {
+        live_with_fake(|account, _, _| {
+            let before = own_account(account)?
+            let side = CapSide { live: true, base: PUT_IO, port: 443, token: FAKE_TOKEN }
+            provide { PutIo.Fake(account, .Plain) } {
+                let _ = own_send(mut side, "PUT", "/v2/config/$CAP_OWN_NAME", .Account, .Json("{\"value\":1}"))?
+                own_sign_in(mut side)?
+            }
+            side.old_setting = .Some(false)
+            provide { PutIo.Fake(account, .Answers { path: CAP_SETTINGS, status: 503, body: "{}" }) } {
+                let reason = try { cap_clean_up(mut side)?; "cleaned" } catch { Failed { message } => message.clone() }
+                live_expect(reason != "cleaned", "the failure was lost")?
+            }
             live_expect(own_account(account)? == before, "something is left")?
         })?
     }
