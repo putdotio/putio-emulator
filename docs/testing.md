@@ -28,7 +28,7 @@ also commands, which find the put.io by `--port`.
 | `GET /_putilator/records` | | Shows whole requests. The put.io needs `{"record": true}` |
 
 A control that began before a reset gets an error and changes nothing in the new
-put.io. Only `POST /_putilator/world` still works.
+put.io. This is also true for `POST /_putilator/world`.
 
 ## Choose a starting state
 

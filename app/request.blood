@@ -68,8 +68,7 @@ priv fn prepare_reply(mut w: World, mut q: Request, move r: Reply) {
 priv fn finish_entry(mut w: World, mut q: Request, status: Option<u16>, json: bool) {
     if !q.logged || q.entry.number != 0 || q.generation != w.generation { return }
     if !q.fault.mark.is_empty() { q.entry.mark(q.fault.mark) }
-    let unknown_reply = status is .Some(501)
-    q.entry = w.log.finish(q.entry, status, unknown_reply)
+    q.entry = w.log.finish(q.entry, status, status.is_some() && q.reply.unknown)
     q.line = log_output(w, q.entry, json)
 }
 
