@@ -118,9 +118,18 @@ pub fn account_reply(mut w: World, c: Call) -> Reply {
             let _ = w.account.config.remove(c.key)
             ok("")
         },
-        "media.avatar" => media_content("image/png", asset_bytes("icon.png"), ""),
+        "media.avatar" => account_avatar(),
         _ => unknown("putilator does not answer ${c.operation} yet"),
     }
+}
+
+/// Comes from a server of its own, where every site can read it.
+priv fn account_avatar() -> Reply {
+    let r = Reply { content_type: "image/png", body: asset_bytes("icon.png") }
+    r.headers.insert("access-control-allow-origin", "*")
+    r.headers.insert("cache-control", "public, max-age=31536000, immutable")
+    r.is_closed = true
+    move r
 }
 
 priv fn account_settings_json(a: Account) -> str {

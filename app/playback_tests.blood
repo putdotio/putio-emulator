@@ -61,7 +61,7 @@ priv fn pt_count(text: str, part: str) -> u64 { text.split(part).len() - 1 }
 
 test "links carry the current download token" {
     let w = pt_world()
-    assert content_url(w, "http://a", 7) == "http://a/stream/7?u=file-7&stream=1&oauth_token=putilator-download-token"
+    assert content_url("http://a", 7, w.download_token) == "http://a/stream/7?u=file-7&stream=1&oauth_token=putilator-download-token"
     let moved = pt_ask(mut w, "files.download", 1001)
     assert moved.status == 302
     assert (moved.headers.get("location") ?? "") == "http://127.0.0.1:1/download/1001?u=file-1001&oauth_token=putilator-download-token"
@@ -270,6 +270,7 @@ test "a conversion goes from the queue to a copy" {
     assert pt_text(pt_ask(mut w, "mp4.queue", 0)) == "{\"status\":\"OK\",\"mp4s\":[]}"
     let copy = pt_ask(mut w, "files.mp4.stream", 2001)
     assert (copy.headers.get("content-disposition") ?? "") == "inline; filename=\"Tide.mp4\""
+    assert play_disposition("inline", "Low – 1 (a).mp4") == "inline; filename=\"Low  1 (a).mp4\"; filename*=UTF-8''Low%20%E2%80%93%201%20%28a%29.mp4"
     let before = w.files.items.len()
     assert pt_ask(mut w, "files.put-mp4-to-my-folders", 2001).status == 200
     assert w.files.items.len() == before + 1

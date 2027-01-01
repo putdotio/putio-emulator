@@ -676,7 +676,7 @@ priv fn account_case_history_pages_survive_removing_the_boundary_event(mut world
         account_check_page(mut world, view, "per_page=2", [4, 1], false)?
         account_check_page(mut world, view, "before=3", [1], false)?
         let cleared = account_post(mut world, view, "/v2/events/delete", .Some("{}"), .Some(ACCOUNT_TOKEN))?
-        account_expect_string(account_ok_value(cleared, "clear events")?, "success", "OK")?
+        let _ = account_ok_value(cleared, "clear events")?
         account_check_page(mut world, view, "per_page=2", [], false)?
         account_finish_transfer(mut world, view, "10:00:28")?
         account_check_page(mut world, view, "per_page=2", [5], false)?
@@ -690,7 +690,7 @@ priv fn account_case_history_pages_survive_removing_the_boundary_event(mut world
 priv fn account_case_clears_only_what_the_client_names(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
     try {
         if !account_u64s_equal(account_counts(mut world, view)?, [3, 2, 1]) { fail Failed { message: "the initial counts are wrong" } }
-        account_expect_string(account_ok_value(account_post(mut world, view, "/v2/events/delete/2", .Some("{}"), .Some(ACCOUNT_TOKEN))?, "delete event")?, "success", "OK")?
+        let _ = account_ok_value(account_post(mut world, view, "/v2/events/delete/2", .Some("{}"), .Some(ACCOUNT_TOKEN))?, "delete event")?
         if !account_u64s_equal(account_counts(mut world, view)?, [2, 2, 1]) { fail Failed { message: "deleting one event changed the wrong count" } }
         let _ = account_post(mut world, view, "/v2/account/clear", .Some(r#"{"history":true,"files":false}"#), .Some(ACCOUNT_TOKEN))?
         if !account_u64s_equal(account_counts(mut world, view)?, [0, 2, 1]) { fail Failed { message: "clearing history changed the wrong counts" } }

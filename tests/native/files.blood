@@ -518,6 +518,14 @@ pub fn fw_share_reply(world: World, file: u64) -> Reply
     fw_send(world, "POST", path, [], "")?
 }
 
+/// The link as a list has it. Only the reply that makes a link has parts of a second.
+pub fn fw_listed(link: FwLink) -> FwLink {
+    let made = link.created_at[0..19].clone()
+    let ends = link.expiration_date[0..19].clone()
+    let raw = link.raw.replace(link.created_at, made).replace(link.expiration_date, ends)
+    FwLink { raw, created_at: made, expiration_date: ends, ..link.clone() }
+}
+
 pub fn fw_share(world: World, file: u64) -> FwLink
     needs { std.sys.Net, std.sys.Clock } fails { Failed } {
     let reply = fw_share_reply(world, file)?
@@ -525,7 +533,7 @@ pub fn fw_share(world: World, file: u64) -> FwLink
     let text = reply_text(reply)
     let root = std.json.Cursor.new(text)
     let share = fw_field(root, "public_share")?
-    fw_link_from_cursor(share)?
+    fw_listed(fw_link_from_cursor(share)?)
 }
 
 pub fn fw_revoke_reply(world: World, link_id: u64) -> Reply
@@ -1031,11 +1039,11 @@ pub fn links_scenario_stays_until_revoked(mut world: World) -> Result<(), Failed
         let created_root = std.json.Cursor.new(created_text)
         let share = fw_field(created_root, "public_share")?
         let video = fw_link_from_cursor(share)?
-        let expected = "{\"created_at\":\"2030-01-01T12:00:00\",\"expiration_date\":\"2030-01-03T12:00:00\",\"id\":1,\"owner\":{\"name\":\"robin\"},\"push_token\":\"putilator-link-push-1\",\"token\":\"putilator-link-1\",\"user_file\":{\"file_type\":\"VIDEO\",\"id\":1001,\"name\":\"Northbound (2019).mp4\"}}"
+        let expected = "{\"created_at\":\"2030-01-01T12:00:00.000000\",\"expiration_date\":\"2030-01-03T12:00:00.000000\",\"id\":1,\"owner\":{\"name\":\"robin\"},\"push_token\":\"putilator-link-1\",\"token\":\"putilator-link-1\",\"user_file\":{\"file_type\":\"VIDEO\",\"id\":1001,\"name\":\"Northbound (2019).mp4\"}}"
         fw_check(same_json(video.raw, expected), "the first link is wrong: ${video.raw}")?
         let folder = fw_share(world, FILES_FILMS)?
         fw_check(folder.file_type == "FOLDER", "the folder link has type ${folder.file_type}")?
-        fw_expect_link_raws(fw_links(world)?, [video.raw.clone(), folder.raw.clone()], "both links")?
+        fw_expect_link_raws(fw_links(world)?, [fw_listed(video).raw, folder.raw.clone()], "both links")?
         fw_check(fw_revoke(world, video.id)? == 200, "revoking the video link failed")?
         fw_check(fw_revoke(world, video.id)? == 404, "revoking the video link twice did not return 404")?
         let again = fw_share(world, FILES_VIDEO)?
@@ -1154,8 +1162,7 @@ pub fn links_scenario_guest_sees_only_folder(mut world: World) -> Result<(), Fai
         let top_root = std.json.Cursor.new(top_text)
         let top_parent = fw_field(top_root, "parent")?
         fw_check(fw_get_u64(top_parent, "id")? == FILES_SHOWS, "the guest top parent is wrong: $top_text")?
-        let top_parent_id = fw_field(top_parent, "parent_id")?
-        fw_check(fw_kind(top_parent_id)? is .Null, "the guest top parent has a parent: $top_text")?
+        fw_check(fw_get_u64(top_parent, "parent_id")? == 0, "the guest top parent is in another folder: $top_text")?
         let below = fw_get(world, "/v2/public_share/files/list?parent_id=${FILES_LOW_TIDE}&breadcrumbs=1&oauth_token=$token")?
         fw_ok(below, 200, "GET the guest folder")?
         let below_text = reply_text(below)
@@ -1212,8 +1219,7 @@ pub fn links_scenario_guest_plays_file(mut world: World) -> Result<(), Failed>
         fw_check(fw_array_len(files)? == 0, "the guest video list has files: $text")?
         let parent = fw_field(root, "parent")?
         fw_check(fw_get_u64(parent, "id")? == FILES_VIDEO, "the guest video parent is wrong: $text")?
-        let parent_id = fw_field(parent, "parent_id")?
-        fw_check(fw_kind(parent_id)? is .Null, "the guest video parent has a parent: $text")?
+        fw_check(fw_get_u64(parent, "parent_id")? == FILES_FILMS, "the guest video is in another folder: $text")?
         let breadcrumbs = fw_field(root, "breadcrumbs")?
         fw_check(fw_array_len(breadcrumbs)? == 0, "the guest video breadcrumbs are not empty: $text")?
         fw_check(fw_get_str(parent, "content_type_and_codecs")? == "video/mp4; codecs=\"avc1.64001F, mp4a.40.2\"", "the codecs are wrong: $text")?
@@ -1233,10 +1239,12 @@ pub fn links_scenario_guest_plays_file(mut world: World) -> Result<(), Failed>
         fw_ok(url_reply, 200, "GET the guest video URL")?
         let url_text = reply_text(url_reply)
         let url_root = std.json.Cursor.new(url_text)
-        fw_check(fw_get_str(url_root, "url")? == stream, "the guest URL differs from the stream URL")?
-        let bytes = fw_bytes_of(world, stream)?
         let counter = fw_counter()?
-        fw_check(fw_bytes_eq(bytes.view_of(), counter.view_of()), "the guest video bytes differ")?
+        for address in [stream, fw_get_str(url_root, "url")?] {
+            fw_check(!address.contains("/v2/public_share/"), "put.io has no such address: $address")?
+            let bytes = fw_bytes_of(world, address)?
+            fw_check(fw_bytes_eq(bytes.view_of(), counter.view_of()), "the guest video bytes differ: $address")?
+        }
         for id in [FILES_FILMS, FILES_EPISODE] {
             let reply = fw_get(world, "/v2/public_share/files/$id/url?oauth_token=$token")?
             fw_check(reply.status == 404, "$id is not under the file but returned ${reply.status}")?
@@ -1272,7 +1280,7 @@ pub fn links_scenario_guest_fault_one_file(mut world: World) -> Result<(), Faile
     needs { std.sys.Net, std.sys.Clock } {
     try {
         let token = fw_share(world, FILES_FILMS)?.token
-        for operation in ["sharing.public.url", "sharing.public.stream"] {
+        for operation in ["sharing.public.url", "media.download"] {
             let _ = fw_fault(world, operation, "{\"status\":503}", ",\"file\":${FILES_VIDEO},\"times\":1")?
         }
         let other_reply = fw_get(world, "/v2/public_share/files/1002/url?oauth_token=$token")?

@@ -73,6 +73,7 @@ priv fn known_differences() -> Vec<Known> {
         known("delete from the trash after skip_trash=true", [MESSAGE], OWN_WORDS),
         known("delete from the trash after skip_trash=True", [MESSAGE], OWN_WORDS),
         known("delete from the trash after skip_trash=yes", [MESSAGE], OWN_WORDS),
+        known("guest stream of a link that ended", ["body", "headers access-control-allow-credentials", "headers access-control-allow-origin", "headers access-control-expose-headers", "headers content-type"], "put.io sends a web page here"),
         known("shared files", ["body shared"], "the test account shares files, the sample account does not"),
     ]
 }
@@ -105,6 +106,8 @@ priv fn answers_not_compared() -> Vec<Excuse> {
     [
         excuse("files.upload", "a .torrent file", TORRENT),
         excuse("uploads.append", "a .torrent file", TORRENT),
+        excuse("sharing.public.files", "the address of an MP4 copy", "no sample video needs a copy"),
+        excuse("history.list", "a finished transfer", "the test account has none, and the comparison starts none"),
     ]
 }
 

@@ -67,7 +67,8 @@ priv fn fake_create(account: FakeAccount, name: str, parent: u64) -> u64 needs {
 }
 
 priv fn fake_inside(account: FakeAccount, text: str) -> str {
-    std.text.replace(std.text.replace(text, FAKE_TOKEN, account.token), FAKE_DOWNLOAD, account.download)
+    let own = std.text.replace(std.text.replace(text, FAKE_TOKEN, account.token), FAKE_DOWNLOAD, account.download)
+    if own.starts_with("/v1/") { "/avatars/${own[4..own.len()]}" } else { own }
 }
 
 /// The hosts, the tokens and the user name that put.io would have.
@@ -76,6 +77,7 @@ priv fn fake_outside(account: FakeAccount, text: str) -> str {
     for pair in [("/files/", "upload"), ("/stream/", "s1"), ("/download/", "s1"), ("/hls/", "s1")] {
         out = std.text.replace(out, "${account.base}${pair.0}", "https://${pair.1}.put.io${pair.0}")
     }
+    out = std.text.replace(out, "${account.base}/avatars/", "https://avatars.put.io/v1/")
     out = std.text.replace(out, account.base, "https://api.put.io")
     out = std.text.replace(out, account.download, FAKE_DOWNLOAD)
     out = std.text.replace(out, account.token, FAKE_TOKEN)
@@ -83,8 +85,8 @@ priv fn fake_outside(account: FakeAccount, text: str) -> str {
 }
 
 priv fn fake_rule(host: str, path: str, headers: Vec<(str, str)>) -> str {
-    if host != "api.put.io" && host != "upload.put.io" && host != "s1.put.io" { return "another host: $host" }
-    if host == "s1.put.io" {
+    if host != "api.put.io" && host != "upload.put.io" && host != "s1.put.io" && host != "avatars.put.io" { return "another host: $host" }
+    if host == "s1.put.io" || host == "avatars.put.io" {
         if path.contains(FAKE_TOKEN) { return "a storage host got the token" }
         for pair in headers { if pair.1.contains(FAKE_TOKEN) { return "a storage host got the token" } }
     }
@@ -131,7 +133,7 @@ priv fn fake_answer(
     let media = outside.get("content-type") ?? ""
     let is_text = media.contains("json") || media.contains("mpegurl") || media.contains("vtt") || media.contains("xspf")
     let bytes = if is_text { std.bytes.of_str(fake_outside(account, cap_reply_text(reply))) } else { reply.body.clone() }
-    if plan is .Redirects { to } && path.contains("/stream?") { outside.insert("location", to.clone()) }
+    if plan is .Redirects { to } && (path.contains("/stream?") || path.starts_with("/stream/")) { outside.insert("location", to.clone()) }
     let answer = CapReply { status: reply.status, headers: outside, body: bytes }
     if plan is .Takes { to } && path.starts_with(CAP_CREATE_FOLDER) && cap_reply_text(answer).contains("\"name\":\"Films\"") {
         let is_first = state.with(|mut s: FakeState| -> bool { let first = !s.taken; s.taken = true; first })
@@ -349,7 +351,7 @@ test "live compares through a pipe, takes over the sort order and changes only i
                 live_expect(uploads == (one.host == "upload.put.io"), "${one.method} went to ${one.host}")?
                 live_expect(!one.path.starts_with("/v2/account/settings") || one.method == "GET", "the settings changed")?
             }
-            live_expect(hosts.len() == 3, "${hosts.len()} hosts")?
+            live_expect(hosts.len() == 4, "${hosts.len()} hosts")?
 
         })?
     }

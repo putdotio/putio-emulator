@@ -3,6 +3,14 @@ namespace putilator
 priv const HISTORY_DEFAULT_PAGE: u64 = 33
 priv const HISTORY_MADE_UP_DATE: str = "2026-01-05T12:00:00"
 
+@derive(Eq)
+pub enum HistoryKind {
+    Transfer
+    Upload
+    /// A friend shared the file.
+    Share(str)
+}
+
 /// Something that happened. It does not change, also when its transfer or its file goes away.
 pub struct HistoryEvent {
     pub id: u64 = 0,
@@ -10,8 +18,7 @@ pub struct HistoryEvent {
     pub name: str = "",
     pub size: u64 = 0,
     pub created_at: str = "",
-    /// The friend who shared the file. Empty for a completed transfer.
-    pub shared_by: str = "",
+    pub kind: HistoryKind = .Transfer,
     pub source: str = "",
     /// The torrent file that a client uploaded, byte for byte.
     pub torrent: Option<std.bytes.Bytes> = .None,
@@ -32,12 +39,13 @@ pub fn seed_history(mut w: World) {
     }
     videos.sort_by({ (a: u64, b: u64) -> Ordering => w.files.items[a].id.cmp(w.files.items[b].id) })
     for i in videos {
+        let friend = w.files.items[i].shared_by.clone()
         let event = HistoryEvent {
             file: w.files.items[i].id,
             name: w.files.items[i].name.clone(),
             size: file_size(w.files.items[i]),
             created_at: HISTORY_MADE_UP_DATE.clone(),
-            shared_by: w.files.items[i].shared_by.clone(),
+            kind: if friend.is_empty() { .Transfer } else { .Share(move friend) },
             source: "https://example.com/made-up",
         }
         history_push(mut w.transfers.history, move event)
@@ -50,10 +58,26 @@ priv fn history_push(mut h: History, move event: HistoryEvent) {
     h.events.push(move event)
 }
 
+pub fn history_add_upload(mut w: World, id: u64, now: i64) {
+    if !w.account.history_enabled { return }
+    let .Some(at) = file_index(w.files, id) else { return }
+    let event = HistoryEvent {
+        file: id,
+        name: w.files.items[at].name.clone(),
+        size: file_size(w.files.items[at]),
+        created_at: time_text(now),
+        kind: .Upload,
+    }
+    history_push(mut w.transfers.history, move event)
+}
+
 priv fn history_object(w: World, c: Call, e: HistoryEvent) -> str {
     let shared = "\"created_at\":${quote(e.created_at)},\"file_id\":${e.file},\"id\":${e.id},\"user_id\":${ACCOUNT_USER_ID}"
-    if !e.shared_by.is_empty() {
-        return "{$shared,\"file_name\":${quote(e.name)},\"file_size\":${e.size},\"sharing_user_name\":${quote(e.shared_by)},\"type\":\"file_shared\"}"
+    let file = "\"file_name\":${quote(e.name)},\"file_size\":${e.size}"
+    match e.kind {
+        .Share(friend) => return "{$shared,$file,\"sharing_user_name\":${quote(friend)},\"type\":\"file_shared\"}"
+        .Upload => return "{$shared,$file,\"type\":\"upload\"}"
+        .Transfer => {}
     }
     // The link takes the token of now, because an older one can be expired.
     let source = if e.torrent is .Some(_) {
@@ -99,10 +123,10 @@ priv fn history_torrent(w: World, c: Call) -> Reply {
 
 priv fn history_clear(mut w: World) -> Reply {
     clear_history(mut w.transfers)
-    ok("\"success\":\"OK\"")
+    ok("")
 }
 
 priv fn history_delete(mut w: World, c: Call) -> Reply {
     w.transfers.history.events.retain { event => event.id != c.id }
-    ok("\"success\":\"OK\"")
+    ok("")
 }

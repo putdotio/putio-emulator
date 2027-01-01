@@ -59,7 +59,7 @@ priv fn preflight(c: Call) -> Reply {
 }
 
 priv fn cors(c: Call, mut r: Reply) {
-    if r.status == 416 { return }
+    if r.status == 416 || r.is_closed { return }
     let tus = c.path.starts_with("/files/") && c.method != "OPTIONS"
     if tus { r.headers.insert("tus-resumable", "1.0.0") }
     r.headers.insert("vary", "Origin")
@@ -68,7 +68,7 @@ priv fn cors(c: Call, mut r: Reply) {
         r.headers.insert("access-control-allow-credentials", "true")
         let exposed = if tus {
             "Location, Putio-File-Id, Putio-Transfer-Id, Tus-Resumable, Upload-Length, Upload-Offset"
-        } else if r.headers.contains("content-range") || r.headers.contains("accept-ranges") {
+        } else if !c.path.starts_with("/hls/stream/") && (r.headers.contains("content-range") || r.headers.contains("accept-ranges")) {
             "Content-Length,Content-Range,Accept-Ranges"
         } else {
             "Putio-Client-IP, Putio-Version"

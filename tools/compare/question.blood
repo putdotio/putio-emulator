@@ -10,9 +10,10 @@ pub enum Part {
     RootList
     ParentTypes
     OwnFiles
+    OwnFilesAnyOrder
     Names
     SecondPage
-    OwnEvents
+    Uploads
     EventFrame
     Transfers
     Conversions
@@ -44,7 +45,9 @@ priv fn part_of(label: str) -> Part {
         "shared with you" => .ParentTypes
         "search for nothing" | "search without a query" => .Names
         "search for a long text" => .Whole
-        "history" | "history before the start" => .OwnEvents
+        "search Low+Tide" | "search episode" => .OwnFilesAnyOrder
+        "history" => .Uploads
+        "history before the start" => .Types
         "history without a size" => .EventFrame
         "transfers" | "a page of transfers" => .Transfers
         "videos on their way to MP4" => .Conversions
@@ -89,12 +92,13 @@ priv fn compared_part(question: Question, plain: Node) -> Node {
             let own = with_named_files(body)
             own.with("total", body.field("total").types())
         }
+        .OwnFilesAnyOrder => in_name_order(with_named_files(body)).with("total", body.field("total").types())
         .Names => names_of(body)
         .SecondPage => {
             let files: Node = match body.field("files") { .List(items) => number(items.len()), _ => .Null }
             object([member("total", body.field("total").types()), member("files", move files)])
         }
-        .OwnEvents => own_events(body)
+        .Uploads => upload_event(body)
         .EventFrame => {
             let first = body.field("events").item(0).field("id").types()
             let framed = body.with("events", first.types())
@@ -134,7 +138,8 @@ priv fn compared_part(question: Question, plain: Node) -> Node {
         // The app is the same on both sides, but each has its own words for it.
         .LinkedApp => {
             let app = body.field("app")
-            body.with("app", types_if_there(app, ["description", "has_icon", "name", "website"]))
+            let plain = types_if_there(app, ["callback", "description", "name", "website"])
+            body.with("app", with_optional(plain, app, "has_icon", "a boolean"))
         }
         .Login => types_if_there(body, ["token_id", "user_id"])
         .OwnLogins => own_logins(body)
@@ -197,17 +202,15 @@ priv fn with_named_files(body: Node) -> Node {
     body.with("files", .List(move own))
 }
 
-/// The events of the account are its own. This keeps the shape of the kind that `putilator` has.
-priv fn own_events(body: Node) -> Node {
+/// The events of the account are its own, and it has no finished transfer. Both sides have uploads of this run.
+priv fn upload_event(body: Node) -> Node {
     let .List(items) = body.field("events") else { return body.types() }
     let own: Vec<Node> = []
     for item in items {
-        let is_transfer = match item.field("type") { .Text(text) => text == "transfer_completed", _ => false }
-        // The file of an old event can be gone.
-        if is_transfer { own.push(item.with("file_id", .Text("not compared"))) }
+        let is_upload = match item.field("type") { .Text(text) => text == "upload", _ => false }
+        if is_upload && own.is_empty() { own.push(item.types()) }
     }
-    let left = body.with("events", .List(move own))
-    left.types()
+    body.types().with("events", .List(move own))
 }
 
 /// The account has other logins too. Of its own ones the place, the program and the last use are not compared.

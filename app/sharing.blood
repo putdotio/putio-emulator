@@ -52,8 +52,6 @@ priv fn sharing_answer(mut w: World, c: Call) -> Reply fails { Refusal } {
         "sharing.public" => sharing_public(w, c)?,
         "sharing.public.files" => sharing_guest_list(w, c)?,
         "sharing.public.url" => sharing_guest_url(w, c)?,
-        "sharing.public.stream" => sharing_guest_stream(mut w, c)?,
-        "sharing.public.mp4" => sharing_guest_mp4(mut w, c)?,
         _ => unknown("putilator does not know ${c.operation} yet"),
     }
 }
@@ -108,9 +106,7 @@ priv fn sharing_create_link(mut w: World, c: Call) -> Reply fails { Refusal } {
         return api_error(400, "PUBLIC_SHARE_FOLDER_ROOT_NOT_ALLOWED", "The root folder cannot have a link")
     }
     let link = ShareLink { id: w.sharing.links_made + 1, file: c.id, made_at: c.now }
-    let .Some(json) = sharing_link_json(w, link) else {
-        fail Refusal { reply: sharing_file_error(404, "FileNotFound", "File not found.", c.id) }
-    }
+    let .Some(json) = sharing_link_json(w, link, .Some(c.micros)) else { fail sharing_no_file() }
     w.sharing.links_made += 1
     w.sharing.links.push(link)
     ok("\"public_share\":$json")
@@ -140,9 +136,8 @@ priv fn sharing_guest_list(w: World, c: Call) -> Reply fails { Refusal } {
         .Some(text) => whole_number(text),
     }
     let .Some(parent_id) = wanted else { fail Refusal { reply: not_found() } }
-    let .Some(parent) = sharing_file_below(w.files, link.file, parent_id) else {
-        fail Refusal { reply: not_found() }
-    }
+    if file_index(w.files, parent_id) is .None { fail Refusal { reply: not_found() } }
+    let .Some(parent) = sharing_file_below(w.files, link.file, parent_id) else { fail sharing_no_file() }
     let types = c.query.lookup("file_type") ?? ""
     let wanted_types: Vec<str> = if types.is_empty() { [] } else { types.split(",") }
     for kind in wanted_types {
@@ -154,14 +149,14 @@ priv fn sharing_guest_list(w: World, c: Call) -> Reply fails { Refusal } {
         if wanted_types.is_empty() || wanted_types.contains(w.files.items[i].kind) { children.push(i) }
     }
     let sort_by = c.query.lookup("sort_by") ?? files_folder_sort(w, w.files.items[parent])
-    sharing_sort(w.files, mut children, sort_by)
 
     // The options of a list are about its folder, so its files get none.
     let plain = Call { operation: "files.details", query: Map.new(), form: Map.new(), ..c.clone() }
     let files: Vec<str> = []
-    for i in children { files.push(file_json(w, plain, w.files.items[i])) }
+    for i in files_sorted(w.files, children, sort_by) { files.push(file_json(w, plain, w.files.items[i])) }
     let parent_json = sharing_parent_json(w, c, link, parent)
-    let fields = "\"cursor\":null,\"files\":[${std.text.join(files, ",")}],\"total\":${files.len()},\"parent\":$parent_json"
+    let fields = "\"cursor\":null,\"files\":[${std.text.join(files, ",")}],\"parent\":$parent_json"
+    if w.files.items[parent].kind == "FOLDER" { fields.push(",\"total\":${files.len()}") }
     if flag(c, "breadcrumbs") {
         fields.push(",\"breadcrumbs\":${sharing_breadcrumbs(w.files, link.file, parent)}")
     }
@@ -169,42 +164,28 @@ priv fn sharing_guest_list(w: World, c: Call) -> Reply fails { Refusal } {
 }
 
 priv fn sharing_guest_url(w: World, c: Call) -> Reply fails { Refusal } {
-    let link = sharing_guest_content(w, c)?
-    ok("\"url\":${quote(sharing_stream_url(w, c, link, c.id, "stream"))}")
-}
-
-/// Sends the same bytes and ranges as `/stream`, but a guest does not change when the owner
-/// first opened the file.
-priv fn sharing_guest_stream(mut w: World, c: Call) -> Reply fails { Refusal } {
-    let _ = sharing_guest_content(w, c)?
-    let .Some(place) = file_index(w.files, c.id) else {
-        fail Refusal { reply: not_found() }
-    }
-    let accessed = w.files.items[place].first_accessed_at.clone()
-    let reply = playback_reply(mut w, Call { operation: "media.content", ..c.clone() })
-    w.files.items[place].first_accessed_at = move accessed
-    move reply
-}
-
-priv fn sharing_guest_mp4(mut w: World, c: Call) -> Reply fails { Refusal } {
-    let _ = sharing_guest_content(w, c)?
-    playback_reply(mut w, Call { operation: "files.mp4.stream", ..c.clone() })
-}
-
-/// The link of a guest who may have the bytes of the file in the path.
-priv fn sharing_guest_content(w: World, c: Call) -> ShareLink fails { Refusal } {
     let link = sharing_guest_link(w, c)?
-    let .Some(place) = sharing_file_below(w.files, link.file, c.id) else {
-        fail Refusal { reply: not_found() }
-    }
+    if file_index(w.files, c.id) is .None { fail files_missing(c.id) }
+    let .Some(place) = sharing_file_below(w.files, link.file, c.id) else { fail sharing_no_file() }
     if w.files.items[place].kind == "FOLDER" {
-        fail Refusal { reply: sharing_file_error(400, "NotFile", "The ID does not belong to a file.", c.id) }
+        fail files_error(400, "NotFile", "The ID does not belong to a file.", c.id)
     }
-    if w.lost_files.contains(c.id) {
-        fail Refusal { reply: sharing_file_error(410, "FILE_LOST", "The content of this file is lost", c.id) }
-    }
-    link
+    if w.lost_files.contains(c.id) { fail files_error(410, "FILE_LOST", "The content of this file is lost", c.id) }
+    ok("\"url\":${quote(download_url(c.base, c.id, sharing_token(w, link)))}")
 }
+
+/// An address that a guest got goes to the same place as one of the owner.
+pub fn guest_reads(w: World, c: Call) -> bool {
+    let is_content = match c.operation { "media.content" | "media.download" | "files.mp4.stream" => true, _ => false }
+    if !is_content { return false }
+    for link in w.sharing.links {
+        if link.id == c.session { return sharing_file_below(w.files, link.file, c.id).is_some() }
+    }
+    false
+}
+
+/// The error for a file that the link does not open. It does not repeat the number.
+priv fn sharing_no_file() -> Refusal { Refusal { reply: api_error(404, "FileNotFound", "File not found.") } }
 
 /// The number of a login can equal the id of a link, so the scope decides first.
 priv fn sharing_guest_link(w: World, c: Call) -> ShareLink fails { Refusal } {
@@ -253,34 +234,33 @@ priv fn sharing_parent_json(w: World, c: Call, link: ShareLink, place: u64) -> s
     if flag(c, "mp4_status_parent") { query.insert("mp4_stream_url", "1") }
     let details = Call { operation: "files.details", query: move query, form: Map.new(), ..c.clone() }
     let id = w.files.items[place].id
+    let token = sharing_token(w, link)
     let fields = json_pairs(file_json(w, details, w.files.items[place]))
-    if id == link.file { fields.insert("parent_id", "null") }
     if fields.contains("stream_url") {
-        fields.insert("stream_url", quote(sharing_stream_url(w, c, link, id, "stream")))
+        fields.insert("stream_url", quote(content_url(c.base, id, token)))
     }
     if fields.contains("mp4_stream_url") {
-        fields.insert("mp4_stream_url", quote(sharing_stream_url(w, c, link, id, "mp4/stream")))
+        fields.insert("mp4_stream_url", quote("${c.base}/v2/files/$id/mp4/stream?oauth_token=$token"))
     }
     let members: Vec<str> = []
     fields.for_each { key, value => members.push("${quote(key)}:$value") }
     "{${std.text.join(members, ",")}}"
 }
 
-priv fn sharing_stream_url(w: World, c: Call, link: ShareLink, file: u64, path: str) -> str {
-    "${c.base}/v2/public_share/files/$file/$path?oauth_token=${sharing_token(w, link)}"
-}
-
-/// Nothing when its file is gone.
-priv fn sharing_link_json(w: World, link: ShareLink) -> Option<str> {
+/// Nothing when its file is gone. Only the reply to a new link has parts of a second.
+priv fn sharing_link_json(w: World, link: ShareLink, micros: Option<i64> = .None) -> Option<str> {
     let .Some(place) = file_index(w.files, link.file) else { return .None }
     let kind = quote(w.files.items[place].kind)
     let name = quote(w.files.items[place].name)
-    let made = quote(time_text(link.made_at))
-    let ends = quote(time_text(sharing_ends_at(link)))
+    let made = quote(sharing_time(link.made_at, micros))
+    let ends = quote(sharing_time(sharing_ends_at(link), micros))
     let owner = quote(w.account.username)
-    let push_token = quote("${sharing_token_start(w)}-link-push-${link.id}")
     let token = quote(sharing_token(w, link))
-    .Some("{\"created_at\":$made,\"expiration_date\":$ends,\"id\":${link.id},\"owner\":{\"name\":$owner},\"push_token\":$push_token,\"token\":$token,\"user_file\":{\"file_type\":$kind,\"id\":${link.file},\"name\":$name}}")
+    .Some("{\"created_at\":$made,\"expiration_date\":$ends,\"id\":${link.id},\"owner\":{\"name\":$owner},\"push_token\":$token,\"token\":$token,\"user_file\":{\"file_type\":$kind,\"id\":${link.file},\"name\":$name}}")
+}
+
+priv fn sharing_time(at: i64, micros: Option<i64>) -> str {
+    match micros { .Some(part) => exact_time(at, part), .None => time_text(at) }
 }
 
 priv fn sharing_ends_at(link: ShareLink) -> i64 { link.made_at + SHARING_LINK_SECONDS }
@@ -289,60 +269,4 @@ priv fn sharing_token(w: World, link: ShareLink) -> str { "${sharing_token_start
 
 priv fn sharing_token_start(w: World) -> str {
     std.text.strip_suffix(w.token, "-token") ?? w.token.clone()
-}
-
-priv fn sharing_file_error(status: u16, kind: str, message: str, id: u64) -> Reply {
-    api_error_extra(status, kind, message, "{\"file_id\":$id}")
-}
-
-/// What a sort compares, so that it reads each file once. A field that the order does not use is
-/// the same in every row.
-priv struct SharingRow {
-    place: u64
-    id: u64
-    name: str
-    parts: Vec<FilesNamePart>
-    text: str
-    number: u64
-    is_last: bool
-}
-
-/// Files that are equal go by name, also in a descending order. Unlike `files_sorted`, it lowers
-/// letters without the rules for `İ` and a final `Σ`, and an order that does not exist is the name.
-priv fn sharing_sort(files: Files, mut places: Vec<u64>, sort_by: str) {
-    let is_descending = sort_by.ends_with("_DESC")
-    let field = std.text.strip_suffix(sort_by, "_DESC") ?? (std.text.strip_suffix(sort_by, "_ASC") ?? sort_by.clone())
-    let rows: Vec<SharingRow> = []
-    for place in places {
-        let is_folder = files.items[place].kind == "FOLDER"
-        let text = match field {
-            "DATE" => files.items[place].created_at.clone(),
-            "MODIFIED" => files.items[place].updated_at.clone(),
-            "TYPE" => files.items[place].kind.clone(),
-            _ => "",
-        }
-        let number: u64 = match field {
-            "SIZE" => files_tree_size(files, files.items[place]),
-            "WATCH" => if is_folder { 0 } else { files.items[place].start_from },
-            _ => 0,
-        }
-        let name = std.text.lower(files.items[place].name)
-        rows.push(SharingRow {
-            place,
-            id: files.items[place].id,
-            parts: if field == "NAME" { files_name_parts(name) } else { [] },
-            name: move name,
-            text: move text,
-            number,
-            is_last: field == "WATCH" && is_folder,
-        })
-    }
-    rows.sort_by { a, b =>
-        let order = std.Ord.cmp(a.parts, b.parts).then(a.number.cmp(b.number)).then(std.text.cmp(a.text, b.text))
-        let directed = if is_descending { order.reverse() } else { order }
-        let folders = std.Ord.cmp(a.is_last, b.is_last)
-        folders.then(directed).then(std.text.cmp(a.name, b.name)).then(a.id.cmp(b.id))
-    }
-    places.clear()
-    for row in rows { places.push(row.place) }
 }

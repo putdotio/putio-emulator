@@ -32,6 +32,8 @@ priv fn cap_children(mut side: CapSide, folder: u64) -> Vec<CapFileRef> needs { 
     let out: Vec<CapFileRef> = []
     for i in 0..files.len() {
         let .Some(file) = files.at_view(i) else { continue }
+        // put.io lists what friends share as a folder of the root. It has no usable id and is never ours.
+        if cap_value_str(file, "folder_type") == .Some("SHARED_ROOT") { continue }
         let .Some(name) = cap_value_str(file, "name") else { fail Failed { message: "file without a name" } }
         let .Some(id) = cap_value_u64(file, "id") else { fail Failed { message: "file without an id" } }
         if id == 0 || id > CAP_MAX_SAFE_INTEGER { fail Failed { message: "file without an id" } }

@@ -28,7 +28,7 @@ priv fn started_json(w: World, secret: str) -> str {
     let video = "null"
     for file in w.files.items {
         if file.kind == "VIDEO" {
-            video = quote(content_url(w, base, file.id))
+            video = quote(content_url(base, file.id, w.download_token))
             break
         }
     }

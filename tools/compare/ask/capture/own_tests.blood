@@ -25,8 +25,15 @@ priv fn own_login(account: FakeAccount, name: str) needs { std.sys.Net, std.sys.
 /// Everything in the account that a change outside the folder can touch. The time of the last use changes with every request.
 priv fn own_account(account: FakeAccount) -> str needs { std.sys.Net, std.sys.Clock } fails { Failed } {
     let out = ""
-    for path in ["/v2/config", "/v2/public_share/list", "/v2/events/list?per_page=1000", CAP_SETTINGS] {
+    for path in ["/v2/config", "/v2/public_share/list", CAP_SETTINGS] {
         out.push("${std.json.encode(own_direct(account, "GET", path)?)}\n")
+    }
+    // The uploads of a run stay in the history.
+    let history = own_direct(account, "GET", "/v2/events/list?per_page=1000")?
+    let .Some(events) = history.get_view("events") else { fail Failed { message: "no events" } }
+    for i in 0..events.len() {
+        let .Some(event) = events.at_view(i) else { continue }
+        if cap_value_str(event, "type") != .Some("upload") { out.push("${std.json.encode(event)}\n") }
     }
     let logins = own_direct(account, "GET", "/v2/oauth/clients/")?
     let .Some(list) = logins.get_view("clients") else { fail Failed { message: "no logins" } }
@@ -414,7 +421,7 @@ test "a signal stops also the change of what is outside the folder" {
     }
 }
 
-test "no storage host gets a token that the comparison made" {
+test "a storage host gets no token, except the one of a public link in an address of put.io" {
     provide { LiveHost } {
         live_with_fake(|account, _, _| {
             provide { PutIo.Fake(account, .Plain) } {
@@ -423,10 +430,11 @@ test "no storage host gets a token that the comparison made" {
                     let reason = cap_test_send_reason(mut side, "GET", "https://s1.put.io/stream/1", token, .None)
                     live_expect(reason.contains("does not get a token"), reason)?
                 }
-                for secret in ["new-login", "new-guest", FAKE_TOKEN] {
+                for secret in ["new-login", FAKE_TOKEN] {
                     own_expect_refused(mut side, "GET", "https://s1.put.io/stream/1?oauth_token=$secret", .None, .None)?
                 }
                 live_expect(FakeLog.asked().len() == 0, "a refused request was sent")?
+                live_expect(!cap_holds_token(side, "https://s1.put.io/stream/1?oauth_token=new-guest"), "a guest cannot open the address that put.io gave")?
             }
         })?
     }

@@ -29,7 +29,8 @@ priv fn cap_tus_part(
 }
 
 priv fn cap_ask_tus(mut ask: CapAsk, parent: u64, name: str) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
-    let content = cap_subtitle()
+    // put.io looks at the content a moment later, and then a subtitle in a .txt file gets another type.
+    let content = std.bytes.of_str("A made-up text that arrives in two parts.\n")
     let half = content.len() / 2
     let first = content.slice(0, half)
     let rest = content.slice(half, content.len())

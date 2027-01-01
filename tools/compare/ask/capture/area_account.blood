@@ -38,5 +38,5 @@ priv fn cap_area_account(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, Pu
 
     let account = cap_side_json(mut ask.side, info)?
     let avatar: Option<str> = if account.get_view("info") is .Some(found) { cap_value_str(found, "avatar_url") } else { .None }
-    cap_ask_picture(mut ask, "picture of the account", avatar, "/avatars/{}")?
+    cap_ask_picture(mut ask, "picture of the account", avatar, if ask.side.live { CAP_AVATAR } else { "/avatars/{}" })?
 }

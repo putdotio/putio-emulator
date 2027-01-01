@@ -137,6 +137,24 @@ test "the fields of a form are in the call afterwards" {
     assert (c.form.get("parent_id") ?? "") == "101"
 }
 
+test "a complete upload comes into the history while it is on" {
+    let w = uphttp_world()
+    for (name, count) in [("Tide.bin", 1u64), ("Ebb.bin", 2), ("Flow.bin", 2)] {
+        w.account.history_enabled = name != "Flow.bin"
+        let c = uphttp_call("files.upload", "", [("content-type", UPHTTP_FORM)])
+        let state = UploadRequest {}
+        assert upload_begin(mut w, mut state, c) is .None
+        assert upload_piece(mut w, mut state, uphttp_form(name, "101", "abc")) is .None
+        assert upload_end(mut w, mut state, mut c).status == 200
+        assert w.transfers.history.events.len() == count
+    }
+    let c = Call {}
+    c.query.insert("per_page", "1")
+    let newest = history_list(w, c).body.to_str() ?? ""
+    for part in ["\"type\":\"upload\"", "\"file_name\":\"Ebb.bin\"", "\"file_size\":3"] { assert newest.contains(part) }
+    assert !newest.contains("transfer") && !newest.contains("source")
+}
+
 test "a form that makes no file keeps nothing" {
     let w = uphttp_world()
     let before = w.files.items.len()
@@ -336,6 +354,7 @@ test "a wrong offset does not disturb the upload on its way" {
     let done = upload_end(mut w, mut state, mut c)
     assert done.status == 204
     assert uphttp_has(w, uphttp_header(done, "putio-file-id"), "abcd")
+    assert w.transfers.history.events.len() == 1 && w.transfers.history.events[0].kind == HistoryKind.Upload
 }
 
 test "a request never gets the result of the one that replaced it" {
