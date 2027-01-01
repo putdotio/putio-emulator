@@ -391,8 +391,6 @@ test "only a reason of the comparison itself comes through, and only with its ex
     provide { LiveHost } {
         let folder = std.r#test.TempDir.with_prefix("putemu-live-")?
         defer std.r#test.TempDir.close_quiet(move folder)
-        let run = cap_run_new()?
-        defer cap_run_close(move run)
         let cases: Vec<(str, str)> = [
             ("echo 'compare: a reason' >&2; exit 2", "compare: a reason"),
             ("echo 'a live value' >&2; exit 2", LIVE_UNFINISHED),
@@ -403,11 +401,59 @@ test "only a reason of the comparison itself comes through, and only with its ex
             let one = cases[i].clone()
             let path = std.path.join(folder.path(), "compare-$i")
             cap_test_write_exec(path, "#!/bin/sh\ncat >/dev/null\n${one.0}\n")?
-            let reason = try { let _ = live_compare(run, path, "{}", "{}")?; "a report" } catch {
+            let reason = try { let _ = live_compare(path, "{}", "{}")?; "a report" } catch {
                 Failed { message } => message.clone(),
             }
             assert reason == one.1
         }
+    }
+}
+
+test "a comparison that says too much or never ends is stopped" {
+    provide { LiveHost } {
+        let folder = std.r#test.TempDir.with_prefix("putemu-live-")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        // More than a pipe holds, so a program that does not read it blocks the writer.
+        let large = "\"${"x".repeat(1_000_000)}\""
+        let cases: Vec<(str, u64)> = [
+            ("exec /usr/bin/yes", 20_000_000_000), ("exec /usr/bin/yes >&2", 20_000_000_000),
+            ("exec /bin/sleep 60", 200_000_000), ("exec >&- 2>&-; exec /bin/sleep 60", 200_000_000),
+        ]
+        for i in 0..cases.len() {
+            let path = std.path.join(folder.path(), "compare-$i")
+            cap_test_write_exec(path, "#!/bin/sh\n${cases[i].0}\n")?
+            let start = std.sys.Clock.now()
+            let reason = try { let _ = live_compare(path, large, "{}", cases[i].1)?; "a report" } catch {
+                Failed { message } => message.clone(),
+            }
+            assert reason == LIVE_UNFINISHED
+            assert std.sys.Clock.now() - start < 10_000_000_000
+        }
+        let path = std.path.join(folder.path(), "echo")
+        cap_test_write_exec(path, "#!/bin/sh\nexec /bin/cat\n")?
+        let (code, report) = live_compare(path, large, "{}")?
+        assert code == 0
+        assert report == "[$large,{}]"
+    }
+}
+
+test "a signal also ends the comparison itself" {
+    provide { LiveHost } {
+        let folder = std.r#test.TempDir.with_prefix("putemu-live-")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = std.path.join(folder.path(), "compare")
+        cap_test_write_exec(path, "#!/bin/sh\nexec /bin/sleep 60\n")?
+        let start = std.sys.Clock.now()
+        let reason = scope {
+            let token = std.tasks.scope_token()
+            let worker = fork {
+                try { let _ = live_compare(path, "{}", "{}")?; "a report" } catch { Failed { message } => message.clone() }
+            }
+            token.cancel()
+            worker.join_ok()
+        }
+        assert reason == LIVE_UNFINISHED
+        assert std.sys.Clock.now() - start < 10_000_000_000
     }
 }
 
