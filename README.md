@@ -17,7 +17,7 @@ test a put.io client without an account or a network connection.
 ## Use it
 
 ```bash
-brew install putdotio/tap/putilator
+brew install putdotio/tap/putio-emulator
 putilator start
 ```
 
