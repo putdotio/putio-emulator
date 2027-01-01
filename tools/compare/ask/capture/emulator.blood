@@ -1,0 +1,217 @@
+/// Starts, asks and stops the emulators on this machine.
+namespace capture
+
+const CAP_LINES_NS: u64 = 10_000_000_000
+const CAP_START_NS: u64 = 10_000_000_000
+const CAP_STOP_NS: u64 = 3_000_000_000
+
+priv struct CapWorld {
+    pub folder: str
+    pub url: str
+    pub port: u16
+    pub token: str
+    child: std.sys.IoChild
+    temp: std.r#test.TempDir
+}
+
+priv fn cap_parse_started(text: str) -> (str, u16, str) fails { Failed } {
+    let c = std.json.Cursor.new(text)
+    let url = try { c.field("url")?.as_str()? } catch {
+        std.json.Bad { .. } => fail Failed { message: "putilator did not start" },
+    }
+    let token = try { c.field("token")?.as_str()? } catch {
+        std.json.Bad { .. } => fail Failed { message: "putilator names no token" },
+    }
+    let prefix = "http://127.0.0.1:"
+    if !url.starts_with(prefix) { fail Failed { message: "putilator names a host that is not this machine" } }
+    let digits = url[prefix.len()..url.len()].clone()
+    if digits.is_empty() { fail Failed { message: "putilator names a host that is not this machine" } }
+    for i in 0..digits.len() {
+        let b = digits.byte(i)
+        if b < '0' || b > '9' { fail Failed { message: "putilator names a host that is not this machine" } }
+    }
+    let port = try {
+        std.num.parse_u16(digits)?
+    } catch {
+        std.Malformed { .. } => fail Failed { message: "putilator names a host that is not this machine" },
+        std.Overflow { .. } => fail Failed { message: "putilator names a host that is not this machine" },
+    }
+    if token.is_empty() { fail Failed { message: "putilator names no token" } }
+    (url, port, token)
+}
+
+priv fn cap_stop_raw(move child: std.sys.IoChild) needs { std.sys.Process } {
+    let running = child
+    let pid = running.pid()
+    if pid != 0 {
+        let _ = try {
+            std.sys.Process.kill(pid.to_u64(), std.os.SIGTERM)?
+            true
+        } catch {
+            std.os.Errno { .. } => false,
+        }
+        let waited = try {
+            running.wait_within(CAP_STOP_NS)?
+        } catch {
+            std.sys.IoError { .. } => .None,
+        }
+        if waited is .None {
+            running.abort()
+        } else {
+            let _ = try {
+                running.close_exit()?
+            } catch {
+                std.sys.IoError { .. } => std.sys.Exit.Unknown,
+            }
+        }
+    } else {
+        running.abort()
+    }
+}
+
+/// Starts one emulator with a private home, no caller variables and no stdout pipe to block it.
+/// `root` is the folder for temporary files.
+priv fn cap_start(program: str, root: str) -> CapWorld
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Failed } {
+    if !std.path.OsPath.is_absolute(std.path.OsPath.from_str(program)) {
+        fail Failed { message: "the path of putilator must be absolute" }
+    }
+    let stat = try {
+        std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(program))?
+    } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "cannot read putilator: $kind" },
+    }
+    if !(stat.kind is .File) {
+        fail Failed { message: "putilator is not a file" }
+    }
+    let temp = try {
+        std.r#test.TempDir.new_in(root, "putilator-capture-")?
+    } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "cannot make a temporary directory: $kind" },
+    }
+    let folder = temp.path()
+    let log_path = std.path.join(folder, "start.log")
+    let cmd = std.sys.command(program)
+    std.sys.arg(mut cmd, "--json")
+    std.sys.arg(mut cmd, "--port")
+    std.sys.arg(mut cmd, "0")
+    std.sys.arg(mut cmd, "start")
+    std.sys.in_dir(mut cmd, folder)
+    cmd.env = .Some(["HOME=$folder", "XDG_CACHE_HOME=$folder/cache", "TMPDIR=$folder"])
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    options.stdout = .File { path: log_path.clone(), append: false }
+    options.stderr = .Null
+    let child = try {
+        std.sys.spawn_io(cmd, options)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            std.r#test.TempDir.close_quiet(move temp)
+            fail Failed { message: "cannot start putilator: $kind" }
+        },
+    }
+    let line_result: Result<str, Failed> = try {
+        let end = std.sys.Clock.now() + CAP_START_NS
+        let found = ""
+        loop {
+            let text: Option<str> = if std.sys.Fs.exists(log_path) ?? false {
+                try { Option.Some(std.sys.Fs.read_text(log_path)?) } catch {
+                    std.sys.IoError { .. } => Option.None,
+                    std.Malformed { .. } => Option.None,
+                }
+            } else {
+                Option.None
+            }
+            if text is .Some(part) {
+                if part.contains("\n") {
+                    let at = part.find("\n") ?? 0
+                    found = part[0..at].clone()
+                    break
+                }
+            }
+            let exited: Option<std.sys.Exit> = try { child.try_wait()? } catch {
+                std.sys.IoError { .. } => Option.None,
+            }
+            if exited is .Some(_) {
+                fail Failed { message: "putilator did not start" }
+            }
+            if std.sys.Clock.now() >= end {
+                fail Failed { message: "the start of putilator took more than ${CAP_START_NS / 1_000_000} ms" }
+            }
+            std.sys.Clock.sleep(std.time.millis(5))
+        }
+        .Ok(found.trim())
+    } catch {
+        Failed { message } => .Err(Failed { message: message.clone() }),
+    }
+    let line = match line_result {
+        .Ok(value) => value,
+        .Err(error) => {
+            cap_stop_raw(move child)
+            std.r#test.TempDir.close_quiet(move temp)
+            fail error
+        },
+    }
+    let parsed_result: Result<(str, u16, str), Failed> = try {
+        .Ok(cap_parse_started(line)?)
+    } catch {
+        Failed { message } => .Err(Failed { message: message.clone() }),
+    }
+    let (url, port, token) = match parsed_result {
+        .Ok(values) => values,
+        .Err(error) => {
+            cap_stop_raw(move child)
+            std.r#test.TempDir.close_quiet(move temp)
+            fail error
+        },
+    }
+    CapWorld { folder, url, port, token, child, temp }
+}
+
+priv fn cap_stop(move world: CapWorld) needs { std.sys.Process, std.sys.Fs } {
+    let child = world.child
+    let temp = world.temp
+    cap_stop_raw(move child)
+    std.r#test.TempDir.close_quiet(move temp)
+}
+
+priv fn cap_side_open(world: CapWorld) -> CapSide needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let side = CapSide { base: world.url.clone(), port: world.port, token: world.token.clone() }
+    cap_side_enter(mut side)?
+    side
+}
+
+priv fn cap_lines(binary: str, folder: str, port: u16, name: str) -> Vec<str> needs { std.sys.Process } fails { Failed } {
+    let cmd = std.sys.command(binary)
+    std.sys.arg(mut cmd, "--json")
+    std.sys.arg(mut cmd, "--port")
+    std.sys.arg(mut cmd, "$port")
+    std.sys.arg(mut cmd, name)
+    std.sys.in_dir(mut cmd, folder)
+    cmd.env = .Some(["HOME=$folder", "XDG_CACHE_HOME=$folder/cache", "TMPDIR=$folder"])
+    std.sys.timeout(mut cmd, CAP_LINES_NS)
+    let output = try {
+        std.sys.Process.run(cmd)?
+    } catch {
+        std.sys.IoError { .. } => fail Failed { message: "the $name command did not finish" },
+        std.sys.Nonzero { .. } => fail Failed { message: "the $name command failed" },
+    }
+    if output.stdout.len() > CAP_REPLY_LIMIT { fail Failed { message: "the $name output is too large" } }
+    let lines: Vec<str> = []
+    for line in output.stdout.split("\n") {
+        if line.is_empty() { continue }
+        let value = match cap_parse_json(line) {
+            .Ok(value) => value,
+            .Err(_) => fail Failed { message: "a line of $name is not JSON" },
+        }
+        lines.push(value.encode())
+    }
+    lines
+}
+
+priv fn cap_try_start(program: str, root: str) -> Result<CapWorld, Failed>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    try { .Ok(cap_start(program, root)?) } catch {
+        Failed { message } => .Err(Failed { message: message.clone() }),
+    }
+}

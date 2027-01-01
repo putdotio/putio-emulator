@@ -1,0 +1,13 @@
+namespace capture
+
+priv fn cap_area_auth(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let _ = cap_ask_get(mut ask, "validate", "/v2/oauth2/validate")?
+    let bad_names = ["a wrong", "no"]
+    let bad_tokens: [CapToken; 2] = [.Wrong, .None]
+    for i in 0..2 {
+        let _ = cap_ask_send(mut ask, "validate with ${bad_names[i]} token", "GET", "/v2/oauth2/validate", bad_tokens[i], [], .None)?
+    }
+    for path in ["grants/", "grants", "clients/", "clients", "apps/popular"] {
+        let _ = cap_ask_get(mut ask, "oauth ${path}", "/v2/oauth/${path}")?
+    }
+}

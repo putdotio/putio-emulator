@@ -1,0 +1,149 @@
+/// What the areas share: how to ask a question, and the order of the areas.
+namespace capture
+
+const CAP_FLAG_VALUES: [str; 7] = ["1", "true", "True", "yes", "0", "false", ""]
+
+const CAP_AREAS: [str; 10] = [
+    "auth", "account", "files", "playback", "organize", "uploads", "transfers", "trash", "history", "sharing",
+]
+
+priv struct CapAsked {
+    pub question: str
+    pub method: str
+    pub path: str
+    pub form: str
+    pub answer: CapReply
+}
+
+priv struct CapAsk {
+    pub side: CapSide
+    pub operations: Vec<str>
+    pub asked: Vec<CapAsked>
+}
+
+priv fn cap_long_text() -> str {
+    let out = ""
+    for _ in 0..300 { out.push("x") }
+    out
+}
+
+priv fn cap_last_segment(path: str) -> str {
+    let at: Option<u64> = .None
+    for i in 0..path.len() {
+        if path.byte(i) == '/' { at = .Some(i) }
+    }
+    match at {
+        .Some(index) => path[index + 1..path.len()].clone(),
+        .None => path.clone(),
+    }
+}
+
+priv fn cap_ask_add(mut ask: CapAsk, question: str, method: str, move answer: CapReply, path: str, form: str) -> CapReply {
+    let copy = answer.clone()
+    ask.asked.push(CapAsked {
+        question: question.clone(),
+        method: method.clone(),
+        path: path.clone(),
+        form: form.clone(),
+        answer,
+    })
+    copy
+}
+
+priv fn cap_ask_send(
+    mut ask: CapAsk,
+    question: str,
+    method: str,
+    path: str,
+    token: CapToken,
+    headers: Vec<(str, str)>,
+    body: CapBody,
+) -> CapReply needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let answer = cap_side_send(mut ask.side, method, path, token, headers, body)?
+    cap_ask_add(mut ask, question, method, move answer, path, "")
+}
+
+priv fn cap_ask_get(mut ask: CapAsk, question: str, path: str) -> CapReply needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    cap_ask_send(mut ask, question, "GET", path, .Account, [], .None)?
+}
+
+priv fn cap_ask_post(mut ask: CapAsk, question: str, path: str, form: str) -> CapReply needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let answer = cap_side_send(mut ask.side, "POST", path, .Account, [], .Form(form.clone()))?
+    cap_ask_add(mut ask, question, "POST", move answer, path, form)
+}
+
+priv fn cap_ask_create(mut ask: CapAsk, question: str, parent: u64, path: str) -> u64 needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let name = cap_last_segment(path)
+    let answer = cap_ask_post(mut ask, question, CAP_CREATE_FOLDER, "name=$name&parent_id=$parent")?
+    let id = cap_file_id(answer)?
+    cap_side_name(mut ask.side, id, path)
+    id
+}
+
+priv fn cap_ask_scratch(mut ask: CapAsk, question: str) -> u64 needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let root = match ask.side.root {
+        .Some(value) => value,
+        .None => fail Failed { message: "there is no folder to work in" },
+    }
+    cap_ask_create(mut ask, question, root, CAP_SCRATCH)?
+}
+
+priv fn cap_next_second() needs { std.sys.Clock } {
+    std.sys.Clock.sleep(std.time.millis(1100))
+}
+
+priv fn cap_ask_values(ask: CapAsk, operation: str, option: str) -> Vec<str> fails { Failed } {
+    for line in ask.operations {
+        let value = match cap_parse_json(line) {
+            .Ok(value) => value,
+            .Err(_) => continue,
+        }
+        let name = cap_value_str(value, "name") ?? ""
+        if name != operation { continue }
+        let kind: Option<std.json.Value> = .None
+        if value.get_view("query") is .Some(query) {
+            if query.get_view(option) is .Some(found) { kind = .Some(found.to_owned()) }
+        }
+        if kind is .None {
+            if value.get_view("form") is .Some(form) {
+                if form.get_view(option) is .Some(found) { kind = .Some(found.to_owned()) }
+            }
+        }
+        let .Some(chosen) = kind else { fail Failed { message: "the option has no list of values" } }
+        let .Some(values) = chosen.get_view("one_of") else { fail Failed { message: "the option has no list of values" } }
+        if !values.is_array() || values.len() == 0 { fail Failed { message: "the option has no list of values" } }
+        let out: Vec<str> = []
+        for i in 0..values.len() {
+            let .Some(item) = values.at_view(i) else { continue }
+            match item.as_str() {
+                .Some(text) => out.push(text),
+                .None => fail Failed { message: "the option has no list of values" },
+            }
+        }
+        return out
+    }
+    fail Failed { message: "the option has no list of values" }
+}
+
+priv fn cap_list(id: u64) -> str { "/v2/files/list?parent_id=$id" }
+
+priv fn cap_file(id: u64, rest: str) -> str { "/v2/files/$id/$rest" }
+
+priv fn cap_journey(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    cap_make_missing(mut ask)?
+    for area in CAP_AREAS {
+        match area {
+            "auth" => cap_area_auth(mut ask)?,
+            "account" => cap_area_account(mut ask)?,
+            "files" => cap_area_files(mut ask)?,
+            "playback" => cap_area_playback(mut ask)?,
+            "organize" => cap_area_organize(mut ask)?,
+            "uploads" => cap_area_uploads(mut ask)?,
+            "transfers" => cap_area_transfers(mut ask)?,
+            "trash" => cap_area_trash(mut ask)?,
+            "history" => cap_area_history(mut ask)?,
+            "sharing" => cap_area_sharing(mut ask)?,
+            _ => fail Failed { message: "an area is not known" },
+        }
+    }
+}

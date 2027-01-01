@@ -1,0 +1,332 @@
+/// One side of the comparison: its account, and the only function that sends it a request.
+namespace capture
+
+const CAP_ORIGIN: str = "http://127.0.0.1:4330"
+const CAP_BOUNDARY: str = "putilator-fixture-boundary"
+const CAP_PART_TYPE: str = "application/offset+octet-stream"
+const CAP_DEADLINE_NS: u64 = 60_000_000_000
+const CAP_REPLY_LIMIT: u64 = 33_554_432
+
+pub struct CapReply {
+    pub status: u64
+    pub headers: Map<str, str>
+    pub body: Vec<u8>
+}
+
+priv struct CapSide {
+    /// This side is put.io itself. Only `cap_live_side` sets it.
+    pub live: bool = false
+    pub base: str
+    pub port: u16
+    pub token: str
+    pub download_token: str = ""
+    pub username: str = ""
+    pub root: Option<u64> = .None
+    pub names: Vec<(u64, str)> = []
+    pub trashed: Vec<u64> = []
+    pub gone: Vec<u64> = []
+    pub begun: Vec<str> = []
+}
+
+@derive(Copy) priv enum CapToken { Account, Download, None, Wrong }
+
+priv enum CapBody {
+    None
+    Form(str)
+    Upload { parent: u64, name: str, content: Vec<u8> }
+    Begin { parent: u64, name: str, length: u64 }
+    Rest { offset: u64, content: Vec<u8> }
+}
+
+priv fn cap_add_str(mut xs: Vec<str>, value: str) {
+    if !cap_contains_str(xs, value) { xs.push(value.clone()) }
+}
+
+priv fn cap_http_request(
+    port: u16,
+    method: str,
+    path: str,
+    headers: Vec<(str, str)>,
+    body: [u8],
+) -> CapReply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let patience = std.os.Timespec { sec: 10, nsec: 0 }
+    let fd = try {
+        std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .Some(patience))?
+    } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "cannot connect to 127.0.0.1:$port: $kind" },
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("$method $path HTTP/1.1\r\n")
+    out.push_str("Host: 127.0.0.1:$port\r\n")
+    out.push_str("Connection: close\r\n")
+    for pair in headers {
+        out.push_str("${pair.0}: ${pair.1}\r\n")
+    }
+    if body.len() > 0 || method == "POST" || method == "PATCH" {
+        out.push_str("Content-Length: ${body.len()}\r\n")
+    }
+    out.push_str("\r\n")
+    out.push_bytes(body)
+    let failed: Option<Failed> = try {
+        std.sys.Net.send(fd, out.view_of())?
+        std.sys.Net.set_nonblocking(fd, true)?
+        Option.None
+    } catch {
+        std.sys.IoError { kind, .. } => Option.Some(Failed { message: "sending a request: $kind" }),
+    }
+    if failed is .Some(error) {
+        std.sys.Net.close_quiet(move fd)
+        fail error
+    }
+    let reply = std.bytes.Bytes.new()
+    let end = std.sys.Clock.now() + CAP_DEADLINE_NS
+    let read_failed: Option<Failed> = try {
+        while true {
+            let got: Option<u64> = try {
+                Option.Some(std.sys.Net.recv_upto(fd, mut reply, 65_536)?)
+            } catch {
+                std.sys.IoError { kind: std.sys.IoKind.WouldBlock, .. } => Option.None,
+                std.sys.IoError { .. } => fail Failed { message: "$method request did not finish" },
+            }
+            match got {
+                .Some(0) => break,
+                .Some(_) => {
+                    if reply.len() > CAP_REPLY_LIMIT {
+                        fail Failed { message: "the reply is too large" }
+                    }
+                },
+                .None => {
+                    if std.sys.Clock.now() >= end {
+                        fail Failed { message: "$method request did not finish" }
+                    }
+                    std.sys.Clock.sleep(std.time.nanos(250_000))
+                },
+            }
+        }
+        Option.None
+    } catch {
+        Failed { message } => Option.Some(Failed { message: message.clone() }),
+    }
+    std.sys.Net.close_quiet(move fd)
+    if read_failed is .Some(error) { fail error }
+    cap_parse_reply(method, reply)?
+}
+
+priv fn cap_parse_reply(method: str, data: std.bytes.Bytes) -> CapReply fails { Failed } {
+    let raw = data.view_of()
+    if raw.len() < 4 { fail Failed { message: "the emulator sent no whole reply header" } }
+    let header_end: Option<u64> = .None
+    for i in 0..raw.len() - 3 {
+        if raw[i] == '\r' && raw[i + 1] == '\n' && raw[i + 2] == '\r' && raw[i + 3] == '\n' {
+            header_end = .Some(i)
+            break
+        }
+    }
+    let end = match header_end {
+        .Some(value) => value,
+        .None => fail Failed { message: "the emulator sent no whole reply header" },
+    }
+    let head = try {
+        std.text.from_utf8_slice(raw[0..end])?
+    } catch {
+        std.Malformed { .. } => fail Failed { message: "the reply header is not UTF-8" },
+    }
+    let lines = head.split("\r\n")
+    if lines.len() == 0 { fail Failed { message: "the reply has no status line" } }
+    let status_parts = lines[0].split(" ")
+    if status_parts.len() < 2 { fail Failed { message: "the reply has no status code" } }
+    let status = try {
+        std.num.parse_u64(status_parts[1])?
+    } catch {
+        std.Malformed { .. } => fail Failed { message: "the reply status is malformed" },
+        std.Overflow { .. } => fail Failed { message: "the reply status is too large" },
+    }
+    let headers: Map<str, str> = Map.new()
+    for i in 1..lines.len() {
+        let line = lines[i]
+        if line.is_empty() { continue }
+        let colon = line.find(":") ?? { fail Failed { message: "the reply has a header without a colon" } }
+        let name = std.text.ascii_lower_str(line[0..colon].clone())
+        let value = line[colon + 1..line.len()].trim()
+        headers.insert(move name, move value)
+    }
+    let body = std.bytes.Bytes.new()
+    body.push_bytes(raw[end + 4..raw.len()])
+    // The length in a HEAD reply is that of the body it leaves out.
+    if method != "HEAD" && headers.lookup("content-length") is .Some(text) {
+        if text != "${body.len()}" { fail Failed { message: "$method request did not finish" } }
+    }
+    CapReply { status, headers, body: body.into_vec() }
+}
+
+priv fn cap_side_name(mut side: CapSide, id: u64, name: str) {
+    for i in 0..side.names.len() {
+        if side.names[i].0 == id {
+            side.names[i].1 = name.clone()
+            return
+        }
+    }
+    side.names.push((id, name.clone()))
+}
+
+priv fn cap_side_id(side: CapSide, name: str) -> u64 fails { Failed } {
+    let found = false
+    let best: u64 = 0
+    for pair in side.names {
+        if pair.1 == name {
+            if !found || pair.0 < best {
+                best = pair.0
+                found = true
+            }
+        }
+    }
+    if !found { fail Failed { message: "there is no $name" } }
+    best
+}
+
+priv fn cap_side_upload(mut side: CapSide, parent: u64, name: str, content: Vec<u8>) -> CapReply needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let url = "${cap_upload_base(side)}${CAP_UPLOAD}"
+    cap_side_send(mut side, "POST", url, .Account, [], .Upload { parent, name: name.clone(), content: content.clone() })?
+}
+
+priv fn cap_side_post(mut side: CapSide, path: str, form: str) -> CapReply needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    cap_side_send(mut side, "POST", path, .Account, [], .Form(form.clone()))?
+}
+
+priv fn cap_side_get(mut side: CapSide, path: str) -> CapReply needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    cap_side_send(mut side, "GET", path, .Account, [], .None)?
+}
+
+priv fn cap_side_json(mut side: CapSide, path: str) -> std.json.Value needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let reply = cap_side_get(mut side, path)?
+    cap_answer_json(reply)?
+}
+
+priv fn cap_body_begin(body: CapBody) -> bool {
+    match body {
+        .Begin { .. } => true,
+        _ => false,
+    }
+}
+
+/// put.io takes uploads on another host.
+priv fn cap_upload_base(side: CapSide) -> str {
+    if side.live { PUT_IO_UPLOADS } else { side.base.clone() }
+}
+
+priv fn cap_side_send(
+    mut side: CapSide,
+    method: str,
+    path: str,
+    token: CapToken,
+    headers: Vec<(str, str)>,
+    body: CapBody,
+) -> CapReply needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let url = if path.starts_with("http") { path.clone() } else { "${side.base}${path}" }
+    let rule = cap_check(side.live, side.base, method, url)?
+    if !side.live && cap_local_host(side.base) is .None {
+        fail Failed { message: "only an emulator on this machine gets a request" }
+    }
+    let changed = cap_guard(mut side, rule, url, body)?
+    let for_good = cap_contains_str(std.text.replace(url, "?", "&").split("&"), "skip_trash=true")
+    let value: Option<str> = match token {
+        .Account => .Some(side.token.clone()),
+        .Download => if side.download_token.is_empty() { .None } else { .Some(side.download_token.clone()) },
+        .None => .None,
+        .Wrong => .Some("nope"),
+    }
+    if value is .Some(_) && !cap_takes_token(side, url)? {
+        fail Failed { message: "${method} ${rule.shape} was refused: this host does not get a token" }
+    }
+    let all: Vec<(str, str)> = [("origin", CAP_ORIGIN)]
+    for pair in headers {
+        cap_set_header(mut all, pair.0, pair.1)
+    }
+    let request_url = url.clone()
+    let bytes: Vec<u8> = Vec.new<u8>()
+    let is_begin = cap_body_begin(body)
+    if rule.effect is .Continues || is_begin {
+        cap_set_header(mut all, "tus-resumable", "1.0.0")
+        if value is .Some(secret) { cap_set_header(mut all, "authorization", "token $secret") }
+    } else if value is .Some(secret) {
+        request_url = if request_url.contains("?") { "${request_url}&oauth_token=$secret" } else { "${request_url}?oauth_token=$secret" }
+    }
+    match body {
+        .None => {},
+        .Form(form) => {
+            cap_set_header(mut all, "content-type", "application/x-www-form-urlencoded")
+            bytes = std.bytes.of_str(form)
+        },
+        .Upload { parent, name, content } => {
+            cap_set_header(mut all, "content-type", "multipart/form-data; boundary=${CAP_BOUNDARY}")
+            bytes = cap_multipart(parent, name, content)
+        },
+        .Begin { parent, name, length } => {
+            cap_set_header(mut all, "upload-length", "$length")
+            cap_set_header(mut all, "upload-metadata", "name ${cap_base64_text(name)},parent_id ${cap_base64_text("$parent")},type ${cap_base64_text("video/mp4")}")
+        },
+        .Rest { offset, content } => {
+            cap_set_header(mut all, "content-type", CAP_PART_TYPE)
+            cap_set_header(mut all, "upload-offset", "$offset")
+            bytes = content.clone()
+        },
+    }
+    let (origin, req_path, query) = cap_split_url(request_url)?
+    let request_path = if query.is_empty() { req_path } else { "${req_path}?${query}" }
+    let answer = if side.live {
+        let .Some(host) = put_io_host(origin) else { fail Failed { message: "only put.io gets a request of this side" } }
+        if std.tasks.scope_cancelled() { fail Failed { message: "a signal stopped it" } }
+        if bytes.len() > 0 || method == "POST" || method == "PATCH" { cap_set_header(mut all, "content-length", "${bytes.len()}") }
+        PutIo.request(method, host, request_path, all, bytes.view_of())?
+    } else {
+        cap_http_request(side.port, method, request_path, all, bytes.view_of())?
+    }
+    if is_begin && answer.status == 201 && cap_header(answer, "location") is .Some(location) {
+        cap_add_str(mut side.begun, location)
+    }
+    if answer.status == 200 {
+        cap_remember(mut side, rule.shape, for_good, changed)
+    }
+    answer
+}
+
+priv fn cap_set_header(mut headers: Vec<(str, str)>, name: str, value: str) {
+    for i in 0..headers.len() {
+        if headers[i].0 == name {
+            headers[i].1 = value.clone()
+            return
+        }
+    }
+    headers.push((name.clone(), value.clone()))
+}
+
+priv fn cap_base64_text(text: str) -> str {
+    std.enc.base64_str(std.bytes.of_str(text).view_of(), .Standard)
+}
+
+priv fn cap_multipart(parent: u64, name: str, content: Vec<u8>) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    out.push_str("--${CAP_BOUNDARY}\r\nContent-Disposition: form-data; name=\"parent_id\"\r\n\r\n$parent\r\n")
+    out.push_str("--${CAP_BOUNDARY}\r\nContent-Disposition: form-data; name=\"filename\"\r\n\r\n$name\r\n")
+    out.push_str("--${CAP_BOUNDARY}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"$name\"\r\nContent-Type: application/octet-stream\r\n\r\n")
+    out.push_bytes(content.view_of())
+    out.push_str("\r\n--${CAP_BOUNDARY}--\r\n")
+    out.into_vec()
+}
+
+/// Asks who the account is.
+priv fn cap_side_enter(mut side: CapSide) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let reply = cap_side_send(mut side, "GET", "/v2/account/info?download_token=1", .Account, [], .None)?
+    let answer = cap_answer_json(reply)?
+    let .Some(info) = answer.get_view("info") else { fail Failed { message: "the account has no download_token" } }
+    let .Some(download) = cap_value_str(info, "download_token") else {
+        fail Failed { message: "the account has no download_token" }
+    }
+    let .Some(username) = cap_value_str(info, "username") else {
+        fail Failed { message: "the account has no username" }
+    }
+    if download.is_empty() { fail Failed { message: "the account has no download_token" } }
+    if username.is_empty() { fail Failed { message: "the account has no username" } }
+    side.download_token = download
+    side.username = username
+}

@@ -1,0 +1,250 @@
+/// The folder of this program: the copies of the sample files, and the names of the files in it.
+namespace capture
+
+const CAP_SCRATCH: str = "Scratch"
+const CAP_MISSING: str = "Missing"
+
+priv struct CapFileRef {
+    pub id: u64
+    pub name: str
+    pub kind: str
+    pub crc32: str
+    pub parent_id: u64
+}
+
+priv struct CapTreeEntry {
+    path: str
+    file: CapFileRef
+}
+
+priv struct CapContent {
+    path: str
+    crc32: Option<str>
+}
+
+priv fn cap_children(mut side: CapSide, folder: u64) -> Vec<CapFileRef> needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let list = cap_side_json(mut side, "/v2/files/list?parent_id=$folder&per_page=1000")?
+    if list.get_view("cursor") is .Some(cursor) {
+        if !cursor.is_null() { fail Failed { message: "the folder has more than one page" } }
+    }
+    let .Some(files) = list.get_view("files") else { fail Failed { message: "no file list" } }
+    if !files.is_array() { fail Failed { message: "no file list" } }
+    let out: Vec<CapFileRef> = []
+    for i in 0..files.len() {
+        let .Some(file) = files.at_view(i) else { continue }
+        let .Some(name) = cap_value_str(file, "name") else { fail Failed { message: "file without a name" } }
+        let .Some(id) = cap_value_u64(file, "id") else { fail Failed { message: "file without an id" } }
+        if id == 0 || id > CAP_MAX_SAFE_INTEGER { fail Failed { message: "file without an id" } }
+        let kind = cap_value_str(file, "file_type") ?? ""
+        let crc = cap_value_str(file, "crc32") ?? ""
+        let parent_id = cap_value_u64(file, "parent_id") ?? 0
+        out.push(CapFileRef { id, name, kind, crc32: crc, parent_id })
+    }
+    out
+}
+
+priv fn cap_tree(mut side: CapSide, folder: u64, start: str) -> Vec<CapTreeEntry> needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let files = cap_children(mut side, folder)?
+    let out: Vec<CapTreeEntry> = []
+    for file in files {
+        let path = "${start}${file.name}"
+        out.push(CapTreeEntry { path: path.clone(), file: file.clone() })
+        if file.kind == "FOLDER" {
+            let below = cap_tree(mut side, file.id, "${path}/")?
+            for one in below { out.push(one.clone()) }
+        }
+    }
+    out
+}
+
+priv fn cap_name_files(mut side: CapSide, folder: u64) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    side.root = .Some(folder)
+    let entries = cap_tree(mut side, folder, "")?
+    for entry in entries {
+        cap_side_name(mut side, entry.file.id, entry.path)
+    }
+}
+
+priv fn cap_create_folder(mut side: CapSide, parent: u64, name: str) -> u64 needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let form = "name=${std.text.replace(name, " ", "+")}&parent_id=$parent"
+    let reply = cap_side_post(mut side, CAP_CREATE_FOLDER, form)?
+    cap_file_id(reply)?
+}
+
+priv fn cap_contents(entries: Vec<CapTreeEntry>) -> Vec<CapContent> {
+    let out: Vec<CapContent> = []
+    for entry in entries {
+        let crc: Option<str> = if entry.file.kind == "FOLDER" { Option.None } else { Option.Some(entry.file.crc32.clone()) }
+        out.push(CapContent { path: entry.path.clone(), crc32: crc })
+    }
+    out
+}
+
+priv fn cap_opt_str_same(a: Option<str>, b: Option<str>) -> bool {
+    match a {
+        .None => b is .None,
+        .Some(left) => match b {
+            .Some(right) => left == right,
+            .None => false,
+        },
+    }
+}
+
+priv fn cap_is_scratch(file: CapContent, made: Vec<CapContent>) -> bool {
+    if !(file.path == CAP_SCRATCH || file.path.starts_with("${CAP_SCRATCH}/")) { return false }
+    if file.crc32 is .None { return true }
+    for one in made {
+        if cap_opt_str_same(one.crc32, file.crc32) { return true }
+    }
+    false
+}
+
+priv fn cap_strangers(found: Vec<CapContent>, made: Vec<CapContent>) -> u64 {
+    let paths: Vec<str> = []
+    let count: u64 = 0
+    for file in found {
+        let is_known = for one in made {
+            if one.path == file.path && cap_opt_str_same(one.crc32, file.crc32) { break true }
+        } else { false }
+        if !is_known && cap_is_scratch(file, made) { is_known = true }
+        let is_second = is_known && cap_contains_str(paths, file.path)
+        if is_known { paths.push(file.path.clone()) }
+        if !is_known || is_second { count += 1 }
+    }
+    count
+}
+
+priv fn cap_check_copy(mut from: CapSide, mut to: CapSide, root: u64) -> Vec<u64> needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let found = cap_tree(mut to, root, "")?
+    let source = cap_tree(mut from, 0, "")?
+    let count = cap_strangers(cap_contents(found), cap_contents(source))
+    if count > 0 {
+        fail Failed { message: "${CAP_FOLDER} holds $count files that this command did not make. Nothing was changed" }
+    }
+    let checked: Vec<u64> = []
+    for entry in found { checked.push(entry.file.id) }
+    checked
+}
+
+priv fn cap_only_checked(file: CapFileRef, checked: [u64]) fails { Failed } {
+    if !cap_contains_u64_slice(checked, file.id) {
+        fail Failed { message: "a new file appeared in ${CAP_FOLDER}. The copy stopped" }
+    }
+}
+
+priv fn cap_present_get(present: Vec<(str, CapFileRef)>, name: str) -> Option<CapFileRef> {
+    for pair in present {
+        if pair.0 == name { return .Some(pair.1.clone()) }
+    }
+    .None
+}
+
+priv fn cap_present_delete(mut present: Vec<(str, CapFileRef)>, name: str) {
+    for i in 0..present.len() {
+        if present[i].0 == name {
+            let _ = present.try_remove(i)
+            return
+        }
+    }
+}
+
+priv fn cap_present_set(mut present: Vec<(str, CapFileRef)>, name: str, file: CapFileRef) {
+    for i in 0..present.len() {
+        if present[i].0 == name {
+            present[i].1 = file.clone()
+            return
+        }
+    }
+    present.push((name.clone(), file.clone()))
+}
+
+priv fn cap_remove(mut side: CapSide, file: CapFileRef, checked: [u64]) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    cap_only_checked(file, checked)?
+    if file.kind == "FOLDER" {
+        let below = cap_tree(mut side, file.id, "")?
+        for one in below { cap_only_checked(one.file, checked)? }
+    }
+    let reply = cap_side_post(mut side, CAP_FOR_GOOD, "file_ids=${file.id}")?
+    let _ = cap_answer_json(reply)?
+}
+
+priv fn cap_copy_folder(
+    mut from: CapSide,
+    mut to: CapSide,
+    source: u64,
+    target: u64,
+    checked: [u64],
+) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let present: Vec<(str, CapFileRef)> = []
+    for file in cap_children(mut to, target)? {
+        cap_only_checked(file, checked)?
+        cap_present_set(mut present, file.name, file)
+    }
+    let sorted = cap_side_post(mut to, "/v2/files/set-sort-by", "file_id=$target&sort_by=NAME_ASC")?
+    let _ = cap_answer_json(sorted)?
+    for file in cap_children(mut from, source)? {
+        let name = file.name.clone()
+        let old = cap_present_get(present, name)
+        cap_present_delete(mut present, name)
+        if file.kind == "FOLDER" {
+            let folder = match old {
+                .Some(one) => one.id,
+                .None => cap_create_folder(mut to, target, name)?,
+            }
+            cap_copy_folder(mut from, mut to, file.id, folder, checked)?
+        } else {
+            let changed = match old {
+                .None => true,
+                .Some(one) => one.crc32 != file.crc32,
+            }
+            if changed {
+                if old is .Some(one) { cap_remove(mut to, one, checked)? }
+                let link_reply = cap_side_send(mut from, "GET", "/v2/files/${file.id}/stream", .Account, [], .None)?
+                let link = cap_answer_location(link_reply)?
+                let content = cap_side_send(mut from, "GET", link, .None, [], .None)?
+                if content.status != 200 { fail Failed { message: "a sample file has no content" } }
+                let uploaded = cap_side_upload(mut to, target, name, content.body)?
+                let _ = cap_answer_json(uploaded)?
+            }
+        }
+    }
+    for pair in present {
+        cap_remove(mut to, pair.1, checked)?
+    }
+}
+
+priv fn cap_copy_into(mut from: CapSide, mut to: CapSide, root: u64) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let checked = cap_check_copy(mut from, mut to, root)?
+    cap_copy_folder(mut from, mut to, 0, root, checked.view_of())?
+}
+
+priv fn cap_copy(mut from: CapSide, mut to: CapSide) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let children = cap_children(mut to, 0)?
+    let old: Option<CapFileRef> = .None
+    for file in children {
+        if file.name == CAP_FOLDER && file.kind == "FOLDER" {
+            old = .Some(file.clone())
+            break
+        }
+    }
+    let root = match old {
+        .Some(one) => one.id,
+        .None => cap_create_folder(mut to, 0, CAP_FOLDER)?,
+    }
+    to.root = .Some(root)
+    cap_copy_into(mut from, mut to, root)?
+    cap_name_files(mut to, root)?
+}
+
+priv fn cap_make_missing(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let root = match ask.side.root {
+        .Some(value) => value,
+        .None => fail Failed { message: "there is no folder to work in" },
+    }
+    let folder = cap_create_folder(mut ask.side, root, CAP_SCRATCH)?
+    let deleted = cap_side_post(mut ask.side, CAP_FOR_GOOD, "file_ids=$folder")?
+    let _ = cap_answer_json(deleted)?
+    let check = cap_side_send(mut ask.side, "GET", "/v2/files/$folder", .Account, [], .None)?
+    if check.status != 404 { fail Failed { message: "a deleted folder is still there" } }
+    cap_side_name(mut ask.side, folder, CAP_MISSING)
+}

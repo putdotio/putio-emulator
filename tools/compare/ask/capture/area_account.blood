@@ -1,0 +1,25 @@
+namespace capture
+
+priv fn cap_area_account(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let info = "/v2/account/info"
+    let bad_names = ["a wrong", "no"]
+    let bad_tokens: [CapToken; 2] = [.Wrong, .None]
+    for i in 0..2 {
+        let _ = cap_ask_send(mut ask, "account with ${bad_names[i]} token", "GET", info, bad_tokens[i], [], .None)?
+    }
+    let _ = cap_ask_get(mut ask, "account", info)?
+    for option in ["download_token", "features", "intercom", "pas", "profitwell", "push_token", "sharing"] {
+        for value in CAP_FLAG_VALUES {
+            let _ = cap_ask_get(mut ask, "account + ${option}=${value}", "${info}?${option}=${value}")?
+        }
+    }
+    let _ = cap_ask_get(mut ask, "account + platform", "${info}?platform=web")?
+    let _ = cap_ask_get(mut ask, "confirmations", "/v2/account/confirmation/list")?
+    let _ = cap_ask_get(mut ask, "confirmations + type", "/v2/account/confirmation/list?type=mail_change")?
+    let _ = cap_ask_get(mut ask, "routes", "/v2/tunnel/routes")?
+    let _ = cap_ask_get(mut ask, "RSS feeds", "/v2/rss/list")?
+    let _ = cap_ask_get(mut ask, "a config value", "/v2/config/autoplay_next_video")?
+    let _ = cap_ask_get(mut ask, "a missing config value", "/v2/config/putilator-missing")?
+    let _ = cap_ask_get(mut ask, "settings", "/v2/account/settings")?
+    let _ = cap_ask_get(mut ask, "config", "/v2/config")?
+}
