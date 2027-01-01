@@ -1,0 +1,32 @@
+namespace capture_cli
+
+pub const PUT_IO: str = "https://api.put.io"
+pub const PUT_IO_UPLOADS: str = "https://upload.put.io"
+
+/// The only way to put.io. This package cannot open a TLS connection, and its program provides
+/// `PutIo.Never`. Only the program in `../live` has another one.
+pub shareable service PutIo {
+    /// Sends one request over TLS and follows no redirect. An error never has the path: it can hold a token.
+    fn request(method: str, host: str, path: str, headers: Vec<(str, str)>, body: [u8]) -> CapReply fails { Failed }
+}
+
+pub layer PutIo.Never: PutIo {
+    fn request(method: str, host: str, path: str, headers: Vec<(str, str)>, body: [u8]) -> CapReply fails { Failed } {
+        fail Failed { message: "only an emulator on this machine gets a request" }
+    }
+}
+
+/// The host of an address of put.io. It has no port, no user name and no other scheme.
+pub fn put_io_host(origin: str) -> Option<str> {
+    if !origin.starts_with("https://") { return .None }
+    let host = origin[8..origin.len()].clone()
+    if !host.ends_with(".put.io") { return .None }
+    for label in host.split(".") {
+        if label.is_empty() || label.starts_with("-") || label.ends_with("-") { return .None }
+        for i in 0..label.len() {
+            let b = label.byte(i)
+            if !((b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-') { return .None }
+        }
+    }
+    .Some(host)
+}

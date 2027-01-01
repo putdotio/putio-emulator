@@ -102,6 +102,8 @@ pub struct CapAsked {
 }
 
 pub struct CapSide {
+    /// This side is put.io itself. Only `cap_live_side` sets it.
+    pub live: bool = false
     pub base: str
     pub port: u16
     pub token: str
@@ -488,9 +490,14 @@ priv fn cap_path_shape(path: str, rules: Vec<CapRule>) -> str {
     out
 }
 
-priv fn cap_check(base: str, method: str, url: str) -> CapRule fails { Failed } {
+/// Finds the rule of a request. Without `live` only the one emulator is allowed, so put.io is not.
+priv fn cap_check(live: bool, base: str, method: str, url: str) -> CapRule fails { Failed } {
     let (origin, path, _) = cap_split_url(url)?
-    if origin != base {
+    if live {
+        if base != PUT_IO || put_io_host(origin) is .None {
+            fail Failed { message: "$method goes to a host that is not put.io" }
+        }
+    } else if origin != base {
         fail Failed { message: "$method goes to a host that is not this putemu" }
     }
     let rules = cap_rules()
@@ -706,19 +713,20 @@ priv fn cap_side_id(side: CapSide, name: str) -> u64 fails { Failed } {
     best
 }
 
-priv fn cap_side_upload(mut side: CapSide, parent: u64, name: str, content: Vec<u8>) -> CapReply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
-    cap_side_send(mut side, "POST", CAP_UPLOAD, .Account, [], .Upload { parent, name: name.clone(), content: content.clone() })?
+priv fn cap_side_upload(mut side: CapSide, parent: u64, name: str, content: Vec<u8>) -> CapReply needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let url = "${cap_upload_base(side)}${CAP_UPLOAD}"
+    cap_side_send(mut side, "POST", url, .Account, [], .Upload { parent, name: name.clone(), content: content.clone() })?
 }
 
-priv fn cap_side_post(mut side: CapSide, path: str, form: str) -> CapReply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+priv fn cap_side_post(mut side: CapSide, path: str, form: str) -> CapReply needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     cap_side_send(mut side, "POST", path, .Account, [], .Form(form.clone()))?
 }
 
-priv fn cap_side_get(mut side: CapSide, path: str) -> CapReply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+priv fn cap_side_get(mut side: CapSide, path: str) -> CapReply needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     cap_side_send(mut side, "GET", path, .Account, [], .None)?
 }
 
-priv fn cap_side_json(mut side: CapSide, path: str) -> std.json.Value needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+priv fn cap_side_json(mut side: CapSide, path: str) -> std.json.Value needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let reply = cap_side_get(mut side, path)?
     cap_answer_json(reply)?
 }
@@ -757,7 +765,7 @@ priv fn cap_guard(
     rule: CapRule,
     url: str,
     body: CapBody,
-) -> Vec<u64> needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+) -> Vec<u64> needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     if rule.effect is .Reads { return [] }
     if rule.effect is .Continues {
         if cap_contains_str(side.begun, url) { return [] }
@@ -788,7 +796,7 @@ priv fn cap_guard(
     changed
 }
 
-priv fn cap_is_own(mut side: CapSide, place: CapPlace, id: u64) -> bool needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+priv fn cap_is_own(mut side: CapSide, place: CapPlace, id: u64) -> bool needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     if place.kind is .Trashed {
         return cap_contains_u64(side.trashed, id) || cap_contains_u64(side.gone, id)
     }
@@ -799,7 +807,7 @@ priv fn cap_is_own(mut side: CapSide, place: CapPlace, id: u64) -> bool needs { 
     }
 }
 
-priv fn cap_is_below(mut side: CapSide, file: u64) -> Option<bool> needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+priv fn cap_is_below(mut side: CapSide, file: u64) -> Option<bool> needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let root = match side.root {
         .Some(value) => value,
         .None => return .Some(false),
@@ -841,6 +849,18 @@ priv fn cap_add_u64(mut xs: Vec<u64>, value: u64) {
     if !cap_contains_u64(xs, value) { xs.push(value) }
 }
 
+/// put.io takes uploads on another host.
+priv fn cap_upload_base(side: CapSide) -> str {
+    if side.live { PUT_IO_UPLOADS } else { side.base.clone() }
+}
+
+/// Storage hosts get signed links, never the token of the account.
+priv fn cap_takes_token(side: CapSide, url: str) -> bool fails { Failed } {
+    let (origin, _, _) = cap_split_url(url)?
+    if side.live { return origin == PUT_IO || origin == PUT_IO_UPLOADS || cap_contains_str(side.begun, url) }
+    origin == side.base
+}
+
 priv fn cap_side_send(
     mut side: CapSide,
     method: str,
@@ -848,10 +868,10 @@ priv fn cap_side_send(
     token: CapToken,
     headers: Vec<(str, str)>,
     body: CapBody,
-) -> CapReply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+) -> CapReply needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let url = if path.starts_with("http") { path.clone() } else { "${side.base}${path}" }
-    let rule = cap_check(side.base, method, url)?
-    if cap_local_host(side.base) is .None {
+    let rule = cap_check(side.live, side.base, method, url)?
+    if !side.live && cap_local_host(side.base) is .None {
         fail Failed { message: "only an emulator on this machine gets a request" }
     }
     let changed = cap_guard(mut side, rule, url, body)?
@@ -861,6 +881,9 @@ priv fn cap_side_send(
         .Download => if side.download_token.is_empty() { .None } else { .Some(side.download_token.clone()) },
         .None => .None,
         .Wrong => .Some("nope"),
+    }
+    if value is .Some(_) && !cap_takes_token(side, url)? {
+        fail Failed { message: "${method} ${rule.shape} was refused: this host does not get a token" }
     }
     let all: Vec<(str, str)> = [("origin", CAP_ORIGIN)]
     for pair in headers {
@@ -896,11 +919,15 @@ priv fn cap_side_send(
         },
     }
     let (origin, req_path, query) = cap_split_url(request_url)?
-    if origin != side.base {
-        fail Failed { message: "${method} ${rule.shape} was refused: this host does not get a token" }
-    }
     let request_path = if query.is_empty() { req_path } else { "${req_path}?${query}" }
-    let answer = cap_http_request(side.port, method, request_path, all, bytes.view_of())?
+    let answer = if side.live {
+        let .Some(host) = put_io_host(origin) else { fail Failed { message: "only put.io gets a request of this side" } }
+        if std.tasks.scope_cancelled() { fail Failed { message: "a signal stopped it" } }
+        if bytes.len() > 0 || method == "POST" || method == "PATCH" { cap_set_header(mut all, "content-length", "${bytes.len()}") }
+        PutIo.request(method, host, request_path, all, bytes.view_of())?
+    } else {
+        cap_http_request(side.port, method, request_path, all, bytes.view_of())?
+    }
     if is_begin && answer.status == 201 && cap_header(answer, "location") is .Some(location) {
         cap_add_str(mut side.begun, location)
     }
@@ -1097,8 +1124,14 @@ pub fn cap_stop(move world: CapWorld) needs { std.sys.Process, std.sys.Fs } {
     std.r#test.TempDir.close_quiet(move temp)
 }
 
-priv fn cap_side_open(world: CapWorld) -> CapSide needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+priv fn cap_side_open(world: CapWorld) -> CapSide needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let side = CapSide { base: world.url.clone(), port: world.port, token: world.token.clone() }
+    cap_side_enter(mut side)?
+    side
+}
+
+/// Asks who the account is.
+priv fn cap_side_enter(mut side: CapSide) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let reply = cap_side_send(mut side, "GET", "/v2/account/info?download_token=1", .Account, [], .None)?
     let answer = cap_answer_json(reply)?
     let .Some(info) = answer.get_view("info") else { fail Failed { message: "the account has no download_token" } }
@@ -1112,10 +1145,9 @@ priv fn cap_side_open(world: CapWorld) -> CapSide needs { std.sys.Net, std.sys.C
     if username.is_empty() { fail Failed { message: "the account has no username" } }
     side.download_token = download
     side.username = username
-    side
 }
 
-priv fn cap_children(mut side: CapSide, folder: u64) -> Vec<CapFileRef> needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+priv fn cap_children(mut side: CapSide, folder: u64) -> Vec<CapFileRef> needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let list = cap_side_json(mut side, "/v2/files/list?parent_id=$folder&per_page=1000")?
     if list.get_view("cursor") is .Some(cursor) {
         if !cursor.is_null() { fail Failed { message: "the folder has more than one page" } }
@@ -1136,7 +1168,7 @@ priv fn cap_children(mut side: CapSide, folder: u64) -> Vec<CapFileRef> needs { 
     out
 }
 
-priv fn cap_tree(mut side: CapSide, folder: u64, start: str) -> Vec<CapTreeEntry> needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+priv fn cap_tree(mut side: CapSide, folder: u64, start: str) -> Vec<CapTreeEntry> needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let files = cap_children(mut side, folder)?
     let out: Vec<CapTreeEntry> = []
     for file in files {
@@ -1150,7 +1182,7 @@ priv fn cap_tree(mut side: CapSide, folder: u64, start: str) -> Vec<CapTreeEntry
     out
 }
 
-priv fn cap_name_files(mut side: CapSide, folder: u64) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+priv fn cap_name_files(mut side: CapSide, folder: u64) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     side.root = .Some(folder)
     let entries = cap_tree(mut side, folder, "")?
     for entry in entries {
@@ -1158,7 +1190,7 @@ priv fn cap_name_files(mut side: CapSide, folder: u64) needs { std.sys.Net, std.
     }
 }
 
-priv fn cap_create_folder(mut side: CapSide, parent: u64, name: str) -> u64 needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+priv fn cap_create_folder(mut side: CapSide, parent: u64, name: str) -> u64 needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let form = "name=${std.text.replace(name, " ", "+")}&parent_id=$parent"
     let reply = cap_side_post(mut side, CAP_CREATE_FOLDER, form)?
     cap_file_id(reply)?
@@ -1207,7 +1239,7 @@ priv fn cap_strangers(found: Vec<CapContent>, made: Vec<CapContent>) -> u64 {
     count
 }
 
-priv fn cap_check_copy(mut from: CapSide, mut to: CapSide, root: u64) -> Vec<u64> needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+priv fn cap_check_copy(mut from: CapSide, mut to: CapSide, root: u64) -> Vec<u64> needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let found = cap_tree(mut to, root, "")?
     let source = cap_tree(mut from, 0, "")?
     let count = cap_strangers(cap_contents(found), cap_contents(source))
@@ -1251,7 +1283,7 @@ priv fn cap_present_set(mut present: Vec<(str, CapFileRef)>, name: str, file: Ca
     present.push((name.clone(), file.clone()))
 }
 
-priv fn cap_remove(mut side: CapSide, file: CapFileRef, checked: [u64]) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+priv fn cap_remove(mut side: CapSide, file: CapFileRef, checked: [u64]) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     cap_only_checked(file, checked)?
     if file.kind == "FOLDER" {
         let below = cap_tree(mut side, file.id, "")?
@@ -1267,7 +1299,7 @@ priv fn cap_copy_folder(
     source: u64,
     target: u64,
     checked: [u64],
-) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let present: Vec<(str, CapFileRef)> = []
     for file in cap_children(mut to, target)? {
         cap_only_checked(file, checked)?
@@ -1306,12 +1338,12 @@ priv fn cap_copy_folder(
     }
 }
 
-priv fn cap_copy_into(mut from: CapSide, mut to: CapSide, root: u64) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+priv fn cap_copy_into(mut from: CapSide, mut to: CapSide, root: u64) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let checked = cap_check_copy(mut from, mut to, root)?
     cap_copy_folder(mut from, mut to, 0, root, checked.view_of())?
 }
 
-priv fn cap_copy(mut from: CapSide, mut to: CapSide) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+priv fn cap_copy(mut from: CapSide, mut to: CapSide) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let children = cap_children(mut to, 0)?
     let old: Option<CapFileRef> = .None
     for file in children {
@@ -1329,7 +1361,7 @@ priv fn cap_copy(mut from: CapSide, mut to: CapSide) needs { std.sys.Net, std.sy
     cap_name_files(mut to, root)?
 }
 
-priv fn cap_make_missing(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+priv fn cap_make_missing(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let root = match ask.side.root {
         .Some(value) => value,
         .None => fail Failed { message: "there is no folder to work in" },
@@ -1364,21 +1396,21 @@ priv fn cap_ask_send(
     token: CapToken,
     headers: Vec<(str, str)>,
     body: CapBody,
-) -> CapReply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+) -> CapReply needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let answer = cap_side_send(mut ask.side, method, path, token, headers, body)?
     cap_ask_add(mut ask, question, method, move answer, path, "")
 }
 
-priv fn cap_ask_get(mut ask: CapAsk, question: str, path: str) -> CapReply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+priv fn cap_ask_get(mut ask: CapAsk, question: str, path: str) -> CapReply needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     cap_ask_send(mut ask, question, "GET", path, .Account, [], .None)?
 }
 
-priv fn cap_ask_post(mut ask: CapAsk, question: str, path: str, form: str) -> CapReply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+priv fn cap_ask_post(mut ask: CapAsk, question: str, path: str, form: str) -> CapReply needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let answer = cap_side_send(mut ask.side, "POST", path, .Account, [], .Form(form.clone()))?
     cap_ask_add(mut ask, question, "POST", move answer, path, form)
 }
 
-priv fn cap_ask_upload(mut ask: CapAsk, question: str, parent: u64, name: str) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+priv fn cap_ask_upload(mut ask: CapAsk, question: str, parent: u64, name: str) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let answer = cap_side_upload(mut ask.side, parent, name, cap_subtitle())?
     if answer.status == 200 {
         let id = cap_file_id(answer)?
@@ -1394,18 +1426,18 @@ priv fn cap_tus_part(
     method: str,
     url: str,
     body: CapBody,
-) -> CapReply needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+) -> CapReply needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let form = if method == "PATCH" { "body=x" } else { "" }
     let answer = cap_side_send(mut ask.side, method, url, .Account, [], body)?
     cap_ask_add(mut ask, question, method, move answer, url, form)
 }
 
-priv fn cap_ask_tus(mut ask: CapAsk, parent: u64, name: str) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+priv fn cap_ask_tus(mut ask: CapAsk, parent: u64, name: str) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let content = cap_subtitle()
     let half = content.len() / 2
     let first = content.slice(0, half)
     let rest = content.slice(half, content.len())
-    let address_url = "${ask.side.base}${CAP_TUS}"
+    let address_url = "${cap_upload_base(ask.side)}${CAP_TUS}"
     let begun = cap_tus_part(mut ask, "begin a tus upload", "POST", address_url, .Begin { parent, name: name.clone(), length: content.len() })?
     let address = cap_answer_location(begun)?
     let questions: [str; 4] = [
@@ -1441,7 +1473,7 @@ priv fn cap_ask_tus(mut ask: CapAsk, parent: u64, name: str) needs { std.sys.Net
     }
 }
 
-priv fn cap_ask_create(mut ask: CapAsk, question: str, parent: u64, path: str) -> u64 needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+priv fn cap_ask_create(mut ask: CapAsk, question: str, parent: u64, path: str) -> u64 needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let name = cap_last_segment(path)
     let answer = cap_ask_post(mut ask, question, CAP_CREATE_FOLDER, "name=$name&parent_id=$parent")?
     let id = cap_file_id(answer)?
@@ -1449,7 +1481,7 @@ priv fn cap_ask_create(mut ask: CapAsk, question: str, parent: u64, path: str) -
     id
 }
 
-priv fn cap_ask_scratch(mut ask: CapAsk, question: str) -> u64 needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+priv fn cap_ask_scratch(mut ask: CapAsk, question: str) -> u64 needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let root = match ask.side.root {
         .Some(value) => value,
         .None => fail Failed { message: "there is no folder to work in" },
@@ -1461,7 +1493,7 @@ priv fn cap_next_second() needs { std.sys.Clock } {
     std.sys.Clock.sleep(std.time.millis(1100))
 }
 
-priv fn cap_wait_for(mut ask: CapAsk, file: u64) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+priv fn cap_wait_for(mut ask: CapAsk, file: u64) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     for _ in 0..40 {
         let reply = cap_side_send(mut ask.side, "GET", "/v2/files/$file", .Account, [], .None)?
         if reply.status == 200 { return }
@@ -1527,7 +1559,7 @@ priv fn cap_all_details(names: [str; 8], value: str) -> str {
 
 // Areas
 
-priv fn cap_area_auth(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+priv fn cap_area_auth(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let _ = cap_ask_get(mut ask, "validate", "/v2/oauth2/validate")?
     let bad_names = ["a wrong", "no"]
     let bad_tokens: [CapToken; 2] = [.Wrong, .None]
@@ -1539,7 +1571,7 @@ priv fn cap_area_auth(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock } fail
     }
 }
 
-priv fn cap_area_account(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+priv fn cap_area_account(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let info = "/v2/account/info"
     let bad_names = ["a wrong", "no"]
     let bad_tokens: [CapToken; 2] = [.Wrong, .None]
@@ -1563,7 +1595,7 @@ priv fn cap_area_account(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock } f
     let _ = cap_ask_get(mut ask, "config", "/v2/config")?
 }
 
-priv fn cap_area_files(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+priv fn cap_area_files(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let missing = cap_side_id(ask.side, CAP_MISSING)?
     let films = cap_side_id(ask.side, "Films")?
     let video = cap_side_id(ask.side, "Films/Northbound (2019).mp4")?
@@ -1700,7 +1732,7 @@ priv fn cap_first_link(links: Vec<str>, what: str) -> str fails { Failed } {
     links[0].clone()
 }
 
-priv fn cap_area_playback(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+priv fn cap_area_playback(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let missing = cap_side_id(ask.side, CAP_MISSING)?
     let films = cap_side_id(ask.side, "Films")?
     let video = cap_side_id(ask.side, "Films/Northbound (2019).mp4")?
@@ -1807,7 +1839,7 @@ priv fn cap_area_playback(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock } 
     let _ = cap_ask_send(mut ask, "HLS subtitle", "GET", cap_first_link(cues, "subtitle segment")?, .None, [], .None)?
 }
 
-priv fn cap_area_organize(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+priv fn cap_area_organize(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let films = cap_side_id(ask.side, "Films")?
     let video = cap_side_id(ask.side, "Films/Northbound (2019).mp4")?
     let subtitle = cap_side_id(ask.side, "Films/Northbound (2019).en.srt")?
@@ -1923,7 +1955,7 @@ priv fn cap_area_organize(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock } 
     let _ = cap_ask_get(mut ask, "a file of a deleted folder", "/v2/files/${beta}")?
 }
 
-priv fn cap_area_uploads(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+priv fn cap_area_uploads(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let video = cap_side_id(ask.side, "Films/Northbound (2019).mp4")?
     let missing = cap_side_id(ask.side, CAP_MISSING)?
     let scratch = cap_ask_scratch(mut ask, "create a folder for uploads")?
@@ -1945,7 +1977,7 @@ priv fn cap_area_uploads(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock } f
     let _ = cap_ask_post(mut ask, "delete the uploads", CAP_FOR_GOOD, "file_ids=${scratch}")?
 }
 
-priv fn cap_area_transfers(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+priv fn cap_area_transfers(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let _ = cap_ask_get(mut ask, "number of transfers", "/v2/transfers/count")?
     let _ = cap_ask_get(mut ask, "transfers", "/v2/transfers/list")?
     let _ = cap_ask_get(mut ask, "a page of transfers", "/v2/transfers/list?per_page=1000")?
@@ -1953,7 +1985,7 @@ priv fn cap_area_transfers(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock }
     let _ = cap_ask_get(mut ask, "videos on their way to MP4", "/v2/mp4/queue")?
 }
 
-priv fn cap_area_trash(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+priv fn cap_area_trash(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let scratch = cap_ask_scratch(mut ask, "create a folder to delete from")?
     let one = cap_ask_create(mut ask, "create One", scratch, "Scratch/One")?
     let below = cap_ask_create(mut ask, "create Below", one, "Scratch/One/Below")?
@@ -1999,13 +2031,13 @@ priv fn cap_area_trash(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock } fai
     let _ = cap_ask_post(mut ask, "delete the folder at the end", CAP_FOR_GOOD, "file_ids=${scratch}")?
 }
 
-priv fn cap_area_history(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+priv fn cap_area_history(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let _ = cap_ask_get(mut ask, "history", "/v2/events/list?per_page=1000")?
     let _ = cap_ask_get(mut ask, "history before the start", "/v2/events/list?before=1")?
     let _ = cap_ask_get(mut ask, "history without a size", "/v2/events/list")?
 }
 
-priv fn cap_area_sharing(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+priv fn cap_area_sharing(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let _ = cap_ask_get(mut ask, "friends", "/v2/friends/list")?
     let _ = cap_ask_get(mut ask, "friend requests", "/v2/friends/waiting-requests")?
     let _ = cap_ask_get(mut ask, "number of friend requests", "/v2/friends/waiting-requests-count")?
@@ -2013,7 +2045,7 @@ priv fn cap_area_sharing(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock } f
     let _ = cap_ask_get(mut ask, "public links", "/v2/public_share/list")?
 }
 
-priv fn cap_journey(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+priv fn cap_journey(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     cap_make_missing(mut ask)?
     for area in CAP_AREAS {
         match area {
@@ -2204,7 +2236,7 @@ pub fn cap_capture_text(
     }
     questions.push("\n]")
     let parts = "\"format\":\"putemu-capture-1\""
-    parts.push(",\n\"origin\":\"synthetic\"")
+    parts.push(if side.live { ",\n\"origin\":\"put.io\"" } else { ",\n\"origin\":\"synthetic\"" })
     parts.push(",\n\"side\":${cap_json_string(role)}")
     parts.push(",\n\"account\":${account}")
     parts.push(",\n\"questions\":${questions}")
@@ -2319,8 +2351,25 @@ priv fn cap_end_processes(run: CapRun) needs { std.sys.Process } {
     }
 }
 
+/// Waits for the end of a run. Returns the exit code of a signal that came first.
+priv fn cap_watch(signals: std.sys.SignalWatcher, run: CapRun, requests: Option<std.tasks.CancelToken>) -> Option<u8>
+    needs { std.sys.Signals, std.sys.Process, std.tasks.Tasks } {
+    let code: Option<u8> = .None
+    while !run.done.load(.Acquire) {
+        let signal = std.sys.Signals.wait(signals, .Some(20_000_000)) ?? .None
+        if signal is .Some(one) {
+            code = .Some(if one is .Int { 130 } else { 143 })
+            run.stopped.store(true, .Release)
+            if requests is .Some(token) { token.cancel() }
+        }
+        // An emulator can still start after the signal.
+        if run.stopped.load(.Acquire) { cap_end_processes(run) }
+    }
+    code
+}
+
 pub fn cap_capture(run: CapRun, program: str, folder: str) -> Result<u64, Failed>
-    needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, PutIo } {
     if !std.path.OsPath.is_absolute(std.path.OsPath.from_str(program)) {
         return .Err(Failed { message: "the path of putemu must be absolute" })
     }
@@ -2400,7 +2449,7 @@ pub fn cap_capture(run: CapRun, program: str, folder: str) -> Result<u64, Failed
 }
 
 /// Runs the same command line as `tools/compare/capture/main.mjs`: PUTEMU FOLDER.
-pub fn capture(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Signals, std.tasks.Tasks } {
+pub fn capture(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Signals, std.tasks.Tasks, PutIo } {
     if args.len() != 2 {
         std.sys.Stdio.eprintln(CAP_USAGE)
         return 2
@@ -2410,7 +2459,7 @@ pub fn capture(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.St
 
 /// Asks two local emulators and writes `live.json` and `putemu.json` into `folder`.
 pub fn capture_with(program: str, folder: str) -> u8
-    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Signals, std.tasks.Tasks } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Signals, std.tasks.Tasks, PutIo } {
     let signals = std.sys.Signals.open([.Int, .Term]) ?? {
         std.sys.Stdio.eprintln("capture: cannot watch for signals")
         return 1
@@ -2427,15 +2476,7 @@ pub fn capture_with(program: str, folder: str) -> u8
             run.done.store(true, .Release)
             made
         }
-        while !run.done.load(.Acquire) {
-            let signal = std.sys.Signals.wait(signals, .Some(20_000_000)) ?? .None
-            if signal is .Some(one) {
-                code = .Some(if one is .Int { 130 } else { 143 })
-                run.stopped.store(true, .Release)
-            }
-            // An emulator can still start after the signal.
-            if run.stopped.load(.Acquire) { cap_end_processes(run) }
-        }
+        code = cap_watch(signals, run, .None)
         worker.join_ok()
     }
     cap_run_close(move run)
@@ -2459,5 +2500,5 @@ pub fn capture_with(program: str, folder: str) -> u8
 
 /// Standalone entry with the same command line as `tools/compare/capture/main.mjs`.
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Signals } {
-    provide { std.tasks.PoolTasks } { capture(std.os.args()) }
+    provide { std.tasks.PoolTasks, PutIo.Never } { capture(std.os.args()) }
 }

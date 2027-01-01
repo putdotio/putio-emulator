@@ -38,7 +38,7 @@ exec sleep 30
 "#
 
 priv fn cap_test_accepts(base: str, method: str, url: str) -> bool {
-    let outcome: Result<CapRule, Failed> = try { .Ok(cap_check(base, method, url)?) } catch {
+    let outcome: Result<CapRule, Failed> = try { .Ok(cap_check(false, base, method, url)?) } catch {
         Failed { message } => .Err(Failed { message: message.clone() }),
     }
     outcome is .Ok(_)
@@ -79,7 +79,7 @@ priv fn cap_test_question_form(value: std.json.Value, label: str) -> str {
 }
 
 priv fn cap_test_ids(base: str, method: str, path: str, query: str, form: str) -> Vec<u64> {
-    let rule = cap_check(base, method, "${base}${path}") ?? { return [] }
+    let rule = cap_check(false, base, method, "${base}${path}") ?? { return [] }
     let files = cap_named(rule.places, rule.shape, path, "${query}&${form}") ?? { return [] }
     let ids: Vec<u64> = []
     for file in files { ids.push(file.1) }
@@ -99,7 +99,7 @@ priv fn cap_test_send_reason(
     path: str,
     token: CapToken,
     body: CapBody,
-) -> str needs { std.sys.Net, std.sys.Clock } {
+) -> str needs { std.sys.Net, std.sys.Clock, PutIo } {
     let outcome: Result<CapReply, Failed> = try {
         .Ok(cap_side_send(mut side, method, path, token, [], body)?)
     } catch {
@@ -111,11 +111,11 @@ priv fn cap_test_send_reason(
     }
 }
 
-priv fn cap_test_post_reason(mut side: CapSide, path: str, form: str) -> str needs { std.sys.Net, std.sys.Clock } {
+priv fn cap_test_post_reason(mut side: CapSide, path: str, form: str) -> str needs { std.sys.Net, std.sys.Clock, PutIo } {
     cap_test_send_reason(mut side, "POST", path, .Account, .Form(form.clone()))
 }
 
-priv fn cap_test_post_status(mut side: CapSide, path: str, form: str) -> str needs { std.sys.Net, std.sys.Clock } {
+priv fn cap_test_post_status(mut side: CapSide, path: str, form: str) -> str needs { std.sys.Net, std.sys.Clock, PutIo } {
     let outcome: Result<CapReply, Failed> = try {
         .Ok(cap_side_post(mut side, path, form)?)
     } catch {
@@ -242,7 +242,7 @@ test "refuses every request that is not in the list" {
     ] {
         assert !cap_test_accepts(base, pair.0, "${base}${pair.1}")
     }
-    provide { std.sys.Clock.Live, std.sys.Net.Live } {
+    provide { std.sys.Clock.Live, std.sys.Net.Live, PutIo.Never } {
         let side = CapSide { base, port: 7888, token: "made-up-token" }
         let reason = cap_test_send_reason(mut side, "POST", "/v2/trash/empty", .Account, .Form(""))
         assert reason.contains("not in the list")
@@ -266,7 +266,7 @@ test "refuses every host but its own emulator" {
     ] {
         assert !cap_test_accepts("http://127.0.0.1:7888", "GET", "${origin}/v2/config")
     }
-    provide { std.sys.Clock.Live, std.sys.Net.Live } {
+    provide { std.sys.Clock.Live, std.sys.Net.Live, PutIo.Never } {
         let side = CapSide { base: "https://api.put.io", port: 443, token: "made-up-token" }
         let reason = cap_test_send_reason(mut side, "GET", "/v2/config", .Account, .None)
         assert reason.contains("only an emulator on this machine")
@@ -448,7 +448,7 @@ test "capture file writes only new private files" {
     }
 }
 
-priv fn cap_test_upload_began() -> () needs { std.sys.Clock, std.sys.Net, std.tasks.Tasks } fails { Failed } {
+priv fn cap_test_upload_began() -> () needs { std.sys.Clock, std.sys.Net, std.tasks.Tasks, PutIo } fails { Failed } {
     let listener = try { std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})? } catch {
         std.sys.IoError { kind, .. } => fail Failed { message: "cannot listen: $kind" },
     }
@@ -515,7 +515,7 @@ test "changes only files below its own folder" {
         std.sys.SystemStdio,
         std.sys.SystemProcess,
         std.sys.Clock.Live,
-        std.sys.Net.Live,
+        std.sys.Net.Live, PutIo.Never,
     } {
         let binary = binary_from_env()?
         let world = cap_test_start(binary)?
@@ -565,7 +565,7 @@ test "changes only files below its own folder" {
 }
 
 test "goes on only with an upload that began" {
-    provide { std.sys.Clock.Live, std.sys.Net.Live, std.tasks.PoolTasks } { cap_test_upload_began()? }
+    provide { std.sys.Clock.Live, std.sys.Net.Live, PutIo.Never, std.tasks.PoolTasks } { cap_test_upload_began()? }
 }
 
 priv fn cap_test_reply_reason(method: str, text: str) -> str {
@@ -592,7 +592,7 @@ test "asks again where a restored file is" {
         std.sys.SystemStdio,
         std.sys.SystemProcess,
         std.sys.Clock.Live,
-        std.sys.Net.Live,
+        std.sys.Net.Live, PutIo.Never,
     } {
         let binary = binary_from_env()?
         let world = cap_test_start(binary)?
@@ -641,7 +641,7 @@ test "stops before it changes a folder with other files" {
         std.sys.SystemStdio,
         std.sys.SystemProcess,
         std.sys.Clock.Live,
-        std.sys.Net.Live,
+        std.sys.Net.Live, PutIo.Never,
     } {
         let binary = binary_from_env()?
         let world = cap_test_start(binary)?
@@ -677,7 +677,7 @@ test "leaves a file alone that appears after the check" {
         std.sys.SystemStdio,
         std.sys.SystemProcess,
         std.sys.Clock.Live,
-        std.sys.Net.Live,
+        std.sys.Net.Live, PutIo.Never,
     } {
         let binary = binary_from_env()?
         let world = cap_test_start(binary)?
@@ -731,7 +731,7 @@ test "no program gets a variable of the caller, and one that names another host 
         std.sys.SystemStdio,
         std.sys.SystemProcess,
         std.sys.Clock.Live,
-        std.sys.Net.Live,
+        std.sys.Net.Live, PutIo.Never,
     } {
         let folder = std.r#test.TempDir.with_prefix("capture-fake-")?
         let outcome: Result<(), Failed> = try { cap_test_fake_env(folder.path())?; .Ok(()) } catch {
@@ -779,7 +779,7 @@ test "native capture: two emulators answer every question with no value of the r
         std.sys.SystemStdio,
         std.sys.SystemProcess,
         std.sys.Clock.Live,
-        std.sys.Net.Live,
+        std.sys.Net.Live, PutIo.Never,
     } {
         let binary = try {
             binary_from_env()?
@@ -1084,7 +1084,7 @@ priv fn cap_test_has_line(lines: Vec<str>, needle: str) -> bool {
 }
 
 priv fn cap_test_capture(binary: str, folder: str) -> Result<u64, Failed>
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, PutIo } {
     let run = cap_run_new() ?? { return .Err(Failed { message: "there is no folder for temporary files" }) }
     let made = cap_capture(run, binary, folder)
     cap_run_close(move run)
@@ -1092,7 +1092,7 @@ priv fn cap_test_capture(binary: str, folder: str) -> Result<u64, Failed>
 }
 
 priv fn cap_test_read_capture(binary: str, folder: str) -> (str, str, u64)
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } fails { Failed } {
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let count = match cap_test_capture(binary, folder) {
         .Ok(value) => value,
         .Err(Failed { message }) => fail Failed { message },
@@ -1127,7 +1127,7 @@ test "two emulators do not differ and prove every live operation" {
         std.sys.SystemStdio,
         std.sys.SystemProcess,
         std.sys.Clock.Live,
-        std.sys.Net.Live,
+        std.sys.Net.Live, PutIo.Never,
     } {
         let binary = binary_from_env()?
         let folder = std.r#test.TempDir.with_prefix("capture-compare-")?
@@ -1161,7 +1161,7 @@ test "every known difference is still a question" {
         std.sys.SystemStdio,
         std.sys.SystemProcess,
         std.sys.Clock.Live,
-        std.sys.Net.Live,
+        std.sys.Net.Live, PutIo.Never,
     } {
         let binary = binary_from_env()?
         let folder = std.r#test.TempDir.with_prefix("capture-compare-")?
@@ -1297,7 +1297,7 @@ test "finds a wrong answer" {
         std.sys.SystemStdio,
         std.sys.SystemProcess,
         std.sys.Clock.Live,
-        std.sys.Net.Live,
+        std.sys.Net.Live, PutIo.Never,
     } {
         let binary = binary_from_env()?
         let folder = std.r#test.TempDir.with_prefix("capture-compare-")?
@@ -1387,7 +1387,7 @@ test "a missing answer leaves its operation or option unproven" {
         std.sys.SystemStdio,
         std.sys.SystemProcess,
         std.sys.Clock.Live,
-        std.sys.Net.Live,
+        std.sys.Net.Live, PutIo.Never,
     } {
         let binary = binary_from_env()?
         let folder = std.r#test.TempDir.with_prefix("capture-compare-")?
@@ -1445,7 +1445,7 @@ test "a known difference covers only its own fields" {
         std.sys.SystemStdio,
         std.sys.SystemProcess,
         std.sys.Clock.Live,
-        std.sys.Net.Live,
+        std.sys.Net.Live, PutIo.Never,
     } {
         let binary = binary_from_env()?
         let folder = std.r#test.TempDir.with_prefix("capture-compare-")?
@@ -1490,7 +1490,7 @@ test "a known difference covers only its own fields" {
 
 test "a signal ends the emulators and writes nothing" {
     provide {
-        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Net.Live,
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Net.Live, PutIo.Never,
         std.tasks.PoolTasks,
     } {
         let binary = binary_from_env()?
