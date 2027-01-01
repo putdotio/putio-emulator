@@ -66,6 +66,7 @@ priv fn auth_first_logins() -> Vec<AuthLogin> {
 /// The scope and the login id of a token, or `("", 0)` for a stranger.
 /// Tokens of shared links are not logins, so this does not know them.
 pub fn auth_session(w: World, token: str) -> (str, u64) {
+    if w.account.destroyed { return ("", 0) }
     if token == w.download_token { return ("download", 0) }
     for i in 0..w.auth.logins.len() {
         let is_own = if i == 0 { token == w.token } else { token == w.auth.logins[i].token }
@@ -238,6 +239,7 @@ priv fn auth_validate(c: Call) -> Reply {
 
 /// Knows one user, by name or mail address.
 priv fn auth_login(mut w: World, c: Call) -> Reply {
+    if w.account.destroyed { return unauthorized() }
     let header = c.headers.get("authorization") ?? ""
     let .Some(given) = auth_basic(header) else { return unauthorized() }
     let is_user = given.0 == w.account.username || given.0 == w.account.mail

@@ -67,6 +67,7 @@ pub enum Area {
     Updates
     Sharing
     Rss
+    Apps
 }
 
 /// One request that putilator answers.
@@ -100,6 +101,7 @@ pub fn operations() -> Vec<Operation> {
     op_register(mut ops, .Transfers, op_area_history())
     op_register(mut ops, .Sharing, op_area_sharing())
     op_register(mut ops, .Rss, op_area_rss())
+    op_register(mut ops, .Apps, op_area_apps())
     ops
 }
 
@@ -366,7 +368,12 @@ priv fn op_cleared() -> Vec<OperationOption> {
 
 /// The settings that a client can change, each with the kind that the log checks.
 priv fn op_settings() -> Vec<OperationOption> {
-    let options: Vec<OperationOption> = []
+    let options: Vec<OperationOption> = [
+        op_option("current_password", .Text),
+        op_option("mail", .Text),
+        op_option("password", .Text),
+        op_option("username", .Text),
+    ]
     for (name, kind, _) in ACCOUNT_SETTINGS {
         options.push(op_option(name.clone(), match kind {
             .Flag => .Flag,

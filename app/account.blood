@@ -46,6 +46,11 @@ priv const ACCOUNT_SETTINGS: [(str, SettingKind, str); 29] = [
     ("video_player", .Text, "null"),
 ]
 
+pub struct AccountConfirmation {
+    pub subject: str = "",
+    pub created_at: str = "",
+}
+
 pub struct Account {
     /// `active`, `inactive` or `stranger`.
     pub status: str = "active",
@@ -56,6 +61,10 @@ pub struct Account {
     pub sort_by: str = "NAME_ASC",
     pub history_enabled: bool = true,
     pub two_factor: bool = false,
+    pub password_last_changed_at: Option<str> = .None,
+    pub confirmations: Vec<AccountConfirmation> = [],
+    /// After the account is destroyed, every token of the world is refused.
+    pub destroyed: bool = false,
     /// The other settings that a client changed, as JSON. `account_setting` reads all of them.
     pub changed: Map<str, str> = Map.new(),
     /// What clients keep for themselves, as JSON.
@@ -103,7 +112,7 @@ pub fn account_reply(mut w: World, c: Call) -> Reply {
         "account.info" => account_info(w, c),
         "account.settings" => ok("\"settings\":${account_settings_json(w.account)}"),
         "account.settings.save" => account_save_settings(mut w, c),
-        "account.confirmations" => ok("\"confirmations\":[]"),
+        "account.confirmations" => account_confirmations(w, c),
         "account.routes" => account_routes(c),
         // The sample account has no plan, and nothing else about payments is known.
         "account.plan" => ok("\"expiration_date\":null,\"extend_30\":null,\"extend_365\":null,\"has_pending_payment\":false,\"last_payment\":null,\"pending_bitpay\":null,\"plan\":null"),
@@ -195,12 +204,93 @@ priv fn account_sent_json(c: Call) -> bool {
 
 // Settings
 
+priv fn account_is_identity_field(name: str) -> bool {
+    match name {
+        "username" | "mail" | "password" | "current_password" => true,
+        _ => false,
+    }
+}
+
+priv fn account_username_ok(name: str) -> bool {
+    if name.len() < 3 || name.len() > 80 { return false }
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if !std.text.is_ascii_alpha(b) && !std.text.is_ascii_digit(b) && b != '_' && b != '-' {
+            return false
+        }
+    }
+    true
+}
+
+priv fn account_username_error(w: World, username: str) -> Option<Reply> {
+    if username == w.account.username {
+        return .Some(api_error(409, "SAME_USERNAME", "The username is the same as the current one"))
+    }
+    if !account_username_ok(username) {
+        return .Some(api_error(400, "INVALID_USERNAME", "The username is not valid"))
+    }
+    for friend in w.sharing.friends {
+        if friend == username {
+            return .Some(api_error(400, "USERNAME_EXISTS", "The username is already in use"))
+        }
+    }
+    .None
+}
+
+priv fn account_mail_ok(mail: str) -> bool {
+    if mail.is_empty() || mail.len() > 254 { return false }
+    let at: Option<u64> = .None
+    let count: u64 = 0
+    for i in 0..mail.len() {
+        let b = mail.byte(i)
+        if b <= ' ' || b == 127 { return false }
+        if b == '@' {
+            count += 1
+            at = .Some(i)
+        }
+    }
+    if count != 1 { return false }
+    let .Some(index) = at else { return false }
+    if index == 0 || index + 1 >= mail.len() { return false }
+    let domain = mail[index + 1..mail.len()].clone()
+    if !domain.contains(".") || domain.starts_with(".") || domain.ends_with(".") { return false }
+    for part in domain.split(".") {
+        if part.is_empty() { return false }
+    }
+    true
+}
+
+priv fn account_mail_error(w: World, mail: str) -> Option<Reply> {
+    let lower = std.text.ascii_lower_str(mail)
+    if lower == std.text.ascii_lower_str(w.account.mail) {
+        return .Some(api_error(409, "SAME_MAIL", "The mail is the same as the current one"))
+    }
+    if !account_mail_ok(mail) {
+        return .Some(api_error(400, "INVALID_MAIL", "The mail is not valid"))
+    }
+    for friend in w.sharing.friends {
+        if lower == "${std.text.ascii_lower_str(friend)}@example.com" {
+            return .Some(api_error(409, "EXISTING_MAIL", "The mail belongs to another account"))
+        }
+    }
+    .None
+}
+
+priv fn account_password_error(password: str) -> Option<Reply> {
+    if password.len() < 4 || password.len() > 128 {
+        return .Some(api_error(400, "INVALID_NEW_PASSWORD", "The new password is not valid"))
+    }
+    .None
+}
+
 /// Reads each setting with the type that it has now, as JSON or as a form.
 /// One wrong value leaves all settings as they are.
 priv fn account_save_settings(mut w: World, c: Call) -> Reply {
     let dropped: Vec<str> = []
     for name in c.form.keys() {
-        if account_first_setting(name).is_empty() { dropped.push(quote(name)) }
+        if account_first_setting(name).is_empty() && !account_is_identity_field(name) {
+            dropped.push(quote(name))
+        }
     }
     if !dropped.is_empty() {
         dropped.sort()
@@ -218,6 +308,26 @@ priv fn account_save_settings(mut w: World, c: Call) -> Reply {
         if account_text_is_on(text) != two_factor {
             return unknown("putilator changes two-factor only with a code, as JSON")
         }
+    }
+    let has_username = c.form.contains("username")
+    let has_mail = c.form.contains("mail")
+    let has_password = c.form.contains("password")
+    let has_current = c.form.contains("current_password")
+    let username = c.form.get_cloned("username") ?? ""
+    let mail = c.form.get_cloned("mail") ?? ""
+    let password = c.form.get_cloned("password") ?? ""
+    let current = c.form.get_cloned("current_password") ?? ""
+    if (has_mail || has_password || has_current) && current != w.auth.password {
+        return api_error(400, "INVALID_CURRENT_PASSWORD", "The current password does not match")
+    }
+    if has_username && account_username_error(w, username) is .Some(error) {
+        return error.clone()
+    }
+    if has_mail && account_mail_error(w, mail) is .Some(error) {
+        return error.clone()
+    }
+    if has_password && account_password_error(password) is .Some(error) {
+        return error.clone()
     }
     let changes: Vec<(str, str)> = []
     for row in ACCOUNT_SETTINGS {
@@ -237,7 +347,34 @@ priv fn account_save_settings(mut w: World, c: Call) -> Reply {
     for change in changes {
         account_change(mut w, change.0, change.1)
     }
+    if has_username { w.account.username = username }
+    if has_mail {
+        w.account.mail = mail
+        w.account.confirmations.push(AccountConfirmation {
+            subject: "mail_change",
+            created_at: time_text(c.now),
+        })
+    }
+    if has_password {
+        w.auth.password = password
+        w.account.password_last_changed_at = .Some(time_text(c.now))
+        w.account.confirmations.push(AccountConfirmation {
+            subject: "password_change",
+            created_at: time_text(c.now),
+        })
+    }
     ok("")
+}
+
+priv fn account_confirmations(w: World, c: Call) -> Reply {
+    let wanted = c.query.get_cloned("type") ?? ""
+    let items: Vec<str> = []
+    for confirmation in w.account.confirmations {
+        if wanted.is_empty() || confirmation.subject == wanted {
+            items.push("{\"created_at\":${quote(confirmation.created_at)},\"subject\":${quote(confirmation.subject)}}")
+        }
+    }
+    ok("\"confirmations\":[${std.text.join(items, ",")}]")
 }
 
 /// The JSON of a new value, or nothing if the setting cannot have it.
@@ -398,8 +535,12 @@ priv fn account_info(w: World, c: Call) -> Reply {
     info.push(",\"disk\":{\"avail\":$avail,\"size\":${a.disk_size},\"used\":$used}")
     info.push(",\"family_owner\":${quote(a.username)},\"files_will_be_deleted_at\":$deleted_at")
     info.push(",\"is_eligible_for_friend_invitation\":false,\"is_sub_account\":false")
+    let last_changed = match a.password_last_changed_at {
+        .Some(value) => quote(value),
+        .None => "null",
+    }
     info.push(",\"mail\":${quote(a.mail)},\"monthly_bandwidth_usage\":0")
-    info.push(",\"password_last_changed_at\":null,\"private_download_host_ip\":null")
+    info.push(",\"password_last_changed_at\":$last_changed,\"private_download_host_ip\":null")
     info.push(",\"settings\":${account_settings_json(a)},\"trash_size\":${account_trash_size(w.files)}")
     info.push(",\"user_id\":$ACCOUNT_USER_ID,\"username\":${quote(a.username)},\"warnings\":{}")
     if account_strict_flag(c, "download_token") {

@@ -67,16 +67,16 @@ priv fn op_test_access(access: Access) -> u64 {
 }
 
 test "operations keep the evidence of every answer" {
-    assert operations().len() == 130
+    assert operations().len() == 145
     assert op_test_evidence(.Live) == 86
-    assert op_test_evidence(.Documented) == 25
-    assert op_test_evidence(.Assumed) == 19
+    assert op_test_evidence(.Documented) == 36
+    assert op_test_evidence(.Assumed) == 23
 }
 
 test "operations keep who may use them" {
-    assert op_test_access(.Account) == 95
+    assert op_test_access(.Account) == 109
     assert op_test_access(.Media) == 16
-    assert op_test_access(.Public) == 14
+    assert op_test_access(.Public) == 15
     assert op_test_access(.Guest) == 3
     assert op_test_access(.Subtitle) == 1
     assert op_test_access(.Torrent) == 1

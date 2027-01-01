@@ -85,6 +85,9 @@ priv fn read_fields(mut c: Call, body: [u8], record: bool = false) -> Option<Rep
     if body.len == 0 { return .None }
     let content = c.headers.get("content-type") ?? ""
     let mime = content[0..(content.find(";") ?? content.len())]
+    if mime == "multipart/form-data" {
+        return read_multipart(mut c, body)
+    }
     let text = std.text.from_utf8_slice(body) ?? { return .Some(not_understood(400, "BadRequest")) }
     if mime == "application/x-www-form-urlencoded" {
         c.form = pairs(text, record)
@@ -131,6 +134,92 @@ priv fn accepts(kind: OptionKind, value: str) -> bool {
             _ => false,
         },
     }
+}
+
+priv fn form_boundary(content_type: str) -> Option<str> {
+    let lower = std.text.ascii_lower_str(content_type)
+    if !lower.starts_with("multipart/form-data") { return .None }
+    let at = lower.find_from("boundary=", 0) ?? { return .None }
+    let start = at + "boundary=".len()
+    if start >= content_type.len() { return .None }
+    let end = if content_type.byte(start) == '"' {
+        content_type.find_from("\"", start + 1) ?? { return .None }
+    } else {
+        content_type.find_from(";", start) ?? content_type.len()
+    }
+    let value = content_type[start..end].trim()
+    if value.is_empty() { return .None }
+    .Some(value)
+}
+
+/// The value of an attribute in a `Content-Disposition` line, with or without quotes.
+priv fn form_header_value(line: str, key: str) -> Option<str> {
+    let lower = std.text.ascii_lower_str(line)
+    let at: u64 = 0
+    while true {
+        let found = lower.find_from(key, at) ?? { return .None }
+        let before = if found == 0 { ';' } else { lower.byte(found - 1) }
+        if before == ';' || before == ' ' || before == '\t' {
+            let start = found + key.len()
+            if start >= line.len() { return .Some("") }
+            if line.byte(start) == '"' {
+                let close = line.find_from("\"", start + 1) ?? { return .Some(line[start + 1..line.len()].trim()) }
+                return .Some(line[start + 1..close].clone())
+            }
+            let end = line.find_from(";", start) ?? line.len()
+            return .Some(line[start..end].trim())
+        }
+        at = found + key.len()
+        if at >= lower.len() { return .None }
+    }
+    .None
+}
+
+/// Reads the fields of a multipart form. A part with a file name goes in as its name, so a handler
+/// knows that the field came as a file.
+priv fn read_multipart(mut c: Call, body: [u8]) -> Option<Reply> {
+    let content = c.headers.get_cloned("content-type") ?? ""
+    let .Some(boundary) = form_boundary(content) else {
+        return .Some(not_understood(400, "BadRequest"))
+    }
+    let marker = "--${boundary}"
+    let length = body.len()
+    let first = std.bytes.find(body, 0, length, marker)
+    if first == length { return .Some(not_understood(400, "BadRequest")) }
+    let pos = first + marker.len()
+    while true {
+        if pos + 2 > length { return .Some(not_understood(400, "BadRequest")) }
+        if body[pos] == '-' && body[pos + 1] == '-' { break }
+        if body[pos] != '\r' || body[pos + 1] != '\n' {
+            return .Some(not_understood(400, "BadRequest"))
+        }
+        let start_head = pos + 2
+        let head_end = std.bytes.find(body, start_head, length, "\r\n\r\n")
+        if head_end == length { return .Some(not_understood(400, "BadRequest")) }
+        let head = std.text.from_utf8_lossy(body[start_head..head_end])
+        let name = form_header_value(head, "name=") ?? {
+            return .Some(not_understood(400, "BadRequest"))
+        }
+        if name.is_empty() { return .Some(not_understood(400, "BadRequest")) }
+        let filename = form_header_value(head, "filename=")
+        let start_value = head_end + 4
+        let end_marker = "\r\n${marker}"
+        let found = std.bytes.find(body, start_value, length, end_marker)
+        if found == length { return .Some(not_understood(400, "BadRequest")) }
+        match filename {
+            .Some(shown) => {
+                let value = if shown.is_empty() { "file" } else { shown }
+                c.form.insert(name.clone(), value)
+            },
+            .None => {
+                let value = std.text.from_utf8_lossy(body[start_value..found])
+                c.form.insert(name.clone(), move value)
+            },
+        }
+        if c.form.len() > 200 { return .Some(too_large()) }
+        pos = found + 2 + marker.len()
+    }
+    .None
 }
 
 priv fn unknown_fields(opts: Vec<OperationOption>, fields: Map<str, str>, query: bool) -> Vec<str> {
