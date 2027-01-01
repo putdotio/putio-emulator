@@ -1,6 +1,6 @@
 namespace putilator
 
-priv fn organize_answer(mut w: World, c: Call) -> Reply fails { FilesRefusal } {
+priv fn organize_answer(mut w: World, c: Call) -> Reply fails { Refusal } {
     match c.operation {
         "files.create-folder" => organize_create_folder(mut w, c)?,
         "files.rename" => organize_rename(mut w, c)?,
@@ -16,31 +16,31 @@ priv fn organize_answer(mut w: World, c: Call) -> Reply fails { FilesRefusal } {
 /// `ok` with no other fields.
 priv fn organize_done() -> Reply { json_reply(200, "{\"status\":\"OK\"}") }
 
-priv fn organize_number(c: Call, field: str) -> u64 fails { FilesRefusal } {
-    let .Some(number) = files_number(c.form.get(field) ?? "") else {
-        fail FilesRefusal { reply: invalid_value(field) }
+priv fn organize_number(c: Call, field: str) -> u64 fails { Refusal } {
+    let .Some(number) = whole_number(c.form.get(field) ?? "") else {
+        fail Refusal { reply: invalid_value(field) }
     }
     number
 }
 
 /// The IDs in a field of the form, with commas between them.
-pub fn files_ids(c: Call, field: str) -> Vec<u64> fails { FilesRefusal } {
+pub fn files_ids(c: Call, field: str) -> Vec<u64> fails { Refusal } {
     let ids: Vec<u64> = []
     let text = c.form.get(field) ?? ""
     for part in text.split(",") {
         if part.is_empty() { continue }
-        let .Some(id) = files_number(part.trim()) else { fail FilesRefusal { reply: invalid_value(field) } }
+        let .Some(id) = whole_number(part.trim()) else { fail Refusal { reply: invalid_value(field) } }
         ids.push(id)
     }
     ids
 }
 
 /// Files by their IDs, or everything that a cursor lists except some.
-pub fn files_selected(w: World, c: Call) -> Vec<u64> fails { FilesRefusal } {
+pub fn files_selected(w: World, c: Call) -> Vec<u64> fails { Refusal } {
     let cursor = c.form.get("cursor") ?? ""
     if cursor.is_empty() { return files_ids(c, "file_ids")? }
     let .Some(listed) = listing_ids(w, cursor) else {
-        fail FilesRefusal { reply: not_understood(400, "BadRequest") }
+        fail Refusal { reply: not_understood(400, "BadRequest") }
     }
     let excluded = files_ids(c, "exclude_ids")?
     let chosen: Vec<u64> = []
@@ -56,7 +56,7 @@ priv fn organize_own_file(files: Files, id: u64) -> Option<u64> {
 }
 
 /// The place of a folder.
-pub fn files_folder_at(files: Files, id: u64) -> u64 fails { FilesRefusal } {
+pub fn files_folder_at(files: Files, id: u64) -> u64 fails { Refusal } {
     let .Some(at) = file_index(files, id) else { fail files_missing(id) }
     if files.items[at].kind != "FOLDER" {
         fail files_error(400, "NotFolder", "The ID does not belong to a folder.", id)
@@ -64,16 +64,16 @@ pub fn files_folder_at(files: Files, id: u64) -> u64 fails { FilesRefusal } {
     at
 }
 
-priv fn organize_name(c: Call) -> str fails { FilesRefusal } {
-    let .Some(name) = c.form.get_cloned("name") else { fail FilesRefusal { reply: invalid_value("name") } }
+priv fn organize_name(c: Call) -> str fails { Refusal } {
+    let .Some(name) = c.form.get_cloned("name") else { fail Refusal { reply: invalid_value("name") } }
     if files_words(name, true).is_empty() {
-        fail FilesRefusal { reply: api_error(400, "EMPTY_NAME", "Name cannot be empty") }
+        fail Refusal { reply: api_error(400, "EMPTY_NAME", "Name cannot be empty") }
     }
     if name.contains("/") {
-        fail FilesRefusal { reply: api_error(400, "SLASH_IN_NAME", "Name cannot contain a slash") }
+        fail Refusal { reply: api_error(400, "SLASH_IN_NAME", "Name cannot contain a slash") }
     }
     if name.len() > FILES_TEXT_LIMIT {
-        fail FilesRefusal { reply: api_error(400, "NAME_TOO_LONG", "Name is too long") }
+        fail Refusal { reply: api_error(400, "NAME_TOO_LONG", "Name is too long") }
     }
     name
 }
@@ -88,11 +88,11 @@ priv fn organize_is_taken(files: Files, folder: u64, name: str, except: Option<u
     false
 }
 
-priv fn organize_taken() -> FilesRefusal {
-    FilesRefusal { reply: api_error(400, "NAME_ALREADY_EXIST", "Name already exist") }
+priv fn organize_taken() -> Refusal {
+    Refusal { reply: api_error(400, "NAME_ALREADY_EXIST", "Name already exist") }
 }
 
-priv fn organize_create_folder(mut w: World, c: Call) -> Reply fails { FilesRefusal } {
+priv fn organize_create_folder(mut w: World, c: Call) -> Reply fails { Refusal } {
     let name = organize_name(c)?
     let parent: u64 = 0
     if c.form.contains("parent_id") {
@@ -106,11 +106,11 @@ priv fn organize_create_folder(mut w: World, c: Call) -> Reply fails { FilesRefu
     ok("\"file\":${new_file_json(w, c, w.files.items[at])}")
 }
 
-priv fn organize_rename(mut w: World, c: Call) -> Reply fails { FilesRefusal } {
+priv fn organize_rename(mut w: World, c: Call) -> Reply fails { Refusal } {
     let id = organize_number(c, "file_id")?
     // Only this operation says nothing about the file in its error.
     let .Some(at) = organize_own_file(w.files, id) else {
-        fail FilesRefusal { reply: api_error(404, "FileNotFound", "File not found.") }
+        fail Refusal { reply: api_error(404, "FileNotFound", "File not found.") }
     }
     let name = organize_name(c)?
     if organize_is_taken(w.files, w.files.items[at].parent, name, .Some(id)) { fail organize_taken() }
@@ -129,7 +129,7 @@ priv fn organize_move_problem(files: Files, id: u64, target: u64) -> Option<(u16
     .None
 }
 
-priv fn organize_move(mut w: World, c: Call) -> Reply fails { FilesRefusal } {
+priv fn organize_move(mut w: World, c: Call) -> Reply fails { Refusal } {
     let target = organize_number(c, "parent_id")?
     let _ = files_folder_at(w.files, target)?
     let errors: Vec<str> = []
@@ -145,7 +145,7 @@ priv fn organize_move(mut w: World, c: Call) -> Reply fails { FilesRefusal } {
     ok("\"errors\":[${std.text.join(errors, ",")}]")
 }
 
-priv fn organize_delete(mut w: World, c: Call) -> Reply fails { FilesRefusal } {
+priv fn organize_delete(mut w: World, c: Call) -> Reply fails { Refusal } {
     let ids = files_selected(w, c)?
     ids.sort()
     let skip = c.query.get("skip_trash") ?? ""
@@ -163,12 +163,12 @@ priv fn organize_delete(mut w: World, c: Call) -> Reply fails { FilesRefusal } {
     ok("\"cursor\":null,\"skipped\":0")
 }
 
-priv fn organize_set_sort_by(mut w: World, c: Call) -> Reply fails { FilesRefusal } {
+priv fn organize_set_sort_by(mut w: World, c: Call) -> Reply fails { Refusal } {
     let id = organize_number(c, "file_id")?
     let at = files_folder_at(w.files, id)?
     let sort_by = c.form.get("sort_by") ?? ""
     if !files_is_sort(sort_by) {
-        fail FilesRefusal { reply: api_error(400, "BadRequest", "invalid sort_by param") }
+        fail Refusal { reply: api_error(400, "BadRequest", "invalid sort_by param") }
     }
     w.files.items[at].sort_by = move sort_by
     organize_done()
@@ -180,12 +180,12 @@ priv fn organize_remove_sort_by(mut w: World) -> Reply {
 }
 
 /// A watched file keeps its saved position. One second stands for "watched".
-priv fn organize_watch_status(mut w: World, c: Call) -> Reply fails { FilesRefusal } {
+priv fn organize_watch_status(mut w: World, c: Call) -> Reply fails { Refusal } {
     // Clients read this error when a user turned resume off on another device.
     if !account_is_on(w.account, "use_start_from") {
-        fail FilesRefusal { reply: api_error(400, "FEATURE_DISABLED", "The account saves no positions") }
+        fail Refusal { reply: api_error(400, "FEATURE_DISABLED", "The account saves no positions") }
     }
-    let .Some(text) = c.form.get_cloned("watched") else { fail FilesRefusal { reply: invalid_value("watched") } }
+    let .Some(text) = c.form.get_cloned("watched") else { fail Refusal { reply: invalid_value("watched") } }
     // In a form every text turns it on, also `0` and `false`.
     let sent = json_raw(c.json, "watched")
     let watched = if sent.is_empty() { !text.is_empty() } else { sent == "true" }

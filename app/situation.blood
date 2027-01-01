@@ -1,8 +1,5 @@
 namespace putilator
 
-/// The names that `builtin_situation` knows, as an error shows them.
-priv const SITUATION_NAMES: str = "expired-account, lost-file, multi-audio, one-503"
-
 /// JavaScript reads larger numbers wrong, and new files need IDs after it.
 priv const SITUATION_LAST_ID: u64 = 4_503_599_627_370_496
 
@@ -329,7 +326,7 @@ priv fn situation_file(described: SituationFile, id: u64) -> File fails { Situat
     situation_fits(name, "language", described.language.is_some(), is_text)?
 
     if described.sort_by is .Some(wanted) {
-        if !situation_sorts(wanted) {
+        if !files_is_sort(wanted) {
             fail SituationRefused { message: "$name cannot sort by $wanted" }
         }
         file.sort_by = wanted.clone()
@@ -361,15 +358,6 @@ priv fn situation_fits(
     fits: bool,
 ) fails { SituationRefused } {
     if is_there && !fits { fail SituationRefused { message: "$name cannot have $field" } }
-}
-
-priv fn situation_sorts(sort_by: str) -> bool {
-    match sort_by {
-        "NAME_ASC" | "NAME_DESC" | "SIZE_ASC" | "SIZE_DESC" | "DATE_ASC" | "DATE_DESC" => true,
-        "MODIFIED_ASC" | "MODIFIED_DESC" | "TYPE_ASC" | "TYPE_DESC" => true,
-        "WATCH_ASC" | "WATCH_DESC" => true,
-        _ => false,
-    }
 }
 
 // Dates

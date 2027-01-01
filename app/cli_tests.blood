@@ -63,8 +63,9 @@ priv fn cli_test_situation(name: str) -> str needs { std.sys.Fs } {
     }
 }
 
-priv fn cli_test_line(text: str) -> str {
-    cli_request_line(std.json.Value.parse(text) ?? std.json.Value.Null)
+priv fn cli_test_line(request: str) -> str fails { std.json.Bad, CliError } {
+    let reply = std.json.Value.parse("{\"requests\":[$request]}")?
+    cli_log_text(reply, false, false)?
 }
 
 test "every command takes --port and --json on both sides" {
@@ -269,6 +270,12 @@ test "says when nothing runs on the port" {
     }
 }
 
+test "the help names every built-in situation" {
+    for command in ["start --help", "world --help"] {
+        assert cli_test_refusal(command).contains("$SITUATION_NAMES or a JSON file")
+    }
+}
+
 test "no command shows the help as a complaint" {
     provide { CliTestNet, std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Random.Fixed, std.sys.Signals.Test, std.tasks.Tasks.Deterministic, std.os.Libc } {
         assert cli([]) == 2
@@ -287,24 +294,24 @@ test "a reader that left is no failure, and a full disk is one" {
 }
 
 test "shows a request with what went wrong" {
-    assert cli_test_line(r#"{"status":200,"method":"GET","operation":"files.list","path":"/v2/files/list","file":0,"unknown":false,"fault":null}"#)
-        == "200 GET  files.list 0"
-    assert cli_test_line(r#"{"status":501,"method":"GET","operation":null,"path":"/v2/zips/list","unknown":true,"unknown_options":[],"fault":null}"#)
-        == "501 GET  /v2/zips/list  <- putilator does not know this request"
-    assert cli_test_line(r#"{"status":200,"method":"GET","operation":"files.list","unknown":true,"unknown_options":["a","b"]}"#)
-        == "200 GET  files.list  <- putilator ignored a, b"
-    assert cli_test_line(r#"{"status":501,"method":"PUT","operation":"config.set","unknown":true,"unknown_options":[]}"#)
-        == "501 PUT  config.set  <- putilator does not know a part of this request"
-    assert cli_test_line(r#"{"status":null,"method":"GET","operation":"media.hls.segment","file":1001,"segment":3,"unknown":false,"fault":{"cut_after":10}}"#)
-        == "--- GET  media.hls.segment 1001 segment 3  <- fault cut_after=10"
-    assert cli_test_line(r#"{"status":200,"method":"POST","operation":"files.move","unknown":false,"fault":"hold"}"#)
-        == "200 POST files.move  <- fault hold"
+    assert cli_test_line(r#"{"status":200,"method":"GET","operation":"files.list","path":"/v2/files/list","file":0,"unknown":false,"fault":null}"#)?
+        == "200 GET  files.list 0\n"
+    assert cli_test_line(r#"{"status":501,"method":"GET","operation":null,"path":"/v2/zips/list","unknown":true,"unknown_options":[],"fault":null}"#)?
+        == "501 GET  /v2/zips/list  <- putilator does not know this request\n"
+    assert cli_test_line(r#"{"status":200,"method":"GET","operation":"files.list","unknown":true,"unknown_options":["a","b"]}"#)?
+        == "200 GET  files.list  <- putilator ignored a, b\n"
+    assert cli_test_line(r#"{"status":501,"method":"PUT","operation":"config.set","unknown":true,"unknown_options":[]}"#)?
+        == "501 PUT  config.set  <- putilator does not know a part of this request\n"
+    assert cli_test_line(r#"{"status":null,"method":"GET","operation":"media.hls.segment","file":1001,"segment":3,"unknown":false,"fault":{"cut_after":10}}"#)?
+        == "--- GET  media.hls.segment 1001 segment 3  <- fault cut_after=10\n"
+    assert cli_test_line(r#"{"status":200,"method":"POST","operation":"files.move","unknown":false,"fault":"hold"}"#)?
+        == "200 POST files.move  <- fault hold\n"
 }
 
 test "the log can show only what is unknown" {
     let reply = std.json.Value.parse(r#"{"dropped":0,"requests":[{"status":200,"method":"GET","operation":"files.list","unknown":false},{"status":501,"method":"GET","path":"/x","unknown":true}]}"#)?
-    assert cli_log_text(reply, true, false) == "501 GET  /x  <- putilator does not know this request\n"
-    assert cli_log_text(reply, false, true).lines().len() == 2
+    assert cli_log_text(reply, true, false)? == "501 GET  /x  <- putilator does not know this request\n"
+    assert cli_log_text(reply, false, true)?.lines().len() == 2
 }
 
 test "lists operations as text and as one object per line" {

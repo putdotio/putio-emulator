@@ -286,17 +286,10 @@ priv fn transfers_object(w: World, t: Transfer, now: i64, micros: i64) -> str {
     json
 }
 
-priv fn transfers_parse(text: str) -> Option<u64> {
-    try { .Some(std.num.parse_u64(text)?) } catch {
-        std.Malformed { .. } => .None,
-        std.Overflow => .None,
-    }
-}
-
 /// `.None` also stands for a size of zero, which asks for everything.
 priv fn transfers_page_size(c: Call) -> Option<u64> {
     let text = c.query.get_cloned("per_page") ?? (c.form.get_cloned("per_page") ?? "")
-    let size = transfers_parse(text) ?? 0
+    let size = whole_number(text) ?? 0
     if size > 0 { .Some(size) } else { .None }
 }
 
@@ -306,7 +299,7 @@ priv fn transfers_ids(c: Call) -> Option<Vec<u64>> {
     let text = c.form.get_cloned("transfer_ids") ?? ""
     for part in text.split(",") {
         if part.is_empty() { continue }
-        let .Some(id) = transfers_parse(part.trim()) else { return .None }
+        let .Some(id) = whole_number(part.trim()) else { return .None }
         ids.push(id)
     }
     .Some(ids)
@@ -329,8 +322,8 @@ priv fn transfers_continue(w: World, c: Call) -> Reply {
     if cursor.starts_with(TRANSFER_CURSOR) {
         let place: str = cursor[TRANSFER_CURSOR.len()..cursor.len()]
         if transfers_split(place, ":") is .Some((first, second)) {
-            if transfers_parse(first) is .Some(start) {
-                if transfers_parse(second) is .Some(size) {
+            if whole_number(first) is .Some(start) {
+                if whole_number(second) is .Some(size) {
                     return ok(transfers_page(w, start, transfers_page_size(c) ?? size, c))
                 }
             }
@@ -361,7 +354,7 @@ priv fn transfers_details(w: World, c: Call) -> Reply {
 priv fn transfers_add(mut w: World, c: Call) -> Reply {
     let parent: Option<u64> = .None
     if c.form.get_cloned("save_parent_id") is .Some(text) {
-        parent = transfers_parse(text)
+        parent = whole_number(text)
         if parent is .None { return invalid_value("save_parent_id") }
     }
     let url = c.form.get_cloned("url") ?? ""
@@ -523,7 +516,7 @@ priv fn transfers_clean(mut w: World, c: Call) -> Reply {
 }
 
 priv fn transfers_retry(mut w: World, c: Call) -> Reply {
-    let .Some(id) = transfers_parse(c.form.get_cloned("id") ?? "") else { return invalid_value("id") }
+    let .Some(id) = whole_number(c.form.get_cloned("id") ?? "") else { return invalid_value("id") }
     let .Some(i) = transfers_index(w.transfers, id) else { return not_found() }
     if !(w.transfers.items[i].end is .Failed) {
         return api_error(403, "Forbidden", "Only a failed transfer can start again")
@@ -535,7 +528,7 @@ priv fn transfers_retry(mut w: World, c: Call) -> Reply {
 }
 
 priv fn transfers_reannounce(w: World, c: Call) -> Reply {
-    let .Some(id) = transfers_parse(c.form.get_cloned("id") ?? "") else { return invalid_value("id") }
+    let .Some(id) = whole_number(c.form.get_cloned("id") ?? "") else { return invalid_value("id") }
     let .Some(i) = transfers_index(w.transfers, id) else { return not_found() }
     if !transfers_is_torrent(w.transfers.items[i]) {
         return api_error(400, "NOT_TORRENT", "The transfer is not a torrent")

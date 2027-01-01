@@ -2,9 +2,6 @@ namespace putilator
 
 /// The public API documentation names this time, in seconds.
 priv const AUTH_CODE_LIFE: i64 = 3600
-priv const AUTH_USER_ID: u64 = 1
-priv const AUTH_USERNAME: str = "robin"
-priv const AUTH_MAIL: str = "robin@example.com"
 priv const AUTH_FIRST_DATE: str = "2026-01-05T12:00:00"
 priv const AUTH_TWO_FACTOR_CODE: str = "123456"
 priv const AUTH_RESET_KEY: str = "putilator-reset-key"
@@ -127,7 +124,7 @@ pub fn auth_reply(mut w: World, c: Call) -> Reply {
         "auth.logout" => auth_logout(mut w, c),
         "auth.apps" | "auth.apps.short-path" => auth_apps(w),
         "auth.apps.revoke" => auth_revoke_app(mut w, c),
-        "auth.apps.icon" => Reply { content_type: "image/png", body: asset_bytes("icon.png") },
+        "auth.apps.icon" => media_content("image/png", asset_bytes("icon.png"), ""),
         "auth.apps.popular" => auth_popular_apps(),
         "auth.sessions" | "auth.sessions.short-path" => auth_sessions(w, c),
         "auth.sessions.revoke" => auth_revoke_session(mut w, c),
@@ -236,20 +233,20 @@ priv fn auth_validate(c: Call) -> Reply {
     if scope.is_empty() {
         return json_reply(200, "{\"result\":false,\"token_id\":null,\"token_scope\":null,\"user_id\":null}")
     }
-    json_reply(200, "{\"result\":true,\"token_id\":${c.session},\"token_scope\":${quote(scope)},\"user_id\":${AUTH_USER_ID}}")
+    json_reply(200, "{\"result\":true,\"token_id\":${c.session},\"token_scope\":${quote(scope)},\"user_id\":${ACCOUNT_USER_ID}}")
 }
 
 /// Knows one user, by name or mail address.
 priv fn auth_login(mut w: World, c: Call) -> Reply {
     let header = c.headers.get("authorization") ?? ""
     let .Some(given) = auth_basic(header) else { return unauthorized() }
-    let is_user = given.0 == AUTH_USERNAME || given.0 == AUTH_MAIL
+    let is_user = given.0 == w.account.username || given.0 == w.account.mail
     if !is_user || given.1 != w.auth.password { return unauthorized() }
     let state: AuthState = if w.account.two_factor { .NeedsCode } else { .Active }
     // A number in the path can arrive as the id.
     let app_id = if c.key.is_empty() { c.id } else { std.num.parse_u64(c.key) ?? 1 }
     let token = auth_sign_in(mut w, c.now, app_id, auth_client_name(c), state)
-    ok("\"access_token\":${quote(token)},\"user_id\":${AUTH_USER_ID}")
+    ok("\"access_token\":${quote(token)},\"user_id\":${ACCOUNT_USER_ID}")
 }
 
 /// The name and the password of a `Basic` header. A password can have colons.
@@ -276,7 +273,7 @@ priv fn auth_verify_code(mut w: World, c: Call) -> Reply {
     let name = w.auth.logins[c.session - 1].client_name.clone()
     auth_sign_out(mut w, c.session)
     let token = auth_sign_in(mut w, c.now, app_id, name, .Active)
-    ok("\"token\":${quote(token)},\"user_id\":${AUTH_USER_ID}")
+    ok("\"token\":${quote(token)},\"user_id\":${ACCOUNT_USER_ID}")
 }
 
 /// `code-` and four digits.

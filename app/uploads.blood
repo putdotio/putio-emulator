@@ -45,8 +45,7 @@ pub enum Uploads.Owner {
     Transfer { id: u64 }
 }
 
-/// Complete bytes that need a file, or a transfer if `is_torrent`. That first owner is already
-/// counted: it calls `release` with `blob` when it goes away for good.
+/// Complete bytes that need a file, or a transfer if `is_torrent`. Its owner gets them from `take`.
 pub struct Uploads.Handoff {
     pub blob: u64
     pub name: str
@@ -93,12 +92,10 @@ priv struct UploadSession {
     stage: UploadStage
 }
 
-/// Complete bytes. They count until the last owner is gone, also after `take_bytes`.
+/// Complete bytes. They count until their owner takes them.
 priv struct UploadBlob {
     id: u64
     bytes: Vec<u8>
-    length: u64
-    owners: u64
 }
 
 /// The uploads of one world, from its start to its next reset.
@@ -130,7 +127,7 @@ pub fn Uploads.with_limit(life: u64, limit: u64) -> Uploads {
     }
 }
 
-/// All bytes that count: of forms, of resumable uploads and of files and transfers.
+/// All bytes that count: of forms, of resumable uploads and the ones that wait for an owner.
 pub fn Uploads.stored(u: Uploads) -> u64 { u.used }
 
 /// The name in the address of a resumable upload.
@@ -249,43 +246,13 @@ pub fn Uploads.made(mut u: Uploads, id: u64, owner: Uploads.Owner) -> Uploads.Pr
     u.progress(i)
 }
 
-// Bytes with an owner
-
-/// The bytes of a file or a transfer. There are none after `take_bytes` or the last `release`.
-priv fn upload_content(u: Uploads, blob: u64) -> Option<[u8]> from { u } {
-    for i in 0..u.blobs.len() {
-        if u.blobs[i].id == blob && u.blobs[i].bytes.len() == u.blobs[i].length {
-            return .Some(u.blobs[i].bytes.view_of())
-        }
-    }
-    .None
-}
-
-/// Moves the bytes out, for an owner that keeps them itself. They still count until `release`.
-pub fn Uploads.take_bytes(mut u: Uploads, blob: u64) -> Option<Vec<u8>> {
+/// Moves complete bytes to their owner, which counts them from now on. This works once.
+pub fn Uploads.take(mut u: Uploads, blob: u64) -> Option<Vec<u8>> {
     let .Some(i) = u.blob_at(blob) else { return .None }
-    if u.blobs[i].bytes.len() != u.blobs[i].length { return .None }
     let bytes: Vec<u8> = std.mem.replace(mut u.blobs[i].bytes, [])
+    let _ = try u.blobs.swap_remove(i)
+    u.used -= bytes.len()
     .Some(move bytes)
-}
-
-/// Adds an owner. The bytes still count once. `false` means that they are gone.
-priv fn upload_retain(mut u: Uploads, blob: u64) -> bool {
-    let .Some(i) = u.blob_at(blob) else { return false }
-    u.blobs[i].owners += 1
-    true
-}
-
-/// Removes an owner. The last one frees the bytes. A file in the trash is still an owner.
-/// `false` means that they were gone before.
-pub fn Uploads.release(mut u: Uploads, blob: u64) -> bool {
-    let .Some(i) = u.blob_at(blob) else { return false }
-    u.blobs[i].owners -= 1
-    if u.blobs[i].owners == 0 {
-        u.used -= u.blobs[i].length
-        let _ = try u.blobs.swap_remove(i)
-    }
-    true
 }
 
 // Inside
@@ -346,8 +313,7 @@ priv fn Uploads.offset_at(u: Uploads, i: u64) -> u64 {
 priv fn Uploads.add_blob(mut u: Uploads, move bytes: Vec<u8>) -> u64 {
     u.count += 1
     let id = u.count
-    let length = bytes.len()
-    u.blobs.push(UploadBlob { id, bytes: move bytes, length, owners: 1 })
+    u.blobs.push(UploadBlob { id, bytes: move bytes })
     id
 }
 

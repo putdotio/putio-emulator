@@ -1,5 +1,12 @@
 namespace putilator
 
+/// The answer of `GET /_putilator/log`.
+@derive(std.Json)
+priv struct LogPage {
+    dropped: u64 = 0,
+    requests: Vec<LogEntry> = [],
+}
+
 priv fn log_test_known(token: str) -> bool { token == "known" }
 
 priv fn log_test_entry(options: Vec<str>) -> LogEntry {
@@ -157,7 +164,7 @@ test "the log keeps the newest requests and counts the rest" {
     log.mark(3, "\"lose_reply\"")
     log.mark(LOG_ENTRIES + 4, "\"lose_reply\"")
     log.mark(0, "\"lose_reply\"")
-    let page: LogPage = log_page(log.to_json())?
+    let page: LogPage = std.json.decode<LogPage>(log.to_json())?
     assert page.dropped == 3
     assert page.requests[0].number == 4
     assert page.requests[LOG_ENTRIES - 1].number == LOG_ENTRIES + 3
@@ -165,7 +172,7 @@ test "the log keeps the newest requests and counts the rest" {
         assert entry.fault == "null"
     }
     log.mark(LOG_ENTRIES + 3, "\"lose_reply\"")
-    let marked: LogPage = log_page(log.to_json())?
+    let marked: LogPage = std.json.decode<LogPage>(log.to_json())?
     assert marked.requests[LOG_ENTRIES - 1].fault == "\"lose_reply\""
 }
 

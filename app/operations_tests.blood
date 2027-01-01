@@ -82,13 +82,7 @@ test "operations keep who may use them" {
     assert op_test_access(.Torrent) == 1
 }
 
-test "operations spell access and evidence the same way on the wire" {
-    assert access_wire(.Public) == "public"
-    assert access_wire(.Account) == "account"
-    assert access_wire(.Media) == "media"
-    assert access_wire(.Subtitle) == "subtitle"
-    assert access_wire(.Guest) == "guest"
-    assert access_wire(.Torrent) == "torrent"
+test "operations spell evidence the same way on the wire" {
     assert evidence_wire(.Live) == "live"
     assert evidence_wire(.Documented) == "documented"
     assert evidence_wire(.Assumed) == "assumed"
@@ -266,7 +260,7 @@ test "the torrent of an event follows the history list" {
     assert op_test_name("GET", "/v2/events/first/torrent") == ""
 }
 
-test "operations_json writes the objects of the old command line" {
+test "operations_json writes one object per operation" {
     assert operations_json([]) == "[]"
     assert op_test_json("files.list.continue") == r#"[{"evidence":"live","form":{"cursor":"text","per_page":"number"},"method":"POST","name":"files.list.continue","path":"/v2/files/list/continue","query":{"per_page":"number"}}]"#
     assert op_test_json("history.torrent") == r#"[{"evidence":"documented","form":{},"method":"GET","name":"history.torrent","path":"/v2/events/{id}/torrent","query":{}}]"#
@@ -286,4 +280,28 @@ test "operations_json tells every kind of option apart" {
     assert op_test_json("files.upload").contains(r#""form":{"file":"file","filename":"text","parent_id":"number"}"#)
     assert op_test_json("files.next").contains(r#""file_type":{"one_of":["FOLDER","FILE","AUDIO","VIDEO","IMAGE","ARCHIVE","PDF","TEXT","SWF"]}"#)
     assert op_test_json("account.settings.save").contains(r#""theme":{"one_of":["dark","light","auto"]}"#)
+}
+
+test "every operation has a handler" {
+    let missing: Vec<str> = []
+    for op in operations() {
+        let w = World { files: sample_files() }
+        let token = match op.access {
+            .Public => "",
+            .Account => w.token.clone(),
+            .Media | .Subtitle | .Torrent => w.download_token.clone(),
+            .Guest => {
+                w.sharing.links.push(ShareLink { id: 1, file: 1001, made_at: 0 })
+                "putilator-link-1"
+            }
+        }
+        assert op_test_identify(w, op.access, token, 0) is .None
+        let c = Call { operation: op.name.clone(), method: op.method.clone(), path: op.path.clone(), token }
+        let upload = UploadRequest {}
+        let refused: Option<Reply> = if op.area is .Uploads { upload_begin(mut w, mut upload, c) } else { .None }
+        let reply = if refused is .Some(r) { move r } else { dispatch(mut w, mut c, op, mut upload) }
+        let text = op_test_body(reply)
+        if reply.unknown && (text.contains(op.name) || text.contains(op.path)) { missing.push(op.name.clone()) }
+    }
+    assert std.text.join(missing, " ") == ""
 }

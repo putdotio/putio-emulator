@@ -46,18 +46,6 @@ pub enum Evidence {
     Assumed
 }
 
-/// The spelling of an access rule in the operation list.
-priv fn access_wire(access: Access) -> str {
-    match access {
-        .Public => "public"
-        .Account => "account"
-        .Media => "media"
-        .Subtitle => "subtitle"
-        .Guest => "guest"
-        .Torrent => "torrent"
-    }
-}
-
 /// The spelling of evidence in the operation list.
 pub fn evidence_wire(evidence: Evidence) -> str {
     match evidence {
@@ -67,9 +55,23 @@ pub fn evidence_wire(evidence: Evidence) -> str {
     }
 }
 
+/// The code that answers an operation.
+@derive(Copy, Eq)
+pub enum Area {
+    Auth
+    Account
+    Files
+    Playback
+    Uploads
+    Transfers
+    Updates
+    Sharing
+}
+
 /// One request that putilator answers.
 pub struct Operation {
-    pub area: str = ""
+    /// `op_register` sets it.
+    pub area: Area = .Auth
     pub name: str
     pub method: str
     pub path: str
@@ -84,23 +86,23 @@ pub struct Operation {
 /// Every operation, in the order that `putilator operations` lists them.
 pub fn operations() -> Vec<Operation> {
     let ops: Vec<Operation> = []
-    op_register(mut ops, "auth", op_area_auth())
-    op_register(mut ops, "account", op_area_account())
-    op_register(mut ops, "files", op_area_files())
-    op_register(mut ops, "playback", op_area_playback())
-    op_register(mut ops, "files", op_area_organize())
-    op_register(mut ops, "uploads", op_area_uploads())
-    op_register(mut ops, "transfers", op_area_transfers())
-    op_register(mut ops, "playback", op_area_conversions())
-    op_register(mut ops, "updates", op_area_updates())
-    op_register(mut ops, "files", op_area_trash())
-    op_register(mut ops, "transfers", op_area_history())
-    op_register(mut ops, "sharing", op_area_sharing())
+    op_register(mut ops, .Auth, op_area_auth())
+    op_register(mut ops, .Account, op_area_account())
+    op_register(mut ops, .Files, op_area_files())
+    op_register(mut ops, .Playback, op_area_playback())
+    op_register(mut ops, .Files, op_area_organize())
+    op_register(mut ops, .Uploads, op_area_uploads())
+    op_register(mut ops, .Transfers, op_area_transfers())
+    op_register(mut ops, .Playback, op_area_conversions())
+    op_register(mut ops, .Updates, op_area_updates())
+    op_register(mut ops, .Files, op_area_trash())
+    op_register(mut ops, .Transfers, op_area_history())
+    op_register(mut ops, .Sharing, op_area_sharing())
     ops
 }
 
-priv fn op_register(mut ops: Vec<Operation>, area: str, move entries: Vec<Operation>) {
-    for i in 0..entries.len() { entries[i].area = area.clone() }
+priv fn op_register(mut ops: Vec<Operation>, area: Area, move entries: Vec<Operation>) {
+    for i in 0..entries.len() { entries[i].area = area }
     ops.append_move(move entries)
 }
 
@@ -225,7 +227,7 @@ priv fn op_segment_matches(template: str, t: u64, t_end: u64, path: str, p: u64,
     true
 }
 
-/// Whether the segment fits a `u64`. A leading `+` and leading zeros are fine, as in putilator.
+/// Whether the segment fits a `u64`. A leading `+` and leading zeros are fine.
 priv fn op_is_id(path: str, from: u64, to: u64) -> bool {
     let at = from
     if at < to && path.byte(at) == '+' {
@@ -282,6 +284,8 @@ priv fn op_sorts() -> Vec<str> {
         "WATCH_DESC",
     ]
 }
+
+priv fn op_themes() -> Vec<str> { ["dark", "light", "auto"] }
 
 priv fn op_file_types() -> Vec<str> {
     [
@@ -358,38 +362,19 @@ priv fn op_cleared() -> Vec<OperationOption> {
     ]
 }
 
+/// The settings that a client can change, each with the kind that the log checks.
 priv fn op_settings() -> Vec<OperationOption> {
-    [
-        op_option("beta_user", .Flag),
-        op_option("callback_url", .Text),
-        op_option("dark_theme", .Flag),
-        op_option("default_download_folder", .Number),
-        op_option("diagnostics_enabled", .Flag),
-        op_option("dont_autoselect_subtitles", .Flag),
-        op_option("fluid_layout", .Flag),
-        op_option("hide_subtitles", .Flag),
-        op_option("history_enabled", .Flag),
-        op_option("is_invisible", .Flag),
-        op_option("locale", .Text),
-        op_option("login_mails_enabled", .Flag),
-        op_option("next_episode", .Flag),
-        op_option("played_threshold_percent", .Number),
-        op_option("product_analytics_enabled", .Flag),
-        op_option("pushover_token", .Text),
-        op_option("show_optimistic_usage", .Flag),
-        op_option("sort_by", .OneOf(op_sorts())),
-        op_option("start_from", .Flag),
-        op_option("subtitle_languages", .Text),
-        op_option("theater_mode", .Flag),
-        op_option("theme", .OneOf(["dark", "light", "auto"])),
-        op_option("transfer_sort_by", .Text),
-        op_option("trash_enabled", .Flag),
-        op_option("tunnel_route_name", .Text),
-        op_option("two_factor_enabled", .Text),
-        op_option("use_private_download_ip", .Flag),
-        op_option("use_start_from", .Flag),
-        op_option("video_player", .Text),
-    ]
+    let options: Vec<OperationOption> = []
+    for (name, kind, _) in ACCOUNT_SETTINGS {
+        options.push(op_option(name.clone(), match kind {
+            .Flag => .Flag,
+            .Number => .Number,
+            .Sort => .OneOf(op_sorts()),
+            .Theme => .OneOf(op_themes()),
+            .Text | .TwoFactor => .Text,
+        }))
+    }
+    options
 }
 
 priv fn op_area_auth() -> Vec<Operation> {

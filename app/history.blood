@@ -1,7 +1,6 @@
 namespace putilator
 
 priv const HISTORY_DEFAULT_PAGE: u64 = 33
-priv const HISTORY_USER_ID: u64 = 1
 priv const HISTORY_MADE_UP_DATE: str = "2026-01-05T12:00:00"
 
 /// Something that happened. It does not change, also when its transfer or its file goes away.
@@ -52,7 +51,7 @@ priv fn history_push(mut h: History, move event: HistoryEvent) {
 }
 
 priv fn history_object(w: World, c: Call, e: HistoryEvent) -> str {
-    let shared = "\"created_at\":${quote(e.created_at)},\"file_id\":${e.file},\"id\":${e.id},\"user_id\":${HISTORY_USER_ID}"
+    let shared = "\"created_at\":${quote(e.created_at)},\"file_id\":${e.file},\"id\":${e.id},\"user_id\":${ACCOUNT_USER_ID}"
     if !e.shared_by.is_empty() {
         return "{$shared,\"file_name\":${quote(e.name)},\"file_size\":${e.size},\"sharing_user_name\":${quote(e.shared_by)},\"type\":\"file_shared\"}"
     }
@@ -66,8 +65,8 @@ priv fn history_object(w: World, c: Call, e: HistoryEvent) -> str {
 }
 
 priv fn history_list(w: World, c: Call) -> Reply {
-    let before = transfers_parse(c.query.get_cloned("before") ?? "") ?? std.u64.MAX
-    let size = transfers_parse(c.query.get_cloned("per_page") ?? "") ?? HISTORY_DEFAULT_PAGE
+    let before = whole_number(c.query.get_cloned("before") ?? "") ?? std.u64.MAX
+    let size = whole_number(c.query.get_cloned("per_page") ?? "") ?? HISTORY_DEFAULT_PAGE
     let list = ""
     let shown: u64 = 0
     let has_more = false
@@ -91,10 +90,7 @@ priv fn history_torrent(w: World, c: Call) -> Reply {
     for event in w.transfers.history.events {
         if event.id == c.id {
             if event.torrent is .Some(bytes) {
-                let r = Reply { content_type: "application/x-bittorrent", body: bytes.clone() }
-                let name = event.name.replace("\"", "'")
-                r.headers.insert("content-disposition", "inline; filename=\"$name\"")
-                return move r
+                return media_content("application/x-bittorrent", bytes.clone(), event.name)
             }
         }
     }

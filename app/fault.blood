@@ -84,7 +84,7 @@ pub fn fault_target(operation: Operation, c: Call) -> FaultTarget {
         // The keys are `video-1001` and `subtitle-1002`.
         let parts = c.key.split("-")
         if parts.len() > 1 {
-            target.file = fault_whole_number(parts[parts.len() - 1])
+            target.file = whole_number(parts[parts.len() - 1])
         }
     }
     if operation.path.ends_with("/{segment}") {
@@ -92,7 +92,7 @@ pub fn fault_target(operation: Operation, c: Call) -> FaultTarget {
         let parts = c.path.split("/")
         let name = parts[parts.len() - 1].replace(".", "-").split("-")
         if name.len() > 1 && name[0] == "seg" {
-            target.segment = fault_whole_number(name[1])
+            target.segment = whole_number(name[1])
         }
     }
     target
@@ -114,13 +114,6 @@ priv fn fault_listed_folder(c: Call) -> Option<u64> {
     }
     try { .Some(std.num.parse_u64(folder)?) } catch {
         std.Malformed { .. } => .Some(0),
-        std.Overflow { .. } => .None,
-    }
-}
-
-priv fn fault_whole_number(text: str) -> Option<u64> {
-    try { .Some(std.num.parse_u64(text)?) } catch {
-        std.Malformed { .. } => .None,
         std.Overflow { .. } => .None,
     }
 }

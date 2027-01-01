@@ -28,29 +28,20 @@ priv fn dispatch(mut w: World, mut c: Call, op: Operation, mut upload: UploadReq
     settle_transfers(mut w, c.now, c.micros)
     settle_conversions(mut w, c.now, c.micros)
     let r = match op.area {
-        "account" => account_reply(mut w, c),
-        "auth" => auth_reply(mut w, c),
-        "files" => files_reply(mut w, c),
-        "transfers" => transfers_reply(mut w, c),
-        "updates" => updates_reply(mut w, c),
-        "playback" => playback_reply(mut w, c),
-        "sharing" => sharing_reply(mut w, c),
-        "uploads" => upload_end(mut w, mut upload, mut c),
-        _ => unknown("putilator does not know ${c.operation} yet"),
+        .Account => account_reply(mut w, c),
+        .Auth => auth_reply(mut w, c),
+        .Files => files_reply(mut w, c),
+        .Transfers => transfers_reply(mut w, c),
+        .Updates => updates_reply(mut w, c),
+        .Playback => playback_reply(mut w, c),
+        .Sharing => sharing_reply(mut w, c),
+        .Uploads => upload_end(mut w, mut upload, mut c),
     }
-    if r.status == 200 {
-        match c.operation {
-            "media.content" | "media.download" | "files.mp4.stream" | "files.mp4.download" |
-            "media.hls.segment" | "media.hls.audio-segment" | "sharing.public.stream" |
-            "sharing.public.mp4" | "history.torrent" | "media.avatar" | "media.icon" |
-            "media.screenshot" | "media.thumbnail" | "auth.apps.icon" => {
-                if r.headers.contains("content-disposition") {
-                    r.headers.insert("last-modified", "Mon, 05 Jan 2026 12:00:00 GMT")
-                }
-                range_reply(mut r, c.headers.get("range") ?? "")
-            },
-            _ => (),
+    if r.status == 200 && r.ranged {
+        if r.headers.contains("content-disposition") {
+            r.headers.insert("last-modified", "Mon, 05 Jan 2026 12:00:00 GMT")
         }
+        range_reply(mut r, c.headers.get("range") ?? "")
     }
     move r
 }

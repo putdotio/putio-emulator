@@ -19,11 +19,6 @@ pub struct ShareLink {
     pub made_at: i64 = 0,
 }
 
-/// Ends a request early with the error that the client gets.
-priv struct SharingRefusal {
-    reply: Reply
-}
-
 pub fn sample_sharing() -> Sharing { Sharing { friends: ["kim"] } }
 
 pub fn clear_friends(mut s: Sharing) { s.friends.clear() }
@@ -41,10 +36,10 @@ pub fn guest_session(w: World, token: str, now: i64) -> Option<u64> {
 }
 
 pub fn sharing_reply(mut w: World, c: Call) -> Reply {
-    sharing_answer(mut w, c) catch { SharingRefusal { reply } => reply }
+    sharing_answer(mut w, c) catch { Refusal { reply } => reply }
 }
 
-priv fn sharing_answer(mut w: World, c: Call) -> Reply fails { SharingRefusal } {
+priv fn sharing_answer(mut w: World, c: Call) -> Reply fails { Refusal } {
     match c.operation {
         "friends.list" => sharing_friends(w, c),
         "friends.requests" => ok("\"friends\":[]"),
@@ -73,11 +68,11 @@ priv fn sharing_friends(w: World, c: Call) -> Reply {
     ok("\"total\":${friends.len()},\"friends\":[${std.text.join(friends, ",")}]")
 }
 
-priv fn sharing_shared_with(w: World, c: Call) -> Reply fails { SharingRefusal } {
+priv fn sharing_shared_with(w: World, c: Call) -> Reply fails { Refusal } {
     let message = "putilator only knows shared-with-v2 for owned folders below the root"
     if c.id == 0 { return unknown(message) }
     let .Some(place) = file_index(w.files, c.id) else {
-        fail SharingRefusal { reply: not_found() }
+        fail Refusal { reply: not_found() }
     }
     if w.files.items[place].kind != "FOLDER" || sharing_is_friends(w.files, place) {
         return unknown(message)
@@ -108,13 +103,13 @@ priv fn sharing_links(w: World) -> Reply {
 }
 
 /// Each request makes another link, also for the same file.
-priv fn sharing_create_link(mut w: World, c: Call) -> Reply fails { SharingRefusal } {
+priv fn sharing_create_link(mut w: World, c: Call) -> Reply fails { Refusal } {
     if c.id == 0 {
         return api_error(400, "PUBLIC_SHARE_FOLDER_ROOT_NOT_ALLOWED", "The root folder cannot have a link")
     }
     let link = ShareLink { id: w.sharing.links_made + 1, file: c.id, made_at: c.now }
     let .Some(json) = sharing_link_json(w, link) else {
-        fail SharingRefusal { reply: sharing_file_error(404, "FileNotFound", "File not found.", c.id) }
+        fail Refusal { reply: sharing_file_error(404, "FileNotFound", "File not found.", c.id) }
     }
     w.sharing.links_made += 1
     w.sharing.links.push(link)
@@ -122,43 +117,43 @@ priv fn sharing_create_link(mut w: World, c: Call) -> Reply fails { SharingRefus
 }
 
 /// Other links to the same file go on.
-priv fn sharing_revoke_link(mut w: World, c: Call) -> Reply fails { SharingRefusal } {
+priv fn sharing_revoke_link(mut w: World, c: Call) -> Reply fails { Refusal } {
     let id = c.id
     let before = w.sharing.links.len()
     w.sharing.links.retain { link => link.id != id }
-    if w.sharing.links.len() == before { fail SharingRefusal { reply: not_found() } }
+    if w.sharing.links.len() == before { fail Refusal { reply: not_found() } }
     ok("")
 }
 
-priv fn sharing_public(w: World, c: Call) -> Reply fails { SharingRefusal } {
+priv fn sharing_public(w: World, c: Call) -> Reply fails { Refusal } {
     let link = sharing_guest_link(w, c)?
     let .Some(json) = sharing_link_json(w, link) else {
-        fail SharingRefusal { reply: not_found() }
+        fail Refusal { reply: not_found() }
     }
     ok("\"public_share\":$json")
 }
 
-priv fn sharing_guest_list(w: World, c: Call) -> Reply fails { SharingRefusal } {
+priv fn sharing_guest_list(w: World, c: Call) -> Reply fails { Refusal } {
     let link = sharing_guest_link(w, c)?
     let wanted: Option<u64> = match c.query.lookup("parent_id") {
         .None => .Some(link.file),
-        .Some(text) => sharing_number(text),
+        .Some(text) => whole_number(text),
     }
-    let .Some(parent_id) = wanted else { fail SharingRefusal { reply: not_found() } }
+    let .Some(parent_id) = wanted else { fail Refusal { reply: not_found() } }
     let .Some(parent) = sharing_file_below(w.files, link.file, parent_id) else {
-        fail SharingRefusal { reply: not_found() }
+        fail Refusal { reply: not_found() }
     }
     let types = c.query.lookup("file_type") ?? ""
     let wanted_types: Vec<str> = if types.is_empty() { [] } else { types.split(",") }
     for kind in wanted_types {
-        if !sharing_is_type(kind) { fail SharingRefusal { reply: invalid_value("file_type") } }
+        if !files_is_kind(kind) { fail Refusal { reply: invalid_value("file_type") } }
     }
     let children: Vec<u64> = []
     for i in 0..w.files.items.len() {
         if w.files.items[i].id == 0 || w.files.items[i].parent != parent_id { continue }
         if wanted_types.is_empty() || wanted_types.contains(w.files.items[i].kind) { children.push(i) }
     }
-    let sort_by = c.query.lookup("sort_by") ?? sharing_folder_sort(w, parent)
+    let sort_by = c.query.lookup("sort_by") ?? files_folder_sort(w, w.files.items[parent])
     sharing_sort(w.files, mut children, sort_by)
 
     // The options of a list are about its folder, so its files get none.
@@ -173,17 +168,17 @@ priv fn sharing_guest_list(w: World, c: Call) -> Reply fails { SharingRefusal } 
     ok(fields)
 }
 
-priv fn sharing_guest_url(w: World, c: Call) -> Reply fails { SharingRefusal } {
+priv fn sharing_guest_url(w: World, c: Call) -> Reply fails { Refusal } {
     let link = sharing_guest_content(w, c)?
     ok("\"url\":${quote(sharing_stream_url(w, c, link, c.id, "stream"))}")
 }
 
 /// Sends the same bytes and ranges as `/stream`, but a guest does not change when the owner
 /// first opened the file.
-priv fn sharing_guest_stream(mut w: World, c: Call) -> Reply fails { SharingRefusal } {
+priv fn sharing_guest_stream(mut w: World, c: Call) -> Reply fails { Refusal } {
     let _ = sharing_guest_content(w, c)?
     let .Some(place) = file_index(w.files, c.id) else {
-        fail SharingRefusal { reply: not_found() }
+        fail Refusal { reply: not_found() }
     }
     let accessed = w.files.items[place].first_accessed_at.clone()
     let reply = playback_reply(mut w, Call { operation: "media.content", ..c.clone() })
@@ -191,33 +186,33 @@ priv fn sharing_guest_stream(mut w: World, c: Call) -> Reply fails { SharingRefu
     move reply
 }
 
-priv fn sharing_guest_mp4(mut w: World, c: Call) -> Reply fails { SharingRefusal } {
+priv fn sharing_guest_mp4(mut w: World, c: Call) -> Reply fails { Refusal } {
     let _ = sharing_guest_content(w, c)?
     playback_reply(mut w, Call { operation: "files.mp4.stream", ..c.clone() })
 }
 
 /// The link of a guest who may have the bytes of the file in the path.
-priv fn sharing_guest_content(w: World, c: Call) -> ShareLink fails { SharingRefusal } {
+priv fn sharing_guest_content(w: World, c: Call) -> ShareLink fails { Refusal } {
     let link = sharing_guest_link(w, c)?
     let .Some(place) = sharing_file_below(w.files, link.file, c.id) else {
-        fail SharingRefusal { reply: not_found() }
+        fail Refusal { reply: not_found() }
     }
     if w.files.items[place].kind == "FOLDER" {
-        fail SharingRefusal { reply: sharing_file_error(400, "NotFile", "The ID does not belong to a file.", c.id) }
+        fail Refusal { reply: sharing_file_error(400, "NotFile", "The ID does not belong to a file.", c.id) }
     }
     if w.lost_files.contains(c.id) {
-        fail SharingRefusal { reply: sharing_file_error(410, "FILE_LOST", "The content of this file is lost", c.id) }
+        fail Refusal { reply: sharing_file_error(410, "FILE_LOST", "The content of this file is lost", c.id) }
     }
     link
 }
 
 /// The number of a login can equal the id of a link, so the scope decides first.
-priv fn sharing_guest_link(w: World, c: Call) -> ShareLink fails { SharingRefusal } {
-    if c.scope != "guest" { fail SharingRefusal { reply: unauthorized() } }
+priv fn sharing_guest_link(w: World, c: Call) -> ShareLink fails { Refusal } {
+    if c.scope != "guest" { fail Refusal { reply: unauthorized() } }
     for link in w.sharing.links {
         if link.id == c.session { return link }
     }
-    fail SharingRefusal { reply: not_found() }
+    fail Refusal { reply: not_found() }
 }
 
 /// The place of a file, if it is what the link opens or somewhere below it.
@@ -300,34 +295,20 @@ priv fn sharing_file_error(status: u16, kind: str, message: str, id: u64) -> Rep
     api_error_extra(status, kind, message, "{\"file_id\":$id}")
 }
 
-priv fn sharing_number(text: str) -> Option<u64> {
-    try { .Some(std.num.parse_u64(text)?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
-}
-
-priv fn sharing_is_type(kind: str) -> bool {
-    match kind {
-        "FOLDER" | "FILE" | "AUDIO" | "VIDEO" | "IMAGE" | "ARCHIVE" | "PDF" | "TEXT" | "SWF" => true,
-        _ => false,
-    }
-}
-
-priv fn sharing_folder_sort(w: World, place: u64) -> str {
-    let own = w.files.items[place].sort_by.clone()
-    if !own.is_empty() { return own }
-    if w.account.sort_by.is_empty() { "NAME_ASC" } else { w.account.sort_by.clone() }
-}
-
-/// What a sort compares, so that it reads each file once.
+/// What a sort compares, so that it reads each file once. A field that the order does not use is
+/// the same in every row.
 priv struct SharingRow {
     place: u64
     id: u64
     name: str
+    parts: Vec<FilesNamePart>
     text: str
     number: u64
     is_last: bool
 }
 
-/// Files that are equal go by name, also in a descending order.
+/// Files that are equal go by name, also in a descending order. Unlike `files_sorted`, it lowers
+/// letters without the rules for `İ` and a final `Σ`, and an order that does not exist is the name.
 priv fn sharing_sort(files: Files, mut places: Vec<u64>, sort_by: str) {
     let is_descending = sort_by.ends_with("_DESC")
     let field = std.text.strip_suffix(sort_by, "_DESC") ?? (std.text.strip_suffix(sort_by, "_ASC") ?? sort_by.clone())
@@ -341,89 +322,27 @@ priv fn sharing_sort(files: Files, mut places: Vec<u64>, sort_by: str) {
             _ => "",
         }
         let number: u64 = match field {
-            "SIZE" => sharing_size(files, place),
+            "SIZE" => files_tree_size(files, files.items[place]),
             "WATCH" => if is_folder { 0 } else { files.items[place].start_from },
             _ => 0,
         }
+        let name = std.text.lower(files.items[place].name)
         rows.push(SharingRow {
             place,
             id: files.items[place].id,
-            name: std.text.lower(files.items[place].name),
+            parts: if field == "NAME" { files_name_parts(name) } else { [] },
+            name: move name,
             text: move text,
             number,
             is_last: field == "WATCH" && is_folder,
         })
     }
-    let by_name = field == "NAME"
     rows.sort_by { a, b =>
-        let order = if by_name {
-            sharing_name_order(a.name, b.name)
-        } else {
-            a.number.cmp(b.number).then(std.text.cmp(a.text, b.text))
-        }
+        let order = std.Ord.cmp(a.parts, b.parts).then(a.number.cmp(b.number)).then(std.text.cmp(a.text, b.text))
         let directed = if is_descending { order.reverse() } else { order }
         let folders = std.Ord.cmp(a.is_last, b.is_last)
         folders.then(directed).then(std.text.cmp(a.name, b.name)).then(a.id.cmp(b.id))
     }
     places.clear()
     for row in rows { places.push(row.place) }
-}
-
-/// Puts `episode 9` before `episode 10`, and a number before a text.
-priv fn sharing_name_order(a: str, b: str) -> Ordering {
-    let i: u64 = 0
-    let j: u64 = 0
-    while i < a.len() && j < b.len() {
-        let end_a = sharing_part_end(a, i)
-        let end_b = sharing_part_end(b, j)
-        let part_a = a[i..end_a].clone()
-        let part_b = b[j..end_b].clone()
-        let number_a = sharing_digits(part_a)
-        let number_b = sharing_digits(part_b)
-        let order: Ordering = match (number_a, number_b) {
-            (.Some(x), .Some(y)) => x.cmp(y),
-            (.Some(_), .None) => .Less,
-            (.None, .Some(_)) => .Greater,
-            (.None, .None) => std.text.cmp(part_a, part_b),
-        }
-        if !(order is .Equal) { return order }
-        i = end_a
-        j = end_b
-    }
-    let has_more_a = i < a.len()
-    let has_more_b = j < b.len()
-    std.Ord.cmp(has_more_a, has_more_b)
-}
-
-/// A number that is too large for this program sorts as a text.
-priv fn sharing_digits(part: str) -> Option<u64> {
-    if std.text.is_ascii_digit(part.byte(0)) { sharing_number(part) } else { .None }
-}
-
-/// Where the digits, or the other signs, that begin at `from` end.
-priv fn sharing_part_end(name: str, from: u64) -> u64 {
-    let digits = std.text.is_ascii_digit(name.byte(from))
-    let end = from + 1
-    while end < name.len() && std.text.is_ascii_digit(name.byte(end)) == digits { end += 1 }
-    end
-}
-
-/// The size of a file, or of everything below a folder.
-priv fn sharing_size(files: Files, place: u64) -> u64 {
-    let size: u64 = 0
-    let next: Vec<u64> = [place]
-    let at: u64 = 0
-    while at < next.len() {
-        let here = next[at]
-        at += 1
-        if files.items[here].kind != "FOLDER" {
-            size += file_size(files.items[here])
-            continue
-        }
-        let folder = files.items[here].id
-        for i in 0..files.items.len() {
-            if files.items[i].id != 0 && files.items[i].parent == folder { next.push(i) }
-        }
-    }
-    size
 }
