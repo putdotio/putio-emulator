@@ -101,14 +101,46 @@ write each one for a stranger:
 Work on tools, tests and CI uses another type. Give a revert of a released
 change a `fix:` title.
 
-The workflow builds the archives, signs them, publishes a release here and then
-updates the [formula](https://github.com/putdotio/homebrew-tap/blob/main/Formula/putio-emulator.rb).
-It uses no stored key. [`wax.json`](wax.json) names the files, and the
+The workflow builds the archives, signs them and publishes a release here. Then it
+publishes the same programs as [`@putdotio/emulator`](https://www.npmjs.com/package/@putdotio/emulator)
+and updates the [formula](https://github.com/putdotio/homebrew-tap/blob/main/Formula/putio-emulator.rb).
+It uses no stored key. [`wax.json`](wax.json) names the files and the package, and the
 [put.io grants](https://github.com/putdotio/.github/blob/main/release/authority.json)
 allow the release. Published files and tags never change.
 
 If a run stops halfway, read [how to recover it](https://github.com/uinaf/wax/blob/main/docs/recovery.md)
 before you run anything again. To take a bad version back, merge a `fix:`.
+
+### Publish to npm by hand
+
+Wax never repeats an upload to npm that may have started. It also stops each later npm
+release until the `latest` version on npm is the previous release here. If the step
+`Publish tested npm archive` failed, an npm maintainer publishes the file of that run:
+
+1. Check that `npm view @putdotio/emulator versions` does not show the version, also
+   after a few minutes. If it does, rerun the failed jobs and stop here.
+2. Download the file. Use the attempt in which the job `package` ran:
+
+   ```sh
+   gh run download <run> -R putdotio/putio-emulator -n package-npm-<attempt> -D <folder>
+   ```
+
+3. Check that this repository signed it and that it has the version of the release:
+
+   ```sh
+   gh attestation verify <folder>/package.tgz -R putdotio/putio-emulator \
+     --signer-workflow putdotio/putio-emulator/.github/workflows/release.yml
+   tar -xOzf <folder>/package.tgz package/package.json
+   ```
+
+4. Publish it with two-factor authentication:
+
+   ```sh
+   npm publish <folder>/package.tgz --access public
+   ```
+
+That version has no provenance on npm, so its run stays red. After several missed
+versions, publish only the newest release. GitHub keeps the file for 90 days.
 
 ## The npm package
 

@@ -55,7 +55,7 @@ jobs:
           BLOOD_ARCHIVE: ${{ runner.temp }}/blood.tar.gz
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: 26
+          node-version-file: npm/.node-version
           package-manager-cache: false
       - name: Fetch the locked dependencies
         run: |

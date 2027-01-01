@@ -16,7 +16,7 @@
         "putilator-{version}-linux-x64.tar.gz",
         "putilator-{version}-macos-arm64.tar.gz"
       ],
-      "package": "",
+      "package": "@putdotio/emulator",
       "destination": "tap",
       "formula": [
         { "os": "macos", "arch": "arm", "archive": "putilator-{version}-macos-arm64.tar.gz" },

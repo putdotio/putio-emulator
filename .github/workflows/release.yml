@@ -1,4 +1,4 @@
-# The owner grant and the Homebrew app expect this file name.
+# The owner grants, the Homebrew app and npm expect this file name. npm also expects the `release` environment.
 name: Release
 
 on:
@@ -83,9 +83,54 @@ jobs:
           SYSTEM: ${{ matrix.system }}
         run: echo "$SYSTEM=$ID" >>"$GITHUB_OUTPUT"
 
+  # Packs the same archives for npm. It cannot publish.
+  package:
+    needs: [plan, build]
+    runs-on: ${{ vars.CI_RUNNER_X64 }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      id: ${{ steps.upload.outputs.artifact-id }}
+      digest: ${{ steps.pack.outputs.digest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: sh .github/blood.sh
+      - run: sh .github/llvm.sh
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: npm/.node-version
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.linux-arm64 }},${{ needs.build.outputs.linux-x64 }},${{ needs.build.outputs.macos-arm64 }}
+          path: release
+          merge-multiple: true
+      - name: Build the helper and the JavaScript
+        run: |
+          (cd tools/package/scan && blood build archive.main --release --offline --frozen -o "$RUNNER_TEMP/archive")
+          npm --prefix npm ci --ignore-scripts --no-audit --no-fund
+          npm --prefix npm run build
+      - id: pack
+        name: Pack the package, install it and use it
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          PUTILATOR_ARCHIVE="$RUNNER_TEMP/archive" node npm/pack/main.mjs "$VERSION" release
+          digest=$(sha512sum release/npm/package.tgz)
+          echo "digest=${digest%% *}" >>"$GITHUB_OUTPUT"
+      - id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-npm-${{ github.run_attempt }}
+          path: release/npm/package.tgz
+          if-no-files-found: error
+
   # Signs, so it runs no code from this repository.
   attest:
-    needs: build
+    needs: [plan, build, package]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -108,9 +153,35 @@ jobs:
           sha256sum -- "${files[@]}" >../SHA256SUMS
           mv ../SHA256SUMS .
           cat SHA256SUMS
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.package.outputs.id }}
+          path: tested
+          merge-multiple: true
+      - name: Compare the programs in the npm package with the archives
+        shell: bash
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          work=$(mktemp -d)
+          tar -tzf tested/package.tgz | grep '^package/programs/' | sort >"$work/names"
+          for pair in macos-arm64:darwin-arm64 linux-arm64:linux-arm64 linux-x64:linux-x64; do
+            name="putilator-$VERSION-${pair%:*}"
+            for file in LIBRARY-LICENSES.txt putilator; do
+              packed="package/programs/${pair#*:}/$file"
+              echo "$packed" >>"$work/expected"
+              tar -xOzf "release/$name.tar.gz" "$name/$file" >"$work/archive"
+              tar -xOzf tested/package.tgz "$packed" >"$work/package"
+              test -s "$work/archive"
+              cmp "$work/archive" "$work/package"
+            done
+          done
+          sort "$work/expected" | cmp - "$work/names"
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: release/*
+          subject-path: |
+            release/*
+            tested/package.tgz
           create-storage-record: false
       - id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -131,6 +202,26 @@ jobs:
       notes-id: ${{ needs.plan.outputs.notes-id }}
       binding: ${{ needs.plan.outputs.binding }}
       artifact-id: ${{ needs.attest.outputs.id }}
+
+  # Wax looks for the name `release` when it decides about a retry. The called workflow
+  # asks for `contents` because of two jobs that it skips here.
+  release:
+    needs: [plan, package, publish]
+    if: needs.publish.outputs.state == 'complete' && needs.publish.outputs.inspected-binding == needs.plan.outputs.binding
+    permissions:
+      attestations: read
+      contents: write
+      id-token: write
+    uses: uinaf/.github/.github/workflows/publish-npm.yml@49590683566dc399dd4f20eaa31a4985600c98be # v6.8.1
+    with:
+      track-policy: ${{ needs.plan.outputs.policy }}
+      notes-id: ${{ needs.plan.outputs.notes-id }}
+      binding: ${{ needs.publish.outputs.inspected-binding }}
+      previous: ${{ needs.plan.outputs.previous }}
+      version: ${{ needs.plan.outputs.version }}
+      notes-digest: ${{ needs.plan.outputs.notes-digest }}
+      package-id: ${{ needs.package.outputs.id }}
+      digest: ${{ needs.package.outputs.digest }}
 
   homebrew:
     needs: [plan, publish]
