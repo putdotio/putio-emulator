@@ -333,9 +333,9 @@ test "stops at a library or a compiler without its license here" {
         let newer = checkout(mut w, "newer")?
         write_text(
             std.path.join(std.path.join(newer, "app"), "package.blood"),
-            "Package {\n    toolchain: \"0.0.29\"\n}\n",
+            "Package {\n    toolchain: \"9.9.9\"\n}\n",
         )?
-        assert why_libraries(newer, MAC)?.contains("the program uses 0.0.29")
+        assert why_libraries(newer, MAC)?.contains("the program uses 9.9.9")
     }
 }
 

@@ -2,7 +2,7 @@
 
 ## Setup
 
-Install [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28)
+Install [Blood 0.0.29](https://github.com/anomalyco/blood/releases/tag/v0.0.29)
 and Git. The full verification suite also needs [Node.js](https://nodejs.org/)
 24 or newer. Linux builds need Clang
 16 or newer and LLD. On Apple silicon use macOS 26 or newer and the Xcode 26

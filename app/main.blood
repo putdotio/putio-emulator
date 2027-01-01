@@ -32,7 +32,7 @@ priv enum OutputStep {
 }
 
 /// One write to a socket stdout. The count lets a partial write resume without losing bytes.
-priv fn send_socket(lines: std.bytes.Bytes, from: u64) -> OutputStep needs { std.sys.Net } {
+priv fn send_socket(lines: std.bytes.Bytes, from: u64) -> OutputStep needs { std.os.Libc, std.sys.Net } {
     let out = std.os.from_raw(1)
     let step: OutputStep = try {
         let count = std.sys.Net.send_from(out, lines, from)?
@@ -63,7 +63,7 @@ priv fn write_stream(lines: std.bytes.Bytes, from: u64) -> OutputStep needs { st
 }
 
 priv fn stdout_step(lines: std.bytes.Bytes, from: u64, mut mode: OutputMode) -> OutputStep
-    needs { std.sys.Net, std.sys.Stdio } {
+    needs { std.os.Libc, std.sys.Net, std.sys.Stdio } {
     if mode is .Socket { return send_socket(lines, from) }
     if mode is .Stream { return write_stream(lines, from) }
     let step = send_socket(lines, from)
@@ -96,7 +96,7 @@ priv struct Output {
 
 /// Writes lines until the queue closes. It runs on its own thread, because only the reader decides
 /// how long a write takes. Other programs can share the output, so it never changes its flags.
-priv fn write_lines(output: Output) needs { std.sys.Net, std.sys.Stdio, std.sys.Clock } {
+priv fn write_lines(output: Output) needs { std.os.Libc, std.sys.Net, std.sys.Stdio, std.sys.Clock } {
     let mode = OutputMode.Unknown
     loop {
         let lines = output.queue.recv() ?? { return }

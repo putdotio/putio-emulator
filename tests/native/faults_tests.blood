@@ -159,7 +159,7 @@ priv fn faults_case_delay(mut world: World, view: AccountView) -> Result<(), Fai
     }
 }
 
-priv fn faults_case_slow_link(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Fs, std.sys.Clock, std.sys.Net } {
+priv fn faults_case_slow_link(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Net } {
     try {
         let video = faults_video_bytes()?
         let length = video.len()
@@ -173,7 +173,7 @@ priv fn faults_case_slow_link(mut world: World, view: AccountView) -> Result<(),
     }
 }
 
-priv fn faults_case_cut_reply(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Fs, std.sys.Clock, std.sys.Net } {
+priv fn faults_case_cut_reply(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Net } {
     try {
         let video = faults_video_bytes()?
         let length = video.len()
@@ -187,7 +187,7 @@ priv fn faults_case_cut_reply(mut world: World, view: AccountView) -> Result<(),
     }
 }
 
-priv fn faults_case_stalled(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Fs, std.sys.Clock, std.sys.Net } {
+priv fn faults_case_stalled(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Net } {
     try {
         let video = faults_video_bytes()?
         let length = video.len()
@@ -200,7 +200,7 @@ priv fn faults_case_stalled(mut world: World, view: AccountView) -> Result<(), F
     }
 }
 
-priv fn faults_case_changed_byte(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Fs, std.sys.Clock, std.sys.Net } {
+priv fn faults_case_changed_byte(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Net } {
     try {
         let video = faults_video_bytes()?
         let length = video.len()
@@ -215,7 +215,7 @@ priv fn faults_case_changed_byte(mut world: World, view: AccountView) -> Result<
     }
 }
 
-priv fn faults_case_lost_reply(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+priv fn faults_case_lost_reply(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.os.Libc, std.sys.Clock, std.sys.Net } {
     try {
         faults_set_fault(mut world, view, "files.start-from.set", "\"lose_reply\"", .None)?
         let body = "{\"time\":30}"
@@ -229,7 +229,7 @@ priv fn faults_case_lost_reply(mut world: World, view: AccountView) -> Result<()
     }
 }
 
-priv fn faults_case_no_body_reply(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Fs, std.sys.Clock, std.sys.Net } {
+priv fn faults_case_no_body_reply(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Net } {
     try {
         let video = faults_video_bytes()?
         let length = video.len()
@@ -262,7 +262,7 @@ priv fn faults_case_no_body_reply(mut world: World, view: AccountView) -> Result
     }
 }
 
-priv fn faults_case_situation(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Fs, std.sys.Clock, std.sys.Net } {
+priv fn faults_case_situation(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Net } {
     try {
         let video = faults_video_bytes()?
         let length = video.len()
@@ -283,7 +283,7 @@ priv fn faults_case_situation(mut world: World, view: AccountView) -> Result<(),
     }
 }
 
-priv fn faults_case_held_request(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+priv fn faults_case_held_request(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.os.Libc, std.sys.Clock, std.sys.Net } {
     try {
         let names: Vec<str> = ["fault/release", "fault/clear"]
         let bodies: Vec<str> = ["{\"operation\":\"files.start-from.set\"}", ""]
@@ -314,7 +314,7 @@ priv fn faults_case_held_request(mut world: World, view: AccountView) -> Result<
     }
 }
 
-priv fn faults_case_held_reply(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+priv fn faults_case_held_reply(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.os.Libc, std.sys.Clock, std.sys.Net } {
     try {
         faults_set_fault(mut world, view, "files.list", "\"hold_reply\"", .Some(1))?
         let no_headers: Vec<(str, str)> = []
@@ -337,7 +337,7 @@ priv fn faults_case_held_reply(mut world: World, view: AccountView) -> Result<()
     }
 }
 
-priv fn faults_case_new_fault_held(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+priv fn faults_case_new_fault_held(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.os.Libc, std.sys.Clock, std.sys.Net } {
     try {
         let limited: Vec<Option<u64>> = [.Some(1), .None]
         for times in limited {
@@ -374,7 +374,7 @@ priv fn faults_case_part_of_file(mut world: World, view: AccountView) -> Result<
     }
 }
 
-priv fn faults_case_log_names(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net } {
+priv fn faults_case_log_names(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net } {
     try {
         let video = faults_video_bytes()?
         let length = video.len()
@@ -412,7 +412,7 @@ priv fn faults_case_log_names(mut world: World, view: AccountView) -> Result<(),
     }
 }
 
-priv fn faults_case_cut_waits(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net } {
+priv fn faults_case_cut_waits(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net } {
     try {
         let video = faults_video_bytes()?
         let length = video.len()
@@ -543,7 +543,7 @@ priv fn faults_case_names_only(mut world: World, view: AccountView) -> Result<()
     }
 }
 
-priv fn faults_case_reset_video(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Fs, std.sys.Clock, std.sys.Net } {
+priv fn faults_case_reset_video(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.os.Libc, std.sys.Fs, std.sys.Clock, std.sys.Net } {
     try {
         let video = faults_video_bytes()?
         let length = video.len()
@@ -580,7 +580,7 @@ priv fn faults_case_reset_video(mut world: World, view: AccountView) -> Result<(
     }
 }
 
-priv fn faults_case_delayed_reset(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+priv fn faults_case_delayed_reset(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.os.Libc, std.sys.Clock, std.sys.Net } {
     try {
         faults_set_fault(mut world, view, "files.start-from.set", "{\"delay_ms\":60000}", .None)?
         let delayed = faults_begin_position(view, 30)?
@@ -594,7 +594,7 @@ priv fn faults_case_delayed_reset(mut world: World, view: AccountView) -> Result
     }
 }
 
-priv fn faults_case_control_before_reset(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+priv fn faults_case_control_before_reset(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.os.Libc, std.sys.Clock, std.sys.Net } {
     try {
         let untouched = faults_view(mut world, view)?
         let names: Vec<str> = ["fault", "clock"]
@@ -652,7 +652,7 @@ priv fn faults_case_control_before_reset(mut world: World, view: AccountView) ->
     }
 }
 
-priv fn faults_case_question_before_reset(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+priv fn faults_case_question_before_reset(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.os.Libc, std.sys.Clock, std.sys.Net } {
     try {
         let methods: Vec<str> = ["GET", "GET", "GET", "POST"]
         let names: Vec<str> = ["log", "records", "fault", "world"]

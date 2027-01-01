@@ -52,7 +52,7 @@ refuses() {
 cat >"$tools/blood" <<'END'
 #!/bin/sh
 case $1 in
-    --version) echo "blood ${FAKE_BLOOD:-0.0.28} (#0000000, store vintage #0000000)" ;;
+    --version) echo "blood ${FAKE_BLOOD:-0.0.29} (#0000000, store vintage #0000000)" ;;
     run)
         echo "$*" >>"$FAKE_LOG"
         [ "$4" != "${FAKE_REFUSES:-}" ] ;;
@@ -123,8 +123,8 @@ BLOOD_MUSL_SYSROOT=$temp/none refuses "a missing sysroot" "does not exist" prefl
 refuses "another system" "no package for macos-x64" preflight macos-x64
 refuses "a build for macOS elsewhere" "on a Mac with Apple silicon" preflight macos-arm64
 
-FAKE_BLOOD=0.0.27 refuses "another Blood" "needs Blood 0.0.28" preflight linux-x64
-FAKE_BLOOD=0.0.280 refuses "a Blood that starts the same" "needs Blood 0.0.28" preflight linux-x64
+FAKE_BLOOD=0.0.27 refuses "another Blood" "needs Blood 0.0.29" preflight linux-x64
+FAKE_BLOOD=0.0.290 refuses "a Blood that starts the same" "needs Blood 0.0.29" preflight linux-x64
 FAKE_CLANG="clang version 15.0.7" refuses "Clang 15" "needs Clang 16" preflight linux-x64
 FAKE_CLANG="clang version 16.0.0" passes "Clang 16" preflight linux-x64
 FAKE_CLANG="clang version 9.0.1" refuses "Clang 9" "needs Clang 16" preflight linux-x64
@@ -302,7 +302,7 @@ passes "a Mac" preflight macos-arm64
 FAKE_CPU=x86_64 refuses "a Mac with Intel" "with Apple silicon" preflight macos-arm64
 FAKE_OS=Linux refuses "Linux on arm64" "on a Mac" preflight macos-arm64
 refuses "a build for Linux on a Mac" "on Linux" preflight linux-arm64
-FAKE_BLOOD=0.0.27 refuses "another Blood on a Mac" "needs Blood 0.0.28" preflight macos-arm64
+FAKE_BLOOD=0.0.27 refuses "another Blood on a Mac" "needs Blood 0.0.29" preflight macos-arm64
 FAKE_CLANG="Apple clang version 15.0.0" refuses "Apple Clang 15" "needs Clang 16" preflight macos-arm64
 FAKE_CLANG="Apple clang version 23.1.0" passes "Apple Clang 23" preflight macos-arm64
 FAKE_CLANG="Homebrew clang version 23.1.7" refuses "Clang 23.1.7 on a Mac" "loops wrong" preflight macos-arm64
@@ -339,8 +339,8 @@ echo "driver: $count checks passed"
 if [ "${1:-}" = --blood ]; then
     cd -- "$here/scan"
     case $("$compiler" --version) in
-        "blood 0.0.28" | "blood 0.0.28 "*) ;;
-        *) echo "set BLOOD to Blood 0.0.28" >&2; exit 1 ;;
+        "blood 0.0.29" | "blood 0.0.29 "*) ;;
+        *) echo "set BLOOD to Blood 0.0.29" >&2; exit 1 ;;
     esac
     BLOOD_OFFLINE=1 "$compiler" test
 else

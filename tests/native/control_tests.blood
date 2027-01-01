@@ -36,7 +36,7 @@ priv fn control_denied_headers(view: AccountView, why: u64) -> Vec<(str, str)> {
     headers
 }
 
-priv fn control_denied_flow(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+priv fn control_denied_flow(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.os.Libc, std.sys.Clock, std.sys.Net } {
     try {
         let second = account_world(mut world, view, "{\"record\":true}")?
         account_clock(mut world, second, "2030-01-01T12:00:00Z")?
@@ -96,7 +96,7 @@ priv fn control_denied_flow(mut world: World, view: AccountView) -> Result<(), F
     }
 }
 
-priv fn control_foreign_flow(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Clock, std.sys.Net } {
+priv fn control_foreign_flow(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.os.Libc, std.sys.Clock, std.sys.Net } {
     try {
         let position = faults_begin_position(view, 30)?
         defer faults_stream_close(mut position)

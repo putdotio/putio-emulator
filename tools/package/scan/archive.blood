@@ -23,7 +23,7 @@ pub const ALIAS: str = "putemu"
 pub const LICENSE: str = "LICENSE"
 pub const LIBRARIES: str = "LIBRARY-LICENSES.txt"
 
-pub const VERSION: str = "0.0.28"
+pub const VERSION: str = "0.0.29"
 const BLOOD_PACKAGES: str = "https://github.com/anomalyco/blood.git"
 const RULE: str = "==============================================================================="
 const BLOCK: u64 = 512
