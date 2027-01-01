@@ -216,7 +216,7 @@ priv fn play_seconds(text: str) -> Option<f64> {
 // Subtitles
 
 /// The indexes of the subtitle files next to a file that start with its name, in the order of a list.
-priv fn play_tracks(w: World, at: u64) -> Vec<u64> {
+priv fn play_tracks(w: World, c: Call, at: u64) -> Vec<u64> {
     let found: Vec<u64> = []
     if w.files.items[at].id == 0 { return found }
     let parent = w.files.items[at].parent
@@ -226,6 +226,8 @@ priv fn play_tracks(w: World, at: u64) -> Vec<u64> {
             && w.files.items[i].kind == "TEXT"
             && w.files.items[i].name.ends_with(".srt")
             && w.files.items[i].name.starts_with(stem) {
+            // A link of the video alone does not open the subtitle next to it.
+            if c.scope == "guest" && !guest_opens(w, c, w.files.items[i].id) { continue }
             found.push(i)
         }
     }
@@ -253,7 +255,7 @@ priv fn play_file_text(file: File) -> str {
 
 priv fn play_subtitles(w: World, c: Call) -> Reply fails { MediaRefusal } {
     let at = media_any_file(w, c.id)?
-    let tracks = play_tracks(w, at)
+    let tracks = play_tracks(w, c, at)
     let entries: Vec<str> = []
     for i in tracks {
         let id = w.files.items[i].id
@@ -273,7 +275,7 @@ priv fn play_subtitles(w: World, c: Call) -> Reply fails { MediaRefusal } {
 
 priv fn play_subtitle_download(w: World, c: Call) -> Reply fails { MediaRefusal } {
     let at = media_any_file(w, c.id)?
-    for i in play_tracks(w, at) {
+    for i in play_tracks(w, c, at) {
         if c.key != "download-${w.files.items[i].id}" { continue }
         let text = play_file_text(w.files.items[i])
         if c.query.contains("format") {
@@ -403,7 +405,7 @@ priv fn play_master(mut w: World, c: Call, hidden: bool) -> Reply fails { MediaR
     play_can_stream(w, at)?
     let clip = play_manifest("counter.json")?
     let cuts = play_video_manifest(w)?
-    let tracks = play_tracks(w, at)
+    let tracks = play_tracks(w, c, at)
     // A number below 0 asks for all of them.
     let asked = c.query.get("max_subtitle_count") ?? (if hidden { "0" } else { "-1" })
     tracks.truncate(whole_number(asked) ?? std.u64.MAX)
