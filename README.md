@@ -48,6 +48,7 @@ In another terminal, change what your client sees:
 
 ```bash
 putilator approve CODE                          # Sign in the device that shows this code
+putilator approve mail_change                   # Confirm a new mail address, or password_change
 putilator fault files.list status=503 --times 1 # Fail the next file list
 putilator log --unknown                         # Show what putilator cannot answer yet
 putilator reset                                 # Start again with the same address and token

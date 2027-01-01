@@ -87,7 +87,7 @@ test "an invalid callback changes no setting" {
 
 test "a setting that would be dropped is refused by name" {
     let w = World {}
-    for name in ["nope"] {
+    for name in ["nope", "user_id"] {
         let r = account_test_save(mut w, "{${quote(name)}:\"x\",\"dark_theme\":true}")
         assert r.status == 501
         assert json_text(account_test_body(r), "error_message").contains(name)

@@ -66,8 +66,9 @@ priv fn control(mut w: World, method: str, name: str, body: str, now: i64) -> Re
         "POST approve" => {
             let code = std.json.Cursor.new(body).field("code") ?? { return control_error("code is missing") }
             let text = code.as_str() ?? { return control_error("code is missing") }
-            if !approve(mut w, std.text.upper(text.trim()), now) {
-                return control_error("no device waits with this code. It can be wrong, used or older than an hour")
+            let code = text.trim()
+            if !account_confirm(mut w, code, now) && !approve(mut w, std.text.upper(code), now) {
+                return control_error("nothing waits with this code. It can be wrong, used or older than an hour")
             }
         },
         "POST clock" => {

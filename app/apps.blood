@@ -49,10 +49,6 @@ pub struct Apps {
 }
 
 pub fn apps_reply(mut w: World, c: Call) -> Reply {
-    apps_answer(mut w, c)
-}
-
-priv fn apps_answer(mut w: World, c: Call) -> Reply {
     match c.operation {
         "oauth.apps.list" => apps_list(w),
         "oauth.apps.register" => apps_register(mut w, c),
@@ -348,7 +344,7 @@ priv fn apps_access_token(mut w: World, c: Call) -> Reply {
         }
     }
     let .Some(at) = found else { return apps_oauth_error("access_denied") }
-    let redirect = c.query.get_cloned("redirect_uri") ?? ""
+    let redirect = param(c, "redirect_uri")
     if !redirect.is_empty() && (app.callback.is_empty() || redirect != app.callback) {
         return api_error(400, "INVALID_REDIRECT_URI", "The redirect_uri is not a callback of the app")
     }

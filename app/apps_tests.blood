@@ -419,7 +419,7 @@ test "a new username shows in account info and bad names are refused" {
     assert json_text(apps_test_info(mut w), "username") == "alice"
 }
 
-test "a new mail needs the current password and leaves a confirmation" {
+test "a new mail needs the current password and waits for a confirmation" {
     let w = apps_test_world()
     let missing = apps_test_account_save(mut w, [("mail", "alice@example.com")])
     assert missing.status == 400 && apps_test_error(missing) == "INVALID_CURRENT_PASSWORD"
@@ -454,7 +454,7 @@ test "a new mail needs the current password and leaves a confirmation" {
         ("current_password", "putilator-password"),
     ])
     assert changed.status == 200
-    assert json_text(apps_test_info(mut w), "mail") == "alice@example.com"
+    assert json_text(apps_test_info(mut w), "mail") == "robin@example.com"
 
     let c = apps_test_call("account.confirmations", 0, APPS_TEST_NOW)
     let all = account_reply(mut w, c)
@@ -466,9 +466,15 @@ test "a new mail needs the current password and leaves a confirmation" {
     filtered.query.insert("type", "password_change")
     let none = apps_test_text(account_reply(mut w, filtered))
     assert json_raw(none, "confirmations") == "[]"
+
+    assert !account_confirm(mut w, "password_change", APPS_TEST_NOW)
+    assert account_confirm(mut w, "mail_change", APPS_TEST_NOW)
+    assert json_text(apps_test_info(mut w), "mail") == "alice@example.com"
+    assert json_raw(apps_test_text(account_reply(mut w, c)), "confirmations") == "[]"
+    assert !account_confirm(mut w, "mail_change", APPS_TEST_NOW)
 }
 
-test "a new password works and the old one does not" {
+test "a confirmed password works and the old one does not" {
     let w = apps_test_world()
     let wrong = apps_test_account_save(mut w, [
         ("password", "new-password"),
@@ -487,6 +493,8 @@ test "a new password works and the old one does not" {
         ("current_password", "putilator-password"),
     ])
     assert changed.status == 200
+    assert apps_test_login(mut w, "Basic cm9iaW46cHV0aWxhdG9yLXBhc3N3b3Jk").status == 200
+    assert account_confirm(mut w, "password_change", APPS_TEST_NOW)
     assert json_text(apps_test_info(mut w), "password_last_changed_at") == "2026-01-05T12:00:00"
 
     let old = apps_test_login(mut w, "Basic cm9iaW46cHV0aWxhdG9yLXBhc3N3b3Jk")

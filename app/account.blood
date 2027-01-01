@@ -46,8 +46,11 @@ priv const ACCOUNT_SETTINGS: [(str, SettingKind, str); 29] = [
     ("video_player", .Text, "null"),
 ]
 
+/// A new mail address or password that waits until `approve` confirms it, as a mail of put.io would.
 pub struct AccountConfirmation {
+    /// `mail_change` or `password_change`.
     pub subject: str = "",
+    pub value: str = "",
     pub created_at: str = "",
 }
 
@@ -211,8 +214,9 @@ priv fn account_is_identity_field(name: str) -> bool {
     }
 }
 
+/// The limits of a name and of a password are made up.
 priv fn account_username_ok(name: str) -> bool {
-    if name.len() < 3 || name.len() > 80 { return false }
+    if name.len() < 3 || name.len() > 40 { return false }
     for i in 0..name.len() {
         let b = name.byte(i)
         if !std.text.is_ascii_alpha(b) && !std.text.is_ascii_digit(b) && b != '_' && b != '-' {
@@ -277,7 +281,7 @@ priv fn account_mail_error(w: World, mail: str) -> Option<Reply> {
 }
 
 priv fn account_password_error(password: str) -> Option<Reply> {
-    if password.len() < 4 || password.len() > 128 {
+    if password.len() < 6 || password.len() > 200 {
         return .Some(api_error(400, "INVALID_NEW_PASSWORD", "The new password is not valid"))
     }
     .None
@@ -348,22 +352,32 @@ priv fn account_save_settings(mut w: World, c: Call) -> Reply {
         account_change(mut w, change.0, change.1)
     }
     if has_username { w.account.username = username }
-    if has_mail {
-        w.account.mail = mail
-        w.account.confirmations.push(AccountConfirmation {
-            subject: "mail_change",
-            created_at: time_text(c.now),
-        })
-    }
-    if has_password {
-        w.auth.password = password
-        w.account.password_last_changed_at = .Some(time_text(c.now))
-        w.account.confirmations.push(AccountConfirmation {
-            subject: "password_change",
-            created_at: time_text(c.now),
-        })
-    }
+    if has_mail { account_ask(mut w.account, "mail_change", mail, c.now) }
+    if has_password { account_ask(mut w.account, "password_change", password, c.now) }
     ok("")
+}
+
+/// The newest change replaces an older one that still waits.
+priv fn account_ask(mut a: Account, subject: str, value: str, now: i64) {
+    a.confirmations.retain { one => one.subject != subject }
+    a.confirmations.push(AccountConfirmation { subject: subject.clone(), value: value.clone(), created_at: time_text(now) })
+}
+
+/// Makes a waiting change. Returns false when nothing waits.
+pub fn account_confirm(mut w: World, subject: str, now: i64) -> bool {
+    for i in 0..w.account.confirmations.len() {
+        if w.account.confirmations[i].subject != subject { continue }
+        let value = w.account.confirmations[i].value.clone()
+        if subject == "mail_change" {
+            w.account.mail = value
+        } else {
+            w.auth.password = value
+            w.account.password_last_changed_at = .Some(time_text(now))
+        }
+        let _ = w.account.confirmations.try_remove(i)
+        return true
+    }
+    false
 }
 
 priv fn account_confirmations(w: World, c: Call) -> Reply {

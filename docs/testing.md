@@ -15,7 +15,7 @@ also commands, which find the put.io by `--port`.
 | Request | JSON body | What it does |
 | --- | --- | --- |
 | `POST /_putilator/world` | `{"situation": "one-503"}` or `{}` | Makes another put.io. `situation` is a name or the JSON of your file |
-| `POST /_putilator/approve` | `{"code": "ABCDEF"}` | Signs in the device that shows this code |
+| `POST /_putilator/approve` | `{"code": "ABCDEF"}` | Signs in the device that shows this code. `mail_change` and `password_change` confirm a waiting change, as the link in a mail does |
 | `POST /_putilator/fault` | `{"operation": "files.list", "effect": {"status": 503}, "times": 1}` | Breaks replies |
 | `GET /_putilator/fault` | | Lists the faults, how many requests each one changed (`acted`) and how many wait |
 | `POST /_putilator/fault/release` | `{"operation": "files.list"}` | Lets go of what `hold` or `hold_reply` stopped |
