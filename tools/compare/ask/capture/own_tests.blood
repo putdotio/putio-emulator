@@ -522,7 +522,7 @@ test "no capture has a token, a push token or a code of a link or a login" {
 }
 
 test "a code that cannot be replaced safely is refused, and only an emulator has a known push token" {
-    for pair in [("code", "abc"), ("token", "with space"), ("push_token", "a+b/c=")] {
+    for pair in [("code", "abc"), ("token", "with space"), ("push_token", "a+b/c="), ("secret", "d+e/f=")] {
         let side = cap_test_side()
         cap_keep_secrets(mut side, cap_test_answer("application/json", "{\"a\":[{\"${pair.0}\":\"${pair.1}\"}]}"))
         let reason = try { let _ = cap_capture_text("live", side, [], [], [])?; "not refused" } catch {

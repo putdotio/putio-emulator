@@ -5,7 +5,6 @@ priv const APPS_PASSWORD_LIMIT: u64 = 20
 /// The first ID of an app that the account makes. The sample apps have small IDs.
 priv const APPS_FIRST_ID: u64 = 1001
 priv const APPS_PUBLIC_PLAYER: u64 = 2
-priv const APPS_PUBLIC_CALLBACK: str = "https://example.com"
 
 pub struct OAuthApp {
     pub id: u64 = 0
@@ -18,7 +17,6 @@ pub struct OAuthApp {
     pub secret: str = ""
     pub token: str = ""
     pub token_seq: u64 = 0
-    pub users: u64 = 0
 }
 
 /// A code that the authorize screen gave and that a server can trade once.
@@ -32,8 +30,6 @@ pub struct AppPassword {
     pub note: str = ""
     pub password: str = ""
     pub created_at: str = ""
-    pub last_used_at: Option<str> = .None
-    pub ip_address: Option<str> = .None
 }
 
 /// The apps that the account made, the codes that wait, and its app-specific passwords.
@@ -71,8 +67,6 @@ pub fn apps_reply(mut w: World, c: Call) -> Reply {
 
 // Reading fields
 
-priv fn apps_bool_json(value: bool) -> str { if value { "true" } else { "false" } }
-
 priv fn apps_form_bool(c: Call, name: str) -> bool {
     match std.text.ascii_lower_str(c.form.get_cloned(name) ?? "") {
         "1" | "true" | "yes" | "on" => true,
@@ -89,67 +83,60 @@ priv fn apps_own_at(w: World, id: u64) -> Option<u64> {
     .None
 }
 
-priv fn apps_login_name(w: World, id: u64) -> Option<str> {
-    for login in w.auth.logins {
-        if login.app_id == id { return .Some(login.client_name.clone()) }
+/// The app behind a login or a code. One that the account did not make has made-up details.
+pub fn apps_named(w: World, id: u64, name: str) -> OAuthApp {
+    if apps_own_at(w, id) is .Some(at) { return w.apps.oauth[at].clone() }
+    OAuthApp {
+        id,
+        name: if id == APPS_PUBLIC_PLAYER { "Made-up player" } else { name.clone() },
+        description: "A made-up app",
+        website: "https://example.com",
+        callback: "https://example.com",
+        has_icon: true,
+        secret: "putilator-secret-$id",
     }
-    .None
-}
-
-/// An app from a login or from the popular sample, with made-up public details.
-priv fn apps_public_find(w: World, id: u64) -> Option<OAuthApp> {
-    if w.apps.gone.contains(id) { return .None }
-    if apps_login_name(w, id) is .Some(name) {
-        return .Some(OAuthApp {
-            id,
-            name,
-            description: "A made-up app",
-            website: "https://example.com",
-            callback: APPS_PUBLIC_CALLBACK,
-            has_icon: true,
-            secret: "putilator-secret-$id",
-        })
-    }
-    if id == APPS_PUBLIC_PLAYER {
-        return .Some(OAuthApp {
-            id,
-            name: "Made-up player",
-            description: "A made-up app",
-            website: "https://example.com",
-            callback: APPS_PUBLIC_CALLBACK,
-            has_icon: true,
-            secret: "putilator-secret-$id",
-        })
-    }
-    .None
 }
 
 priv fn apps_find(w: World, id: u64) -> Option<OAuthApp> {
-    match apps_own_at(w, id) {
-        .Some(at) => .Some(w.apps.oauth[at].clone()),
-        .None => apps_public_find(w, id),
+    if w.apps.gone.contains(id) { return .None }
+    if id == APPS_PUBLIC_PLAYER || apps_own_at(w, id) is .Some(_) { return .Some(apps_named(w, id, "")) }
+    for login in w.auth.logins {
+        if login.app_id == id { return .Some(apps_named(w, id, login.client_name)) }
     }
+    .None
+}
+
+/// Whether an app has a picture. An app that putilator does not know has one.
+pub fn apps_has_icon(w: World, id: u64) -> bool {
+    !w.apps.gone.contains(id) && apps_named(w, id, "").has_icon
+}
+
+/// The addresses of an app, one per line.
+priv fn apps_callbacks(app: OAuthApp) -> Vec<str> {
+    let found: Vec<str> = []
+    for line in app.callback.split("\n") {
+        if !line.trim().is_empty() { found.push(line.trim()) }
+    }
+    found
 }
 
 // Replies as JSON
 
-priv fn apps_public_json(app: OAuthApp) -> str {
-    "{\"description\":${quote(app.description)},\"has_icon\":${apps_bool_json(app.has_icon)},\"id\":${app.id},\"name\":${quote(app.name)},\"website\":${quote(app.website)}}"
+/// The members of an app that everybody can see, without the braces.
+pub fn apps_public_json(app: OAuthApp) -> str {
+    "\"description\":${quote(app.description)},\"has_icon\":${account_bool(app.has_icon)},\"id\":${app.id},\"name\":${quote(app.name)},\"website\":${quote(app.website)}"
 }
 
-priv fn apps_own_json(app: OAuthApp) -> str {
-    let out = "{\"callback\":${quote(app.callback)},\"description\":${quote(app.description)},\"has_icon\":${apps_bool_json(app.has_icon)},\"hidden\":${apps_bool_json(app.hidden)},\"id\":${app.id}"
-    out.push(",\"name\":${quote(app.name)},\"secret\":${quote(app.secret)},\"users\":${app.users},\"website\":${quote(app.website)}}")
-    out
+priv fn apps_own_json(w: World, app: OAuthApp) -> str {
+    // The account is the only user.
+    let users: u64 = for login in w.auth.logins { if login.app_id == app.id && login.state == .Active { break 1 } } else { 0 }
+    "{${apps_public_json(app)},\"callback\":${quote(app.callback)},\"hidden\":${account_bool(app.hidden)},\"secret\":${quote(app.secret)},\"users\":$users}"
 }
 
+/// putilator has no client that signs in with such a password, so none was ever used.
 priv fn apps_password_fields(p: AppPassword) -> str {
-    let last = match p.last_used_at { .Some(value) => quote(value), .None => "null" }
-    let ip = match p.ip_address { .Some(value) => quote(value), .None => "null" }
-    "\"created_at\":${quote(p.created_at)},\"id\":${p.id},\"ip_address\":$ip,\"last_used_at\":$last,\"note\":${quote(p.note)}"
+    "\"created_at\":${quote(p.created_at)},\"id\":${p.id},\"ip_address\":null,\"last_used_at\":null,\"note\":${quote(p.note)}"
 }
-
-priv fn apps_password_json(p: AppPassword) -> str { "{${apps_password_fields(p)}}" }
 
 priv fn apps_redirect(location: str) -> Reply {
     let r = Reply { status: 302, content_type: "text/html; charset=utf-8" }
@@ -163,21 +150,38 @@ priv fn apps_oauth_error(kind: str) -> Reply {
 
 // OAuth apps of the account
 
+priv fn apps_missing() -> Reply { api_error(404, "APP_NOT_FOUND", "oauth app couldn't be found") }
+
 priv fn apps_list(w: World) -> Reply {
     let apps: Vec<str> = []
-    for app in w.apps.oauth { apps.push(apps_own_json(app)) }
+    for app in w.apps.oauth { apps.push(apps_own_json(w, app)) }
     ok("\"apps\":[${std.text.join(apps, ",")}]")
 }
 
 priv fn apps_get(w: World, c: Call) -> Reply {
-    let .Some(app) = apps_find(w, c.id) else { return not_found() }
-    ok("\"app\":${apps_public_json(app)},\"token\":null")
+    let .Some(app) = apps_find(w, c.id) else { return apps_missing() }
+    ok("\"app\":{\"callback\":${quote(app.callback)},${apps_public_json(app)}},\"token\":null")
 }
 
 priv fn apps_edit(w: World, c: Call) -> Reply {
-    let .Some(at) = apps_own_at(w, c.id) else { return not_found() }
+    let .Some(at) = apps_own_at(w, c.id) else { return apps_missing() }
     let app = w.apps.oauth[at].clone()
-    ok("\"app\":${apps_own_json(app)},\"token\":${quote(w.apps.oauth[at].token)}")
+    ok("\"app\":${apps_own_json(w, app)},\"token\":${quote(w.apps.oauth[at].token)}")
+}
+
+priv fn apps_refused(description: str, website: str, callback: str) -> Option<Reply> {
+    if description.len() < 10 {
+        return .Some(api_error(400, "DESCRIPTION_TOO_SHORT", "The description is too short"))
+    }
+    if website.len() > 255 {
+        return .Some(api_error(400, "WEBSITE_TOO_LONG", "The website address is too long"))
+    }
+    if callback.len() > 255 {
+        return .Some(api_error(400, "CALLBACK_TOO_LONG", "The callback address is too long"))
+    }
+    if website.trim().is_empty() { return .Some(invalid_value("website")) }
+    if callback.trim().is_empty() { return .Some(invalid_value("callback")) }
+    .None
 }
 
 priv fn apps_register(mut w: World, c: Call) -> Reply {
@@ -188,17 +192,7 @@ priv fn apps_register(mut w: World, c: Call) -> Reply {
     if name.len() < 5 {
         return api_error(400, "NAME_TOO_SHORT", "The name is too short")
     }
-    if description.len() < 10 {
-        return api_error(400, "DESCRIPTION_TOO_SHORT", "The description is too short")
-    }
-    if website.len() > 255 {
-        return api_error(400, "WEBSITE_TOO_LONG", "The website address is too long")
-    }
-    if callback.len() > 255 {
-        return api_error(400, "CALLBACK_TOO_LONG", "The callback address is too long")
-    }
-    if website.trim().is_empty() { return invalid_value("website") }
-    if callback.trim().is_empty() { return invalid_value("callback") }
+    if apps_refused(description, website, callback) is .Some(error) { return move error }
     let lower = std.text.ascii_lower_str(name)
     for app in w.apps.oauth {
         if std.text.ascii_lower_str(app.name) == lower {
@@ -217,16 +211,14 @@ priv fn apps_register(mut w: World, c: Call) -> Reply {
         has_icon: c.form.contains("icon"),
         secret: "putilator-secret-$id",
         token: "putilator-app-token-$id",
-        token_seq: 0,
-        users: 0,
     }
-    let json = apps_own_json(app.clone())
+    let json = apps_own_json(w, app)
     w.apps.oauth.push(app)
     ok("\"app\":$json")
 }
 
 priv fn apps_update(mut w: World, c: Call) -> Reply {
-    let .Some(at) = apps_own_at(w, c.id) else { return not_found() }
+    let .Some(at) = apps_own_at(w, c.id) else { return apps_missing() }
     let description = match c.form.get_cloned("description") {
         .Some(value) => value,
         .None => w.apps.oauth[at].description.clone(),
@@ -239,28 +231,18 @@ priv fn apps_update(mut w: World, c: Call) -> Reply {
         .Some(value) => value,
         .None => w.apps.oauth[at].callback.clone(),
     }
-    if description.len() < 10 {
-        return api_error(400, "DESCRIPTION_TOO_SHORT", "The description is too short")
-    }
-    if website.len() > 255 {
-        return api_error(400, "WEBSITE_TOO_LONG", "The website address is too long")
-    }
-    if callback.len() > 255 {
-        return api_error(400, "CALLBACK_TOO_LONG", "The callback address is too long")
-    }
-    if website.trim().is_empty() { return invalid_value("website") }
-    if callback.trim().is_empty() { return invalid_value("callback") }
+    if apps_refused(description, website, callback) is .Some(error) { return move error }
     w.apps.oauth[at].description = description
     w.apps.oauth[at].website = website
     w.apps.oauth[at].callback = callback
     if c.form.contains("hidden") { w.apps.oauth[at].hidden = apps_form_bool(c, "hidden") }
     if c.form.contains("icon") { w.apps.oauth[at].has_icon = true }
     let app = w.apps.oauth[at].clone()
-    ok("\"app\":${apps_own_json(app)},\"token\":null")
+    ok("\"app\":${apps_own_json(w, app)},\"token\":null")
 }
 
 priv fn apps_delete(mut w: World, c: Call) -> Reply {
-    let .Some(at) = apps_own_at(w, c.id) else { return not_found() }
+    let .Some(at) = apps_own_at(w, c.id) else { return apps_missing() }
     let id = w.apps.oauth[at].id
     let _ = w.apps.oauth.try_remove(at)
     if !w.apps.gone.contains(id) { w.apps.gone.push(id) }
@@ -272,7 +254,7 @@ priv fn apps_delete(mut w: World, c: Call) -> Reply {
 }
 
 priv fn apps_regenerate_token(mut w: World, c: Call) -> Reply {
-    let .Some(at) = apps_own_at(w, c.id) else { return not_found() }
+    let .Some(at) = apps_own_at(w, c.id) else { return apps_missing() }
     w.apps.oauth[at].token_seq += 1
     let token = "putilator-app-token-${c.id}-${w.apps.oauth[at].token_seq}"
     w.apps.oauth[at].token = token.clone()
@@ -280,7 +262,7 @@ priv fn apps_regenerate_token(mut w: World, c: Call) -> Reply {
 }
 
 priv fn apps_set_icon(mut w: World, c: Call) -> Reply {
-    let .Some(at) = apps_own_at(w, c.id) else { return not_found() }
+    let .Some(at) = apps_own_at(w, c.id) else { return apps_missing() }
     if !c.form.contains("icon") { return invalid_value("icon") }
     w.apps.oauth[at].has_icon = true
     ok("")
@@ -291,12 +273,13 @@ priv fn apps_set_icon(mut w: World, c: Call) -> Reply {
 priv fn apps_authorize(mut w: World, c: Call) -> Reply {
     let client_text = param(c, "client_id").trim()
     let .Some(client_id) = whole_number(client_text) else { return invalid_value("client_id") }
-    let .Some(app) = apps_find(w, client_id) else { return not_found() }
+    let .Some(app) = apps_find(w, client_id) else { return apps_missing() }
     let kind = param(c, "response_type").trim()
     if kind != "code" && kind != "token" { return invalid_value("response_type") }
     let given = param(c, "redirect_uri").trim()
-    let target = if given.is_empty() { app.callback.clone() } else { given.clone() }
-    if target.is_empty() || target != app.callback {
+    let callbacks = apps_callbacks(app)
+    let target = if given.is_empty() { callbacks[0].clone() } else { given }
+    if !callbacks.contains(target) {
         return api_error(400, "INVALID_REDIRECT_URI", "The redirect_uri is not the callback of the app")
     }
     let state = param(c, "state")
@@ -345,7 +328,7 @@ priv fn apps_access_token(mut w: World, c: Call) -> Reply {
     }
     let .Some(at) = found else { return apps_oauth_error("access_denied") }
     let redirect = param(c, "redirect_uri")
-    if !redirect.is_empty() && (app.callback.is_empty() || redirect != app.callback) {
+    if !redirect.is_empty() && !apps_callbacks(app).contains(redirect) {
         return api_error(400, "INVALID_REDIRECT_URI", "The redirect_uri is not a callback of the app")
     }
     let _ = w.apps.codes.try_remove(at)
@@ -358,7 +341,7 @@ priv fn apps_access_token(mut w: World, c: Call) -> Reply {
 
 priv fn apps_passwords_list(w: World) -> Reply {
     let items: Vec<str> = []
-    for password in w.apps.passwords { items.push(apps_password_json(password)) }
+    for password in w.apps.passwords { items.push("{${apps_password_fields(password)}}") }
     ok("\"passwords\":[${std.text.join(items, ",")}]")
 }
 
@@ -418,6 +401,10 @@ priv fn apps_destroy(mut w: World, c: Call) -> Reply {
         return api_error(400, "INVALID_CURRENT_PASSWORD", "The current password does not match")
     }
     w.account.destroyed = true
+    w.apps.codes.clear()
+    w.auth.codes.clear()
+    // This ends the open streams.
+    w.updates.sessions.clear()
     ok("")
 }
 
@@ -465,7 +452,7 @@ pub fn op_area_apps() -> Vec<Operation> {
             "oauth.apps.register", "POST", "/v2/oauth/apps/register", .Account, .Assumed, [],
             register_fields,
         ),
-        op_entry("oauth.apps.get", "GET", "/v2/oauth/apps/{id}", .Account, .Documented, [], []),
+        op_entry("oauth.apps.get", "GET", "/v2/oauth/apps/{id}", .Account, .Live, [], []),
         op_entry("oauth.apps.edit", "GET", "/v2/oauth/apps/{id}/edit", .Account, .Documented, [], []),
         op_entry(
             "oauth.apps.update", "POST", "/v2/oauth/apps/{id}", .Account, .Assumed, [],

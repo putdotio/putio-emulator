@@ -148,7 +148,7 @@ test "a new world has no apps of its own and finds apps that logins name" {
     assert !apps_test_text(public).contains("secret")
 
     let missing = apps_reply(mut w, apps_test_call("oauth.apps.get", 999, APPS_TEST_NOW))
-    assert missing.status == 404 && apps_test_error(missing) == "NotFound"
+    assert missing.status == 404 && apps_test_error(missing) == "APP_NOT_FOUND"
 
     let edit = apps_reply(mut w, apps_test_call("oauth.apps.edit", 1, APPS_TEST_NOW))
     assert edit.status == 404
@@ -420,58 +420,60 @@ test "a new username shows in account info and bad names are refused" {
 }
 
 test "a new mail needs the current password and waits for a confirmation" {
-    let w = apps_test_world()
-    let missing = apps_test_account_save(mut w, [("mail", "alice@example.com")])
-    assert missing.status == 400 && apps_test_error(missing) == "INVALID_CURRENT_PASSWORD"
+    provide { std.sys.Random.Fixed } {
+        let w = apps_test_world()
+        let missing = apps_test_account_save(mut w, [("mail", "alice@example.com")])
+        assert missing.status == 400 && apps_test_error(missing) == "INVALID_CURRENT_PASSWORD"
 
-    let wrong = apps_test_account_save(mut w, [
-        ("mail", "alice@example.com"),
-        ("current_password", "wrong"),
-    ])
-    assert wrong.status == 400 && apps_test_error(wrong) == "INVALID_CURRENT_PASSWORD"
+        let wrong = apps_test_account_save(mut w, [
+            ("mail", "alice@example.com"),
+            ("current_password", "wrong"),
+        ])
+        assert wrong.status == 400 && apps_test_error(wrong) == "INVALID_CURRENT_PASSWORD"
 
-    for mail in ["not-a-mail", "robin@", "@example.com", "a b@example.com"] {
-        let bad = apps_test_account_save(mut w, [
-            ("mail", mail.clone()),
+        for mail in ["not-a-mail", "robin@", "@example.com", "a b@example.com"] {
+            let bad = apps_test_account_save(mut w, [
+                ("mail", mail.clone()),
+                ("current_password", "putilator-password"),
+            ])
+            assert bad.status == 400 && apps_test_error(bad) == "INVALID_MAIL"
+        }
+        let same = apps_test_account_save(mut w, [
+            ("mail", "robin@example.com"),
             ("current_password", "putilator-password"),
         ])
-        assert bad.status == 400 && apps_test_error(bad) == "INVALID_MAIL"
+        assert same.status == 409 && apps_test_error(same) == "SAME_MAIL"
+
+        let taken = apps_test_account_save(mut w, [
+            ("mail", "kim@example.com"),
+            ("current_password", "putilator-password"),
+        ])
+        assert taken.status == 409 && apps_test_error(taken) == "EXISTING_MAIL"
+
+        let changed = apps_test_account_save(mut w, [
+            ("mail", "alice@example.com"),
+            ("current_password", "putilator-password"),
+        ])
+        assert changed.status == 200
+        assert json_text(apps_test_info(mut w), "mail") == "robin@example.com"
+
+        let c = apps_test_call("account.confirmations", 0, APPS_TEST_NOW)
+        let all = account_reply(mut w, c)
+        let body = apps_test_text(all)
+        assert json_raw(body, "confirmations").contains("\"subject\":\"mail_change\"")
+        assert json_raw(body, "confirmations").contains("\"created_at\":\"2026-01-05T12:00:00\"")
+
+        let filtered = apps_test_call("account.confirmations", 0, APPS_TEST_NOW)
+        filtered.query.insert("type", "password_change")
+        let none = apps_test_text(account_reply(mut w, filtered))
+        assert json_raw(none, "confirmations") == "[]"
+
+        assert control(mut w, "POST", "approve", "{\"code\":\"password_change\"}", APPS_TEST_NOW).status != 200
+        assert control(mut w, "POST", "approve", "{\"code\":\"mail_change\"}", APPS_TEST_NOW).status == 200
+        assert json_text(apps_test_info(mut w), "mail") == "alice@example.com"
+        assert json_raw(apps_test_text(account_reply(mut w, c)), "confirmations") == "[]"
+        assert !account_confirm(mut w, "mail_change", APPS_TEST_NOW)
     }
-    let same = apps_test_account_save(mut w, [
-        ("mail", "robin@example.com"),
-        ("current_password", "putilator-password"),
-    ])
-    assert same.status == 409 && apps_test_error(same) == "SAME_MAIL"
-
-    let taken = apps_test_account_save(mut w, [
-        ("mail", "kim@example.com"),
-        ("current_password", "putilator-password"),
-    ])
-    assert taken.status == 409 && apps_test_error(taken) == "EXISTING_MAIL"
-
-    let changed = apps_test_account_save(mut w, [
-        ("mail", "alice@example.com"),
-        ("current_password", "putilator-password"),
-    ])
-    assert changed.status == 200
-    assert json_text(apps_test_info(mut w), "mail") == "robin@example.com"
-
-    let c = apps_test_call("account.confirmations", 0, APPS_TEST_NOW)
-    let all = account_reply(mut w, c)
-    let body = apps_test_text(all)
-    assert json_raw(body, "confirmations").contains("\"subject\":\"mail_change\"")
-    assert json_raw(body, "confirmations").contains("\"created_at\":\"2026-01-05T12:00:00\"")
-
-    let filtered = apps_test_call("account.confirmations", 0, APPS_TEST_NOW)
-    filtered.query.insert("type", "password_change")
-    let none = apps_test_text(account_reply(mut w, filtered))
-    assert json_raw(none, "confirmations") == "[]"
-
-    assert !account_confirm(mut w, "password_change", APPS_TEST_NOW)
-    assert account_confirm(mut w, "mail_change", APPS_TEST_NOW)
-    assert json_text(apps_test_info(mut w), "mail") == "alice@example.com"
-    assert json_raw(apps_test_text(account_reply(mut w, c)), "confirmations") == "[]"
-    assert !account_confirm(mut w, "mail_change", APPS_TEST_NOW)
 }
 
 test "a confirmed password works and the old one does not" {
@@ -505,23 +507,121 @@ test "a confirmed password works and the old one does not" {
 }
 
 test "destroying the account refuses its tokens until a reset" {
+    provide { std.sys.Random.Fixed } {
+        let w = apps_test_world()
+        let id = apps_test_register(mut w, "Trading app")
+        let traded = apps_test_param(apps_test_authorize(mut w, id, "code", "", "").headers.get("location") ?? "", "code")
+        let device = apps_test_call("auth.code.create", 0, APPS_TEST_NOW)
+        device.query.insert("app_id", "1")
+        let waiting = json_text(apps_test_text(auth_reply(mut w, device)), "code")
+        let stream = updates_test_started(mut w, "open")
+        w.sharing.links.push(ShareLink { id: 1, file: 1001, made_at: 0 })
+        let wrong = apps_test_send(mut w, "account.destroy", 0, APPS_TEST_NOW, [("current_password", "wrong")])
+        assert wrong.status == 400 && apps_test_error(wrong) == "INVALID_CURRENT_PASSWORD"
+        assert auth_session(w, w.token).0 == "account"
+
+        let done = apps_test_send(mut w, "account.destroy", 0, APPS_TEST_NOW, [
+            ("current_password", "putilator-password"),
+        ])
+        assert done.status == 200
+        assert auth_session(w, w.token).0 == ""
+        assert auth_session(w, w.download_token).0 == ""
+        assert guest_session(w, "putilator-link-1", APPS_TEST_NOW) is .None
+        assert apps_test_login(mut w, "Basic cm9iaW46cHV0aWxhdG9yLXBhc3N3b3Jk").status == 401
+
+        assert auth_session(w, "putilator-app-token-$id").0 == ""
+        assert updates_drain(mut w, mut stream, APPS_TEST_NOW, 0).close
+        let _ = updates_test_open(mut w, "late")
+        assert updates_test_send(mut w, "late", "[\"$ACCOUNT_PUSH_TOKEN\"]") == 204
+        assert w.updates.sessions[0].is_refused
+        assert apps_test_exchange(mut w, id, "putilator-secret-$id", traded, "authorization_code", "").status == 400
+        assert !approve(mut w, waiting, APPS_TEST_NOW)
+        let reset = apps_test_call("auth.password.reset", 0, APPS_TEST_NOW)
+        reset.form.insert("key", AUTH_RESET_KEY.clone())
+        reset.form.insert("password", "another-password")
+        assert auth_reply(mut w, reset).status == 400
+
+        assert control(mut w, "POST", "reset", "", APPS_TEST_NOW).status == 200
+        assert auth_session(w, w.token).0 == "account"
+        assert w.apps.oauth.is_empty()
+    }
+}
+
+test "a password reset replaces a change that waits" {
     let w = apps_test_world()
-    w.sharing.links.push(ShareLink { id: 1, file: 1001, made_at: 0 })
-    let wrong = apps_test_send(mut w, "account.destroy", 0, APPS_TEST_NOW, [("current_password", "wrong")])
-    assert wrong.status == 400 && apps_test_error(wrong) == "INVALID_CURRENT_PASSWORD"
-    assert auth_session(w, w.token).0 == "account"
+    let _ = apps_test_account_save(mut w, [("password", "waiting-password"), ("current_password", "putilator-password")])
+    let reset = apps_test_call("auth.password.reset", 0, APPS_TEST_NOW)
+    reset.form.insert("key", AUTH_RESET_KEY.clone())
+    reset.form.insert("password", "reset-password")
+    assert auth_reply(mut w, reset).status == 200
+    assert !account_confirm(mut w, "password_change", APPS_TEST_NOW)
+    assert w.auth.password == "reset-password"
+    assert json_text(apps_test_info(mut w), "password_last_changed_at") == "2026-01-05T12:00:00"
+}
 
-    let done = apps_test_send(mut w, "account.destroy", 0, APPS_TEST_NOW, [
-        ("current_password", "putilator-password"),
-    ])
-    assert done.status == 200
-    assert auth_session(w, w.token).0 == ""
-    assert auth_session(w, w.download_token).0 == ""
-    assert guest_session(w, "putilator-link-1", APPS_TEST_NOW) is .None
-    assert apps_test_login(mut w, "Basic cm9iaW46cHV0aWxhdG9yLXBhc3N3b3Jk").status == 401
+test "the token of an app works until a new one, and a deleted app ends its logins and codes" {
+    let w = apps_test_world()
+    let first = apps_test_register(mut w, "First app")
+    let other = apps_test_register(mut w, "Other app")
+    let edit = apps_test_text(apps_reply(mut w, apps_test_call("oauth.apps.edit", first, APPS_TEST_NOW)))
+    let old = json_text(edit, "token")
+    assert auth_session(w, old) == ("account", 0)
+    let new = json_text(apps_test_text(apps_test_send(mut w, "oauth.apps.regenerate-token", first, APPS_TEST_NOW, [])), "access_token")
+    assert auth_session(w, old).0 == "" && auth_session(w, new).0 == "account"
 
-    let fresh = apps_test_world()
-    assert auth_session(fresh, fresh.token).0 == "account"
+    let login = apps_test_param(apps_test_authorize(mut w, first, "token", "", "").headers.get("location") ?? "", "access_token")
+    let code = apps_test_param(apps_test_authorize(mut w, first, "code", "", "").headers.get("location") ?? "", "code")
+    let stranger = apps_test_exchange(mut w, other, "putilator-secret-$other", code, "authorization_code", "")
+    assert stranger.status == 400 && apps_test_text(stranger) == "{\"error\":\"access_denied\"}"
+    let list = json_raw(apps_test_text(apps_reply(mut w, apps_test_call("oauth.apps.list", 0, APPS_TEST_NOW))), "apps")
+    assert list.contains("\"users\":1") && list.contains("\"users\":0")
+
+    // The picture and the grant are those of the app.
+    assert auth_reply(mut w, apps_test_call("auth.apps.icon", first, APPS_TEST_NOW)).status == 404
+    assert apps_test_send(mut w, "oauth.apps.icon.set", first, APPS_TEST_NOW, [("icon", "a.png")]).status == 200
+    assert auth_reply(mut w, apps_test_call("auth.apps.icon", first, APPS_TEST_NOW)).status == 200
+    let grants = apps_test_text(auth_reply(mut w, apps_test_call("auth.apps", 0, APPS_TEST_NOW)))
+    assert grants.contains("A made-up app for tests")
+
+    assert apps_test_send(mut w, "oauth.apps.delete", first, APPS_TEST_NOW, []).status == 200
+    assert auth_session(w, login).0 == "" && auth_session(w, new).0 == ""
+    assert w.apps.codes.is_empty()
+    assert auth_reply(mut w, apps_test_call("auth.apps.icon", first, APPS_TEST_NOW)).status == 404
+}
+
+test "an app can have several callback addresses, and the first one is the usual one" {
+    let w = apps_test_world()
+    let id = apps_test_register(mut w, "Two addresses")
+    let two = "https://one.example.com\r\nhttps://two.example.com"
+    assert apps_test_send(mut w, "oauth.apps.update", id, APPS_TEST_NOW, [("callback", two.clone())]).status == 200
+    for (given, used) in [("", "https://one."), ("https://two.example.com", "https://two.")] {
+        let made = apps_test_authorize(mut w, id, "code", given, "")
+        assert (made.headers.get("location") ?? "").starts_with(used)
+        let code = apps_test_param(made.headers.get("location") ?? "", "code")
+        assert apps_test_exchange(mut w, id, "putilator-secret-$id", code, "authorization_code", given).status == 200
+    }
+    assert apps_test_authorize(mut w, id, "code", two, "").status == 400
+}
+
+test "a multipart form takes other spellings, skips an empty file and refuses a broken body" {
+    let file = "--x\r\nContent-Type: image/png; name=evil\r\nContent-Disposition: form-data; name=\"icon\"; filename=\"\"\r\n\r\n"
+    let text = "--x\r\nContent-Disposition: form-data; name=name\r\n\r\nRobin\r\n"
+    for (kind, body, status, icon) in [
+        ("Multipart/Form-Data; Boundary=\"x\"", "$text$file\r\n--x--\r\n", 0u16, ""),
+        ("multipart/form-data; boundary=x", "$text${file}1\r\n--x--\r\n", 0, "file"),
+        ("multipart/form-data", "$text--x--\r\n", 400, ""),
+        ("multipart/form-data; boundary=x", text.clone(), 400, ""),
+        ("multipart/form-data; boundary=x", "--x\r\nno header\r\n\r\n1\r\n--x--\r\n", 400, ""),
+        ("multipart/form-data; boundary=y", "$text--x--\r\n", 400, ""),
+    ] {
+        let c = apps_test_call("oauth.apps.register", 0, APPS_TEST_NOW)
+        c.headers.insert("content-type", kind.clone())
+        let data = std.bytes.Bytes.new()
+        data.push_str(body)
+        let answer: u16 = match read_fields(mut c, data.view_of()) { .Some(r) => r.status, .None => 0 }
+        assert answer == status
+        if status == 0 { assert (c.form.get("name") ?? "") == "Robin" && (c.form.get("icon") ?? "") == icon }
+    }
 }
 
 test "a multipart form brings its fields and says when a file came" {
