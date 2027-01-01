@@ -1,6 +1,13 @@
 #!/bin/sh
 # Run from the checkout after blood pkg fetch in app/ and tools/compare/ask/. Keep the locks unchanged.
+# A pull request runs the parts units and programs. Without a part it also runs the rest.
 set -eu
+part=${1:-all}
+case $part in
+    all | units | programs) ;;
+    *) echo 'usage: tools/verify.sh [units|programs|all]' >&2; exit 2 ;;
+esac
+runs() { [ "$part" = all ] || [ "$part" = "$1" ]; }
 cd "$(dirname "$0")/.."
 export BLOOD="${BLOOD:-blood}" BLOOD_TOOLCHAIN_AUTO=0 BLOOD_TOOLCHAIN=local
 # The other packages use the version that the app pins.
@@ -20,58 +27,64 @@ export PUTILATOR="$work/putilator" PUTILATOR_WIRE_FIXTURE="$work/wire-fixture"
 # No started program may see this.
 export PUTILATOR_WIRE_LEAK=1
 (cd tools/embed && "$BLOOD" run embed.main --release --offline --frozen -- 0.0.0)
-for project in tools/embed app tools/compare tools/package/scan tools/release/gate tools/clips; do
+if runs units; then
+    for project in tools/embed app tools/compare tools/package/scan tools/release/gate tools/clips; do
+        (
+            cd "$project"
+            "$BLOOD" check --offline --frozen
+            "$BLOOD" lint --frozen
+            "$BLOOD" test --release --offline --frozen
+        )
+    done
+    for project in tests/mutations tools/compare/ask; do
+        (
+            cd "$project"
+            "$BLOOD" check --offline --frozen
+            "$BLOOD" lint --frozen
+        )
+    done
+    tools/package/test.sh
+    export PUTILATOR_ARCHIVE="$work/archive" PUTILATOR_ARCHIVE_FIXTURE="$work/archive-fixture"
     (
-        cd "$project"
+        cd tools/package/scan
+        "$BLOOD" build archive.main --release --offline --frozen -o "$PUTILATOR_ARCHIVE"
+        "$BLOOD" build archive.fixture.main --release --offline --frozen -o "$PUTILATOR_ARCHIVE_FIXTURE"
+    )
+    node --test npm/pack/verify.mjs
+fi
+if runs programs; then
+    (
+        cd app
+        "$BLOOD" build putilator.main --release --offline --frozen -o "$PUTILATOR"
+    )
+    (
+        cd tests/wire_fixture
+        "$BLOOD" check --offline --frozen
+        "$BLOOD" lint --frozen
+        "$BLOOD" build wire_fixture.main --release --offline --frozen -o "$PUTILATOR_WIRE_FIXTURE"
+    )
+    (
+        cd tests/native
         "$BLOOD" check --offline --frozen
         "$BLOOD" lint --frozen
         "$BLOOD" test --release --offline --frozen
     )
-done
-(
-    cd app
-    "$BLOOD" build putilator.main --release --offline --frozen -o "$PUTILATOR"
-)
-(
-    cd tests/mutations
-    "$BLOOD" check --offline --frozen
-    "$BLOOD" lint --frozen
-)
-(
-    cd tests/wire_fixture
-    "$BLOOD" check --offline --frozen
-    "$BLOOD" lint --frozen
-    "$BLOOD" build wire_fixture.main --release --offline --frozen -o "$PUTILATOR_WIRE_FIXTURE"
-)
-(
-    cd tests/native
-    "$BLOOD" check --offline --frozen
-    "$BLOOD" lint --frozen
-    "$BLOOD" test --release --offline --frozen
-)
-(
-    cd tools/compare
-    "$BLOOD" build compare.main --release --offline --frozen -o "$work/compare"
-    "$work/compare" examples/live.json examples/putilator.json
-)
-(
-    cd tools/compare/ask
-    "$BLOOD" check --offline --frozen
-    "$BLOOD" lint --frozen
-    "$BLOOD" test --release --offline --frozen
-    # Nothing here starts the two programs.
-    "$BLOOD" build local.main --release --offline --frozen -o "$work/ask-local"
-    "$BLOOD" build live.main --release --offline --frozen -o "$work/ask-live"
-)
-tools/package/test.sh
-export PUTILATOR_ARCHIVE="$work/archive" PUTILATOR_ARCHIVE_FIXTURE="$work/archive-fixture"
-(
-    cd tools/package/scan
-    "$BLOOD" build archive.main --release --offline --frozen -o "$PUTILATOR_ARCHIVE"
-    "$BLOOD" build archive.fixture.main --release --offline --frozen -o "$PUTILATOR_ARCHIVE_FIXTURE"
-)
-node --test npm/pack/verify.mjs
-npm --prefix npm ci --ignore-scripts --no-audit --no-fund
-npm --prefix npm run check
-npm --prefix npm run build
-npm --prefix npm test
+    npm --prefix npm ci --ignore-scripts --no-audit --no-fund
+    npm --prefix npm run check
+    npm --prefix npm run build
+    npm --prefix npm test
+fi
+if [ "$part" = all ]; then
+    (
+        cd tools/compare
+        "$BLOOD" build compare.main --release --offline --frozen -o "$work/compare"
+        "$work/compare" examples/live.json examples/putilator.json
+    )
+    (
+        cd tools/compare/ask
+        "$BLOOD" test --release --offline --frozen
+        # Nothing here starts the two programs.
+        "$BLOOD" build local.main --release --offline --frozen -o "$work/ask-local"
+        "$BLOOD" build live.main --release --offline --frozen -o "$work/ask-live"
+    )
+fi
