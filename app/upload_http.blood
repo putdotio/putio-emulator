@@ -116,7 +116,7 @@ priv fn upload_start(mut w: World, mut state: UploadRequest, c: Call) fails { Up
         }
         "uploads.append" => {
             if content_type != "application/offset+octet-stream" { fail upload_unknown_type() }
-            let offset = upload_number(c.headers.get("upload-offset") ?? "")
+            let offset = whole_number(c.headers.get("upload-offset") ?? "")
             let turn = w.uploads.resume(c.key, offset) catch { e => fail upload_refusal(e) }
             state.turn = .Some(turn)
             state.kind = .Rest
@@ -185,7 +185,7 @@ priv fn upload_make_file(mut w: World, turn: Option<Uploads.Turn>, c: Call) -> R
 }
 
 priv fn upload_create(mut w: World, c: Call) -> Reply fails { UploadRefusal } {
-    let .Some(length) = upload_number(c.headers.get("upload-length") ?? "") else {
+    let .Some(length) = whole_number(c.headers.get("upload-length") ?? "") else {
         fail UploadRefusal { reply: invalid_value("Upload-Length") }
     }
     let .Some(fields) = upload_metadata(c.headers.get("upload-metadata") ?? "") else {
@@ -237,7 +237,7 @@ priv fn upload_reply(status: u16, progress: Uploads.Progress) -> Reply {
 /// The folder that `parent_id` names, or the root folder.
 priv fn upload_parent(w: World, fields: Map<str, str>) -> u64 fails { UploadRefusal } {
     if !fields.contains("parent_id") { return 0 }
-    let .Some(id) = upload_number(fields.get("parent_id") ?? "") else {
+    let .Some(id) = whole_number(fields.get("parent_id") ?? "") else {
         fail UploadRefusal { reply: invalid_value("parent_id") }
     }
     let extra = "{\"file_id\":${id}}"
@@ -516,11 +516,6 @@ priv fn upload_boundary(content_type: str) -> Option<str> {
 }
 
 // Headers of a resumable upload
-
-priv fn upload_number(text: str) -> Option<u64> {
-    let number = std.num.parse_u64(text) ?? { return .None }
-    .Some(number)
-}
 
 /// Reads `name dGV4dA==,other dGV4dA==`. A field without a value does not count.
 priv fn upload_metadata(text: str) -> Option<Map<str, str>> {

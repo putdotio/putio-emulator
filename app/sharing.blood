@@ -142,7 +142,7 @@ priv fn sharing_guest_list(w: World, c: Call) -> Reply fails { SharingRefusal } 
     let link = sharing_guest_link(w, c)?
     let wanted: Option<u64> = match c.query.lookup("parent_id") {
         .None => .Some(link.file),
-        .Some(text) => sharing_number(text),
+        .Some(text) => whole_number(text),
     }
     let .Some(parent_id) = wanted else { fail SharingRefusal { reply: not_found() } }
     let .Some(parent) = sharing_file_below(w.files, link.file, parent_id) else {
@@ -298,10 +298,6 @@ priv fn sharing_token_start(w: World) -> str {
 
 priv fn sharing_file_error(status: u16, kind: str, message: str, id: u64) -> Reply {
     api_error_extra(status, kind, message, "{\"file_id\":$id}")
-}
-
-priv fn sharing_number(text: str) -> Option<u64> {
-    try { .Some(std.num.parse_u64(text)?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
 }
 
 /// What a sort compares, so that it reads each file once. A field that the order does not use is

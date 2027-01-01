@@ -151,10 +151,6 @@ pub fn files_words(text: str, only_spaces: bool) -> Vec<str> {
     words
 }
 
-pub fn files_number(text: str) -> Option<u64> {
-    try { .Some(std.num.parse_u64(text)?) } catch { std.Malformed { .. } | std.Overflow { .. } => .None }
-}
-
 // The store
 
 priv fn files_folder(id: u64, parent: u64, name: str, at: str, sort_by: str) -> File {
@@ -404,11 +400,11 @@ priv fn files_of_cursor(cursor: str) -> Option<FilesListing> {
     if !cursor.starts_with("putilator:") { return .None }
     let parts = cursor.splitn(":", 8)
     if parts.len() != 8 { return .None }
-    let .Some(start) = files_number(parts[1]) else { return .None }
-    let .Some(size) = files_number(parts[2]) else { return .None }
+    let .Some(start) = whole_number(parts[1]) else { return .None }
+    let .Some(size) = whole_number(parts[2]) else { return .None }
     let source: FilesSource = match parts[6] {
         "folder" => {
-            let .Some(id) = files_number(parts[7]) else { return .None }
+            let .Some(id) = whole_number(parts[7]) else { return .None }
             .Folder(id)
         }
         "shared" => .Shared,
@@ -442,7 +438,7 @@ priv fn files_continued(c: Call) -> FilesListing fails { FilesRefusal } {
 }
 
 pub fn files_page_size(c: Call) -> Option<u64> {
-    let .Some(size) = files_number(c.query.get("per_page") ?? (c.form.get("per_page") ?? "")) else { return .None }
+    let .Some(size) = whole_number(c.query.get("per_page") ?? (c.form.get("per_page") ?? "")) else { return .None }
     if size > 0 { .Some(size) } else { .None }
 }
 
@@ -503,7 +499,7 @@ priv fn files_name_parts(lower: str) -> Vec<FilesNamePart> {
         let end = start + 1
         while end < lower.len() && std.text.is_ascii_digit(lower.byte(end)) == digits { end += 1 }
         let part: str = lower[start..end].clone()
-        let number: Option<u64> = if digits { files_number(part) } else { .None }
+        let number: Option<u64> = if digits { whole_number(part) } else { .None }
         if number is .Some(value) {
             parts.push(FilesNamePart.Number(value))
         } else {

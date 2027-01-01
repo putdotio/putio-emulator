@@ -65,8 +65,8 @@ priv fn history_object(w: World, c: Call, e: HistoryEvent) -> str {
 }
 
 priv fn history_list(w: World, c: Call) -> Reply {
-    let before = transfers_parse(c.query.get_cloned("before") ?? "") ?? std.u64.MAX
-    let size = transfers_parse(c.query.get_cloned("per_page") ?? "") ?? HISTORY_DEFAULT_PAGE
+    let before = whole_number(c.query.get_cloned("before") ?? "") ?? std.u64.MAX
+    let size = whole_number(c.query.get_cloned("per_page") ?? "") ?? HISTORY_DEFAULT_PAGE
     let list = ""
     let shown: u64 = 0
     let has_more = false

@@ -160,7 +160,7 @@ priv fn play_check_content(w: World, c: Call) fails { MediaRefusal } {
 /// The file at the end of a key like `video-1001`.
 priv fn play_key_id(key: str) -> Option<u64> {
     let parts: std.text.Pair = std.text.rsplit_once(key, "-") ?? std.text.Pair { before: "", after: "" }
-    media_number(parts.after)
+    whole_number(parts.after)
 }
 
 priv fn play_mark_accessed(mut w: World, at: u64, now: i64) {
@@ -278,7 +278,7 @@ priv fn play_last_cue_end(srt: str) -> u64 {
         let cue: std.text.Pair = line.split_once(" --> ") ?? std.text.Pair { before: "", after: "" }
         let end: std.text.Pair = cue.after.trim().split_once(",") ?? std.text.Pair { before: "", after: "" }
         if play_clock(end.before) is .Some(seconds) {
-            if media_number(end.after) is .Some(millis) {
+            if whole_number(end.after) is .Some(millis) {
                 if millis <= 1_000_000_000 && seconds * 1000 + millis > last { last = seconds * 1000 + millis }
             }
         }
@@ -290,7 +290,7 @@ priv fn play_last_cue_end(srt: str) -> u64 {
 priv fn play_clock(text: str) -> Option<u64> {
     let total: u64 = 0
     for part in text.split(":") {
-        let .Some(number) = media_number(part) else { return .None }
+        let .Some(number) = whole_number(part) else { return .None }
         if number > 1_000_000_000 || total > 1_000_000_000 { return .None }
         total = total * 60 + number
     }
@@ -350,7 +350,7 @@ priv fn play_can_stream(w: World, at: u64) fails { MediaRefusal } {
 /// The ID of the video in a key like `video-1001`.
 priv fn play_keyed_stream(w: World, key: str, prefix: str) -> u64 fails { MediaRefusal } {
     if !key.starts_with(prefix) { fail .Missing }
-    let .Some(id) = media_number(key[prefix.len()..key.len()]) else { fail .Missing }
+    let .Some(id) = whole_number(key[prefix.len()..key.len()]) else { fail .Missing }
     let .Some(at) = file_index(w.files, id) else { fail .Missing }
     if w.files.items[at].kind != "VIDEO" { fail .Missing }
     play_can_stream(w, at)?
@@ -367,7 +367,7 @@ priv fn play_keyed_audio(w: World, key: str) -> u64 fails { MediaRefusal } {
 priv fn play_keyed_subtitle(w: World, key: str) -> u64 fails { MediaRefusal } {
     let prefix: str = "subtitle-"
     if !key.starts_with(prefix) { fail .Missing }
-    let .Some(id) = media_number(key[prefix.len()..key.len()]) else { fail .Missing }
+    let .Some(id) = whole_number(key[prefix.len()..key.len()]) else { fail .Missing }
     let .Some(at) = file_index(w.files, id) else { fail .Missing }
     if w.files.items[at].kind != "TEXT" { fail .Missing }
     at
@@ -384,7 +384,7 @@ priv fn play_master(mut w: World, c: Call, hidden: bool) -> Reply fails { MediaR
     let tracks = play_tracks(w, at)
     // A number below 0 asks for all of them.
     let asked = c.query.get("max_subtitle_count") ?? (if hidden { "0" } else { "-1" })
-    tracks.truncate(media_number(asked) ?? std.u64.MAX)
+    tracks.truncate(whole_number(asked) ?? std.u64.MAX)
 
     let largest: u64 = 0
     for frame in cuts.keyframes {
@@ -496,7 +496,7 @@ priv fn play_part(asset: str, segments: Vec<PlaySegment>, number: u64) -> Reply 
 
 priv fn play_video_segment(w: World, c: Call) -> Reply fails { MediaRefusal } {
     let _ = play_keyed_stream(w, c.key, "video-")?
-    let .Some(number) = media_number(play_between(play_segment_name(c), "seg-", "-v1-a1.ts")) else { fail .Missing }
+    let .Some(number) = whole_number(play_between(play_segment_name(c), "seg-", "-v1-a1.ts")) else { fail .Missing }
     let cuts = play_video_manifest(w)?
     play_part(if w.multi_audio { "counter-video.ts" } else { "counter.ts" }, cuts.segments, number)?
 }
@@ -505,8 +505,8 @@ priv fn play_audio_segment(w: World, c: Call) -> Reply fails { MediaRefusal } {
     let _ = play_keyed_audio(w, c.key)?
     let name = play_between(play_segment_name(c), "seg-", ".ts")
     let parts: std.text.Pair = std.text.rsplit_once(name, "-a") ?? std.text.Pair { before: "", after: "" }
-    let .Some(number) = media_number(parts.before) else { fail .Missing }
-    let .Some(track) = media_number(parts.after) else { fail .Missing }
+    let .Some(number) = whole_number(parts.before) else { fail .Missing }
+    let .Some(track) = whole_number(parts.after) else { fail .Missing }
     let cuts = play_manifest("counter-video.json")?
     if track == 0 || track > cuts.audio.len() { fail .Missing }
     play_part("counter-a${track}.ts", cuts.audio[track - 1].segments, number)?

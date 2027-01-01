@@ -17,7 +17,7 @@ priv fn organize_answer(mut w: World, c: Call) -> Reply fails { FilesRefusal } {
 priv fn organize_done() -> Reply { json_reply(200, "{\"status\":\"OK\"}") }
 
 priv fn organize_number(c: Call, field: str) -> u64 fails { FilesRefusal } {
-    let .Some(number) = files_number(c.form.get(field) ?? "") else {
+    let .Some(number) = whole_number(c.form.get(field) ?? "") else {
         fail FilesRefusal { reply: invalid_value(field) }
     }
     number
@@ -29,7 +29,7 @@ pub fn files_ids(c: Call, field: str) -> Vec<u64> fails { FilesRefusal } {
     let text = c.form.get(field) ?? ""
     for part in text.split(",") {
         if part.is_empty() { continue }
-        let .Some(id) = files_number(part.trim()) else { fail FilesRefusal { reply: invalid_value(field) } }
+        let .Some(id) = whole_number(part.trim()) else { fail FilesRefusal { reply: invalid_value(field) } }
         ids.push(id)
     }
     ids

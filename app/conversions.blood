@@ -55,11 +55,6 @@ pub fn media_refusal(e: MediaRefusal) -> Reply {
     }
 }
 
-pub fn media_number(text: str) -> Option<u64> {
-    let n: Option<u64> = try std.num.parse_u64(text)
-    n
-}
-
 /// The index of the file or folder in the path.
 pub fn media_any_file(w: World, id: u64) -> u64 fails { MediaRefusal } {
     let .Some(at) = file_index(w.files, id) else {
@@ -242,7 +237,7 @@ priv fn conv_ids(c: Call, key: str) -> Vec<u64> fails { MediaRefusal } {
     let text = c.form.get(key) ?? ""
     for part in text.split(",") {
         if part.is_empty() { continue }
-        let .Some(id) = media_number(part.trim()) else { fail .BadValue { key: key.clone() } }
+        let .Some(id) = whole_number(part.trim()) else { fail .BadValue { key: key.clone() } }
         ids.push(id)
     }
     ids
