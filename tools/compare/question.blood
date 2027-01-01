@@ -20,6 +20,10 @@ pub enum Part {
     RestoredList
     TakenName
     TusPart
+    NewLink
+    OwnLinks
+    Address
+    AnyOrder
 }
 
 priv fn part_of(label: str) -> Part {
@@ -39,6 +43,10 @@ priv fn part_of(label: str) -> Part {
         "list after that restore" => .RestoredList
         "upload to a taken name" => .TakenName
         "begin a tus upload" | "send half of a tus upload" | "ask how far a tus upload came" | "send a wrong part of a tus upload" | "send the rest of a tus upload" => .TusPart
+        "make a public link" | "open a public link" | "open a public link + id" => .NewLink
+        "public links with the new one" | "public links after that" => .OwnLinks
+        "guest address of a video" => .Address
+        "guest list + sort_by=DATE_ASC" | "guest list + sort_by=DATE_DESC" | "guest list + sort_by=MODIFIED_ASC" | "guest list + sort_by=MODIFIED_DESC" => .AnyOrder
         _ => {
             if label.starts_with("account + ") || label.starts_with("oauth ") {
                 .Types
@@ -96,6 +104,16 @@ priv fn compared_part(question: Question, plain: Node) -> Node {
                 .None => body.clone()
             }
         }
+        .NewLink => {
+            let link = body.field("public_share")
+            if link is .Object(_) { body.with("public_share", without_link_id(link)) } else { body.clone() }
+        }
+        .OwnLinks => own_links(body)
+        .Address => {
+            let is_address = match body.field("url") { .Text(text) => text.starts_with("<put.io>/"), _ => false }
+            if is_address { body.with("url", .Text("an address")) } else { body.clone() }
+        }
+        .AnyOrder => in_name_order(body)
         .TusPart => object([member("makes_a_file", .Bool(question.reply.header("putio-file-id").is_some()))])
     }
     let part = plain.with("body", move left)
@@ -149,6 +167,29 @@ priv fn own_events(body: Node) -> Node {
     }
     let left = body.with("events", .List(move own))
     left.types()
+}
+
+/// The copies are as old as their uploads and the samples all have one time, so an order by time differs.
+priv fn in_name_order(body: Node) -> Node {
+    let .List(items) = body.field("files") else { return body.clone() }
+    let files = items.clone()
+    files.sort_by({ a, b => name_text(a).cmp(name_text(b)) })
+    body.with("files", .List(move files))
+}
+
+priv fn name_text(file: Node) -> str { match file.field("name") { .Text(text) => text.clone(), _ => "" } }
+
+/// The number of a link is its own in every account.
+priv fn without_link_id(link: Node) -> Node { link.with("id", link.field("id").types()) }
+
+/// The account can have other links. This keeps the ones of the sample files.
+priv fn own_links(body: Node) -> Node {
+    let .List(items) = body.field("public_shares") else { return body.clone() }
+    let own: Vec<Node> = []
+    for item in items {
+        if item.field("user_file").field("id") is .Text(_) { own.push(without_link_id(item)) }
+    }
+    body.with("public_shares", .List(move own))
 }
 
 priv fn with_restored_names(body: Node) -> Node {
