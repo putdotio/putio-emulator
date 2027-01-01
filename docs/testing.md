@@ -78,6 +78,10 @@ The JSON body uses the same names, with `retry_after_seconds`, `file`, `segment`
 - For `files.list`, `file` is the folder.
 - A request uses at most one fault, chosen when it arrives. A fault that names a file
   or segment comes before one that does not.
+- Guests of a public link get video from the same addresses as the owner. Break
+  `media.content` for the player, `media.download` for the file address and
+  `files.mp4.stream` for an MP4 copy. They replace `sharing.public.stream` and
+  `sharing.public.mp4`, which 0.14.1 removed. Such a fault also reaches the owner.
 - A new fault replaces the earlier ones it covers. One for all of `files.list` replaces
   one for a single folder, so set the general fault first.
 - A starting state can give one operation several faults. Each waits until the one
