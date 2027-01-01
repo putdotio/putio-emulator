@@ -46,6 +46,11 @@ pub fn signed_url(w: World, base: str, path: str) -> str {
     "${base}${path}?oauth_token=${w.download_token}"
 }
 
+/// A link in a playlist or a subtitle list. A guest never gets a token of the owner.
+priv fn play_link(w: World, c: Call, path: str) -> str {
+    if c.scope == "guest" { "${c.base}${path}?oauth_token=${c.token}" } else { signed_url(w, c.base, path) }
+}
+
 pub fn content_url(base: str, id: u64, token: str) -> str {
     "${base}/stream/${id}?u=file-${id}&stream=1&oauth_token=${token}"
 }
@@ -103,6 +108,10 @@ priv fn play_redirect(move location: str) -> Reply {
 }
 
 priv fn play_answer(mut w: World, c: Call) -> Reply fails { MediaRefusal } {
+    let asks_player = c.operation == "files.subtitles" || c.operation == "files.hls"
+    if c.scope == "guest" && asks_player && file_index(w.files, c.id).is_some() && !guest_opens(w, c, c.id) {
+        fail .Plain { status: 404, kind: "FileNotFound", message: "File not found." }
+    }
     play_check_content(w, c)?
     match c.operation {
         "files.subtitles" => play_subtitles(w, c)?,
@@ -171,7 +180,7 @@ priv fn play_check_content(w: World, c: Call) fails { MediaRefusal } {
 }
 
 /// The file at the end of a key like `video-1001`.
-priv fn play_key_id(key: str) -> Option<u64> {
+pub fn play_key_id(key: str) -> Option<u64> {
     let parts: std.text.Pair = std.text.rsplit_once(key, "-") ?? std.text.Pair { before: "", after: "" }
     whole_number(parts.after)
 }
@@ -207,7 +216,7 @@ priv fn play_seconds(text: str) -> Option<f64> {
 // Subtitles
 
 /// The indexes of the subtitle files next to a file that start with its name, in the order of a list.
-priv fn play_tracks(w: World, at: u64) -> Vec<u64> {
+priv fn play_tracks(w: World, c: Call, at: u64) -> Vec<u64> {
     let found: Vec<u64> = []
     if w.files.items[at].id == 0 { return found }
     let parent = w.files.items[at].parent
@@ -217,6 +226,8 @@ priv fn play_tracks(w: World, at: u64) -> Vec<u64> {
             && w.files.items[i].kind == "TEXT"
             && w.files.items[i].name.ends_with(".srt")
             && w.files.items[i].name.starts_with(stem) {
+            // A link of the video alone does not open the subtitle next to it.
+            if c.scope == "guest" && !guest_opens(w, c, w.files.items[i].id) { continue }
             found.push(i)
         }
     }
@@ -244,14 +255,14 @@ priv fn play_file_text(file: File) -> str {
 
 priv fn play_subtitles(w: World, c: Call) -> Reply fails { MediaRefusal } {
     let at = media_any_file(w, c.id)?
-    let tracks = play_tracks(w, at)
+    let tracks = play_tracks(w, c, at)
     let entries: Vec<str> = []
     for i in tracks {
         let id = w.files.items[i].id
         let language = quote(play_language(w.files.items[i], "name", "Undetermined"))
         let code = quote(play_language(w.files.items[i], "code", "und"))
         let name = quote(w.files.items[i].name)
-        let url = quote(signed_url(w, c.base, "/v2/files/${c.id}/subtitles/download-${id}"))
+        let url = quote(play_link(w, c, "/v2/files/${c.id}/subtitles/download-${id}"))
         entries.push("{\"format\":\"srt\",\"key\":\"subtitle-${id}\",\"language\":${language},\"language_code\":${code},\"name\":${name},\"source\":\"folder\",\"url\":${url}}")
     }
     let first: str = "null"
@@ -264,7 +275,7 @@ priv fn play_subtitles(w: World, c: Call) -> Reply fails { MediaRefusal } {
 
 priv fn play_subtitle_download(w: World, c: Call) -> Reply fails { MediaRefusal } {
     let at = media_any_file(w, c.id)?
-    for i in play_tracks(w, at) {
+    for i in play_tracks(w, c, at) {
         if c.key != "download-${w.files.items[i].id}" { continue }
         let text = play_file_text(w.files.items[i])
         if c.query.contains("format") {
@@ -394,7 +405,7 @@ priv fn play_master(mut w: World, c: Call, hidden: bool) -> Reply fails { MediaR
     play_can_stream(w, at)?
     let clip = play_manifest("counter.json")?
     let cuts = play_video_manifest(w)?
-    let tracks = play_tracks(w, at)
+    let tracks = play_tracks(w, c, at)
     // A number below 0 asks for all of them.
     let asked = c.query.get("max_subtitle_count") ?? (if hidden { "0" } else { "-1" })
     tracks.truncate(whole_number(asked) ?? std.u64.MAX)
@@ -405,13 +416,13 @@ priv fn play_master(mut w: World, c: Call, hidden: bool) -> Reply fails { MediaR
     }
     let audio_group = if w.multi_audio { ",AUDIO=\"aud0\"" } else { "" }
     let subtitle_group = if tracks.is_empty() { "" } else { ",SUBTITLES=\"subs0\"" }
-    let video = signed_url(w, c.base, "/hls/playlist/video-${c.id}/index-v1-a1.m3u8")
-    let keyframes = signed_url(w, c.base, "/hls/playlist/video-${c.id}/iframes-v1-a1.m3u8")
+    let video = play_link(w, c, "/hls/playlist/video-${c.id}/index-v1-a1.m3u8")
+    let keyframes = play_link(w, c, "/hls/playlist/video-${c.id}/iframes-v1-a1.m3u8")
     let text: str = "#EXTM3U\n#EXT-X-STREAM-INF:PROGRAM-ID=1,BANDWIDTH=${clip.video_bit_rate + clip.audio_bit_rate},RESOLUTION=640x360,FRAME-RATE=24.000,CODECS=\"avc1.64001f,mp4a.40.2\",CLOSED-CAPTIONS=NONE${audio_group}${subtitle_group}\n${video}\n\n"
     text.push("#EXT-X-I-FRAME-STREAM-INF:BANDWIDTH=${largest * 8 / 2},RESOLUTION=640x360,CODECS=\"avc1.64001f\",URI=\"${keyframes}\"\n")
     if w.multi_audio {
         for i in 0..cuts.audio.len() {
-            let url = signed_url(w, c.base, "/hls/playlist/audio-${c.id}/index-a${i + 1}.m3u8")
+            let url = play_link(w, c, "/hls/playlist/audio-${c.id}/index-a${i + 1}.m3u8")
             let is_default = if cuts.audio[i].is_default { "YES" } else { "NO" }
             text.push("\n#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID=\"aud0\",LANGUAGE=\"${cuts.audio[i].language}\",NAME=\"${cuts.audio[i].name}\",AUTOSELECT=YES,DEFAULT=${is_default},URI=\"${url}\"\n")
         }
@@ -422,11 +433,11 @@ priv fn play_master(mut w: World, c: Call, hidden: bool) -> Reply fails { MediaR
         let code = play_language(w.files.items[i], "code", "Unknown")
         let language = play_language(w.files.items[i], "name", "Unknown")
         let stem = media_stem(w.files.items[i].name)
-        let url = signed_url(w, c.base, "/hls/playlist/subtitle-${w.files.items[i].id}/index.m3u8")
+        let url = play_link(w, c, "/hls/playlist/subtitle-${w.files.items[i].id}/index.m3u8")
         let is_default = if place == chosen { "YES" } else { "NO" }
         text.push("\n#EXT-X-MEDIA:TYPE=SUBTITLES,GROUP-ID=\"subs0\",LANGUAGE=\"${code}\",NAME=\"${language} - ${stem}\",AUTOSELECT=${is_default},DEFAULT=${is_default},URI=\"${url}\"\n")
     }
-    play_mark_accessed(mut w, at, c.now)
+    if c.scope != "guest" { play_mark_accessed(mut w, at, c.now) }
     play_playlist(text)
 }
 
@@ -449,7 +460,7 @@ priv fn play_video_playlist(w: World, c: Call) -> Reply fails { MediaRefusal } {
     let cuts = play_video_manifest(w)?
     let urls: Vec<str> = []
     for i in 0..cuts.segments.len() {
-        urls.push(signed_url(w, c.base, "/hls/stream-new/video-${id}/seg-${i + 1}-v1-a1.ts"))
+        urls.push(play_link(w, c, "/hls/stream-new/video-${id}/seg-${i + 1}-v1-a1.ts"))
     }
     play_playlist(play_segment_playlist(cuts.segments, urls))
 }
@@ -459,7 +470,7 @@ priv fn play_keyframe_playlist(w: World, c: Call) -> Reply fails { MediaRefusal 
     let cuts = play_video_manifest(w)?
     let text: str = "#EXTM3U\n#EXT-X-TARGETDURATION:10\n#EXT-X-VERSION:4\n#EXT-X-MEDIA-SEQUENCE:1\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-I-FRAMES-ONLY\n"
     for frame in cuts.keyframes {
-        let url = signed_url(w, c.base, "/hls/stream-new/video-${id}/seg-${frame.segment + 1}-v1-a1.ts")
+        let url = play_link(w, c, "/hls/stream-new/video-${id}/seg-${frame.segment + 1}-v1-a1.ts")
         text.push("#EXTINF:${std.text.fmt_f64_fixed(frame.seconds, 3)},\n#EXT-X-BYTERANGE:${frame.length}@${frame.offset}\n${url}\n")
     }
     text.push("#EXT-X-ENDLIST\n")
@@ -472,14 +483,14 @@ priv fn play_audio_playlist(w: World, c: Call, track: u64) -> Reply fails { Medi
     if track >= cuts.audio.len() { fail .Missing }
     let urls: Vec<str> = []
     for i in 0..cuts.audio[track].segments.len() {
-        urls.push(signed_url(w, c.base, "/hls/stream-audio/audio-${id}/seg-${i + 1}-a${track + 1}.ts"))
+        urls.push(play_link(w, c, "/hls/stream-audio/audio-${id}/seg-${i + 1}-a${track + 1}.ts"))
     }
     play_playlist(play_segment_playlist(cuts.audio[track].segments, urls))
 }
 
 priv fn play_subtitle_playlist(w: World, c: Call) -> Reply fails { MediaRefusal } {
     let at = play_keyed_subtitle(w, c.key)?
-    let url = signed_url(w, c.base, "/hls/stream/subtitle-${w.files.items[at].id}/seg-1.vtt")
+    let url = play_link(w, c, "/hls/stream/subtitle-${w.files.items[at].id}/seg-1.vtt")
     let seconds = play_last_cue_end(play_file_text(w.files.items[at])).to_f64() / 1000.0
     play_playlist("#EXTM3U\n#EXT-X-TARGETDURATION:600\n${PLAY_VOD_HEADER}#EXTINF:${std.text.fmt_f64_fixed(seconds, 3)},\n${url}\n#EXT-X-ENDLIST\n")
 }

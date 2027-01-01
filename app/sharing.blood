@@ -176,10 +176,21 @@ priv fn sharing_guest_url(w: World, c: Call) -> Reply fails { Refusal } {
 
 /// An address that a guest got goes to the same place as one of the owner.
 pub fn guest_reads(w: World, c: Call) -> bool {
-    let is_content = match c.operation { "media.content" | "media.download" | "files.mp4.stream" => true, _ => false }
-    if !is_content { return false }
+    match c.operation {
+        // Their answer says what is wrong with the file.
+        "files.subtitles" | "files.hls" => true,
+        "media.content" | "media.download" | "files.mp4.stream" | "files.subtitles.download" => guest_opens(w, c, c.id),
+        _ => {
+            if !c.operation.starts_with("media.hls.") { return false }
+            guest_opens(w, c, play_key_id(c.key) ?? 0)
+        }
+    }
+}
+
+/// Whether the link of a guest opens this file.
+pub fn guest_opens(w: World, c: Call, id: u64) -> bool {
     for link in w.sharing.links {
-        if link.id == c.session { return sharing_file_below(w.files, link.file, c.id).is_some() }
+        if link.id == c.session { return sharing_file_below(w.files, link.file, id).is_some() }
     }
     false
 }

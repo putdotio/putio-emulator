@@ -64,7 +64,7 @@ priv fn part_of(label: str) -> Part {
         "link a code" => .LinkedApp
         "validate a new login" | "validate the account after the logout" => .Login
         "logins with a new one" | "logins after the revoke" => .OwnLogins
-        "make a public link" | "open a public link" | "open a public link + id" => .NewLink
+        "make a public link" | "make a public link of a video" | "open a public link" | "open a public link + id" => .NewLink
         "public links with the new one" | "public links after that" => .OwnLinks
         "guest address of a video" => .Address
         "guest list + sort_by=DATE_ASC" | "guest list + sort_by=DATE_DESC" | "guest list + sort_by=MODIFIED_ASC" | "guest list + sort_by=MODIFIED_DESC" => .AnyOrder
