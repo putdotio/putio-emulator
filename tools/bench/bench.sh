@@ -2,8 +2,6 @@
 # Offline loopback benchmark for launch/world lifecycle and ranged playback.
 set -eu
 export LC_ALL=C
-# The frozen 0.12.0 has its controls at /_putemu.
-controls=${CONTROLS:-/_putilator}
 [ "$#" -eq 1 ] || { echo "usage: tools/bench/bench.sh BINARY" >&2; exit 2; }
 case $1 in */*) ;; *) echo "bench: BINARY must include a path" >&2; exit 2 ;; esac
 [ -f "$1" ] && [ -x "$1" ] || { echo "bench: not an executable: $1" >&2; exit 2; }
@@ -95,7 +93,7 @@ post() { timed_curl "$work/reply" -X POST -H "Authorization: Bearer $2" -H 'cont
 lifecycle() {
     _lc_i=0
     while [ "$_lc_i" -lt "$N" ]; do
-        post "$main_url$controls/world" "$main_secret"; t=$total_us; f=$first_us
+        post "$main_url/_putilator/world" "$main_secret"; t=$total_us; f=$first_us
         [ "$code" = 200 ] || fail "world create status $code"
         body=$(cat "$work/reply")
         child_url=$(origin "$(json_field "$body" url)"); child_token=$(json_field "$body" token)
@@ -111,14 +109,14 @@ lifecycle() {
         ask "$work/config" /dev/null "$main_url/v2/config?oauth_token=$main_token"
         [ "$code" = 200 ] || fail "config read status $code"
         grep -q '"theme":"dark"' "$work/config" || fail "config did not persist"
-        post "$main_url$controls/reset" "$main_secret"; t=$total_us; f=$first_us
+        post "$main_url/_putilator/reset" "$main_secret"; t=$total_us; f=$first_us
         [ "$code" = 200 ] || fail "reset status $code"
         grep -q '"done":true' "$work/reply" || fail "reset failed"
         ask "$work/config" /dev/null "$main_url/v2/config?oauth_token=$main_token"
         [ "$code" = 200 ] || fail "config after reset status $code"
         if grep -q '"theme":"dark"' "$work/config"; then fail "reset kept config"; fi
         record world_reset "$t" "$f"
-        post "$child_url$controls/close" "$child_secret"; t=$total_us; f=$first_us
+        post "$child_url/_putilator/close" "$child_secret"; t=$total_us; f=$first_us
         [ "$code" = 200 ] || fail "close status $code"
         grep -q '"done":true' "$work/reply" || fail "world close failed"
         record world_close "$t" "$f"
