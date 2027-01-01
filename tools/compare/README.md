@@ -11,21 +11,20 @@ The rest compares. Both are in [Blood](https://github.com/anomalyco/blood).
 
 These are tools of this repository. The emulator does not have them.
 
-## Check
+## Build
 
 ```sh
-blood check && blood lint && blood test
-blood run -- examples/live.json examples/putilator.json
 blood build compare.main --release -o "$COMPARE"
 cd ask
-blood pkg fetch
-blood check && blood lint && PUTILATOR="$PUTILATOR" blood test --release
 blood build local.main --release -o "$ASK_LOCAL"
 blood build live.main --release -o "$ASK_LIVE"
 ```
 
-Each variable is the absolute path of a program. Start the tests in `ask`. They use emulators on this
-machine and made-up tokens. A layer takes the place of put.io, so no test can reach it.
+Each variable is the absolute path of a program. [Fetch the packages](../../CONTRIBUTING.md#setup) first.
+
+The tests of this folder and of `ask` are two of the [checks](../../CONTRIBUTING.md#checks). Start them in
+their own folder. Those of `ask` use emulators on this machine and made-up tokens. A layer takes the
+place of put.io, so no test can reach it.
 
 ## Compare two local emulators
 

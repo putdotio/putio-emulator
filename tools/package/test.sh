@@ -49,11 +49,13 @@ refuses() {
 
 cat >"$tools/blood" <<'END'
 #!/bin/sh
+set -e
 case $1 in
     --version) echo "blood ${FAKE_BLOOD:-$FAKE_PINNED} (#0000000, store vintage #0000000)" ;;
     run)
         echo "$*" >>"$FAKE_LOG"
-        [ "$4" != "${FAKE_REFUSES:-}" ] ;;
+        [ "$4" != "${FAKE_REFUSES:-}" ]
+        [ "$4" != licenses ] || echo "The licenses for $5" ;;
     build)
         echo "$* sign=${BLOOD_CODESIGN:-} macos=${MACOSX_DEPLOYMENT_TARGET:-} cpu=$BLOOD_CPU sysroot=${BLOOD_MUSL_SYSROOT:-} keep=${BLOOD_KEEP_SYMS:-}" >>"$FAKE_LOG"
         while [ "$1" != -o ]; do shift; done
@@ -73,9 +75,9 @@ esac
 END
 printf '#!/bin/sh\n' >"$tools/ld.lld"
 chmod +x "$tools/blood" "$tools/clang" "$tools/ld.lld"
-echo 'A made-up license' >"$tools/LICENSE"
-echo 'A made-up Unicode license' >"$tools/UNICODE-LICENSE.txt"
-echo 'A made-up notice' >"$tools/THIRD-PARTY-NOTICES.md"
+cp "$root/tools/release/licenses/Blood.txt" "$tools/LICENSE"
+cp "$root/tools/release/licenses/extra/Unicode.txt" "$tools/UNICODE-LICENSE.txt"
+cp "$root/tools/release/licenses/extra/Blood-third-party.txt" "$tools/THIRD-PARTY-NOTICES.md"
 
 # The header of an ELF object. The second value is its machine in octal.
 object() {
@@ -176,16 +178,15 @@ mkdir "$temp/open"
 tar -xzf "$archive" -C "$temp/open"
 cmp "$temp/program" "$temp/open/$name/putilator" || fail "the program differs"
 cmp "$root/LICENSE" "$temp/open/$name/LICENSE" || fail "the license differs"
-for part in '- Blood' 'A made-up license' 'A made-up Unicode license' 'A made-up notice' '- musl' 'Rich Felker'; do
-    grep -qF -- "$part" "$temp/open/$name/LIBRARY-LICENSES.txt" || fail "the licenses miss $part"
-done
-grep '^- ' "$temp/open/$name/LIBRARY-LICENSES.txt" | tr -d '\n' >"$temp/output"
-[ "$(cat "$temp/output")" = '- Blood- musl- Blood-third-party- Unicode' ] || fail "the licenses have another order"
+echo 'The licenses for linux-x64' | cmp - "$temp/open/$name/LIBRARY-LICENSES.txt" || fail "the licenses differ"
 for file in LICENSE UNICODE-LICENSE.txt THIRD-PARTY-NOTICES.md; do
     mv "$tools/$file" "$temp/away"
     refuses "Blood without $file" "Blood has no $file" pack linux-x64 1.2.3 "$temp/program" "$temp/bad"
+    echo 'Another license' >"$tools/$file"
+    refuses "Blood with another $file" "copy $file of this Blood release" licenses linux-x64
     mv "$temp/away" "$tools/$file"
 done
+passes "the licenses" licenses linux-x64
 refuses "a second pack" "exists already" pack linux-x64 1.2.3 "$temp/program" "$temp/out"
 passes "a pack elsewhere" pack linux-x64 1.2.3 "$temp/program" "$temp/again"
 cmp "$archive" "$temp/again/$name.tar.gz" || fail "two packs differ"
@@ -193,19 +194,13 @@ for version in 1.2 01.2.3 1.2.3-rc.1 ../1.2.3 "1.2.3
 1.2.3"; do
     refuses "version $version" "is not a version" pack linux-x64 "$version" "$temp/program" "$temp/bad"
 done
-for step in program archive; do
+for step in licenses program archive; do
     if FAKE_REFUSES=$step package pack linux-x64 1.2.3 "$temp/program" "$temp/refused"; then
         fail "a refused $step passes"
     fi
-    [ -z "$(ls -A "$temp/refused")" ] || fail "a refused $step leaves an archive"
+    [ -z "$(ls -A "$temp/refused" 2>/dev/null)" ] || fail "a refused $step leaves an archive"
     count=$((count + 1))
 done
-mkdir "$temp/licenses"
-refuses "no licenses" "has no license" pack linux-x64 1.2.4 "$temp/program" "$temp/out" "$temp/licenses"
-echo 'Text of a library' >"$temp/licenses/library.txt"
-passes "more licenses" pack linux-x64 1.2.4 "$temp/program" "$temp/out" "$temp/licenses"
-tar -xOzf "$temp/out/putilator-1.2.4-linux-x64.tar.gz" putilator-1.2.4-linux-x64/LIBRARY-LICENSES.txt |
-    grep -qF 'Text of a library' || fail "the license of a library is missing"
 
 # The build.
 mkdir "$temp/project"
@@ -217,18 +212,18 @@ grep -q "^build app.main --release --strip-blame --offline --frozen --target x86
     "$FAKE_LOG" || fail "the build has other options"
 [ -f "$temp/built/$name.tar.gz" ] || fail "the build has no archive"
 : >"$FAKE_LOG"
-passes "a versioned putilator build" build linux-x64 1.2.6 "$root/app" putilator.main "$temp/built" "$temp/licenses"
-[ "$(head -n 1 "$FAKE_LOG")" = 'run embed.main --release --offline --frozen -- 1.2.6' ] ||
+passes "a versioned putilator build" build linux-x64 1.2.6 "$root/app" putilator.main "$temp/built"
+[ "$(sed -n 2p "$FAKE_LOG")" = 'run embed.main --release --offline --frozen -- 1.2.6' ] ||
     fail "the build did not embed the requested version offline before compiling"
 : >"$temp/project/package.lock"
 refuses "packages without licenses" "uses packages" build linux-x64 1.2.3 "$temp/project" app.main "$temp/built"
+rm "$temp/project/package.lock"
 : >"$FAKE_LOG"
 FAKE_CLANG="clang version $older.0.7" refuses "a build with an older Clang" "needs Clang $oldest" \
-    build linux-x64 1.2.5 "$temp/project" app.main "$temp/built" "$temp/licenses"
+    build linux-x64 1.2.5 "$temp/project" app.main "$temp/built"
 [ ! -s "$FAKE_LOG" ] || fail "a build starts without its tools"
 
 # macOS. These tools know only what those of a Mac know.
-rm "$temp/project/package.lock"
 unset BLOOD_MUSL_SYSROOT
 mac=$temp/mac
 mkdir -p "$mac" "$temp/sdk/usr/lib"
@@ -318,8 +313,7 @@ mac=
 SOURCE_DATE_EPOCH=1700000000 passes "a pack for macOS on Linux" pack macos-arm64 1.2.3 "$temp/program" "$temp/mac-gnu"
 cmp "$temp/mac-out/$name.tar.gz" "$temp/mac-gnu/$name.tar.gz" || fail "the two kinds of tar differ"
 tar -xOzf "$temp/mac-out/$name.tar.gz" "$name/LIBRARY-LICENSES.txt" >"$temp/output"
-grep -qF 'A made-up license' "$temp/output" || fail "the licenses for macOS miss Blood"
-if grep -qF -- '- musl' "$temp/output"; then fail "the package for macOS names musl"; fi
+grep -qx 'The licenses for macos-arm64' "$temp/output" || fail "the licenses for macOS differ"
 [ -z "$(ls -A "$TMPDIR")" ] || fail "temporary files stay"
 
 echo "driver: $count checks passed"

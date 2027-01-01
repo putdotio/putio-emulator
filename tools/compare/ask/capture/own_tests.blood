@@ -11,11 +11,6 @@ priv fn own_direct(account: FakeAccount, method: str, path: str, json: str = "")
     cap_answer_json(cap_http_request(account.port, method, path, headers, std.bytes.of_str(json).view_of())?)?
 }
 
-priv fn own_text(value: std.json.Value, part: str, name: str) -> str {
-    let .Some(found) = value.get_view(part) else { return "" }
-    cap_value_str(found, name) ?? ""
-}
-
 /// Signs in as a client with this name.
 priv fn own_login(account: FakeAccount, name: str) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
     let made = own_direct(account, "GET", "/v2/oauth2/oob/code?app_id=7&client_name=$name")?

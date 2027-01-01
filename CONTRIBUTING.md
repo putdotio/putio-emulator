@@ -50,7 +50,14 @@ the macOS tests run before a release. To run them on a branch, for example after
 change for macOS or the comparison, start the
 [Verify workflow](.github/workflows/verify.yml) there by hand.
 
-For a focused check against the local build:
+To check one package, run the same three commands in its folder. For the asset generator:
+
+```sh
+(cd tools/embed && blood check --offline --frozen && blood lint --frozen && blood test --release --offline --frozen)
+```
+
+The tests of `tests/native` and `tools/compare/ask` start the local build, so they need
+`PUTILATOR` as above. For one test against it:
 
 ```sh
 (cd tests/native && PUTILATOR="$PWD/../../target/putilator" blood test --release --offline --frozen -k cli::prints_its_version)
@@ -175,9 +182,8 @@ PUTILATOR_ARCHIVE="$PWD/target/archive" node npm/pack/main.mjs <version> <folder
 
 ## Sample files
 
-Run `(cd tools/clips && blood test --release --offline --frozen)` to check the
-packet indexes. [Regenerating the samples](tools/clips/README.md) requires
-`ffmpeg` and `ffprobe`.
+The tests of `tools/clips` check the packet indexes.
+[Regenerating the samples](tools/clips/README.md) requires `ffmpeg` and `ffprobe`.
 
 ## Pull requests
 

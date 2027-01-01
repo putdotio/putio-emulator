@@ -82,21 +82,11 @@ priv fn cap_contents(entries: Vec<CapTreeEntry>) -> Vec<CapContent> {
     out
 }
 
-priv fn cap_opt_str_same(a: Option<str>, b: Option<str>) -> bool {
-    match a {
-        .None => b is .None,
-        .Some(left) => match b {
-            .Some(right) => left == right,
-            .None => false,
-        },
-    }
-}
-
 priv fn cap_is_scratch(file: CapContent, made: Vec<CapContent>) -> bool {
     if !(file.path == CAP_SCRATCH || file.path.starts_with("${CAP_SCRATCH}/")) { return false }
     if file.crc32 is .None { return true }
     for one in made {
-        if cap_opt_str_same(one.crc32, file.crc32) { return true }
+        if one.crc32 == file.crc32 { return true }
     }
     false
 }
@@ -106,7 +96,7 @@ priv fn cap_strangers(found: Vec<CapContent>, made: Vec<CapContent>) -> u64 {
     let count: u64 = 0
     for file in found {
         let is_known = for one in made {
-            if one.path == file.path && cap_opt_str_same(one.crc32, file.crc32) { break true }
+            if one.path == file.path && one.crc32 == file.crc32 { break true }
         } else { false }
         if !is_known && cap_is_scratch(file, made) { is_known = true }
         let is_second = is_known && cap_contains_str(paths, file.path)
@@ -129,7 +119,7 @@ priv fn cap_check_copy(mut from: CapSide, mut to: CapSide, root: u64) -> Vec<u64
 }
 
 priv fn cap_only_checked(file: CapFileRef, checked: [u64]) fails { Failed } {
-    if !cap_contains_u64_slice(checked, file.id) {
+    if !cap_contains_u64(checked, file.id) {
         fail Failed { message: "a new file appeared in ${CAP_FOLDER}. The copy stopped" }
     }
 }

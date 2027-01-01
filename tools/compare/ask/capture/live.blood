@@ -124,7 +124,7 @@ priv fn live_compare(program: str, live: str, putilator: str, limit_ns: u64 = LI
         if code == 0 || code == 1 { return (code, std.text.from_utf8_lossy(out.view_of())) }
         // Its own words only. Anything else could quote a reply.
         let reason = std.text.from_utf8_lossy(words.view_of())
-        if code == 2 && reason.starts_with("compare: ") && cap_find_from(reason, "\n", 0) is .Some(at) && at + 1 == reason.len() {
+        if code == 2 && reason.starts_with("compare: ") && (reason.find("\n") ?? 0) + 1 == reason.len() {
             fail Failed { message: reason.trim() }
         }
     }

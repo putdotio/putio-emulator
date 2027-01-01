@@ -140,21 +140,11 @@ priv fn cap_replace_username(text: str, target: str, replacement: str) -> str {
     let out = ""
     let at: u64 = 0
     while at < text.len() {
-        match cap_find_from(text, target, at) {
-            .None => {
-                out.push(text[at..text.len()].clone())
-                break
-            },
-            .Some(pos) => {
-                out.push(text[at..pos].clone())
-                if cap_not_field(text, pos + target.len()) {
-                    out.push(replacement)
-                } else {
-                    out.push(target)
-                }
-                at = pos + target.len()
-            },
-        }
+        let pos = text.find_from(target, at) ?? text.len()
+        out.push(text[at..pos].clone())
+        if pos == text.len() { break }
+        out.push(if cap_not_field(text, pos + target.len()) { replacement } else { target })
+        at = pos + target.len()
     }
     out
 }

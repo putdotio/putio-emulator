@@ -10,26 +10,11 @@ priv fn cap_contains_str(xs: Vec<str>, value: str) -> bool {
     false
 }
 
-priv fn cap_contains_u64(xs: Vec<u64>, value: u64) -> bool {
+priv fn cap_contains_u64(xs: [u64], value: u64) -> bool {
     for one in xs {
         if one == value { return true }
     }
     false
-}
-
-priv fn cap_contains_u64_slice(xs: [u64], value: u64) -> bool {
-    for one in xs {
-        if one == value { return true }
-    }
-    false
-}
-
-priv fn cap_find_from(text: str, needle: str, start: u64) -> Option<u64> {
-    if start >= text.len() { return .None }
-    let tail = text[start..text.len()].clone()
-    if !tail.contains(needle) { return .None }
-    let at = tail.find(needle) ?? 0
-    .Some(start + at)
 }
 
 priv fn cap_uri_component(text: str) -> str {

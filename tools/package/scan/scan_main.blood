@@ -1,0 +1,53 @@
+/// The checks that tools/package/package.sh runs on a program and on its archive.
+namespace putilator_scan
+
+priv fn system_of(name: str) -> archive.System fails { archive.Refused } {
+    let .Some(system) = archive.system_named(name) else {
+        fail archive.Refused { why: "no package for $name" }
+    }
+    system
+}
+
+pub fn run(args: Vec<str>) needs { std.sys.Fs } fails { archive.Refused, std.sys.IoError } {
+    let split = args.len()
+    for i in 0..args.len() {
+        if args[i] == "--traces" && split == args.len() { split = i }
+    }
+    let traces: Vec<str> = []
+    for i in split..args.len() {
+        if i > split { traces.push(args[i].clone()) }
+    }
+    if split == 3 && args[0] == "program" {
+        let content = std.sys.Fs.read(args[2])?
+        archive.check_bytes(archive.PROGRAM, content, true)?
+        archive.check_machine(archive.PROGRAM, content, traces)?
+        archive.check_program(system_of(args[1])?, archive.PROGRAM, content)?
+    } else if split == 6 && args[0] == "archive" {
+        let want = archive.Expected {
+            system: system_of(args[1])?,
+            folder: args[2].clone(),
+            license: std.sys.Fs.read(args[4])?,
+            libraries: std.sys.Fs.read(args[5])?,
+            traces: move traces,
+        }
+        let _ = archive.check_archive(std.sys.Fs.read(args[3])?, want)?
+    } else {
+        fail archive.Refused { why: "usage: program <system> <file> | archive <system> <folder> <archive> <license> <libraries> [--traces <text>...]" }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        run(std.os.args())?
+        0
+    } catch {
+        archive.Refused { why } => {
+            std.sys.Stdio.eprintln("package: $why")
+            1
+        }
+        std.sys.IoError { path, .. } => {
+            std.sys.Stdio.eprintln("package: cannot read $path")
+            1
+        }
+    }
+}

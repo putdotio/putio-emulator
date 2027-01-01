@@ -35,11 +35,6 @@ every structured exit.
 
 The tests need no `ffmpeg` or `ffprobe`. They check the tracked `assets/` indexes
 and bytes, and exercise the playlist parser, packet parser and JSON renderer with
-synthetic inputs:
-
-```sh
-(cd tools/clips && blood check --offline --frozen && blood lint --frozen && blood test --release --offline --frozen)
-```
-
-Run the tests from `tools/clips`, because they read `../../assets/`. Regenerating
-the tracked assets is a separate command and is never run by the tests.
+synthetic inputs. [Run them](../../CONTRIBUTING.md#checks) from `tools/clips`, because they
+read `../../assets/`. Regenerating the tracked assets is a separate command and is never
+run by the tests.

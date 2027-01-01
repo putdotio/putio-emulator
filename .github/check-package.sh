@@ -5,22 +5,12 @@ system=$1
 version=$2
 work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/putilator-package-test.XXXXXXXX")
 trap 'rm -rf -- "$work"' EXIT
-mkdir "$work/licenses"
-cp tools/release/licenses/extra/compiler-rt.txt "$work/licenses/"
-case $system in
-  linux-*) cp tools/release/licenses/extra/libgcc.txt "$work/licenses/" ;;
-esac
-tools/package/package.sh build "$system" "$version" app putilator.main out "$work/licenses"
+tools/package/package.sh build "$system" "$version" app putilator.main out
 name="putilator-$version-$system"
 tar -xzf "out/$name.tar.gz" -C "$work"
 dir="$work/$name"
 test "$("$dir/putilator" --version)" = "putilator $version"
 if [ "$system" = macos-arm64 ]; then codesign --verify --strict "$dir/putilator"; fi
-(
-  cd tools/package/scan
-  "${BLOOD:-blood}" run archive.main --release --offline --frozen -- licenses "$system"
-) >"$work/expected"
-cmp "$work/expected" "$dir/LIBRARY-LICENSES.txt"
 (
   cd tests/native
   export PUTILATOR_WIRE_FIXTURE="$work/wire-fixture" PUTILATOR_WIRE_LEAK=1

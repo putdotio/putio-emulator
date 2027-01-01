@@ -82,17 +82,6 @@ priv fn cap_watch(signals: std.sys.SignalWatcher, run: CapRun, requests: Option<
 
 priv fn cap_capture(run: CapRun, program: str, folder: str) -> Result<u64, Failed>
     needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, PutIo } {
-    if !std.path.OsPath.is_absolute(std.path.OsPath.from_str(program)) {
-        return .Err(Failed { message: "the path of putilator must be absolute" })
-    }
-    let stat = try {
-        std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(program))?
-    } catch {
-        std.sys.IoError { kind, .. } => return .Err(Failed { message: "cannot read putilator: $kind" }),
-    }
-    if !(stat.kind is .File) {
-        return .Err(Failed { message: "putilator is not a file" })
-    }
     let w1 = match cap_try_start(program, run.root) {
         .Ok(world) => world,
         .Err(error) => return .Err(error),
