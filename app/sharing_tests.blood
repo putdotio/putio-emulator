@@ -239,6 +239,37 @@ test "a guest's list sorts numbers in names, and folders last by watch time" {
     assert sharing_test_names(sharing_test_list(mut w, link, "sort_by", "WATCH_DESC")) == "part 9.mp4|Part 10.mp4|A folder"
 }
 
+test "a guest's list keeps its own order for special names and unknown orders" {
+    let w = sharing_test_world()
+    let link = sharing_test_share(mut w, 101)
+    w.files.items.retain { file => file.parent != 101 }
+    for (id, name) in [(3001u64, "ΟΣ b"), (3002, "οσ a"), (3003, "İb"), (3004, "iz")] {
+        w.files.items.push(File { id, parent: 101, name: name.clone(), kind: "FILE" })
+    }
+    assert sharing_test_names(sharing_test_list(mut w, link, "sort_by", "NAME_ASC")) == "İb|iz|οσ a|ΟΣ b"
+    w.files.items.retain { file => file.parent != 101 }
+    for (id, name, place) in [(3001u64, "Part 9", 1u64), (3002, "part 10", 9), (3003, "7", 5), (3004, "Part 09", 3)] {
+        let bytes = std.bytes.Bytes.new()
+        for _ in 0..place { bytes.push_str("x") }
+        w.files.items.push(File { id, parent: 101, name: name.clone(), kind: "VIDEO", start_from: place, bytes: move bytes })
+    }
+    w.files.items.push(File { id: 3005, parent: 101, name: "Big", kind: "FOLDER" })
+    w.files.items.push(File { id: 3006, parent: 3005, name: "Deep", kind: "FOLDER" })
+    w.files.items.push(File { id: 3007, parent: 3006, name: "Tide", kind: "VIDEO", asset: "counter.mp4" })
+    for (sort_by, names) in [
+        ("NAME_ASC", "7|Big|Part 09|Part 9|part 10"),
+        ("NAME", "7|Big|Part 09|Part 9|part 10"),
+        ("SIZE_ASC", "Part 9|Part 09|7|part 10|Big"),
+        ("SIZE_DESC", "Big|part 10|7|Part 09|Part 9"),
+        ("TYPE_ASC", "Big|7|Part 09|part 10|Part 9"),
+        ("RANDOM", "7|Big|Part 09|part 10|Part 9"),
+        ("SIZE_UP", "7|Big|Part 09|part 10|Part 9"),
+        ("BEST_DESC", "7|Big|Part 09|part 10|Part 9"),
+    ] {
+        assert sharing_test_names(sharing_test_list(mut w, link, "sort_by", sort_by)) == names
+    }
+}
+
 test "a guest's list never has a token of the owner" {
     let w = sharing_test_world()
     let link = sharing_test_share(mut w, 1001)
