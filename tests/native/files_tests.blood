@@ -104,10 +104,6 @@ test "links::a_guest_cannot_download_a_lost_file" {
     provide { ContractHost } { check_scenario(files_case_args(["--situation", "lost-file"], links_scenario_guest_cannot_download_lost)) }
 }
 
-test "links::expiry_and_revocation_end_guest_access_to_existing_urls" {
-    provide { ContractHost } { check_scenario(files_case(links_scenario_expiry_and_revocation)) }
-}
-
 test "links::a_guest_token_opens_only_the_link" {
     provide { ContractHost } { check_scenario(files_case(links_scenario_guest_token_opens_only_link)) }
 }

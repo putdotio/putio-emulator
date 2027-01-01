@@ -345,16 +345,6 @@ pub fn fw_bytes_of(world: World, link: str) -> std.bytes.Bytes
     reply.body
 }
 
-pub fn fw_statuses(world: World, urls: Vec<str>) -> Vec<u64>
-    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
-    let found: Vec<u64> = []
-    for url in urls {
-        let reply = fw_open(world, url)?
-        found.push(reply.status)
-    }
-    found
-}
-
 pub fn fw_statuses_eq(actual: Vec<u64>, expected: Vec<u64>, what: str) fails { Failed } {
     if actual.len() != expected.len() {
         fail Failed { message: "$what: expected ${expected.len()} statuses, got ${actual.len()}" }
@@ -1311,48 +1301,6 @@ pub fn links_scenario_guest_cannot_download_lost(mut world: World) -> Result<(),
         let token = fw_share(world, FILES_VIDEO)?.token
         let reply = fw_get(world, "/v2/public_share/files/${FILES_VIDEO}/url?oauth_token=$token")?
         fw_check(reply.status == 410, "a lost file returned ${reply.status}")?
-        .Ok(())
-    } catch {
-        Failed { message } => .Err(Failed { message }),
-    }
-}
-
-priv fn links_endpoints(world: World, link: FwLink) -> Vec<str>     needs { std.sys.Net, std.sys.Clock } fails { Failed } {
-    let token = link.token.clone()
-    let file = "/v2/public_share/files/${FILES_VIDEO}/url?oauth_token=$token"
-    let url_reply = fw_get(world, file)?
-    let url_text = reply_text(url_reply)
-    let url_root = std.json.Cursor.new(url_text)
-    let download = fw_get_str(url_root, "url")?
-    [
-        "/v2/public_share?id=$token",
-        "/v2/public_share/files/list?oauth_token=$token",
-        file,
-        download,
-    ]
-}
-
-pub fn links_scenario_expiry_and_revocation(mut world: World) -> Result<(), Failed>
-    needs { std.sys.Net, std.sys.Clock } {
-    try {
-        let _ = fw_at(world, "2030-01-01T12:00:00Z")?
-        let link = fw_share(world, FILES_FILMS)?
-        let first = links_endpoints(world, link)?
-        let _ = fw_at(world, "2030-01-03T11:59:59Z")?
-        fw_statuses_eq(fw_statuses(world, first)?, fw_all(200), "just before expiry")?
-        let _ = fw_at(world, "2030-01-03T12:00:00Z")?
-        fw_statuses_eq(fw_statuses(world, first)?, fw_all(401), "at expiry")?
-        fw_expect_link_raws(fw_links(world)?, [link.raw.clone()], "links at expiry")?
-        fw_check(fw_revoke(world, link.id)? == 200, "revoking the expired link failed")?
-        let other = fw_share(world, FILES_FILMS)?
-        let other_urls = links_endpoints(world, other)?
-        let again = fw_share(world, FILES_FILMS)?
-        let urls = links_endpoints(world, again)?
-        fw_statuses_eq(fw_statuses(world, urls)?, fw_all(200), "the new link")?
-        fw_check(fw_revoke(world, again.id)? == 200, "revoking the new link failed")?
-        fw_statuses_eq(fw_statuses(world, urls)?, fw_all(401), "the revoked new link")?
-        fw_expect_link_raws(fw_links(world)?, [other.raw.clone()], "the remaining link")?
-        fw_statuses_eq(fw_statuses(world, other_urls)?, fw_all(200), "the other link")?
         .Ok(())
     } catch {
         Failed { message } => .Err(Failed { message }),

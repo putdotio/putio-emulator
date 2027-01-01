@@ -223,6 +223,7 @@ pub fn guest_scenario_link_expires_48_hours(mut world: World) -> Result<(), Fail
 pub fn guest_scenario_revocation_ends_one_link(mut world: World) -> Result<(), Failed>
     needs { std.sys.Net, std.sys.Clock } {
     try {
+        let older = fw_share(world, FILES_FILMS)?
         let one = fw_share(world, FILES_FILMS)?
         let two = fw_share(world, FILES_FILMS)?
         fw_check(one.token != two.token, "two links share a token")?
@@ -237,7 +238,7 @@ pub fn guest_scenario_revocation_ends_one_link(mut world: World) -> Result<(), F
         fw_statuses_eq(guest_statuses(world, second)?, fw_all(200), "the second link")?
         let again = fw_revoke_reply(world, one.id)?
         fw_refused(again, 404, "NotFound")?
-        fw_expect_link_raws(fw_links(world)?, [two.raw.clone()], "the links after revoking one")?
+        fw_expect_link_raws(fw_links(world)?, [older.raw.clone(), two.raw.clone()], "the links after revoking one")?
         fw_check(fw_revoke(world, two.id)? == 200, "revoking the second link failed")?
         let three = fw_share(world, FILES_FILMS)?
         fw_check(three.token != one.token && three.token != two.token, "the new link repeats a revoked token")?
