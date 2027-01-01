@@ -106,6 +106,7 @@ priv fn answers_not_compared() -> Vec<Excuse> {
     [
         excuse("files.upload", "a .torrent file", TORRENT),
         excuse("uploads.append", "a .torrent file", TORRENT),
+        excuse("sharing.public.files", "the address of an MP4 copy", "no sample video needs a copy"),
         excuse("history.list", "a finished transfer", "the test account has none, and the comparison starts none"),
     ]
 }
