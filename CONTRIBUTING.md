@@ -39,11 +39,16 @@ export PUTILATOR="$PWD/target/putilator" PUTILATOR_WIRE_FIXTURE="$PWD/target/wir
 The [loopback benchmark](tools/bench/README.md) measures startup, world controls
 and playback. It checks response bytes before reporting timings.
 
-Run the gate before you open or update a pull request. CI runs the same command:
+Run the gate before you open or update a pull request:
 
 ```sh
 tools/verify.sh
 ```
+
+CI runs only its parts `units` and `programs` on a pull request. The whole gate and
+the macOS tests run before a release. To run them on a branch, for example after a
+change for macOS or the comparison, start the
+[Verify workflow](.github/workflows/verify.yml) there by hand.
 
 For a focused check against the local build:
 
@@ -86,7 +91,19 @@ a fake transport, and the emulator itself always runs offline.
 
 ## Releases
 
-Each push to `main` runs the [release workflow](.github/workflows/release.yml).
+Agents release only when asked. To release everything since the last release, push a
+release commit to `main`:
+
+```sh
+git switch main && git pull --ff-only
+git commit --allow-empty -m "release: putio-emulator"
+git push origin main
+```
+
+A pull request whose squash title starts with `release:` does the same. The
+[release workflow](.github/workflows/release.yml) skips every other push. It runs the
+whole gate and the tests of each archive on that commit, and publishes only if they pass.
+
 [Wax](https://github.com/uinaf/wax) reads the titles of the merged pull requests
 since the last release. They decide the version and become the public notes, so
 write each one for a stranger:

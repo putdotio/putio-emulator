@@ -13,16 +13,19 @@ concurrency:
   queue: max
 
 jobs:
-  verify:
-    permissions:
-      contents: read
-    uses: $/.github/workflows/verify.yml
-
+  # Only a commit such as `release: putio-emulator` releases. Other pushes start no machine.
   plan:
-    needs: verify
+    if: startsWith(github.event.head_commit.message, 'release:')
     permissions:
       contents: read
     uses: uinaf/.github/.github/workflows/plan-track.yml@49590683566dc399dd4f20eaa31a4985600c98be # v6.8.1
+
+  verify:
+    needs: plan
+    if: needs.plan.outputs.version != ''
+    permissions:
+      contents: read
+    uses: $/.github/workflows/verify.yml
 
   build:
     name: Build ${{ matrix.system }}
@@ -130,7 +133,7 @@ jobs:
 
   # Signs, so it runs no code from this repository.
   attest:
-    needs: [plan, build, package]
+    needs: [plan, build, package, verify]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
