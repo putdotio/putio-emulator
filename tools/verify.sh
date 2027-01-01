@@ -3,12 +3,14 @@
 set -eu
 cd "$(dirname "$0")/.."
 export BLOOD="${BLOOD:-blood}" BLOOD_TOOLCHAIN_AUTO=0 BLOOD_TOOLCHAIN=local
+# The other packages use the version that the app pins.
+pinned=$(sed -n 's/^ *toolchain: "\(.*\)"$/\1/p' app/package.blood)
 case $("$BLOOD" --version) in
-    "blood 0.0.29"|"blood 0.0.29 "*) ;;
-    *) echo 'Set BLOOD to Blood 0.0.29' >&2; exit 1 ;;
+    "blood $pinned"|"blood $pinned "*) ;;
+    *) echo "Set BLOOD to Blood $pinned" >&2; exit 1 ;;
 esac
 for tool in node npm; do
-    command -v "$tool" >/dev/null || { echo "Install Node.js 24 or newer: this gate needs $tool" >&2; exit 1; }
+    command -v "$tool" >/dev/null || { echo "Install Node.js: this gate needs $tool" >&2; exit 1; }
 done
 export BLOOD_OFFLINE=1
 unset PUTILATOR_VERSION

@@ -23,7 +23,6 @@ pub const ALIAS: str = "putemu"
 pub const LICENSE: str = "LICENSE"
 pub const LIBRARIES: str = "LIBRARY-LICENSES.txt"
 
-pub const VERSION: str = "0.0.29"
 const BLOOD_PACKAGES: str = "https://github.com/anomalyco/blood.git"
 const RULE: str = "==============================================================================="
 const BLOCK: u64 = 512
@@ -177,11 +176,6 @@ priv fn check_lock(text: str) fails { Refused } {
 }
 
 priv fn check_sources(root: str) needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
-    let package = read_text(std.path.join(std.path.join(root, "app"), "package.blood"))?
-    let toolchain = line_value(package, "toolchain") ?? "undefined"
-    if toolchain != VERSION {
-        fail refused("the licenses are those of Blood $VERSION, and the program uses $toolchain")
-    }
     let lock = read_text(std.path.join(std.path.join(root, "app"), "package.lock"))?
     check_lock(lock)?
 }

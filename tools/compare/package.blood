@@ -1,7 +1,6 @@
 Package {
     name: "compare"
     entry: "compare.main"
-    toolchain: "0.0.29"
     deps: []
     // No network, process, clock or random access: the compiler refuses code that asks for more.
     caps: [.Env, .Fs, .Stdio]

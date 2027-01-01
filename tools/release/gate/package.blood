@@ -1,6 +1,5 @@
 Package {
     name: "release_gate"
-    toolchain: "0.0.29"
     deps: []
     caps: []
     test_caps: [.Env, .Fs, .Process, .Clock, .Random, .Stdio]

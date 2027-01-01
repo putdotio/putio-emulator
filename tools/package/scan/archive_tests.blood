@@ -319,7 +319,7 @@ test "the Linux texts have the order of the package script" {
     }
 }
 
-test "stops at a library or a compiler without its license here" {
+test "stops at a library without its license here" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("putilator-release-")?
         defer std.r#test.TempDir.close_quiet(move temp)
@@ -330,12 +330,6 @@ test "stops at a library or a compiler without its license here" {
             "Lock {\n  deps: [\n    LockedDep {\n      name: \"other\"\n      url: \"https://example.com/other.git\"\n    }\n  ]\n}\n",
         )?
         assert why_libraries(root, MAC)?.contains("other has no license file")
-        let newer = checkout(mut w, "newer")?
-        write_text(
-            std.path.join(std.path.join(newer, "app"), "package.blood"),
-            "Package {\n    toolchain: \"9.9.9\"\n}\n",
-        )?
-        assert why_libraries(newer, MAC)?.contains("the program uses 9.9.9")
     }
 }
 

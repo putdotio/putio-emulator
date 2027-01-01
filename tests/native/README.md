@@ -37,7 +37,7 @@ ends as a new one. It shrinks a failure and prints a token that replays it.
 
 ## Run
 
-Use Blood 0.0.29 offline. Set the absolute path of the binary:
+Use Blood offline. Set the absolute path of the binary:
 
 ```sh
 cd tests/native

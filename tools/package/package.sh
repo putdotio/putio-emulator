@@ -4,12 +4,12 @@ set -eu
 LC_ALL=C
 export LC_ALL
 
-BLOOD_VERSION=0.0.29
 CLANG_OLDEST=16
 # The scanner refuses a program that needs a newer macOS.
 MACOS_OLDEST=26.0
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 root=$(CDPATH='' cd -- "$here/../.." && pwd -P)
+BLOOD_VERSION=$(sed -n 's/^ *toolchain: "\(.*\)"$/\1/p' "$root/app/package.blood")
 work=
 
 usage() {
@@ -29,7 +29,7 @@ usage: package.sh preflight <system>
               besides Blood and, on Linux, musl
 
   BLOOD               the compiler (default: blood)
-  BLOOD_CC            Clang 16 or newer (default: clang)
+  BLOOD_CC            Clang (default: clang)
   BLOOD_MUSL_SYSROOT  the musl sysroot of <system>. preflight and build need it on Linux
   BLOOD_MACOSX_SDK    the macOS SDK (default: the one of xcrun)
 END
