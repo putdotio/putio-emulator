@@ -247,6 +247,28 @@ test "a list that is missing is not a list" {
     assert !compare_one("transfers", r#"{"transfers": [{"id": 1}]}"#, "{\"status\": \"OK\"}")?.is_clean
 }
 
+test "a public link differs in more than its number, and only the links of the samples count" {
+    let link = r#"{"id": 7, "token": "made-up-t", "push_token": "made-up-p", "user_file": {"id": 11, "name": "Films"}}"#
+    let same = link.replace("\"id\": 7", "\"id\": 1").replace("11", "1001")
+    let other = r#"{"id": 8, "token": "made-up-u", "push_token": "made-up-q", "user_file": {"id": 777, "name": "own file"}}"#
+    assert compare_one("make a public link", "{\"public_share\": $link}", "{\"public_share\": $same}")?.is_clean
+    assert !compare_one("make a public link", "{\"public_share\": $link}", "{\"public_share\": ${same.replace("Films", "Shows")}}")?.is_clean
+    assert !compare_one("make a public link", r#"{"error_type": "NO"}"#, "{\"public_share\": $same}")?.is_clean
+    assert compare_one("public links with the new one", "{\"public_shares\": [$other, $link]}", "{\"public_shares\": [$same]}")?.is_clean
+    assert !compare_one("public links after that", "{\"public_shares\": [$other, $link]}", "{\"public_shares\": []}")?.is_clean
+}
+
+test "a guest gets an address and the same files" {
+    let here = r#"{"url": "http://127.0.0.1:7888/v2/public_share/files/1002/stream"}"#
+    assert compare_one("guest address of a video", r#"{"url": "https://s1.put.io/download/12?x=1"}"#, here)?.is_clean
+    assert !compare_one("guest address of a video", r#"{"url": null}"#, here)?.is_clean
+    let live = r#"{"files": [{"name": "b"}, {"name": "a"}]}"#
+    let ours = r#"{"files": [{"name": "a"}, {"name": "b"}]}"#
+    assert compare_one("guest list + sort_by=DATE_DESC", live, ours)?.is_clean
+    assert !compare_one("guest list + sort_by=DATE_DESC", live, ours.replace("\"b\"", "\"c\""))?.is_clean
+    assert !compare_one("guest list + sort_by=NAME_DESC", live, ours)?.is_clean
+}
+
 test "only eight letters and digits are the code of a taken name" {
     assert without_code(.Text("new a1B2c3D4.srt"), "new ", ".srt") == .Some("new <code>.srt")
     assert without_code(.Text("new a1B2c3.srt"), "new ", ".srt") is .None
