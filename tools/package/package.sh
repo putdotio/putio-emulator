@@ -4,7 +4,7 @@ set -eu
 LC_ALL=C
 export LC_ALL
 
-BLOOD_VERSION=0.0.28
+BLOOD_VERSION=0.0.29
 CLANG_OLDEST=16
 # The scanner refuses a program that needs a newer macOS.
 MACOS_OLDEST=26.0

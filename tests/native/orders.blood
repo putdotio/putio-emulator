@@ -43,13 +43,13 @@ fn orders_trial_open(mut trial: OrdersTrial, request: str) -> Result<u64, Failed
     .Ok(index)
 }
 
-fn orders_trial_leave_all(mut trial: OrdersTrial) needs { std.sys.Net } {
+fn orders_trial_leave_all(mut trial: OrdersTrial) needs { std.os.Libc, std.sys.Net } {
     for i in 0..trial.wires.len() {
         tear_wire_leave(mut trial.wires[i])
     }
 }
 
-fn orders_trial_begin_write(mut trial: OrdersTrial) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+fn orders_trial_begin_write(mut trial: OrdersTrial) -> Result<(), Failed> needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     trial.writes += 1u64
     let body = "{\"time\":${trial.writes}}"
     let request = "POST /v2/files/1001/start-from/set HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${trial.account.token}\r\nContent-Type: application/json\r\nContent-Length: ${body.len()}\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n"
@@ -87,7 +87,7 @@ fn orders_trial_wait_for_log(trial: OrdersTrial) -> Result<(), Failed> needs { s
     }
 }
 
-fn orders_trial_end_write(mut trial: OrdersTrial, item: OrdersBegun) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+fn orders_trial_end_write(mut trial: OrdersTrial, item: OrdersBegun) -> Result<(), Failed> needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     match tear_wire_write(mut trial.wires[item.wire], item.body) {
         .Ok(_) => {},
         .Err(err) => return .Err(err),
@@ -109,7 +109,7 @@ fn orders_trial_end_write(mut trial: OrdersTrial, item: OrdersBegun) -> Result<(
     .Ok(())
 }
 
-fn orders_trial_write(mut trial: OrdersTrial) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+fn orders_trial_write(mut trial: OrdersTrial) -> Result<(), Failed> needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     orders_trial_begin_write(mut trial)?
     let popped = trial.begun.try_pop() ?? {
         return .Err(Failed { message: "no write began" })
@@ -117,7 +117,7 @@ fn orders_trial_write(mut trial: OrdersTrial) -> Result<(), Failed> needs { std.
     orders_trial_end_write(mut trial, popped)
 }
 
-fn orders_trial_end_oldest(mut trial: OrdersTrial) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+fn orders_trial_end_oldest(mut trial: OrdersTrial) -> Result<(), Failed> needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     if trial.begun.is_empty() { return .Ok(()) }
     let item = try { trial.begun.remove(0u64)? } catch {
         std.NotFound => return .Err(Failed { message: "no write began" }),
@@ -125,7 +125,7 @@ fn orders_trial_end_oldest(mut trial: OrdersTrial) -> Result<(), Failed> needs {
     orders_trial_end_write(mut trial, item)
 }
 
-fn orders_trial_leave(mut trial: OrdersTrial) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+fn orders_trial_leave(mut trial: OrdersTrial) -> Result<(), Failed> needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     let wire: Option<u64> = .None
     if !trial.held.is_empty() {
         let item = try { trial.held.remove(0u64)? } catch {
@@ -151,7 +151,7 @@ fn orders_counter_len() -> Result<u64, Failed> needs { std.sys.Fs } {
     .Ok(stat.len)
 }
 
-fn orders_trial_open_stalled_video(mut trial: OrdersTrial) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock, std.sys.Fs } {
+fn orders_trial_open_stalled_video(mut trial: OrdersTrial) -> Result<(), Failed> needs { std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Fs } {
     tear_set_fault(trial.account, "media.content", "{\"stall_after\":1000}", .Some(1u64))?
     let path = tear_path_of(trial.account, trial.account.video)?
     let request = "GET $path HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
@@ -180,7 +180,7 @@ fn orders_trial_fail_once(mut trial: OrdersTrial) -> Result<(), Failed> needs { 
     .Ok(())
 }
 
-fn orders_trial_expect_held_land(mut trial: OrdersTrial) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+fn orders_trial_expect_held_land(mut trial: OrdersTrial) -> Result<(), Failed> needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     let held = std.mem.replace(mut trial.held, [])
     if !held.is_empty() { trial.positions = [] }
     for item in held {
@@ -192,7 +192,7 @@ fn orders_trial_expect_held_land(mut trial: OrdersTrial) -> Result<(), Failed> n
     .Ok(())
 }
 
-fn orders_trial_release(mut trial: OrdersTrial) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+fn orders_trial_release(mut trial: OrdersTrial) -> Result<(), Failed> needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     let released = tear_release(trial.account, ORDERS_SET_POSITION)?
     if released != trial.held.len() {
         return .Err(Failed { message: "released $released writes, held ${trial.held.len()}" })
@@ -200,7 +200,7 @@ fn orders_trial_release(mut trial: OrdersTrial) -> Result<(), Failed> needs { st
     orders_trial_expect_held_land(mut trial)
 }
 
-fn orders_trial_clear_faults(mut trial: OrdersTrial) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+fn orders_trial_clear_faults(mut trial: OrdersTrial) -> Result<(), Failed> needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     tear_fault_clear(trial.account)?
     trial.fault = .None
     orders_trial_expect_held_land(mut trial)
@@ -228,7 +228,7 @@ fn orders_trial_check(mut trial: OrdersTrial) -> Result<(), Failed> needs { std.
     .Ok(())
 }
 
-fn orders_trial_reset(mut trial: OrdersTrial) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+fn orders_trial_reset(mut trial: OrdersTrial) -> Result<(), Failed> needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     orders_trial_check(mut trial)?
     tear_reset(trial.account)?
     let begun = std.mem.replace(mut trial.begun, [])
@@ -258,7 +258,7 @@ fn orders_trial_reset(mut trial: OrdersTrial) -> Result<(), Failed> needs { std.
     .Ok(())
 }
 
-fn orders_trial_step(mut trial: OrdersTrial, step: str) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock, std.sys.Fs } {
+fn orders_trial_step(mut trial: OrdersTrial, step: str) -> Result<(), Failed> needs { std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Fs } {
     match step {
         "Write" => orders_trial_write(mut trial),
         "BeginWrite" => orders_trial_begin_write(mut trial),
@@ -335,7 +335,7 @@ fn orders_trial_play(
     steps: Vec<str>,
     fresh: str,
     mut collect: TearCollector,
-) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock, std.sys.Fs } {
+) -> Result<(), Failed> needs { std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Fs } {
     let all_steps = steps.clone()
     all_steps.push("Reset")
     for step in all_steps {
@@ -358,7 +358,7 @@ fn orders_run_trial(
     steps: Vec<str>,
     fresh: str,
     mut collect: TearCollector,
-) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock, std.sys.Fs } {
+) -> Result<(), Failed> needs { std.os.Libc, std.sys.Net, std.sys.Clock, std.sys.Fs } {
     let trial = OrdersTrial { account: account.clone(), positions: [0u64] }
     let outcome = orders_trial_play(mut trial, steps, fresh, mut collect)
     orders_trial_leave_all(mut trial)
@@ -366,7 +366,7 @@ fn orders_run_trial(
 }
 
 fn orders_property_body(root: TearAccount, settings: TearSettings) -> Result<(), Failed>
-    needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.tasks.Tasks } {
+    needs { std.os.Libc, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Net, std.tasks.Tasks } {
     let fresh = orders_fresh_view(root)?
     let prop = TearProperty {
         name: "orders::any_order_of_events_ends_in_a_new_world",
@@ -400,7 +400,7 @@ fn orders_property_body(root: TearAccount, settings: TearSettings) -> Result<(),
 }
 
 pub fn orders_test_property() -> Result<(), Failed>
-    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Random, std.tasks.Tasks } {
+    needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Net, std.sys.Random, std.tasks.Tasks } {
     let binary = try { binary_from_env()? } catch {
         Failed { message } => return .Err(Failed { message })
     }

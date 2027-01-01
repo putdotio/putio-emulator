@@ -285,7 +285,7 @@ pub fn tear_wire_open(port: u16, request_text: str) -> Result<TearWire, Failed> 
     .Ok(TearWire { raw })
 }
 
-pub fn tear_wire_leave(mut wire: TearWire) needs { std.sys.Net } {
+pub fn tear_wire_leave(mut wire: TearWire) needs { std.os.Libc, std.sys.Net } {
     if !wire.closed {
         let fd = std.os.from_raw(wire.raw)
         std.sys.Net.close_quiet(move fd)
@@ -295,7 +295,7 @@ pub fn tear_wire_leave(mut wire: TearWire) needs { std.sys.Net } {
     }
 }
 
-pub fn tear_wire_write(mut wire: TearWire, text: str) -> Result<(), Failed> needs { std.sys.Net } {
+pub fn tear_wire_write(mut wire: TearWire, text: str) -> Result<(), Failed> needs { std.os.Libc, std.sys.Net } {
     if wire.closed { return .Err(Failed { message: "writing to a closed connection" }) }
     let fd = std.os.from_raw(wire.raw)
     let bytes = std.bytes.of_str(text)
@@ -304,7 +304,7 @@ pub fn tear_wire_write(mut wire: TearWire, text: str) -> Result<(), Failed> need
     outcome
 }
 
-pub fn tear_wire_more(mut wire: TearWire, timeout_ns: u64) -> Result<bool, Failed> needs { std.sys.Net, std.sys.Clock } {
+pub fn tear_wire_more(mut wire: TearWire, timeout_ns: u64) -> Result<bool, Failed> needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     if wire.eof { return .Ok(true) }
     if wire.closed {
         wire.eof = true
@@ -338,7 +338,7 @@ pub fn tear_wire_more(mut wire: TearWire, timeout_ns: u64) -> Result<bool, Faile
     }
 }
 
-pub fn tear_wire_exactly(mut wire: TearWire, length: u64) -> Result<Vec<u8>, Failed> needs { std.sys.Net, std.sys.Clock } {
+pub fn tear_wire_exactly(mut wire: TearWire, length: u64) -> Result<Vec<u8>, Failed> needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     while wire.buffer.len() < length {
         if wire.eof {
             let reason = wire.error_code ?? ""
@@ -359,7 +359,7 @@ fn tear_head_ends(head: std.bytes.Bytes) -> bool {
     head.byte(at) == 13u8 && head.byte(at + 1u64) == 10u8 && head.byte(at + 2u64) == 13u8 && head.byte(at + 3u64) == 10u8
 }
 
-pub fn tear_wire_head(mut wire: TearWire) -> Result<str, Failed> needs { std.sys.Net, std.sys.Clock } {
+pub fn tear_wire_head(mut wire: TearWire) -> Result<str, Failed> needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     let head = std.bytes.Bytes.new()
     loop {
         let byte = tear_wire_exactly(mut wire, 1u64)?
@@ -370,7 +370,7 @@ pub fn tear_wire_head(mut wire: TearWire) -> Result<str, Failed> needs { std.sys
     }
 }
 
-pub fn tear_wire_rest(mut wire: TearWire) -> Result<Vec<u8>, Failed> needs { std.sys.Net, std.sys.Clock } {
+pub fn tear_wire_rest(mut wire: TearWire) -> Result<Vec<u8>, Failed> needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     while !wire.eof {
         if !tear_wire_more(mut wire, DEADLINE_NS)? {
             return .Err(Failed { message: "the connection is silent" })
@@ -386,7 +386,7 @@ pub fn tear_wire_rest(mut wire: TearWire) -> Result<Vec<u8>, Failed> needs { std
     .Ok(out)
 }
 
-pub fn tear_wire_status(mut wire: TearWire) -> Result<u64, Failed> needs { std.sys.Net, std.sys.Clock } {
+pub fn tear_wire_status(mut wire: TearWire) -> Result<u64, Failed> needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     let bytes = tear_wire_rest(mut wire)?
     let reply = std.text.from_utf8_lossy(bytes.view_of())
     if wire.error_code is .Some(_) {

@@ -28,7 +28,7 @@ priv fn write_checkout(root: str) needs { std.sys.Fs } fails { Refused, std.sys.
     }
     std.sys.write_text(
         std.path.join(app, "package.blood"),
-        "Package {\n    name: \"putilator\"\n    toolchain: \"0.0.28\"\n}\n",
+        "Package {\n    name: \"putilator\"\n    toolchain: \"0.0.29\"\n}\n",
     )?
     std.sys.write_text(
         std.path.join(app, "package.lock"),

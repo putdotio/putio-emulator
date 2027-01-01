@@ -1,8 +1,10 @@
 Package {
     name: "putilator_native"
-    toolchain: "0.0.28"
+    toolchain: "0.0.29"
     deps: []
     // The harness needs only the host surface that a black-box emulator test uses.
     caps: [.Env, .Fs, .Stdio, .Net, .Process, .Clock, .Random]
+    // The tests keep a connection as a number between steps.
+    ffi: Ffi {}
     test_caps: [.Env, .Fs, .Stdio, .Net, .Process, .Clock, .Random, .Scheduler]
 }
