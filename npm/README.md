@@ -38,5 +38,5 @@ npx putilator start
 npx putilator --help
 ```
 
-The [repository](https://github.com/putdotio/putio-emulator#readme) lists the commands,
-the situations and the made-up values for signing in.
+The [repository](https://github.com/putdotio/putio-emulator#readme) has the made-up values
+for signing in and a [guide to testing](https://github.com/putdotio/putio-emulator/blob/main/docs/testing.md).
