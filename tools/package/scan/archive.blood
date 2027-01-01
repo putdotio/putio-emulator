@@ -126,6 +126,7 @@ pub fn libraries(root: str, system: System) -> str needs { std.sys.Fs } fails { 
     for entry in LIBRARY_FILES {
         if entry.only_linux && system == MAC { continue }
         let text = read_text(std.path.join(dir, entry.file))?
+        if text.trim().is_empty() { fail refused("${entry.file} is empty") }
         b.push_str("\n")
         b.push_str(RULE)
         b.push_str("\n\n- ")

@@ -263,6 +263,19 @@ test "stops at a library without its license here" {
     }
 }
 
+test "stops at an empty license" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.with_prefix("putilator-release-")?
+        defer std.r#test.TempDir.close_quiet(move temp)
+        let w = workspace(temp.path())
+        for library in LIBRARY_FILES {
+            let root = checkout(mut w, library.name)?
+            write_text(std.path.join(std.path.join(root, "tools/release/licenses"), library.file), "\n")?
+            assert why_libraries(root, LINUX_X64)?.contains("${library.file} is empty")
+        }
+    }
+}
+
 test "release::scan::stops_an_archive_that_shows_or_misses_something" {
     provide { std.sys.Host } {
         let temp = std.r#test.TempDir.with_prefix("putilator-release-")?
