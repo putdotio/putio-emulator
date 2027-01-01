@@ -10,37 +10,40 @@ priv const ACCOUNT_DAY: i64 = 86_400
 /// Signs a client in for live updates.
 priv const ACCOUNT_PUSH_TOKEN: str = "putilator-push-token"
 
+@derive(Copy, Eq)
+pub enum SettingKind { Flag, Number, Text, Sort, Theme, TwoFactor }
+
 /// The name, the kind and the first value (as JSON) of each setting that a client can change.
-priv const ACCOUNT_SETTINGS: [(str, str, str); 29] = [
-    ("beta_user", "flag", "false"),
-    ("callback_url", "text", "\"\""),
-    ("dark_theme", "flag", "false"),
-    ("default_download_folder", "number", "0"),
-    ("diagnostics_enabled", "flag", "false"),
-    ("dont_autoselect_subtitles", "flag", "false"),
-    ("fluid_layout", "flag", "false"),
-    ("hide_subtitles", "flag", "false"),
-    ("history_enabled", "flag", "true"),
-    ("is_invisible", "flag", "false"),
-    ("locale", "text", "null"),
-    ("login_mails_enabled", "flag", "true"),
-    ("next_episode", "flag", "true"),
-    ("played_threshold_percent", "number", "83"),
-    ("product_analytics_enabled", "flag", "false"),
-    ("pushover_token", "text", "\"\""),
-    ("show_optimistic_usage", "flag", "false"),
-    ("sort_by", "sort", "\"NAME_ASC\""),
-    ("start_from", "flag", "true"),
-    ("subtitle_languages", "text", "[\"eng\",null]"),
-    ("theater_mode", "flag", "false"),
-    ("theme", "theme", "\"auto\""),
-    ("transfer_sort_by", "text", "null"),
-    ("trash_enabled", "flag", "true"),
-    ("tunnel_route_name", "text", "\"default\""),
-    ("two_factor_enabled", "two_factor", "false"),
-    ("use_private_download_ip", "flag", "false"),
-    ("use_start_from", "flag", "true"),
-    ("video_player", "text", "null"),
+priv const ACCOUNT_SETTINGS: [(str, SettingKind, str); 29] = [
+    ("beta_user", .Flag, "false"),
+    ("callback_url", .Text, "\"\""),
+    ("dark_theme", .Flag, "false"),
+    ("default_download_folder", .Number, "0"),
+    ("diagnostics_enabled", .Flag, "false"),
+    ("dont_autoselect_subtitles", .Flag, "false"),
+    ("fluid_layout", .Flag, "false"),
+    ("hide_subtitles", .Flag, "false"),
+    ("history_enabled", .Flag, "true"),
+    ("is_invisible", .Flag, "false"),
+    ("locale", .Text, "null"),
+    ("login_mails_enabled", .Flag, "true"),
+    ("next_episode", .Flag, "true"),
+    ("played_threshold_percent", .Number, "83"),
+    ("product_analytics_enabled", .Flag, "false"),
+    ("pushover_token", .Text, "\"\""),
+    ("show_optimistic_usage", .Flag, "false"),
+    ("sort_by", .Sort, "\"NAME_ASC\""),
+    ("start_from", .Flag, "true"),
+    ("subtitle_languages", .Text, "[\"eng\",null]"),
+    ("theater_mode", .Flag, "false"),
+    ("theme", .Theme, "\"auto\""),
+    ("transfer_sort_by", .Text, "null"),
+    ("trash_enabled", .Flag, "true"),
+    ("tunnel_route_name", .Text, "\"default\""),
+    ("two_factor_enabled", .TwoFactor, "false"),
+    ("use_private_download_ip", .Flag, "false"),
+    ("use_start_from", .Flag, "true"),
+    ("video_player", .Text, "null"),
 ]
 
 pub struct Account {
@@ -231,21 +234,21 @@ priv fn account_save_settings(mut w: World, c: Call) -> Reply {
 
 /// The JSON of a new value, or nothing if the setting cannot have it.
 /// `raw` is empty when the client sent a form.
-priv fn account_new_value(name: str, kind: str, text: str, raw: str) -> Option<str> {
+priv fn account_new_value(name: str, kind: SettingKind, text: str, raw: str) -> Option<str> {
     match kind {
-        "flag" => {
+        .Flag => {
             if name == "history_enabled" && !accepts(.Flag, text) { return .None }
             if raw.is_empty() { return .Some(account_bool(account_text_is_on(text))) }
             if raw == "true" || raw == "false" { .Some(raw.clone()) } else { .None }
         },
-        "number" => {
+        .Number => {
             let .Some(number) = (try std.num.parse_u64(text)).ok() else { return .None }
             if name == "played_threshold_percent" && number > 100 { return .None }
             .Some("$number")
         },
-        "sort" => if account_is_sort(text) { .Some(quote(text)) } else { .None },
-        "theme" => if text == "dark" || text == "light" || text == "auto" { .Some(quote(text)) } else { .None },
-        _ => {
+        .Sort => if account_is_sort(text) { .Some(quote(text)) } else { .None },
+        .Theme => if text == "dark" || text == "light" || text == "auto" { .Some(quote(text)) } else { .None },
+        .Text | .TwoFactor => {
             if !raw.is_empty() { return .Some(account_compact(raw)) }
             if name == "subtitle_languages" { return .Some(account_codes_json(text)) }
             .Some(quote(text))
