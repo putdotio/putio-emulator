@@ -287,3 +287,27 @@ test "operations_json tells every kind of option apart" {
     assert op_test_json("files.next").contains(r#""file_type":{"one_of":["FOLDER","FILE","AUDIO","VIDEO","IMAGE","ARCHIVE","PDF","TEXT","SWF"]}"#)
     assert op_test_json("account.settings.save").contains(r#""theme":{"one_of":["dark","light","auto"]}"#)
 }
+
+test "every operation has a handler" {
+    let missing: Vec<str> = []
+    for op in operations() {
+        let w = World { files: sample_files() }
+        let token = match op.access {
+            .Public => "",
+            .Account => w.token.clone(),
+            .Media | .Subtitle | .Torrent => w.download_token.clone(),
+            .Guest => {
+                w.sharing.links.push(ShareLink { id: 1, file: 1001, made_at: 0 })
+                "putilator-link-1"
+            }
+        }
+        assert op_test_identify(w, op.access, token, 0) is .None
+        let c = Call { operation: op.name.clone(), method: op.method.clone(), path: op.path.clone(), token }
+        let upload = UploadRequest {}
+        let refused: Option<Reply> = if op.area == "uploads" { upload_begin(mut w, mut upload, c) } else { .None }
+        let reply = if refused is .Some(r) { move r } else { dispatch(mut w, mut c, op, mut upload) }
+        let text = op_test_body(reply)
+        if reply.unknown && (text.contains(op.name) || text.contains(op.path)) { missing.push(op.name.clone()) }
+    }
+    assert std.text.join(missing, " ") == ""
+}
