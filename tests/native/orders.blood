@@ -370,13 +370,12 @@ fn orders_property_body(root: TearAccount, settings: TearSettings) -> Result<(),
     let prop = TearProperty {
         name: "orders::any_order_of_events_ends_in_a_new_world",
         file: "tests/native/orders_tests.blood",
-        identity_file: "crates/putemu/tests/api/orders.rs",
         cover: [("began", 10u64), ("held", 3u64), ("video", 10u64)],
         parallel: 4u64,
     }
     let report = tear_check_property(
         prop,
-        tear_draw_orders,
+        tear_draw_example,
         { steps, mut collect => {
             let account = match tear_world_open(root, "{}") {
                 .Ok(value) => value,
