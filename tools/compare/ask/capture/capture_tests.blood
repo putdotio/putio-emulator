@@ -681,7 +681,7 @@ test "leaves a file alone that appears after the check" {
             for entry in files {
                 if entry.path == "Shows" { shows = entry.file.clone() }
             }
-            assert cap_contains_u64_slice(fewer.view_of(), late.id)
+            assert cap_contains_u64(fewer.view_of(), late.id)
             let fewer_ids = fewer.clone()
             cap_remove_u64(mut fewer_ids, late.id)
             let reason1 = try {
@@ -1163,20 +1163,15 @@ test "every known difference is still a question" {
             let labels: Vec<str> = []
             let at: u64 = 0
             while true {
-                match cap_find_from(tables, "known(\"", at) {
-                    .None => break,
-                    .Some(pos) => {
-                        let start = pos + "known(\"".len()
-                        let rest = tables[start..tables.len()].clone()
-                        let quote = rest.find("\"") ?? { break }
-                        let label = rest[0..quote].clone()
-                        let after = rest[quote..rest.len()].clone()
-                        if after.starts_with("\", [") {
-                            labels.push(label)
-                        }
-                        at = start + quote + 1
-                    },
+                let start = (tables.find_from("known(\"", at) ?? { break }) + "known(\"".len()
+                let rest = tables[start..tables.len()].clone()
+                let quote = rest.find("\"") ?? { break }
+                let label = rest[0..quote].clone()
+                let after = rest[quote..rest.len()].clone()
+                if after.starts_with("\", [") {
+                    labels.push(label)
                 }
+                at = start + quote + 1
             }
             assert labels.len() >= 38
             let putilator = cap_test_parse(putilator_text)?
