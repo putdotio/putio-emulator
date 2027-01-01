@@ -1,4 +1,4 @@
-/// Authentication and token contract cases ported from tests/contracts/auth.test.mjs.
+/// Authentication and token contract cases.
 namespace putilator_native
 
 pub const AUTH_LIST_PATH: str = "/v2/files/list"

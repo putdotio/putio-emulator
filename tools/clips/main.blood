@@ -116,7 +116,7 @@ priv fn json_text<T: std.Json>(value: T) -> str {
     text
 }
 
-/// The playlist's spans, after the same checks the old Node tool made.
+/// The checked spans of the playlist.
 priv fn parse_playlist(text: str, name: str) -> Vec<Span> fails { Failed } {
     let spans: Vec<Span> = []
     let time: Option<f64> = .None

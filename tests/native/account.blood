@@ -1,4 +1,4 @@
-/// Account, config and situation contract cases ported from tests/contracts/account.test.mjs.
+/// Account, config and situation contract cases.
 namespace putilator_native
 
 pub const ACCOUNT_TOKEN: str = "putilator-token"

@@ -14,7 +14,7 @@ pub struct CapReply {
 }
 
 priv struct CapSide {
-    /// This side is put.io itself. Only `cap_live_side` sets it.
+    /// This side is put.io itself. Only live.blood sets it.
     pub live: bool = false
     pub base: str
     pub port: u16

@@ -1,4 +1,4 @@
-/// Native ports of tests/contracts/uploads.test.mjs, uploads and tus sections.
+/// Upload and tus contract cases.
 namespace putilator_native
 
 priv const UPL_EVENT_PATH: str = "/v2/events/list"
