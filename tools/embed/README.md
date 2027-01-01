@@ -10,13 +10,7 @@ From the repository root:
 ```
 
 `embed.main VERSION [ROOT [OUTPUT]]` defaults to version `0.0.0`, root `../..`
-and output `ROOT/app/assets.blood`. Run the generator tests from `tools/embed`:
-
-```sh
-blood check --offline --frozen
-blood lint --frozen
-blood test --release --offline --frozen
-```
+and output `ROOT/app/assets.blood`. [Check it](../../CONTRIBUTING.md#checks) as every package.
 
 ## What it embeds
 
