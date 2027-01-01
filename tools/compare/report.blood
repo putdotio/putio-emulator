@@ -81,7 +81,7 @@ priv fn describe_unknown(one: Unknown) -> str {
     }
     let method = safe_text(one.method)
     let path = path_shape(one.path)
-    "$method $path has a part that putemu does not know [$names]"
+    "$method $path has a part that putilator does not know [$names]"
 }
 
 priv fn origin_name(origin: Origin) -> str {
@@ -129,17 +129,17 @@ priv fn compare_captures(live: Capture, ours: Capture, tables: Tables) -> Report
     let live_origin = origin_name(live.origin)
     let our_origin = origin_name(ours.origin)
     if live.origin == Origin.PutIo {
-        out.push("Live side put.io, putemu side $our_origin. Only a clean run is evidence for live answers\n")
+        out.push("Live side put.io, putilator side $our_origin. Only a clean run is evidence for live answers\n")
         return Report { text: move out, is_clean: news.is_empty() && problems.is_empty() }
     }
-    out.push("Two local captures: live side $live_origin, putemu side $our_origin. This proves nothing about put.io itself\n")
+    out.push("Two local captures: live side $live_origin, putilator side $our_origin. This proves nothing about put.io itself\n")
     Report { text: move out, is_clean: news.is_empty() && problems.is_empty() }
 }
 
 /// A problem names an operation and an option of the file, with our words around them.
 priv fn safe_problem(problem: str) -> str {
     let shown = safe_text(problem)
-    if shown == HIDDEN_TEXT { "an operation of putemu has an unproven part with a name that is not shown" } else { shown }
+    if shown == HIDDEN_TEXT { "an operation of putilator has an unproven part with a name that is not shown" } else { shown }
 }
 
 priv fn answers_of(capture: Capture, tables: Tables) -> (Vec<Answer>, Vec<Asked>) {

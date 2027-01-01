@@ -11,16 +11,16 @@ pub struct Excuse { pub operation: str, pub option: str, pub reason: str }
 pub struct Tables { pub known: Vec<Known>, pub not_sent: Vec<Excuse>, pub not_compared: Vec<Excuse> }
 
 const MESSAGE: str = "body error_message"
-const OWN_WORDS: str = "putemu says it in its own words, because this program never prints live text"
+const OWN_WORDS: str = "putilator says it in its own words, because this program never prints live text"
 const EXPOSED: str = "headers access-control-expose-headers"
 const EXPOSED_REASON: str = "put.io names other headers there, and no web page sends this form"
-const TUS_REASON: str = "putemu names only the headers that the web app reads"
+const TUS_REASON: str = "putilator names only the headers that the web app reads"
 const LATER: str = "body file content_type"
 const LATER_REASON: str = "the reply of put.io can have another type than the file has later"
 const TORRENT: str = "it could start a download in the account"
 const CURSOR: str = "a cursor selects files that the comparison cannot check before it changes them"
 const WITH_CURSOR: str = "it works only together with a cursor"
-const NEXT: str = "put.io can suggest a file from another folder, and putemu treats every type alike"
+const NEXT: str = "put.io can suggest a file from another folder, and putilator treats every type alike"
 
 priv fn known(question: str, move fields: Vec<str>, reason: str) -> Known {
     Known { question: question.clone(), fields: move fields, reason: reason.clone() }
@@ -43,7 +43,7 @@ priv fn known_differences() -> Vec<Known> {
         known("next video after the last one", ["status", "body status", "body next_file", "body error_id", "body error_message", "body error_type", "body error_uri", "body extra", "body status_code"], "put.io can suggest a video from another folder"),
         known("VLC playlist of a folder", ["headers content-disposition"], "put.io names this playlist in a way that no client shows"),
         known("VLC playlist of a folder of folders", ["body error_message", "body error_type"], "no client and no document names this error"),
-        known("downloaded video", ["headers content-disposition"], "put.io makes the browser save the file, putemu shows it"),
+        known("downloaded video", ["headers content-disposition"], "put.io makes the browser save the file, putilator shows it"),
         known("HLS video playlist without a token", ["body", "headers access-control-allow-credentials", "headers access-control-allow-origin", "headers access-control-expose-headers", "headers content-type"], "put.io sends a web page here"),
         known("create a folder with no name", [MESSAGE], OWN_WORDS),
         known("create a folder with a name with a slash", [MESSAGE], OWN_WORDS),
@@ -65,7 +65,7 @@ priv fn known_differences() -> Vec<Known> {
         known("send half of a tus upload", [EXPOSED], TUS_REASON),
         known("ask how far a tus upload came", [EXPOSED], TUS_REASON),
         known("send a wrong part of a tus upload", [EXPOSED], TUS_REASON),
-        known("send a wrong part of a tus upload", ["headers content-type"], "putemu says every error in JSON"),
+        known("send a wrong part of a tus upload", ["headers content-type"], "putilator says every error in JSON"),
         known("send the rest of a tus upload", [EXPOSED], TUS_REASON),
         known("restore what is gone", [MESSAGE], OWN_WORDS),
         known("delete what is gone", [MESSAGE], OWN_WORDS),

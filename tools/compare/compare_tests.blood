@@ -13,12 +13,12 @@ priv fn ask(label: str, path: str, status: u64, body: str) -> str {
 }
 
 priv fn live_file(questions: str) -> str {
-    let start = "{\"format\": \"putemu-capture-1\", \"origin\": \"synthetic\", \"side\": \"live\", "
+    let start = "{\"format\": \"putilator-capture-1\", \"origin\": \"synthetic\", \"side\": \"live\", "
     "${start}${LIVE_ACCOUNT}, \"questions\": [$questions]}"
 }
 
 priv fn our_file(questions: str, operations: str, log: str) -> str {
-    let start = "{\"format\": \"putemu-capture-1\", \"origin\": \"synthetic\", \"side\": \"putemu\", "
+    let start = "{\"format\": \"putilator-capture-1\", \"origin\": \"synthetic\", \"side\": \"putilator\", "
     "${start}${OUR_ACCOUNT}, \"questions\": [$questions], \"operations\": [$operations], \"log\": [$log]}"
 }
 
@@ -30,7 +30,7 @@ priv fn small_tables() -> Tables {
 /// Compares one question with a reply on each side.
 priv fn compare_one(label: str, live: str, ours: str) -> Report fails { Refused } {
     let left = load(live_file(ask(label, "/v2/files/list", 200, live)), Role.Live)?
-    let right = load(our_file(ask(label, "/v2/files/list", 200, ours), LIST, KNOWN_LOG), Role.Putemu)?
+    let right = load(our_file(ask(label, "/v2/files/list", 200, ours), LIST, KNOWN_LOG), Role.Putilator)?
     compare_captures(left, right, small_tables())
 }
 
@@ -68,7 +68,7 @@ priv fn account_of(root: u64) -> Account {
 }
 
 test "two accounts with the same files do not differ" {
-    let live = r#"{"files": [{"id": 12, "parent_id": 90, "at": "2020-01-02T03:04:05", "key": "abc", "again": {"cursor": "abc"}, "owner": "made-up-ann", "link": "https://api.put.io/v2/files/12/stream?oauth_token=made-up-d1"}], "breadcrumbs": [[90, "putemu-fixture"], [11, "Films"]]}"#
+    let live = r#"{"files": [{"id": 12, "parent_id": 90, "at": "2020-01-02T03:04:05", "key": "abc", "again": {"cursor": "abc"}, "owner": "made-up-ann", "link": "https://api.put.io/v2/files/12/stream?oauth_token=made-up-d1"}], "breadcrumbs": [[90, "putilator-fixture"], [11, "Films"]]}"#
     let ours = r#"{"files": [{"id": 1002, "parent_id": 0, "at": "2021-11-12T13:14:15", "key": "xyz", "again": {"cursor": "xyz"}, "owner": "made-up-bob", "link": "http://127.0.0.1:7888/v2/files/1002/stream?oauth_token=made-up-d2"}], "breadcrumbs": [[1001, "Films"]]}"#
     let report = compare_one("list a folder", live, ours)?
     assert report.is_clean
@@ -91,13 +91,13 @@ test "a difference shows its place and no value of either side" {
     let ours = r#"{"files": [{"name": "secret-ours", "size": "123456", "on": false, "extra": 5}], "more": [1, 2]}"#
     let text = compare_one("list a folder", live, ours)?.text
     assert text.contains("NEW    question 1 (list a folder): body files 0 name has another value\n")
-    assert text.contains("body files 0 size is a number live and text in putemu\n")
+    assert text.contains("body files 0 size is a number live and text in putilator\n")
     assert text.contains("body files 0 on has another value\n")
-    assert text.contains("body files 0 crc32 is missing in putemu\n")
-    assert text.contains("body files 0 gone is missing in putemu\n")
-    assert text.contains("body files 0 extra is only in putemu\n")
-    assert text.contains("body more has more items live than in putemu\n")
-    assert text.contains("body <hidden name> is missing in putemu\n")
+    assert text.contains("body files 0 crc32 is missing in putilator\n")
+    assert text.contains("body files 0 gone is missing in putilator\n")
+    assert text.contains("body files 0 extra is only in putilator\n")
+    assert text.contains("body more has more items live than in putilator\n")
+    assert text.contains("body <hidden name> is missing in putilator\n")
     for value in ["secret", "987654", "123456", "1a2b", "81726354"] { assert !text.contains(value) }
 }
 
@@ -128,7 +128,7 @@ test "questions in another order or number differ" {
     let one = ask("one", "/v2/files/list", 200, "{\"a\": 1}")
     let two = ask("two", "/v2/files/list", 200, "{\"a\": 1}")
     let live = load(live_file("$one, $two"), Role.Live)?
-    let ours = load(our_file(two, LIST, KNOWN_LOG), Role.Putemu)?
+    let ours = load(our_file(two, LIST, KNOWN_LOG), Role.Putilator)?
     let text = compare_captures(live, ours, small_tables()).text
     assert text.contains("NEW    question 1 (one): question is not the same on both sides\n")
     assert text.contains("NEW    all questions: number is not the same on both sides\n")
@@ -163,7 +163,7 @@ test "a search and the history keep only what the samples have" {
     let sample = r#"{"events": [{"type": "transfer_completed", "id": 1, "file_id": 1002}]}"#
     assert compare_one("history", events, sample)?.is_clean
     let without_id = r#"{"events": [{"type": "transfer_completed", "file_id": 1002}]}"#
-    assert compare_one("history", events, without_id)?.text.contains("body events 0 id is missing in putemu")
+    assert compare_one("history", events, without_id)?.text.contains("body events 0 id is missing in putilator")
 }
 
 test "a list that is missing is not a list" {
@@ -205,7 +205,7 @@ test "an option that no question sends needs a reason, and only then" {
 }
 
 test "only live evidence is a claim" {
-    // At 5aa4128 putemu has no history.torrent. Later it is documented, which this must not call proven.
+    // At 5aa4128 putilator has no history.torrent. Later it is documented, which this must not call proven.
     assert unproven([operation("history.torrent", .Documented, [])], [], []).is_empty()
     assert unproven([operation("history.torrent", .Assumed, [])], [], []).is_empty()
     assert problems([operation("history.torrent", .Live, [])], [], []) == "no question covers history.torrent"
@@ -222,20 +222,20 @@ test "a question proves something only when both sides answered it" {
 test "an error or a reply that a known difference covers proves nothing" {
     let error = ask("list a folder", "/v2/files/list", 404, "{\"status\": \"ERROR\"}")
     let live = load(live_file(error), Role.Live)?
-    let ours = load(our_file(error, LIST, KNOWN_LOG), Role.Putemu)?
+    let ours = load(our_file(error, LIST, KNOWN_LOG), Role.Putilator)?
     assert compare_captures(live, ours, small_tables()).text.contains("NEW    no question covers files.list\n")
     let shared = compare_one("shared with you", r#"{"files": [1], "total": 1, "status": "OK"}"#, r#"{"files": [], "total": 0, "status": "OK"}"#)?
     assert shared.text.contains("2 known and 0 new") && shared.text.contains("no question covers files.list")
 }
 
-test "a request that putemu does not know is reported without its values" {
+test "a request that putilator does not know is reported without its values" {
     let question = ask("list a folder", "/v2/files/list", 200, "{\"a\": 1}")
     let log = r#"{"method": "GET", "path": "/v2/files/81726354", "unknown": true, "unknown_options": ["invisible", "81726354"]}"#
     let live = load(live_file(question), Role.Live)?
-    let ours = load(our_file(question, LIST, log), Role.Putemu)?
+    let ours = load(our_file(question, LIST, log), Role.Putilator)?
     let report = compare_captures(live, ours, small_tables())
     assert !report.is_clean
-    assert report.text.contains("GET /*/files/* has a part that putemu does not know [invisible, <hidden name>]")
+    assert report.text.contains("GET /*/files/* has a part that putilator does not know [invisible, <hidden name>]")
     assert !report.text.contains("81726354")
 }
 
@@ -246,12 +246,12 @@ test "refuses a file that can be real or is not complete" {
     assert why_refused(good.replace("made-up-a1", "REALTOKEN"), Role.Live).starts_with("token does not start with")
     assert !why_refused(good.replace("made-up-a1", "REALTOKEN"), Role.Live).contains("REALTOKEN")
     assert why_refused(good.replace("synthetic", "live"), Role.Live) == "the origin is not synthetic or sanitized"
-    assert why_refused(good, Role.Putemu) == "an object misses a name of the format"
+    assert why_refused(good, Role.Putilator) == "an object misses a name of the format"
     assert why_refused(our_file(question, LIST, KNOWN_LOG), Role.Live) == "an object has a name that the format does not have"
     assert why_refused(live_file(""), Role.Live) == "there are no questions"
-    assert why_refused(our_file(question, "", KNOWN_LOG), Role.Putemu) == "there are no operations"
-    assert why_refused(our_file(question, LIST, ""), Role.Putemu).starts_with("the log is empty")
-    assert why_refused(our_file(question, LIST.replace("\"live\"", "\"proven\""), KNOWN_LOG), Role.Putemu) == "an operation has evidence of an unknown kind"
+    assert why_refused(our_file(question, "", KNOWN_LOG), Role.Putilator) == "there are no operations"
+    assert why_refused(our_file(question, LIST, ""), Role.Putilator).starts_with("the log is empty")
+    assert why_refused(our_file(question, LIST.replace("\"live\"", "\"proven\""), KNOWN_LOG), Role.Putilator) == "an operation has evidence of an unknown kind"
     assert why_refused(good.replace("{\"a\": 1}", "{\"a\": 1, \"a\": 2}"), Role.Live) == "an object has one name twice"
     assert why_refused("$good x", Role.Live).starts_with("it is not JSON")
 }
@@ -260,13 +260,13 @@ test "the program reads two files and says how it ended" {
     let question = ask("list a folder", "/v2/files/list", 200, "{\"a\": 1}")
     provide { std.sys.MemFs, std.sys.Stdio.Capture } {
         std.sys.write_text("/live.json", live_file(question))?
-        std.sys.write_text("/putemu.json", our_file(question, LIST, KNOWN_LOG))?
+        std.sys.write_text("/putilator.json", our_file(question, LIST, KNOWN_LOG))?
         assert run([]) == 2
         assert run(["/live.json", "/missing.json"]) == 2
-        assert run(["/putemu.json", "/live.json"]) == 2
+        assert run(["/putilator.json", "/live.json"]) == 2
         assert std.sys.Stdio.Capture.stdout_text()? == ""
         // This list of operations is not complete, so the reasons have nothing to stand on.
-        assert run(["/live.json", "/putemu.json"]) == 1
+        assert run(["/live.json", "/putilator.json"]) == 1
         let text = std.sys.Stdio.Capture.stdout_text()?
         assert text.contains("0 new differences, 18 unproven")
         assert text.contains("not compared  files.upload a .torrent file: $TORRENT\n")
@@ -286,7 +286,7 @@ test "replies of put.io are accepted only from standard input" {
     let (left, right) = load_both("[$real, $ours]")?
     let report = compare_captures(left, right, small_tables())
     assert report.is_clean
-    assert report.text.contains("Live side put.io, putemu side synthetic. Only a clean run is evidence")
+    assert report.text.contains("Live side put.io, putilator side synthetic. Only a clean run is evidence")
     assert !report.text.contains("proves nothing")
 }
 

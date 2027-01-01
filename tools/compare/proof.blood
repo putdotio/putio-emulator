@@ -1,4 +1,4 @@
-/// What `putemu` says it can do, but the questions did not prove.
+/// What `putilator` says it can do, but the questions did not prove.
 namespace compare
 
 /// Every form of a flag that clients and people use.

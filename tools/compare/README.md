@@ -15,11 +15,11 @@ These are tools of this repository. The emulator does not have them.
 
 ```sh
 blood check && blood lint && blood test
-blood run -- examples/live.json examples/putemu.json
+blood run -- examples/live.json examples/putilator.json
 blood build compare.main --release -o "$COMPARE"
 cd ask
 blood pkg fetch
-blood check && blood lint && PUTEMU="$PUTEMU" blood test --release
+blood check && blood lint && PUTILATOR="$PUTILATOR" blood test --release
 blood build local.main --release -o "$ASK_LOCAL"
 blood build live.main --release -o "$ASK_LIVE"
 ```
@@ -30,8 +30,8 @@ machine and made-up tokens. A layer takes the place of put.io, so no test can re
 ## Compare two local emulators
 
 ```sh
-"$ASK_LOCAL" "$PUTEMU" "$FOLDER"
-"$COMPARE" "$FOLDER/live.json" "$FOLDER/putemu.json"
+"$ASK_LOCAL" "$PUTILATOR" "$FOLDER"
+"$COMPARE" "$FOLDER/live.json" "$FOLDER/putilator.json"
 ```
 
 This shows that the questions cover every `Live` answer and that the comparison works. One emulator
@@ -43,14 +43,14 @@ name or port of the run. An existing file is never replaced. Do not commit a cap
 > [!WARNING]
 > This changes the account of the token. Use a test account.
 
-It keeps copies of the sample files in a folder named `putemu-fixture` and changes nothing else in the
+It keeps copies of the sample files in a folder named `putilator-fixture` and changes nothing else in the
 account. It stops when that folder holds a file that it did not make.
 
 Build the three programs first. Use a secret manager to provide `PUTIO_TEST_TOKEN` only to
 this command. Keep the value out of shell history and build environments.
 
 ```sh
-"$ASK_LIVE" --ask-put.io "$PUTEMU" "$COMPARE"
+"$ASK_LIVE" --ask-put.io "$PUTILATOR" "$COMPARE"
 ```
 
 - It is off without the switch and the token. It refuses to run in CI, and with a variable that is for
@@ -62,7 +62,7 @@ this command. Keep the value out of shell history and build environments.
   an account that holds nothing of value.
 - Before each change it asks the account where the file is, and refuses one that is not below the folder.
 - The emulator gets the sort order of the account, never the other way around.
-- `putemu` and `COMPARE` get no variable of yours. Replies stay in memory: `COMPARE` reads them through a
+- `putilator` and `COMPARE` get no variable of yours. Replies stay in memory: `COMPARE` reads them through a
   pipe, with made-up tokens and a made-up user name. No file gets them.
 - It prints no live value, also not in an error.
 
@@ -75,14 +75,14 @@ the folder by hand.
 | Exit code | Meaning |
 | --- | --- |
 | 0 | No new difference, and nothing unproven |
-| 1 | A new difference, an unproven claim or a request that `putemu` did not know. `ask/local` also uses it for a failure |
+| 1 | A new difference, an unproven claim or a request that `putilator` did not know. `ask/local` also uses it for a failure |
 | 2 | The sides were not compared |
 
 The report has the place of a difference and how it differs, never a value of either side. A label, a
 field or an option that can hold an ID, a token or an address is hidden. The last line says where the
 replies of the live side come from. Only a clean run with put.io is evidence for `Live`.
 
-Only operations that `putemu` calls `live` need proof. The report counts `documented` and `assumed` ones,
+Only operations that `putilator` calls `live` need proof. The report counts `documented` and `assumed` ones,
 and never calls them proven. An error, or a reply that a known difference covers, proves nothing.
 
 ## Add a question
@@ -101,15 +101,15 @@ small letters looks like a field of the API, so take such names out of a file yo
 
 | Name | Content |
 | --- | --- |
-| `format` | `putemu-capture-1` |
+| `format` | `putilator-capture-1` |
 | `origin` | `synthetic` for made-up replies and for every emulator, or `sanitized` for a real reply with every value replaced. `put.io` is only for the live side on standard input: a file with it is refused |
-| `side` | `live` for the first side, `putemu` for the second |
+| `side` | `live` for the first side, `putilator` for the second |
 | `account` | `token`, `download_token` and `username`, each starting with `made-up-`. `root` is the ID of the folder that stands for the root folder, or 0. `names` gives each sample file one name on both sides |
 | `questions` | In the same order on both sides: `question`, `method`, `path`, `form`, `status`, `headers` with small letters, `body` |
-| `operations` | Only `putemu`: the lines of `putemu --json operations` |
-| `log` | Only `putemu`: from the lines of `putemu --json log`, at least `method`, `path`, `unknown` and `unknown_options` |
+| `operations` | Only `putilator`: the lines of `putilator --json operations` |
+| `log` | Only `putilator`: from the lines of `putilator --json log`, at least `method`, `path`, `unknown` and `unknown_options` |
 
 A `body` is `{"json": ...}`, `{"text": "..."}` or
 `{"bytes": {"length": 3, "crc32": 1, "first_byte": 71}}`. An empty one has the length 0 and no first
 byte (`null`). With `-` in place of the two files, standard input is a list of the live side and the
-`putemu` side.
+`putilator` side.

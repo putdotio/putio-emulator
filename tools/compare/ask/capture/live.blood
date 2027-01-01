@@ -6,7 +6,7 @@ namespace capture
 
 const LIVE_TOKEN: str = "PUTIO_TEST_TOKEN"
 const LIVE_SWITCH: str = "--ask-put.io"
-const LIVE_USAGE: str = "Usage: live --ask-put.io PUTEMU COMPARE\n\n  Compares putemu with put.io. It changes the test account of PUTIO_TEST_TOKEN, only below the folder\n  putemu-fixture. PUTEMU and COMPARE are absolute paths. README.md says how to set the token"
+const LIVE_USAGE: str = "Usage: live --ask-put.io PUTILATOR COMPARE\n\n  Compares putilator with put.io. It changes the test account of PUTIO_TEST_TOKEN, only below the folder\n  putilator-fixture. PUTILATOR and COMPARE are absolute paths. README.md says how to set the token"
 /// They can save the keys of a connection, or change which servers it trusts.
 const LIVE_UNSAFE: [str; 3] = ["SSLKEYLOGFILE", "SSL_CERT_FILE", "SSL_CERT_DIR"]
 const LIVE_OUTPUT_LIMIT: u64 = 8_388_608
@@ -23,20 +23,20 @@ priv struct LiveEnd {
 
 priv struct LiveRequest {
     token: str
-    putemu: str
+    putilator: str
     compare: str
 }
 
 priv fn live_check_program(path: str) needs { std.sys.Fs } fails { Failed } {
     let os_path = std.path.OsPath.from_str(path)
     if !std.path.OsPath.is_absolute(os_path) {
-        fail Failed { message: "the paths of putemu and of the comparison must be absolute" }
+        fail Failed { message: "the paths of putilator and of the comparison must be absolute" }
     }
     let found = try { std.sys.Fs.stat_follow_os(os_path)? } catch {
-        std.sys.IoError { .. } => fail Failed { message: "putemu or the comparison is not a program" },
+        std.sys.IoError { .. } => fail Failed { message: "putilator or the comparison is not a program" },
     }
     if !(found.kind is .File) || found.mode & 0o111 == 0 {
-        fail Failed { message: "putemu or the comparison is not a program" }
+        fail Failed { message: "putilator or the comparison is not a program" }
     }
 }
 
@@ -56,7 +56,7 @@ priv fn live_request(args: Vec<str>) -> LiveRequest needs { std.sys.Env, std.sys
             Failed { message } => fail Failed { message: "live: $message" },
         }
     }
-    LiveRequest { token, putemu: args[1].clone(), compare: args[2].clone() }
+    LiveRequest { token, putilator: args[1].clone(), compare: args[2].clone() }
 }
 
 /// Adds what the comparison has to say within `wait_ns`. Returns whether it can say more.
@@ -105,7 +105,7 @@ priv fn live_talk(mut child: std.sys.IoChild, input: [u8], mut out: std.bytes.By
 }
 
 /// Runs the comparison with both sides on its standard input and with no variable at all.
-priv fn live_compare(program: str, live: str, putemu: str, limit_ns: u64 = LIVE_COMPARE_NS) -> (u8, str)
+priv fn live_compare(program: str, live: str, putilator: str, limit_ns: u64 = LIVE_COMPARE_NS) -> (u8, str)
     needs { std.sys.Process, std.sys.Clock } fails { Failed } {
     let command = std.sys.command(program)
     std.sys.arg(mut command, "-")
@@ -113,7 +113,7 @@ priv fn live_compare(program: str, live: str, putemu: str, limit_ns: u64 = LIVE_
     let child = try { std.sys.spawn_io(command, std.sys.SpawnOptions.piped())? } catch {
         std.sys.IoError { .. } => fail Failed { message: LIVE_UNFINISHED },
     }
-    let input = std.bytes.of_str("[$live,$putemu]")
+    let input = std.bytes.of_str("[$live,$putilator]")
     let out = std.bytes.Bytes.new()
     let words = std.bytes.Bytes.new()
     let ended = try { live_talk(mut child, input.view_of(), mut out, mut words, limit_ns)? } catch {
@@ -152,28 +152,28 @@ priv fn live_example(role: str) -> str fails { Failed } {
 /// A comparison that does not know this format must fail before put.io gets a request.
 priv fn live_try_out(program: str) needs { std.sys.Process, std.sys.Clock } fails { Failed } {
     // One question proves little, so the exit code is 1. Equal sides still have no difference.
-    let (_, report) = live_compare(program, live_example("live")?, live_example("putemu")?)?
+    let (_, report) = live_compare(program, live_example("live")?, live_example("putilator")?)?
     if !report.contains("1 questions, 0 known and 0 new differences") || !report.contains("This proves nothing about put.io itself") {
         fail Failed { message: "the comparison program does not know the format of this program" }
     }
 }
 
-/// Gives `putemu` the sort order of the account, because new folders show it. Only `putemu` is changed.
+/// Gives `putilator` the sort order of the account, because new folders show it. Only `putilator` is changed.
 priv fn live_sort(mut ask_ours: CapAsk, mut live: CapSide) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let ours = ask_ours.side
-    if ours.live || cap_local_host(ours.base) is .None { fail Failed { message: "only putemu can change its settings" } }
+    if ours.live || cap_local_host(ours.base) is .None { fail Failed { message: "only putilator can change its settings" } }
     let answer = cap_side_json(mut live, "/v2/account/settings")?
     let sort = ""
     if answer.get_view("settings") is .Some(settings) { sort = cap_value_str(settings, "sort_by") ?? "" }
     if !cap_contains_str(cap_ask_values(ask_ours, "files.set-sort-by", "sort_by")?, sort) {
-        fail Failed { message: "the account has a sort order that putemu does not know" }
+        fail Failed { message: "the account has a sort order that putilator does not know" }
     }
     let headers: Vec<(str, str)> = [
         ("authorization", "Bearer ${ours.token}"), ("content-type", "application/x-www-form-urlencoded"),
     ]
     let form = std.bytes.of_str("sort_by=$sort")
     let saved = cap_http_request(ours.port, "POST", "/v2/account/settings", headers, form.view_of())?
-    if saved.status != 200 { fail Failed { message: "putemu did not save the sort order" } }
+    if saved.status != 200 { fail Failed { message: "putilator did not save the sort order" } }
 }
 
 priv fn live_ask_both(program: str, token: str, from: CapWorld, ours_world: CapWorld) -> (str, str)
@@ -193,7 +193,7 @@ priv fn live_ask_both(program: str, token: str, from: CapWorld, ours_world: CapW
     let log = cap_lines(program, ours_world.folder, ours_world.port, "log")?
     (
         cap_capture_text("live", ask_live.side, ask_live.asked, [], [])?,
-        cap_capture_text("putemu", ask_ours.side, ask_ours.asked, operations, log)?,
+        cap_capture_text("putilator", ask_ours.side, ask_ours.asked, operations, log)?,
     )
 }
 
@@ -224,8 +224,8 @@ priv fn live_run(run: CapRun, request: LiveRequest) -> LiveEnd
     needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, PutIo } {
     try {
         live_try_out(request.compare)?
-        let (live, putemu) = live_ask(run, request.putemu, request.token)?
-        let (code, report) = live_compare(request.compare, live, putemu)?
+        let (live, putilator) = live_ask(run, request.putilator, request.token)?
+        let (code, report) = live_compare(request.compare, live, putilator)?
         LiveEnd { code, text: report.trim_end() }
     } catch {
         // Every message is one of this program, so it has no value of the account.

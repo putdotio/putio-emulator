@@ -7,8 +7,8 @@ pub struct Failed {
 }
 
 const CAP_ORIGIN: str = "http://127.0.0.1:4330"
-const CAP_BOUNDARY: str = "putemu-fixture-boundary"
-const CAP_FOLDER: str = "putemu-fixture"
+const CAP_BOUNDARY: str = "putilator-fixture-boundary"
+const CAP_FOLDER: str = "putilator-fixture"
 const CAP_SCRATCH: str = "Scratch"
 const CAP_MISSING: str = "Missing"
 const CAP_CREATE_FOLDER: str = "/v2/files/create-folder"
@@ -24,7 +24,7 @@ const CAP_LINES_NS: u64 = 10_000_000_000
 const CAP_START_NS: u64 = 10_000_000_000
 const CAP_STOP_NS: u64 = 3_000_000_000
 const CAP_REPLY_LIMIT: u64 = 33_554_432
-const CAP_USAGE: str = "Usage: local PUTEMU FOLDER\n\n  PUTEMU is the absolute path of the program. FOLDER gets live.json and putemu.json"
+const CAP_USAGE: str = "Usage: local PUTILATOR FOLDER\n\n  PUTILATOR is the absolute path of the program. FOLDER gets live.json and putilator.json"
 const CAP_SUBTITLE: str = "1\n00:00:01,000 --> 00:00:04,000\nThe counter shows the current second.\n\n2\n00:00:05,000 --> 00:00:09,000\nNorthbound, first line.\n\n3\n00:00:30,000 --> 00:00:34,000\nHalfway.\n\n4\n00:00:50,000 --> 00:00:55,000\nTen seconds left.\n"
 const CAP_FLAG_VALUES: [str; 7] = ["1", "true", "True", "yes", "0", "false", ""]
 const CAP_LIST_FLAGS: [str; 16] = [
@@ -498,7 +498,7 @@ priv fn cap_check(live: bool, base: str, method: str, url: str) -> CapRule fails
             fail Failed { message: "$method goes to a host that is not put.io" }
         }
     } else if origin != base {
-        fail Failed { message: "$method goes to a host that is not this putemu" }
+        fail Failed { message: "$method goes to a host that is not this putilator" }
     }
     let rules = cap_rules()
     for rule in rules {
@@ -966,26 +966,26 @@ priv fn cap_multipart(parent: u64, name: str, content: Vec<u8>) -> Vec<u8> {
 priv fn cap_parse_started(text: str) -> (str, u16, str) fails { Failed } {
     let c = std.json.Cursor.new(text)
     let url = try { c.field("url")?.as_str()? } catch {
-        std.json.Bad { .. } => fail Failed { message: "putemu did not start" },
+        std.json.Bad { .. } => fail Failed { message: "putilator did not start" },
     }
     let token = try { c.field("token")?.as_str()? } catch {
-        std.json.Bad { .. } => fail Failed { message: "putemu names no token" },
+        std.json.Bad { .. } => fail Failed { message: "putilator names no token" },
     }
     let prefix = "http://127.0.0.1:"
-    if !url.starts_with(prefix) { fail Failed { message: "putemu names a host that is not this machine" } }
+    if !url.starts_with(prefix) { fail Failed { message: "putilator names a host that is not this machine" } }
     let digits = url[prefix.len()..url.len()].clone()
-    if digits.is_empty() { fail Failed { message: "putemu names a host that is not this machine" } }
+    if digits.is_empty() { fail Failed { message: "putilator names a host that is not this machine" } }
     for i in 0..digits.len() {
         let b = digits.byte(i)
-        if b < '0' || b > '9' { fail Failed { message: "putemu names a host that is not this machine" } }
+        if b < '0' || b > '9' { fail Failed { message: "putilator names a host that is not this machine" } }
     }
     let port = try {
         std.num.parse_u16(digits)?
     } catch {
-        std.Malformed { .. } => fail Failed { message: "putemu names a host that is not this machine" },
-        std.Overflow { .. } => fail Failed { message: "putemu names a host that is not this machine" },
+        std.Malformed { .. } => fail Failed { message: "putilator names a host that is not this machine" },
+        std.Overflow { .. } => fail Failed { message: "putilator names a host that is not this machine" },
     }
-    if token.is_empty() { fail Failed { message: "putemu names no token" } }
+    if token.is_empty() { fail Failed { message: "putilator names no token" } }
     (url, port, token)
 }
 
@@ -1023,18 +1023,18 @@ priv fn cap_stop_raw(move child: std.sys.IoChild) needs { std.sys.Process } {
 priv fn cap_start(program: str, root: str) -> CapWorld
     needs { std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Failed } {
     if !std.path.OsPath.is_absolute(std.path.OsPath.from_str(program)) {
-        fail Failed { message: "the path of putemu must be absolute" }
+        fail Failed { message: "the path of putilator must be absolute" }
     }
     let stat = try {
         std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(program))?
     } catch {
-        std.sys.IoError { kind, .. } => fail Failed { message: "cannot read putemu: $kind" },
+        std.sys.IoError { kind, .. } => fail Failed { message: "cannot read putilator: $kind" },
     }
     if !(stat.kind is .File) {
-        fail Failed { message: "putemu is not a file" }
+        fail Failed { message: "putilator is not a file" }
     }
     let temp = try {
-        std.r#test.TempDir.new_in(root, "putemu-capture-")?
+        std.r#test.TempDir.new_in(root, "putilator-capture-")?
     } catch {
         std.sys.IoError { kind, .. } => fail Failed { message: "cannot make a temporary directory: $kind" },
     }
@@ -1056,7 +1056,7 @@ priv fn cap_start(program: str, root: str) -> CapWorld
     } catch {
         std.sys.IoError { kind, .. } => {
             std.r#test.TempDir.close_quiet(move temp)
-            fail Failed { message: "cannot start putemu: $kind" }
+            fail Failed { message: "cannot start putilator: $kind" }
         },
     }
     let line_result: Result<str, Failed> = try {
@@ -1082,10 +1082,10 @@ priv fn cap_start(program: str, root: str) -> CapWorld
                 std.sys.IoError { .. } => Option.None,
             }
             if exited is .Some(_) {
-                fail Failed { message: "putemu did not start" }
+                fail Failed { message: "putilator did not start" }
             }
             if std.sys.Clock.now() >= end {
-                fail Failed { message: "the start of putemu took more than ${CAP_START_NS / 1_000_000} ms" }
+                fail Failed { message: "the start of putilator took more than ${CAP_START_NS / 1_000_000} ms" }
             }
             std.sys.Clock.sleep(std.time.millis(5))
         }
@@ -1590,7 +1590,7 @@ priv fn cap_area_account(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, Pu
     let _ = cap_ask_get(mut ask, "routes", "/v2/tunnel/routes")?
     let _ = cap_ask_get(mut ask, "RSS feeds", "/v2/rss/list")?
     let _ = cap_ask_get(mut ask, "a config value", "/v2/config/autoplay_next_video")?
-    let _ = cap_ask_get(mut ask, "a missing config value", "/v2/config/putemu-missing")?
+    let _ = cap_ask_get(mut ask, "a missing config value", "/v2/config/putilator-missing")?
     let _ = cap_ask_get(mut ask, "settings", "/v2/account/settings")?
     let _ = cap_ask_get(mut ask, "config", "/v2/config")?
 }
@@ -1969,7 +1969,7 @@ priv fn cap_area_uploads(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, Pu
         "upload to a taken name",
     ]
     let folders: [u64; 7] = [scratch, scratch, scratch, scratch, missing, video, scratch]
-    let files = ["new.srt", "new.txt", "new.putemu", "new", "new.srt", "new.srt", "new.srt"]
+    let files = ["new.srt", "new.txt", "new.putilator", "new", "new.srt", "new.srt", "new.srt"]
     for i in 0..7 {
         cap_ask_upload(mut ask, names[i], folders[i], files[i])?
     }
@@ -2235,12 +2235,12 @@ priv fn cap_capture_text(
         questions.push(cap_clean_text(one, side, role))
     }
     questions.push("\n]")
-    let parts = "\"format\":\"putemu-capture-1\""
+    let parts = "\"format\":\"putilator-capture-1\""
     parts.push(if side.live { ",\n\"origin\":\"put.io\"" } else { ",\n\"origin\":\"synthetic\"" })
     parts.push(",\n\"side\":${cap_json_string(role)}")
     parts.push(",\n\"account\":${account}")
     parts.push(",\n\"questions\":${questions}")
-    if role == "putemu" {
+    if role == "putilator" {
         parts.push(",\n\"operations\":[${std.text.join(operations, ",")}]")
         let log_text = cap_clean_text(cap_log_entries(log)?, side, role)
         parts.push(",\n\"log\":${log_text}")
@@ -2371,15 +2371,15 @@ priv fn cap_watch(signals: std.sys.SignalWatcher, run: CapRun, requests: Option<
 priv fn cap_capture(run: CapRun, program: str, folder: str) -> Result<u64, Failed>
     needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, PutIo } {
     if !std.path.OsPath.is_absolute(std.path.OsPath.from_str(program)) {
-        return .Err(Failed { message: "the path of putemu must be absolute" })
+        return .Err(Failed { message: "the path of putilator must be absolute" })
     }
     let stat = try {
         std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(program))?
     } catch {
-        std.sys.IoError { kind, .. } => return .Err(Failed { message: "cannot read putemu: $kind" }),
+        std.sys.IoError { kind, .. } => return .Err(Failed { message: "cannot read putilator: $kind" }),
     }
     if !(stat.kind is .File) {
-        return .Err(Failed { message: "putemu is not a file" })
+        return .Err(Failed { message: "putilator is not a file" })
     }
     let w1 = match cap_try_start(program, run.root) {
         .Ok(world) => world,
@@ -2417,15 +2417,15 @@ priv fn cap_capture(run: CapRun, program: str, folder: str) -> Result<u64, Faile
         cap_journey(mut ask_ours)?
         let log = cap_lines(program, w3.folder, w3.port, "log")?
         let live_text = cap_capture_text("live", ask_live.side, ask_live.asked, [], [])?
-        let putemu_text = cap_capture_text("putemu", ask_ours.side, ask_ours.asked, operations, log)?
-        .Ok((live_text, putemu_text, ask_ours.asked.len()))
+        let putilator_text = cap_capture_text("putilator", ask_ours.side, ask_ours.asked, operations, log)?
+        .Ok((live_text, putilator_text, ask_ours.asked.len()))
     } catch {
         Failed { message } => .Err(Failed { message: message.clone() }),
     }
     cap_stop(move w3)
     cap_stop(move w2)
     cap_stop(move w1)
-    let (live_text, putemu_text, count) = match outcome {
+    let (live_text, putilator_text, count) = match outcome {
         .Ok(values) => values,
         .Err(error) => return .Err(error),
     }
@@ -2436,19 +2436,19 @@ priv fn cap_capture(run: CapRun, program: str, folder: str) -> Result<u64, Faile
         std.sys.IoError { kind, .. } => return .Err(Failed { message: "cannot make $folder: $kind" }),
     }
     let live_path = std.path.join(folder, "live.json")
-    let putemu_path = std.path.join(folder, "putemu.json")
+    let putilator_path = std.path.join(folder, "putilator.json")
     match cap_write_exclusive(live_path, live_text) {
         .Ok(_) => {},
         .Err(error) => return .Err(error),
     }
-    match cap_write_exclusive(putemu_path, putemu_text) {
+    match cap_write_exclusive(putilator_path, putilator_text) {
         .Ok(_) => {},
         .Err(error) => return .Err(error),
     }
     .Ok(count)
 }
 
-/// The program of `../local`: PUTEMU FOLDER.
+/// The program of `../local`: PUTILATOR FOLDER.
 pub fn capture(args: Vec<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Signals, std.tasks.Tasks, PutIo } {
     if args.len() != 2 {
         std.sys.Stdio.eprintln(CAP_USAGE)

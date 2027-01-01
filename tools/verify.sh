@@ -52,7 +52,7 @@ done
 (
     cd tools/compare
     "$BLOOD" build compare.main --release --offline --frozen -o "$work/compare"
-    "$work/compare" examples/live.json examples/putemu.json
+    "$work/compare" examples/live.json examples/putilator.json
 )
 (
     cd tools/compare/ask

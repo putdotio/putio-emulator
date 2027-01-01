@@ -1,8 +1,8 @@
-/// `compare LIVE.json PUTEMU.json` compares two local files. `compare -` reads both sides from standard
+/// `compare LIVE.json PUTILATOR.json` compares two local files. `compare -` reads both sides from standard
 /// input, so replies of put.io never need a file. It has no network access.
 namespace compare
 
-const USAGE: str = "Usage: compare LIVE.json PUTEMU.json\n       compare -\n\n  Both files are synthetic or sanitized. With -, standard input has a list of both sides.\n  README.md has the format"
+const USAGE: str = "Usage: compare LIVE.json PUTILATOR.json\n       compare -\n\n  Both files are synthetic or sanitized. With -, standard input has a list of both sides.\n  README.md has the format"
 const MAX_FILE: u64 = 33_554_432
 const MAX_INPUT: u64 = 67_108_864
 
@@ -34,7 +34,7 @@ priv fn run(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
 
 priv fn read_files(args: Vec<str>) -> (Capture, Capture) needs { std.sys.Fs } fails { Refused } {
     let live = read_capture(args[0], Role.Live)?
-    let ours = read_capture(args[1], Role.Putemu)?
+    let ours = read_capture(args[1], Role.Putilator)?
     (move live, move ours)
 }
 
@@ -50,7 +50,7 @@ priv fn read_input() -> (Capture, Capture) needs { std.sys.Stdio } fails { Refus
 }
 
 priv fn read_capture(path: str, role: Role) -> Capture needs { std.sys.Fs } fails { Refused } {
-    let side = if role == Role.Live { "live" } else { "putemu" }
+    let side = if role == Role.Live { "live" } else { "putilator" }
     try {
         let found = std.sys.Fs.stat(path)?
         if !(found.kind is .File) { fail refused("it is not a plain file") }

@@ -3,11 +3,11 @@ namespace compare
 
 /// A token or user name without this start can be a real one, so the file is refused.
 const MADE_UP: str = "made-up-"
-const FORMAT: str = "putemu-capture-1"
+const FORMAT: str = "putilator-capture-1"
 const PREFLIGHT: str = "browser preflight"
 
 @derive(Copy, Eq)
-pub enum Role { Live, Putemu }
+pub enum Role { Live, Putilator }
 
 /// Where the replies come from, as the file says it.
 @derive(Copy, Eq)
@@ -36,7 +36,7 @@ pub struct Operation {
     pub settings: Vec<Setting>
 }
 
-/// A request that `putemu` did not know in full.
+/// A request that `putilator` did not know in full.
 pub struct Unknown { pub method: str, pub path: str, pub options: Vec<str> }
 
 pub struct Account {
@@ -64,7 +64,7 @@ pub struct Capture {
     pub origin: Origin
     pub account: Account
     pub questions: Vec<Question>
-    /// Only `putemu` has the rest.
+    /// Only `putilator` has the rest.
     pub operations: Vec<Operation>
     pub unknown: Vec<Unknown>
     pub logged: u64
@@ -82,14 +82,14 @@ priv fn load(text: str, role: Role) -> Capture fails { Refused } {
     load_side(file, role, false)?
 }
 
-/// A list of the live side and the one of `putemu`. Only here can the live side be put.io itself: a
+/// A list of the live side and the one of `putilator`. Only here can the live side be put.io itself: a
 /// pipe leaves no file with real replies.
 priv fn load_both(text: str) -> (Capture, Capture) fails { Refused } {
     let both = parse_node(text)?
     let .List(sides) = both else { fail refused("standard input is not a list") }
     if sides.len() != 2 { fail refused("standard input has not exactly two sides") }
     let live = load_side(sides[0], Role.Live, true)?
-    let ours = load_side(sides[1], Role.Putemu, true)?
+    let ours = load_side(sides[1], Role.Putilator, true)?
     (move live, move ours)
 }
 
@@ -102,7 +102,7 @@ priv fn load_side(file: Node, role: Role, is_piped: bool) -> Capture fails { Ref
     }
     if text_field(file, "format")? != FORMAT { fail refused("the format is not $FORMAT") }
     let side = text_field(file, "side")?
-    let wanted = if is_live { "live" } else { "putemu" }
+    let wanted = if is_live { "live" } else { "putilator" }
     if side != wanted { fail refused("the side is not $wanted") }
     let origin = match text_field(file, "origin")? {
         "synthetic" => Origin.Synthetic
@@ -134,7 +134,7 @@ priv fn load_side(file: Node, role: Role, is_piped: bool) -> Capture fails { Ref
         }
         if operations.is_empty() { fail refused("there are no operations") }
         let log = list_field(file, "log")?
-        if log.is_empty() { fail refused("the log is empty, so nothing shows what putemu did not know") }
+        if log.is_empty() { fail refused("the log is empty, so nothing shows what putilator did not know") }
         logged = log.len()
         for one in log {
             // Anything but a clear false counts as unknown.
@@ -288,7 +288,7 @@ priv fn is_lines(media: str) -> bool { media.contains("mpegurl") || media.starts
 
 priv fn is_vlc(media: str) -> bool { media.starts_with("application/xspf") }
 
-/// One line of `putemu --json operations`.
+/// One line of `putilator --json operations`.
 priv fn load_operation(node: Node) -> Operation fails { Refused } {
     let evidence = match text_field(node, "evidence")? {
         "live" => Evidence.Live
@@ -328,7 +328,7 @@ priv fn load_kind(node: Node) -> Kind fails { Refused } {
     }
 }
 
-/// One line of `putemu --json log`.
+/// One line of `putilator --json log`.
 priv fn load_unknown(node: Node) -> Unknown fails { Refused } {
     let method = text_field(node, "method")?
     let path = text_field(node, "path")?

@@ -71,7 +71,7 @@ The [offline comparison](tools/compare/README.md) checks saved replies.
 Run its synthetic example without an account:
 
 ```sh
-(cd tools/compare && blood run compare.main --release --offline -- examples/live.json examples/putemu.json)
+(cd tools/compare && blood run compare.main --release --offline -- examples/live.json examples/putilator.json)
 ```
 
 `putilator operations` reports the basis for each answer. `Live` records a
