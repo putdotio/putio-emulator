@@ -1,7 +1,7 @@
 Package {
     name: "putilator"
     entry: "putilator.main"
-    toolchain: "0.0.29"
+    toolchain: "0.0.30"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
     test_caps: []
     // Leaves the process while a write still waits for its reader.
