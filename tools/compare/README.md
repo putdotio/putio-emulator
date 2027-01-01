@@ -1,8 +1,7 @@
 # compare
 
 Asks two sides every question of the comparison and lists each field that differs. [`ask`](ask) asks.
-The rest compares. Both are in [Blood](https://github.com/anomalyco/blood). [`capture`](capture) is the
-Node.js version that `ask` replaces. The gate still runs its tests until it is removed.
+The rest compares. Both are in [Blood](https://github.com/anomalyco/blood).
 
 | Command | Sides | Reaches put.io |
 | --- | --- | --- |
