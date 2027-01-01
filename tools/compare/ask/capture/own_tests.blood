@@ -292,9 +292,13 @@ test "a setting that cannot go back does not keep the rest in the account" {
             side.old_setting = .Some(false)
             provide { PutIo.Fake(account, .Answers { path: CAP_SETTINGS, status: 503, body: "{}" }) } {
                 let reason = try { cap_clean_up(mut side)?; "cleaned" } catch { Failed { message } => message.clone() }
-                live_expect(reason != "cleaned", "the failure was lost")?
+                live_expect(reason == "theater_mode is not as it was: put it back by hand", reason)?
+                live_expect(own_account(account)? == before, "something is left")?
+                side.is_outside = true
+                let ask = CapAsk { side: side.clone(), operations: [], asked: [] }
+                let both = try { cap_journey(mut ask)?; "no failure" } catch { Failed { message } => message.clone() }
+                live_expect(both.contains(". Then theater_mode is not as it was"), both)?
             }
-            live_expect(own_account(account)? == before, "something is left")?
         })?
     }
 }
@@ -335,7 +339,7 @@ test "a signal stops also the change of what is outside the folder" {
                     token.cancel()
                     try { cap_clean_up(mut side)?; "cleaned" } catch { Failed { message } => message.clone() }
                 }
-                live_expect(reason == "a signal stopped it", reason)?
+                live_expect(reason == "theater_mode is not as it was: put it back by hand", reason)?
                 live_expect(FakeLog.asked().len() == count, "put.io got another request")?
             }
         })?

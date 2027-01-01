@@ -138,6 +138,7 @@ priv fn cap_journey(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutIo }
     let cleaned: Result<(), Failed> = try { .Ok(cap_clean_up(mut ask.side)?) } catch {
         Failed { message } => .Err(Failed { message: message.clone() }),
     }
+    if asked is .Err(first) && cleaned is .Err(second) { fail Failed { message: "${first.message}. Then ${second.message}" } }
     if asked is .Err(error) { fail error }
     if cleaned is .Err(error) { fail error }
 }

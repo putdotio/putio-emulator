@@ -103,14 +103,16 @@ priv fn cap_side_change(mut side: CapSide, method: str, path: str) needs { std.s
 }
 
 /// Leaves the account outside the folder as it was. Does nothing when nothing there changed. A setting that
-/// cannot go back does not keep the rest from going.
+/// cannot go back does not keep the rest from going, and it is the first thing to tell: the next run cannot
+/// know its old value.
 priv fn cap_clean_up(mut side: CapSide) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     if !side.is_outside { return }
-    let restored: Result<(), Failed> = try { .Ok(cap_restore_setting(mut side)?) } catch {
+    let is_restored = try { cap_restore_setting(mut side)?; true } catch { Failed { .. } => false }
+    let removed: Result<(), Failed> = try { .Ok(cap_remove_own(mut side)?) } catch {
         Failed { message } => .Err(Failed { message: message.clone() }),
     }
-    cap_remove_own(mut side)?
-    if restored is .Err(error) { fail error }
+    if !is_restored { fail Failed { message: "$CAP_SETTING is not as it was: put it back by hand" } }
+    if removed is .Err(error) { fail error }
     side.is_outside = false
 }
 
