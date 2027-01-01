@@ -415,8 +415,10 @@ test "a comparison that says too much or never ends is stopped" {
         defer std.r#test.TempDir.close_quiet(move folder)
         // More than a pipe holds, so a program that does not read it blocks the writer.
         let large = "\"${"x".repeat(1_000_000)}\""
+        // These end by themselves, so a broken limit fails the test and does not fill the memory.
         let cases: Vec<(str, u64)> = [
-            ("exec /usr/bin/yes", 20_000_000_000), ("exec /usr/bin/yes >&2", 20_000_000_000),
+            ("exec /usr/bin/head -c 33554432 /dev/zero", 20_000_000_000),
+            ("exec /usr/bin/head -c 33554432 /dev/zero >&2", 20_000_000_000),
             ("exec /bin/sleep 60", 200_000_000), ("exec >&- 2>&-; exec /bin/sleep 60", 200_000_000),
         ]
         for i in 0..cases.len() {
