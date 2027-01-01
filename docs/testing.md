@@ -1,0 +1,151 @@
+# Testing with putilator
+
+Files, names, limits and dates are made up. Some answers are assumptions:
+`putilator operations` says how each one was checked. Nobody compared the starting
+states with put.io.
+
+## Start a put.io for each test
+
+`putilator start --json` starts the first one. `putilator world --json` adds another
+with its own port, token and data. Both print the address, the token and a secret.
+
+Each put.io takes these requests with `Authorization: Bearer SECRET`. Most are
+also commands, which find the put.io by `--port`.
+
+| Request | JSON body | What it does |
+| --- | --- | --- |
+| `POST /_putilator/world` | `{"situation": "one-503"}` or `{}` | Makes another put.io. `situation` is a name or the JSON of your file |
+| `POST /_putilator/approve` | `{"code": "ABCDEF"}` | Signs in the device that shows this code |
+| `POST /_putilator/fault` | `{"operation": "files.list", "effect": {"status": 503}, "times": 1}` | Breaks replies |
+| `GET /_putilator/fault` | | Lists the faults, how many requests each one changed (`acted`) and how many wait |
+| `POST /_putilator/fault/release` | `{"operation": "files.list"}` | Lets go of what `hold` or `hold_reply` stopped |
+| `POST /_putilator/fault/clear` | | Removes every fault |
+| `POST /_putilator/links/expire` | | Refuses every link to a file so far |
+| `POST /_putilator/clock` | `{"now": "2026-01-05T12:00:00Z"}` | Stops the clock at this time |
+| `POST /_putilator/reset` | | Starts this put.io again. Devices sign in again |
+| `POST /_putilator/close` | | Ends this put.io and frees its port. The first one ends only with `putilator` |
+| `GET /_putilator/log` | | Shows the requests |
+| `GET /_putilator/records` | | Shows whole requests. The put.io needs `{"record": true}` |
+
+A control that began before a reset gets an error and changes nothing in the new
+put.io. Only `POST /_putilator/world` still works.
+
+## Choose a starting state
+
+`--situation NAME` chooses one, and a reset restores it:
+
+| Situation | What to expect |
+| --- | --- |
+| `expired-account` | The account is not active. Its files go away on a made-up date |
+| `lost-file` | The video stays in lists, but playback returns 410 Gone |
+| `multi-audio` | HLS has test tones labeled English (330 Hz) and Turkish (660 Hz) |
+| `one-503` | The first request for an HLS stream fails |
+
+To make your own, pass the path of a JSON file like [these](../situations).
+Its `files` replace the sample files:
+
+```json
+{
+  "files": [
+    { "id": 10, "name": "Films", "files": [{ "id": 11, "name": "Dunes.mp4", "start_from": 30 }] },
+    { "id": 12, "name": "Tide.mp4", "shared_by": "kim", "created_at": "2026-01-02T12:00:00" }
+  ]
+}
+```
+
+- An entry with its own `files` is a folder. It can have `sort_by`.
+- A `.srt` file can have `text` and a `language`, such as
+  `{ "code": "en", "name": "English", "default": true }`.
+- `"multi_audio": true` adds both audio tracks to HLS streams.
+
+## Break replies
+
+`putilator fault --help` lists the effects. Some examples:
+
+```bash
+# Ask the client to wait a minute, once
+putilator fault files.list status=429 --retry-after-seconds 60 --times 1
+# Make one video unavailable: 503 with FILE_NOT_REACHABLE
+putilator fault files.hls file_not_reachable --file 1001
+# Lose the third segment of a stream, once
+putilator fault media.hls.segment status=404 --file 1001 --segment 3 --times 1
+```
+
+The JSON body uses the same names, with `retry_after_seconds`, `file`, `segment` and
+`times` next to `effect`.
+
+- A status is 400 to 599. Only a status fault can send `Retry-After`.
+- For `files.list`, `file` is the folder.
+- A request uses at most one fault, chosen when it arrives. A fault that names a file
+  or segment comes before one that does not.
+- A new fault replaces the earlier ones it covers. One for all of `files.list` replaces
+  one for a single folder, so set the general fault first.
+- A starting state can give one operation several faults. Each waits until the one
+  before has used its `times`.
+- A fault counts only when it acts. A cut beyond the end of a reply waits for the
+  next request.
+- `hold` stops a request before its work. `hold_reply` does the work and stops the reply.
+- `stop_upload_after` works on uploads only. It counts the bytes of the whole request.
+
+## Read the requests
+
+- `fault` in the log names what a fault did. `status` is then the reply that
+  `putilator` had ready, even if it got lost.
+- A request without a status got no reply: its client left first, or
+  `stop_upload_after` ended the connection.
+- A request that `putilator` does not know gets 501 and the name of the missing part.
+- Records hide real tokens in `oauth_token`, `access_token` and the `Authorization`
+  header. They show every other field as sent, including passwords.
+
+## How it behaves
+
+The times below follow the clock, so a test can move it instead of waiting.
+
+### Uploads
+
+- A web app uploads with `tus` to `/files/`. After a lost connection it asks how many
+  bytes arrived and goes on from there.
+- Uploads stay in memory, up to 64 MB for each put.io.
+- Only the sample video has an HLS stream, including a copy that you upload.
+
+### Conversions
+
+A video that is not an MP4, such as `film.mkv`, needs a conversion. Its name decides
+the result:
+
+| Name starts with | Result |
+| --- | --- |
+| `fail-start` | Never enters the queue. The reply is 200 with `mp4.status` set to `ERROR` |
+| `fail` | Fails after 7 seconds |
+| Anything else | Ready after 12 seconds |
+
+Rename the file and start again to get a copy.
+
+### Transfers and history
+
+- A transfer ends after 14 seconds with a copy of the sample video.
+- A link to `fail.example` fails after 7 seconds.
+  `https://fail.example/sample.mkv?reason=Source%20offline` also sets `error_message`.
+  A retry clears it until the next failure.
+- A finished transfer adds a `transfer_completed` event to `GET /v2/events/list` if
+  `history_enabled` is on. Turning history off clears the past events.
+- `GET /v2/events/{id}/torrent` returns an uploaded `.torrent`. Its link in `source`
+  has the current download token, so read History again after the links expire.
+  Clearing finished transfers keeps the torrent. Removing the event deletes it.
+
+### Links
+
+- After `expire-links`, old links to videos, subtitles and torrents answer 401. The
+  account stays signed in and gets its new token from
+  `/v2/account/info?download_token=1`. A reply that already began goes on.
+- Public links expire after 48 hours, and stay listed until the owner revokes them.
+  Saved file links then return 401.
+- To test a guest page, send the public link's `token` as a bearer token to
+  `GET /v2/public_share`, `GET /v2/public_share/files/list` and
+  `GET /v2/public_share/files/{id}/url`.
+
+### Live updates
+
+The web app hears of changes to files, transfers and conversions over SockJS at
+`/socket/sockjs`, without a WebSocket. Two changes close together can arrive as one.
+A cut or stall of `updates.open` breaks its connection.
