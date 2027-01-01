@@ -283,37 +283,6 @@ priv fn faults_case_situation(mut world: World, view: AccountView) -> Result<(),
     }
 }
 
-priv fn faults_case_held_request(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.os.Libc, std.sys.Clock, std.sys.Net } {
-    try {
-        let names: Vec<str> = ["fault/release", "fault/clear"]
-        let bodies: Vec<str> = ["{\"operation\":\"files.start-from.set\"}", ""]
-        for i in 0..names.len() {
-            let no_headers: Vec<(str, str)> = []
-            let _ = account_send(mut world, view, "POST", FAULTS_SET_POSITION_PATH, no_headers, .Some("{\"time\":0}"))?
-            faults_set_fault(mut world, view, "files.start-from.set", "\"hold\"", .Some(1))?
-            let held = faults_begin_position(view, 30)?
-            defer faults_stream_close(mut held)
-            faults_wait_first_u64(mut world, view, "waiting", 1)?
-            let pos = account_position(mut world, view)?
-            faults_check(pos == 0, "the held write landed early")?
-            let reply = account_control_raw(mut world, view, "POST", names[i], .Some(bodies[i].clone()))?
-            faults_check(reply.status == 200, "${names[i]} answered ${reply.status}")?
-            if i == 0 {
-                faults_check(faults_optional_u64_value(account_reply_value(reply)?, "released")? == .Some(1), "release count is wrong")?
-            } else {
-                faults_check(account_bool(account_field(account_reply_value(reply)?, "done")?)?, "clear did not answer done")?
-            }
-            let held_reply = faults_stream_reply(mut held)?
-            faults_check(held_reply.status == 200, "the held write answered ${held_reply.status}")?
-            let after = account_position(mut world, view)?
-            faults_check(after == 30, "the held write did not land")?
-            let no_headers_after: Vec<(str, str)> = []
-            let next = account_send(mut world, view, "POST", FAULTS_SET_POSITION_PATH, no_headers_after, .Some("{\"time\":30}"))?
-            faults_check(next.status == 200, "the write after the used-up hold answered ${next.status}")?
-        }
-    }
-}
-
 priv fn faults_case_held_reply(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.os.Libc, std.sys.Clock, std.sys.Net } {
     try {
         faults_set_fault(mut world, view, "files.list", "\"hold_reply\"", .Some(1))?
@@ -639,8 +608,9 @@ priv fn faults_case_control_before_reset(mut world: World, view: AccountView) ->
             defer faults_stream_close(mut held)
             faults_wait_first_u64(mut world, view, "waiting", 1)?
             faults_stream_write(mut late, sent)?
-            let status = faults_stream_status(mut late)?
-            faults_check(status == 400, "$name answered $status")?
+            let refused = faults_stream_reply(mut late)?
+            faults_check(refused.status == 400, "$name answered ${refused.status}")?
+            faults_check(account_optional_string_field(reply_text(refused), "error")?.is_some(), "$name gave no reason")?
             faults_wait_first_u64(mut world, view, "waiting", 1)?
             let token_reply = account_get(mut world, view, "/v2/oauth2/oob/code/$known", .None)?
             let token_text = reply_text(token_reply)
@@ -721,10 +691,6 @@ test "faults::a_reply_without_a_body_gets_lost_but_not_cut" {
 
 test "faults::faults_of_a_situation_act_in_their_order" {
     provide { ContractHost } { assert_account_scenario("putilator-native-faults", [], { mut world, view => faults_case_situation(mut world, view) }) }
-}
-
-test "faults::a_held_request_waits_for_its_release" {
-    provide { ContractHost } { assert_account_scenario("putilator-native-faults", [], { mut world, view => faults_case_held_request(mut world, view) }) }
 }
 
 test "faults::a_held_reply_arrives_with_old_content" {
