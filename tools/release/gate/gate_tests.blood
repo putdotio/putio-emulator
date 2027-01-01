@@ -30,7 +30,7 @@ priv fn check(release: str, others: str) -> Finding {
     if std.text.join(jobs_with(release, "id-token: write"), " ") != "attest release homebrew" { return .Identity }
     if std.text.join(jobs_with(release, "actions/checkout"), " ") != "build package" ||
         std.text.join(jobs_with(release, "steps:"), " ") != "build package attest" ||
-        std.text.join(jobs_with(release, SHARED), " ") != "plan publish release homebrew" { return .OwnCode }
+        std.text.join(jobs_with(release, SHARED), " ") != "plan approve publish release homebrew" { return .OwnCode }
     for line in release.lines() {
         if line.contains(SHARED) && line.split("@")[1].split(" ")[0].len() != 40 { return .OwnCode }
     }

@@ -7,27 +7,35 @@ on:
 
 permissions: {}
 
-concurrency:
-  group: release-${{ github.repository }}-main
-  cancel-in-progress: false
-  queue: max
-
+# No concurrency group here: a run that waits for approval would block the later ones.
 jobs:
-  verify:
-    permissions:
-      contents: read
-    uses: $/.github/workflows/verify.yml
-
   plan:
-    needs: verify
     permissions:
       contents: read
     uses: uinaf/.github/.github/workflows/plan-track.yml@49590683566dc399dd4f20eaa31a4985600c98be # v6.8.1
 
-  build:
-    name: Build ${{ matrix.system }}
+  # Waits until a person approves. A newer merge replaces a waiting run and includes its changes.
+  approve:
     needs: plan
     if: needs.plan.outputs.version != ''
+    permissions:
+      actions: read
+      contents: read
+    uses: uinaf/.github/.github/workflows/approve-release.yml@256eefd9139c7d12c51c72d16e3616e06e17874f # v6.11.0
+    with:
+      environment: release-approval
+      version: ${{ needs.plan.outputs.version }}
+      notes-id: ${{ needs.plan.outputs.notes-id }}
+
+  verify:
+    needs: approve
+    permissions:
+      contents: read
+    uses: $/.github/workflows/verify.yml
+
+  build:
+    name: Build ${{ matrix.system }}
+    needs: [plan, approve]
     strategy:
       fail-fast: false
       matrix:
@@ -130,7 +138,7 @@ jobs:
 
   # Signs, so it runs no code from this repository.
   attest:
-    needs: [plan, build, package]
+    needs: [plan, build, package, verify]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:

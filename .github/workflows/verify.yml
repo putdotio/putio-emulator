@@ -3,7 +3,7 @@ name: Verify
 on:
   pull_request:
   workflow_dispatch:
-  # The release runs it on main.
+  # The release runs it on its commit.
   workflow_call:
 
 permissions: {}
@@ -13,8 +13,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # By hand only. The release tests the macOS archive when it builds it.
   macos:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name == 'workflow_dispatch'
     runs-on: macos-26
     timeout-minutes: 20
     permissions:
@@ -23,18 +24,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/blood.tar.gz
-          key: blood-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/blood.sh') }}
       - run: sh .github/blood.sh
-        env:
-          BLOOD_ARCHIVE: ${{ runner.temp }}/blood.tar.gz
       - run: |
           (cd app && blood pkg fetch)
           git diff --exit-code -- app/package.lock
           sh .github/check-package.sh macos-arm64 0.0.0
   verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(github.event_name == 'pull_request' && '["units", "programs"]' || '["all"]') }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     permissions:
@@ -45,14 +44,8 @@ jobs:
           persist-credentials: false
       - name: Check or provision Clang and LLD
         run: sh .github/llvm.sh
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}/blood.tar.gz
-          key: blood-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('.github/blood.sh') }}
       - name: Install the pinned Blood toolchain
         run: sh .github/blood.sh
-        env:
-          BLOOD_ARCHIVE: ${{ runner.temp }}/blood.tar.gz
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: npm/.node-version
@@ -62,7 +55,10 @@ jobs:
           (cd app && blood pkg fetch)
           (cd tools/compare/ask && blood pkg fetch)
           git diff --exit-code -- app/package.lock tools/compare/ask/package.lock
-      - run: tools/verify.sh
-      - uses: putdotio/.github/.github/actions/links@b592905d4dffd1104c883eff0703fc3034b73e18 # v6.1.0
-      - if: ${{ !cancelled() }}
+      - run: tools/verify.sh "$PART"
+        env:
+          PART: ${{ matrix.part }}
+      - if: matrix.part != 'programs'
+        uses: putdotio/.github/.github/actions/links@b592905d4dffd1104c883eff0703fc3034b73e18 # v6.1.0
+      - if: ${{ !cancelled() && matrix.part != 'programs' }}
         uses: putdotio/.github/.github/actions/scan@b592905d4dffd1104c883eff0703fc3034b73e18 # v6.1.0

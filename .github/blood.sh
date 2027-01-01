@@ -1,5 +1,5 @@
 #!/bin/sh
-# Cache only the download. Verify it before every extraction.
+# Verify the download before the extraction.
 # app/package.blood has the version. A new one needs new checksums here.
 set -eu
 version=$(sed -n 's/^ *toolchain: "\([^"]*\)".*/\1/p' "$(dirname "$0")/../app/package.blood")
@@ -17,12 +17,10 @@ case "$(uname -s)-$(uname -m)" in
   *) echo 'Unsupported Blood host' >&2; exit 1 ;;
 esac
 dir=$(mktemp -d "$RUNNER_TEMP/blood.XXXXXXXX")
-archive=${BLOOD_ARCHIVE:-"$dir/blood.tar.gz"}
-if [ ! -f "$archive" ]; then
-  curl --proto '=https' -fsSL --retry 3 \
-    "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-$system.tar.gz" \
-    -o "$archive"
-fi
+archive=$dir/blood.tar.gz
+curl --proto '=https' -fsSL --retry 3 \
+  "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-$system.tar.gz" \
+  -o "$archive"
 echo "$sha  $archive" | shasum -a 256 -c -
 tar -xzf "$archive" -C "$dir"
 "$dir/blood" --version
