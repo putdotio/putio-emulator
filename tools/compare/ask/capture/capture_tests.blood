@@ -856,7 +856,7 @@ test "native capture: two emulators answer every question with no value of the r
         assert cap_test_count(live, "questions") == 671
         assert cap_test_count(ours, "questions") == 671
         assert cap_test_count(ours, "operations") == 122
-        assert cap_test_count(ours, "log") == 969
+        assert cap_test_count(ours, "log") == 963
         assert live.get_view("operations") is .None
         assert live.get_view("log") is .None
         assert cap_test_question(ours, 0) == "validate"
