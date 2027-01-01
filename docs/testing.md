@@ -78,9 +78,10 @@ The JSON body uses the same names, with `retry_after_seconds`, `file`, `segment`
 - For `files.list`, `file` is the folder.
 - A request uses at most one fault, chosen when it arrives. A fault that names a file
   or segment comes before one that does not.
-- A new fault replaces an earlier one with the same operation, file and segment. A
-  starting state can give one operation several: each waits until the one before has
-  used its `times`.
+- A new fault replaces the earlier ones it covers. One for all of `files.list` replaces
+  one for a single folder, so set the general fault first.
+- A starting state can give one operation several faults. Each waits until the one
+  before has used its `times`.
 - A fault counts only when it acts. A cut beyond the end of a reply waits for the
   next request.
 - `hold` stops a request before its work. `hold_reply` does the work and stops the reply.
