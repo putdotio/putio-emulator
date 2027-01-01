@@ -32,9 +32,16 @@ priv fn sharing_test_share(mut w: World, file: u64) -> u64 {
 }
 
 /// Reads the content of a file with a token, as a player does.
+priv fn sharing_test_access(operation: str) -> Access {
+    for op in operations() {
+        if op.name == operation { return op.access }
+    }
+    .Public
+}
+
 priv fn sharing_test_read(mut w: World, operation: str, token: str, id: u64) -> Reply {
     let c = Call { token: token.clone(), ..sharing_test_owner(operation, id) }
-    if identify(w, mut c, .Media) is .Some(error) { return move error }
+    if identify(w, mut c, sharing_test_access(operation)) is .Some(error) { return move error }
     playback_reply(mut w, c)
 }
 
@@ -335,22 +342,27 @@ test "a guest's player gets subtitles and HLS below the link, with the token of 
     assert w.files.items[place].first_accessed_at == ""
     // The second link is the video alone, so it does not open the subtitle next to it.
     let _ = sharing_test_share(mut w, 1001)
+    w.multi_audio = true
     for (token, has_subtitle) in [("putilator-link-1", true), ("putilator-link-2", false)] {
         for operation in ["files.subtitles", "files.hls"] {
             let text = sharing_test_text(sharing_test_read(mut w, operation, token, 1001))
             assert text.contains("subtitle-1002") == has_subtitle
         }
-        let cues = Call { method: "GET", token: token.clone(), key: "subtitle-1002", operation: "media.hls.subtitles", base: "http://putilator", now: SHARING_TEST_NOON }
-        assert (identify(w, mut cues, .Media) is .None) == has_subtitle
-        for (operation, key, status) in [
-            ("media.hls.video", "video-1001", 200u16),
-            ("media.hls.keyframes", "video-1001", 200),
-            ("media.hls.video", "video-1003", 401),
+        for (operation, id, key, is_open) in [
+            ("files.subtitles.download", 1001u64, "download-1002", has_subtitle),
+            ("media.hls.subtitles", 0, "subtitle-1002", has_subtitle),
+            ("media.hls.subtitle-segment", 0, "subtitle-1002", has_subtitle),
+            ("media.hls.video", 0, "video-1001", true),
+            ("media.hls.keyframes", 0, "video-1001", true),
+            ("media.hls.audio", 0, "audio-1001", true),
+            ("media.hls.video", 0, "video-1003", false),
         ] {
-            let c = Call { method: "GET", token: token.clone(), key: key.clone(), operation: operation.clone(), base: "http://putilator", now: SHARING_TEST_NOON }
-            let reply = identify(w, mut c, .Media) ?? playback_reply(mut w, c)
-            assert reply.status == status
-            if status == 200 { assert sharing_test_text(reply).contains("oauth_token=$token") }
+            let c = Call { token: token.clone(), key: key.clone(), path: "/seg-1.vtt", ..sharing_test_owner(operation, id) }
+            let reply = identify(w, mut c, sharing_test_access(operation)) ?? playback_reply(mut w, c)
+            assert (reply.status == 200) == is_open
+            let text = sharing_test_text(reply)
+            assert !text.contains("putilator-download-token") && !text.contains("putilator-token")
+            if text.starts_with("#EXTM3U") { assert text.contains("oauth_token=$token") }
         }
     }
 }
