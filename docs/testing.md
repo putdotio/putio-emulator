@@ -78,8 +78,9 @@ The JSON body uses the same names, with `retry_after_seconds`, `file`, `segment`
 - For `files.list`, `file` is the folder.
 - A request uses at most one fault, chosen when it arrives. A fault that names a file
   or segment comes before one that does not.
-- Several faults on one operation act in order. The next waits until the one before
-  has used its `times`.
+- A new fault replaces an earlier one with the same operation, file and segment. A
+  starting state can give one operation several: each waits until the one before has
+  used its `times`.
 - A fault counts only when it acts. A cut beyond the end of a reply waits for the
   next request.
 - `hold` stops a request before its work. `hold_reply` does the work and stops the reply.
@@ -89,7 +90,8 @@ The JSON body uses the same names, with `retry_after_seconds`, `file`, `segment`
 
 - `fault` in the log names what a fault did. `status` is then the reply that
   `putilator` had ready, even if it got lost.
-- A request without a status lost its client before the reply.
+- A request without a status got no reply: its client left first, or
+  `stop_upload_after` ended the connection.
 - A request that `putilator` does not know gets 501 and the name of the missing part.
 - Records hide real tokens in `oauth_token`, `access_token` and the `Authorization`
   header. They show every other field as sent, including passwords.
