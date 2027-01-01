@@ -63,8 +63,6 @@ done
     "$BLOOD" build local.main --release --offline --frozen -o "$work/ask-local"
     "$BLOOD" build live.main --release --offline --frozen -o "$work/ask-live"
 )
-# The Node.js version that ask replaces. Both go together.
-COMPARE="$work/compare" node --test --test-concurrency=1 tools/compare/capture/*.test.mjs
 tools/package/test.sh
 export PUTILATOR_ARCHIVE="$work/archive" PUTILATOR_ARCHIVE_FIXTURE="$work/archive-fixture"
 (

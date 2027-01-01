@@ -1,5 +1,5 @@
 /// The differences that stay, and what no question covers, each with its reason. The questions are in
-/// capture/areas.mjs.
+/// ask/capture/capture.blood.
 namespace compare
 
 /// A difference that stays for now: the question, the exact fields and the reason.
