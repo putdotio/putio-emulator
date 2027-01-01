@@ -20,7 +20,13 @@ pub enum Part {
     RestoredList
     TakenName
     TusPart
+    LinkedApp
+    Login
+    OwnLogins
 }
+
+/// The `client_name` of every login that the questions make.
+const OWN_LOGIN: str = "putilator-compare"
 
 priv fn part_of(label: str) -> Part {
     match label {
@@ -39,6 +45,9 @@ priv fn part_of(label: str) -> Part {
         "list after that restore" => .RestoredList
         "upload to a taken name" => .TakenName
         "begin a tus upload" | "send half of a tus upload" | "ask how far a tus upload came" | "send a wrong part of a tus upload" | "send the rest of a tus upload" => .TusPart
+        "link a code" => .LinkedApp
+        "validate a new login" | "validate the account after the logout" => .Login
+        "logins with a new one" | "logins after the revoke" => .OwnLogins
         _ => {
             if label.starts_with("account + ") || label.starts_with("oauth ") {
                 .Types
@@ -97,6 +106,13 @@ priv fn compared_part(question: Question, plain: Node) -> Node {
             }
         }
         .TusPart => object([member("makes_a_file", .Bool(question.reply.header("putio-file-id").is_some()))])
+        // The app is the same on both sides, but each has its own words for it.
+        .LinkedApp => {
+            let app = body.field("app")
+            body.with("app", types_if_there(app, ["description", "has_icon", "name", "website"]))
+        }
+        .Login => types_if_there(body, ["token_id", "user_id"])
+        .OwnLogins => own_logins(body)
     }
     let part = plain.with("body", move left)
     if part_of(question.label) != Part.TusPart { return part }
@@ -149,6 +165,29 @@ priv fn own_events(body: Node) -> Node {
     }
     let left = body.with("events", .List(move own))
     left.types()
+}
+
+/// The account has other logins too. Of its own ones the place, the program and the last use are not compared.
+priv fn own_logins(body: Node) -> Node {
+    let .List(items) = body.field("clients") else { return body.clone() }
+    let own: Vec<Node> = []
+    for item in items {
+        let is_own = match item.field("client_name") { .Text(name) => name == OWN_LOGIN, _ => false }
+        // The login of the account token can have the same name.
+        if !is_own || item.field("active") is .Bool(true) { continue }
+        let .Object(members) = item else { continue }
+        let found: Vec<Member> = []
+        for one in members {
+            let value: Node = match one.name {
+                "ip_address" | "last_used_at" | "user_agent" => .Text("not compared")
+                "app_name" | "created_at" | "id" => one.value.types()
+                _ => one.value.clone()
+            }
+            found.push(member(one.name, move value))
+        }
+        own.push(object(move found))
+    }
+    body.with("clients", .List(move own))
 }
 
 priv fn with_restored_names(body: Node) -> Node {
