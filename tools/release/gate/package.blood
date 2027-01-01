@@ -2,5 +2,5 @@ Package {
     name: "release_gate"
     deps: []
     caps: []
-    test_caps: [.Env, .Fs, .Process, .Clock, .Random, .Stdio]
+    test_caps: [.Fs]
 }

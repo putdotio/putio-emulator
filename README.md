@@ -16,21 +16,13 @@ test a put.io client without an account or a network connection.
 
 ## Use it
 
-[Build Putilator locally](CONTRIBUTING.md#run-locally) and run `putilator start`.
-To putilate a test, point the client at the address it prints.
-
-The last published version is 0.12.0, and its name is still `putemu`. Wherever
-this page says `putilator`, use `putemu` with it: in commands, addresses, the
-token, the password and the reset key. Its error codes start with `PUTEMU`.
-
 ```bash
-brew install putdotio/tap/putemu
-putemu start
+brew install putdotio/tap/putilator
+putilator start
 ```
 
-Putilator targets Linux and Apple silicon Macs running macOS 26 or newer.
-For an older Apple silicon Mac, use the
-[putemu 0.12.0 archive](https://github.com/putdotio/homebrew-tap/releases/tag/putemu-v0.12.0).
+It runs on Linux and on Apple silicon Macs with macOS 26 or newer. You can also
+[build it yourself](CONTRIBUTING.md#run-locally).
 
 It prints a link to a video that plays in your browser. Point your client at
 `http://127.0.0.1:7888`. You can sign in with a device

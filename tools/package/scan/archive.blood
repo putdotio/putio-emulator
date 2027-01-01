@@ -19,7 +19,6 @@ pub const LINUX_ARM: System = System.LinuxArm64
 pub const LINUX_X64: System = System.LinuxX64
 
 pub const PROGRAM: str = "putilator"
-pub const ALIAS: str = "putemu"
 pub const LICENSE: str = "LICENSE"
 pub const LIBRARIES: str = "LIBRARY-LICENSES.txt"
 
@@ -28,7 +27,6 @@ const RULE: str = "=============================================================
 const BLOCK: u64 = 512
 const MAX_TAR: u64 = 268_435_456
 const REGULAR: u8 = '0'
-const SYMLINK: u8 = '2'
 const FOLDER: u8 = '5'
 
 struct LibraryFile {
@@ -92,7 +90,7 @@ priv fn scan_system(system: System) -> putilator_scan.System {
 }
 
 pub fn folder_of(system: System, version: str) -> str {
-    "putemu-$version-${system_name(system)}"
+    "putilator-$version-${system_name(system)}"
 }
 
 pub fn archive_of(system: System, version: str) -> str {
@@ -334,20 +332,13 @@ pub fn unpack(
 
 // The command.
 
-const USAGE: str = "Usage: archive.main <task>\n\n  licenses <system> [root]\n  unpack <system> <version> <folder> <destination> <root>\n  scan <name> <file>\n  check <version> <folder> [root]\n\n  <system>  linux-x64, linux-arm64 or macos-arm64\n  <root>    the checkout root (default: the package root or the current folder)"
+const USAGE: str = "Usage: archive.main <task>\n\n  licenses <system> [root]\n  unpack <system> <version> <folder> <destination> <root>\n  scan <name> <file>\n\n  <system>  linux-x64, linux-arm64 or macos-arm64\n  <root>    the checkout root (default: the package root or the current folder)"
 
 priv fn default_root() -> str needs { std.sys.Fs } fails { std.sys.IoError } {
     if std.sys.Fs.exists(std.path.join(".", "app/package.blood"))? { return "." }
     let up = "../../.."
     if std.sys.Fs.exists(std.path.join(up, "app/package.blood"))? { return up }
     up
-}
-
-priv fn check_all(root: str, version: str, folder: str) needs { std.sys.Fs } fails { Refused } {
-    let _ = parse_version(version)?
-    let _ = open_archive(root, MAC, version, folder)?
-    let _ = open_archive(root, LINUX_ARM, version, folder)?
-    let _ = open_archive(root, LINUX_X64, version, folder)?
 }
 
 priv fn dispatch(args: Vec<str>) -> str needs { std.sys.Fs } fails { Refused, std.sys.IoError } {
@@ -369,11 +360,6 @@ priv fn dispatch(args: Vec<str>) -> str needs { std.sys.Fs } fails { Refused, st
         check_bytes(args[1], content, false)?
         return ""
     }
-    if task == "check" {
-        let root = if args.len() == 4 { args[3].clone() } else { default_root()? }
-        check_all(root, args[1], args[2])?
-        return "The archives are fine\n"
-    }
     ""
 }
 
@@ -383,7 +369,6 @@ priv fn known(args: Vec<str>) -> bool {
     if task == "licenses" { return args.len() == 2 || args.len() == 3 }
     if task == "unpack" { return args.len() == 6 }
     if task == "scan" { return args.len() == 3 }
-    if task == "check" { return args.len() == 3 || args.len() == 4 }
     false
 }
 

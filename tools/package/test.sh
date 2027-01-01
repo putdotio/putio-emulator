@@ -162,7 +162,7 @@ BLOOD_MUSL_SYSROOT=$temp/broken refuses "libc.a for two machines" "not x86_64" p
 
 # The archive.
 echo program >"$temp/program"
-name=putemu-1.2.3-linux-x64
+name=putilator-1.2.3-linux-x64
 archive=$temp/out/$name.tar.gz
 : >"$FAKE_LOG"
 passes "a pack" pack linux-x64 1.2.3 "$temp/program" "$temp/out"
@@ -175,13 +175,12 @@ drwxr-xr-x root/root $name/
 -rw-r--r-- root/root $name/LIBRARY-LICENSES.txt
 -rw-r--r-- root/root $name/LICENSE
 -rwxr-xr-x root/root $name/putilator
-lrwxrwxrwx root/root $name/putemu -> putilator
 END
 sort "$temp/list" >"$temp/list.sorted"
 sort "$temp/expected" | cmp - "$temp/list.sorted" || fail "the archive holds something else"
 mkdir "$temp/open"
 tar -xzf "$archive" -C "$temp/open"
-cmp "$temp/program" "$temp/open/$name/putemu" || fail "putemu is not the program"
+cmp "$temp/program" "$temp/open/$name/putilator" || fail "the program differs"
 cmp "$root/LICENSE" "$temp/open/$name/LICENSE" || fail "the license differs"
 for part in '- Blood' 'A made-up license' 'A made-up Unicode license' 'A made-up notice' '- musl' 'Rich Felker'; do
     grep -qF -- "$part" "$temp/open/$name/LIBRARY-LICENSES.txt" || fail "the licenses miss $part"
@@ -199,8 +198,8 @@ cmp "$archive" "$temp/again/$name.tar.gz" || fail "two packs differ"
 : >"$FAKE_LOG"
 passes "a scan" scan linux-x64 1.2.3 "$archive"
 grep -qF -- "-- archive linux-x64 $name $archive $root/LICENSE " "$FAKE_LOG" || fail "a scan reads another file"
-cp "$archive" "$temp/putilator-1.2.3-linux-x64.tar.gz"
-refuses "the new name for an archive" "is not named" scan linux-x64 1.2.3 "$temp/putilator-1.2.3-linux-x64.tar.gz"
+cp "$archive" "$temp/other-1.2.3-linux-x64.tar.gz"
+refuses "another name for an archive" "is not named" scan linux-x64 1.2.3 "$temp/other-1.2.3-linux-x64.tar.gz"
 refuses "the name of another system" "is not named" scan linux-arm64 1.2.3 "$archive"
 for version in 1.2 01.2.3 1.2.3-rc.1 ../1.2.3 "1.2.3
 1.2.3"; do
@@ -218,9 +217,9 @@ refuses "no licenses" "has no license" pack linux-x64 1.2.4 "$temp/program" "$te
 echo 'Text of a library' >"$temp/licenses/library.txt"
 passes "more licenses" pack linux-x64 1.2.4 "$temp/program" "$temp/out" "$temp/licenses"
 : >"$FAKE_LOG"
-passes "a scan with more licenses" scan linux-x64 1.2.4 "$temp/out/putemu-1.2.4-linux-x64.tar.gz" "$temp/licenses"
-grep -qF -- " $temp/out/putemu-1.2.4-linux-x64.tar.gz " "$FAKE_LOG" || fail "a scan with licenses reads another file"
-tar -xOzf "$temp/out/putemu-1.2.4-linux-x64.tar.gz" putemu-1.2.4-linux-x64/LIBRARY-LICENSES.txt |
+passes "a scan with more licenses" scan linux-x64 1.2.4 "$temp/out/putilator-1.2.4-linux-x64.tar.gz" "$temp/licenses"
+grep -qF -- " $temp/out/putilator-1.2.4-linux-x64.tar.gz " "$FAKE_LOG" || fail "a scan with licenses reads another file"
+tar -xOzf "$temp/out/putilator-1.2.4-linux-x64.tar.gz" putilator-1.2.4-linux-x64/LIBRARY-LICENSES.txt |
     grep -qF 'Text of a library' || fail "the license of a library is missing"
 
 # The build.
@@ -314,7 +313,7 @@ FAKE_NO_SDK=1 refuses "a Mac without an SDK" "no macOS SDK" preflight macos-arm6
 BLOOD_MACOSX_SDK=$temp/sdk FAKE_NO_SDK=1 passes "a chosen SDK" preflight macos-arm64
 BLOOD_MACOSX_SDK=$temp/none refuses "a missing SDK" "the macOS SDK has no" preflight macos-arm64
 
-name=putemu-1.2.3-macos-arm64
+name=putilator-1.2.3-macos-arm64
 : >"$FAKE_LOG"
 BLOOD_CODESIGN=robin MACOSX_DEPLOYMENT_TARGET=15.0 passes "a build for macOS" \
     build macos-arm64 1.2.3 "$temp/project" app.main "$temp/built"

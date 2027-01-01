@@ -1,7 +1,0 @@
-Package {
-    name: "planner"
-    entry: "planner.main"
-    deps: []
-    caps: [.Env, .Fs, .Process, .Stdio]
-    test_caps: [.Env, .Fs, .Process, .Stdio]
-}

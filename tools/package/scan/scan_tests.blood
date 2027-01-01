@@ -1,6 +1,6 @@
 namespace putilator_scan
 
-const FOLDER_NAME: str = "putemu-1.2.3-linux-x64"
+const FOLDER_NAME: str = "putilator-1.2.3-linux-x64"
 const FINE: str = "Putio-Client-IP putio-file-id on the router.internal error http://127.0.0.1:7888 http://api.put.io/v2/docs"
 
 /// The parts of a made-up program that a test changes.
@@ -112,7 +112,6 @@ priv fn entries(program: Vec<u8>) -> Vec<Entry> {
         Entry { path: "${FOLDER_NAME}/", kind: '5', mode: "0000755" },
         Entry { path: "${FOLDER_NAME}/LIBRARY-LICENSES.txt", content: std.bytes.of_str("- musl\n") },
         Entry { path: "${FOLDER_NAME}/LICENSE", content: std.bytes.of_str("MIT License\n") },
-        Entry { path: "${FOLDER_NAME}/putemu", kind: '2', mode: "0000777", link: "putilator" },
         Entry { path: "${FOLDER_NAME}/putilator", mode: "0000755", content: program.clone() },
     ]
 }
@@ -262,7 +261,7 @@ test "stops an archive that holds something else" {
     twice.push(Entry { path: "${FOLDER_NAME}/LICENSE" })
     assert refused(twice).contains("twice")
 
-    for i in 0..5 {
+    for i in 0..4 {
         let less: Vec<Entry> = []
         let all = entries(program)
         for at in 0..all.len() {
@@ -280,22 +279,17 @@ test "stops a member with another kind, target, owner or mode" {
     assert refused(target).contains("another kind or target")
 
     let link = entries(program)
-    link[4].kind = '2'
-    link[4].link = "putemu"
-    link[4].content = []
+    link[3].kind = '2'
+    link[3].link = "/bin/sh"
+    link[3].content = []
     assert refused(link).contains("another kind or target")
-
-    let copy = entries(program)
-    copy[3].kind = '0'
-    copy[3].link = ""
-    assert refused(copy).contains("another kind or target")
 
     let owner = entries(program)
     owner[2].owner = "robin"
     assert refused(owner).contains("the user who packed it")
 
     let mode = entries(program)
-    mode[4].mode = "0004755"
+    mode[3].mode = "0004755"
     assert refused(mode).contains("other permissions")
 }
 

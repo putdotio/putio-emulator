@@ -83,8 +83,7 @@ select_version() {
     printf '%s\n' "$1" | grep -Eqx '(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}' ||
         die "$1 is not a version such as 1.2.3"
     version=$1
-    # Clients download it by this name.
-    name=putemu-$version-$system
+    name=putilator-$version-$system
 }
 
 check_blood() {
@@ -239,7 +238,7 @@ write_tar() {
     fi
     # The tar of macOS sorts nothing, sets no time and would add the attributes of macOS.
     stamp=$(date -u -r "$epoch" +%Y%m%d%H%M.%S)
-    set -- "$name/LIBRARY-LICENSES.txt" "$name/LICENSE" "$name/putemu" "$name/putilator"
+    set -- "$name/LIBRARY-LICENSES.txt" "$name/LICENSE" "$name/putilator"
     (
         cd -- "$work"
         TZ=UTC0 touch -h -t "$stamp" "$@" "$name"
@@ -266,8 +265,6 @@ pack() {
     content=$work/$name
     mkdir "$content"
     cp -- "$program" "$content/putilator"
-    # One program. It answers to its old name too.
-    ln -s putilator "$content/putemu"
     cp -- "$root/LICENSE" "$content/LICENSE"
     cp -- "$work/LIBRARY-LICENSES.txt" "$content/LIBRARY-LICENSES.txt"
     chmod 755 "$content" "$content/putilator"

@@ -88,41 +88,29 @@ a fake transport, and the emulator itself always runs offline.
 
 ## Releases
 
-Automatic releases are paused. The
-title of the pull request decides the version and becomes a line of the public
-notes, so write it for a stranger:
+Each push to `main` runs the [release workflow](.github/workflows/release.yml).
+[Wax](https://github.com/uinaf/wax) reads the titles of the merged pull requests
+since the last release. They decide the version and become the public notes, so
+write each one for a stranger:
 
 | Title | Release |
 | --- | --- |
 | `feat: ...` | A new second number |
-| `fix: ...` | A new third number |
+| `fix: ...` or `perf: ...` | A new third number |
 | A `!` after any type, such as `feat!: ...` | Breaking: a new second number before 1.0.0, a new first number after it |
-| Every other type, or the scope `deps` | None |
+| Every other type | None |
 
 Work on tools, tests and CI uses another type. Give a revert of a released
-change a `fix:` title. Numbers such as `(#12)` are cut. A title with a link, a
-mention or the name of a put.io repository that is not public stays out of the
-notes, and still counts for the version.
+change a `fix:` title.
 
-To rehearse a release without publishing, run the
-[workflow](.github/workflows/release.yml) on your branch:
+The workflow builds the archives, signs them, publishes a release here and then
+updates the [formula](https://github.com/putdotio/homebrew-tap/blob/main/Formula/putio-emulator.rb).
+It uses no stored key. [`wax.json`](wax.json) names the files, and the
+[put.io grants](https://github.com/putdotio/.github/blob/main/release/authority.json)
+allow the release. Published files and tags never change.
 
-```sh
-gh workflow run release.yml --ref <branch>
-```
-
-The repository variable `PUTEMU_RELEASES` turns releases on with `on`. A run
-that stopped halfway continues when you run its failed jobs again.
-
-To take a bad version back:
-
-1. Set `PUTEMU_RELEASES` to `off`.
-2. Put the formula of the version before back in the tap. Without one, delete
-   the formula.
-3. Merge the fix and run the workflow on `main`. Its `plan` job must print a new
-   version. Without one, the next release run puts the bad formula back. A
-    change of tooling alone makes no version.
-4. Set the variable to `on` and run the workflow again.
+If a run stops halfway, read [how to recover it](https://github.com/uinaf/wax/blob/main/docs/recovery.md)
+before you run anything again. To take a bad version back, merge a `fix:`.
 
 ## The npm package
 

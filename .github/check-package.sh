@@ -11,7 +11,7 @@ case $system in
   linux-*) cp tools/release/licenses/extra/libgcc.txt "$work/licenses/" ;;
 esac
 tools/package/package.sh build "$system" "$version" app putilator.main out "$work/licenses"
-name="putemu-$version-$system"
+name="putilator-$version-$system"
 tar -xzf "out/$name.tar.gz" -C "$work"
 dir="$work/$name"
 test "$("$dir/putilator" --version)" = "putilator $version"
