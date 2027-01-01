@@ -452,21 +452,6 @@ priv fn wire_conn_continued(
     }
 }
 
-/// True when a reply byte or a close has arrived within `timeout_ns`.
-priv fn wire_conn_has_bytes(
-    mut conn: WireConn,
-    timeout_ns: u64,
-) -> bool needs { std.sys.Net, std.sys.Clock } fails { Failed } {
-    if conn.buffer.len() > 0 || conn.eof { return true }
-    let end = std.sys.Clock.now() + timeout_ns
-    while std.sys.Clock.now() < end {
-        let remain = end - std.sys.Clock.now()
-        let _ = wire_fill(mut conn, std.num.min(remain, WIRE_SLICE_NS))?
-        if conn.buffer.len() > 0 || conn.eof { return true }
-    }
-    false
-}
-
 priv fn wire_send_all_blocking(fd: std.os.Fd, bytes: [u8]) needs { std.sys.Net } {
     let tx = std.bytes.Bytes.new()
     tx.push_bytes(bytes)
@@ -485,69 +470,62 @@ priv fn wire_send_all_blocking(fd: std.os.Fd, bytes: [u8]) needs { std.sys.Net }
     }
 }
 
+struct WireHeard {
+    conn: WireConn
+    server: std.os.Fd
+}
+
+/// Connects to a server of its own that has sent `text`.
+priv fn wire_hear(text: str, stays_open: bool) -> WireHeard
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let listener = try {
+        std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
+    } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "cannot listen: $kind" },
+    }
+    defer std.sys.Net.close_quiet(move listener)
+    let port = try {
+        std.sys.Net.local_port(listener)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "cannot read the listen port: $kind" },
+    }
+    let conn = wire_connect(port, 10)?
+    let server = try {
+        std.sys.Net.accept(listener)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            wire_conn_close(move conn)
+            fail Failed { message: "cannot accept the test connection: $kind" }
+        },
+    }
+    if !text.is_empty() {
+        let bytes = std.bytes.of_str(text)
+        wire_send_all_blocking(server, bytes.view_of())
+    }
+    if !stays_open {
+        let _ = try {
+            std.sys.Net.shutdown_write(server)?
+            true
+        } catch {
+            std.sys.IoError { .. } => false,
+        }
+    }
+    WireHeard { conn, server }
+}
+
 priv fn wire_hear_reply(
     text: str,
     stays_open: bool,
     method: str,
     timeout_ns: u64,
 ) -> Result<Reply, Failed> needs { std.sys.Net, std.sys.Clock } {
-    let listener = try {
-        std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
-    } catch {
-        std.sys.IoError { kind, .. } => return .Err(Failed { message: "cannot listen: $kind" }),
-    }
-    let port = try {
-        std.sys.Net.local_port(listener)?
-    } catch {
-        std.sys.IoError { kind, .. } => {
-            std.sys.Net.close_quiet(move listener)
-            return .Err(Failed { message: "cannot read the listen port: $kind" })
-        },
-    }
-    let conn: Result<WireConn, Failed> = try {
-        .Ok(wire_connect(port, 10)?)
-    } catch {
-        Failed { message } => .Err(Failed { message }),
-    }
-    let conn = match conn {
-        .Ok(found) => found,
-        .Err(Failed { message }) => {
-            std.sys.Net.close_quiet(move listener)
-            return .Err(Failed { message: message.clone() })
-        },
-    }
-    let server: Result<std.os.Fd, Failed> = try {
-        .Ok(std.sys.Net.accept(listener)?)
-    } catch {
-        std.sys.IoError { kind, .. } => .Err(Failed { message: "cannot accept the test connection: $kind" }),
-    }
-    std.sys.Net.close_quiet(move listener)
-    let server_fd = match server {
-        .Ok(fd) => fd,
-        .Err(Failed { message }) => {
-            wire_conn_close(move conn)
-            return .Err(Failed { message: message.clone() })
-        },
-    }
-    if !text.is_empty() {
-        let bytes = std.bytes.of_str(text)
-        wire_send_all_blocking(server_fd, bytes.view_of())
-    }
-    if !stays_open {
-        let _ = try {
-            std.sys.Net.shutdown_write(server_fd)?
-            true
-        } catch {
-            std.sys.IoError { .. } => false,
-        }
-    }
-    let outcome: Result<Reply, Failed> = try {
+    try {
+        let WireHeard { conn, server } = wire_hear(text, stays_open)?
+        defer std.sys.Net.close_quiet(move server)
         .Ok(wire_conn_reply(move conn, method, timeout_ns)?)
     } catch {
         Failed { message } => .Err(Failed { message }),
     }
-    std.sys.Net.close_quiet(move server_fd)
-    outcome
 }
 
 priv fn wire_hear_rest(
@@ -555,63 +533,13 @@ priv fn wire_hear_rest(
     stays_open: bool,
     timeout_ns: u64,
 ) -> Result<std.bytes.Bytes, Failed> needs { std.sys.Net, std.sys.Clock } {
-    let listener = try {
-        std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
-    } catch {
-        std.sys.IoError { kind, .. } => return .Err(Failed { message: "cannot listen: $kind" }),
-    }
-    let port = try {
-        std.sys.Net.local_port(listener)?
-    } catch {
-        std.sys.IoError { kind, .. } => {
-            std.sys.Net.close_quiet(move listener)
-            return .Err(Failed { message: "cannot read the listen port: $kind" })
-        },
-    }
-    let conn: Result<WireConn, Failed> = try {
-        .Ok(wire_connect(port, 10)?)
-    } catch {
-        Failed { message } => .Err(Failed { message }),
-    }
-    let conn = match conn {
-        .Ok(found) => found,
-        .Err(Failed { message }) => {
-            std.sys.Net.close_quiet(move listener)
-            return .Err(Failed { message: message.clone() })
-        },
-    }
-    let server: Result<std.os.Fd, Failed> = try {
-        .Ok(std.sys.Net.accept(listener)?)
-    } catch {
-        std.sys.IoError { kind, .. } => .Err(Failed { message: "cannot accept the test connection: $kind" }),
-    }
-    std.sys.Net.close_quiet(move listener)
-    let server_fd = match server {
-        .Ok(fd) => fd,
-        .Err(Failed { message }) => {
-            wire_conn_close(move conn)
-            return .Err(Failed { message: message.clone() })
-        },
-    }
-    if !text.is_empty() {
-        let bytes = std.bytes.of_str(text)
-        wire_send_all_blocking(server_fd, bytes.view_of())
-    }
-    if !stays_open {
-        let _ = try {
-            std.sys.Net.shutdown_write(server_fd)?
-            true
-        } catch {
-            std.sys.IoError { .. } => false,
-        }
-    }
-    let outcome: Result<std.bytes.Bytes, Failed> = try {
+    try {
+        let WireHeard { conn, server } = wire_hear(text, stays_open)?
+        defer std.sys.Net.close_quiet(move server)
         .Ok(wire_conn_rest(move conn, timeout_ns)?)
     } catch {
         Failed { message } => .Err(Failed { message }),
     }
-    std.sys.Net.close_quiet(move server_fd)
-    outcome
 }
 
 priv fn wire_hear_continued(
@@ -619,65 +547,15 @@ priv fn wire_hear_continued(
     stays_open: bool,
     timeout_ns: u64,
 ) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
-    let listener = try {
-        std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})?
-    } catch {
-        std.sys.IoError { kind, .. } => return .Err(Failed { message: "cannot listen: $kind" }),
-    }
-    let port = try {
-        std.sys.Net.local_port(listener)?
-    } catch {
-        std.sys.IoError { kind, .. } => {
-            std.sys.Net.close_quiet(move listener)
-            return .Err(Failed { message: "cannot read the listen port: $kind" })
-        },
-    }
-    let conn: Result<WireConn, Failed> = try {
-        .Ok(wire_connect(port, 10)?)
-    } catch {
-        Failed { message } => .Err(Failed { message }),
-    }
-    let conn = match conn {
-        .Ok(found) => found,
-        .Err(Failed { message }) => {
-            std.sys.Net.close_quiet(move listener)
-            return .Err(Failed { message: message.clone() })
-        },
-    }
-    let server: Result<std.os.Fd, Failed> = try {
-        .Ok(std.sys.Net.accept(listener)?)
-    } catch {
-        std.sys.IoError { kind, .. } => .Err(Failed { message: "cannot accept the test connection: $kind" }),
-    }
-    std.sys.Net.close_quiet(move listener)
-    let server_fd = match server {
-        .Ok(fd) => fd,
-        .Err(Failed { message }) => {
-            wire_conn_close(move conn)
-            return .Err(Failed { message: message.clone() })
-        },
-    }
-    if !text.is_empty() {
-        let bytes = std.bytes.of_str(text)
-        wire_send_all_blocking(server_fd, bytes.view_of())
-    }
-    if !stays_open {
-        let _ = try {
-            std.sys.Net.shutdown_write(server_fd)?
-            true
-        } catch {
-            std.sys.IoError { .. } => false,
-        }
-    }
-    let outcome: Result<(), Failed> = try {
+    try {
+        let WireHeard { conn, server } = wire_hear(text, stays_open)?
+        defer std.sys.Net.close_quiet(move server)
+        defer wire_conn_close(move conn)
         wire_conn_continued(mut conn, timeout_ns)?
         .Ok(())
     } catch {
         Failed { message } => .Err(Failed { message }),
     }
-    wire_conn_close(move conn)
-    std.sys.Net.close_quiet(move server_fd)
-    outcome
 }
 
 /// Sends the head of a request and leaves the connection open.

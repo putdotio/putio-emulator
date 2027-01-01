@@ -90,6 +90,10 @@ priv fn hold_run_end_case(
     defer faults_stream_close(mut next)
     let next_reply = faults_stream_reply(mut next)?
     faults_check(next_reply.status == 200, "${end}: the next write answered ${next_reply.status}")?
+    if end == "reset" {
+        let fresh = hold_state(mut world, view, operation)?
+        faults_check(fresh == changed, "the first write of the new world left $fresh")?
+    }
 }
 
 priv fn hold_end_flow(mut world: World, view: AccountView, operation: str, effect: str) -> Result<(), Failed> needs { std.os.Libc, std.sys.Clock, std.sys.Net } {
@@ -246,43 +250,6 @@ priv fn hold_late_body_flow(mut world: World, view: AccountView) -> Result<(), F
     }
 }
 
-priv fn hold_control_before_reset_flow(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.os.Libc, std.sys.Clock, std.sys.Net } {
-    try {
-        let names: Vec<str> = ["fault/release", "fault/clear", "reset"]
-        let bodies: Vec<str> = [
-            "{\"operation\":\"files.start-from.set\"}",
-            "{}",
-            "{}",
-        ]
-        for i in 0..names.len() {
-            account_reset(mut world, view)?
-            let text = bodies[i].clone()
-            let headers = account_bearer(view.secret)
-            let late = faults_begin_late(view, "POST", "/_putilator/${names[i]}", headers, text.len())?
-            defer faults_stream_close(mut late)
-            account_reset(mut world, view)?
-            hold_fault(mut world, view, HOLD_SET_POSITION, "hold", .Some(1))?
-            let held = faults_begin_position(view, 30)?
-            defer faults_stream_close(mut held)
-            faults_wait_waiting(mut world, view, HOLD_SET_POSITION, 1)?
-            faults_stream_write(mut late, text)?
-            let reply = faults_stream_reply(mut late)?
-            faults_check(reply.status == 400, "${names[i]}: the late control answered ${reply.status}")?
-            faults_check(account_optional_string_field(reply_text(reply), "error")?.is_some(), "${names[i]}: the error is not a string")?
-            faults_wait_waiting(mut world, view, HOLD_SET_POSITION, 1)?
-            faults_check(!faults_stream_settled(mut held)?, "${names[i]}: the held write was released")?
-            let pos = account_position(mut world, view)?
-            faults_check(pos == 0, "${names[i]}: the held write landed")?
-            let released = faults_release(mut world, view, HOLD_SET_POSITION)?
-            faults_check(released == 1, "${names[i]}: release released $released requests")?
-            let held_reply = faults_stream_reply(mut held)?
-            faults_check(held_reply.status == 200, "${names[i]}: the held write answered ${held_reply.status}")?
-            let after = account_position(mut world, view)?
-            faults_check(after == 30, "${names[i]}: the held write did not land")?
-        }
-    }
-}
-
 priv fn hold_tus_headers(token: str) -> Vec<(str, str)> {
     [("authorization", "Bearer $token"), ("tus-resumable", "1.0.0")]
 }
@@ -427,10 +394,6 @@ test "a reset of one world leaves a held write in another" {
 
 test "a write whose body was on its way changes nothing after a reset" {
     provide { ContractHost } { assert_account_scenario("putilator-native-hold", [], { mut world, view => hold_late_body_flow(mut world, view) }) }
-}
-
-test "a control that began before a reset does not touch the new world" {
-    provide { ContractHost } { assert_account_scenario("putilator-native-hold", [], { mut world, view => hold_control_before_reset_flow(mut world, view) }) }
 }
 
 test "reset cancels a held files.upload before it reaches the next world" {

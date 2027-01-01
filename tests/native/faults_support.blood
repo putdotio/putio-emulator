@@ -235,20 +235,10 @@ pub fn faults_stream_exact(mut stream: FaultsStream, length: u64) -> std.bytes.B
     }
 }
 
-priv fn faults_find_header_end(data: [u8]) -> Option<u64> {
-    if data.len() < 4 { return .None }
-    for i in 0..(data.len() - 3) {
-        if data[i] == '\r' && data[i + 1] == '\n' && data[i + 2] == '\r' && data[i + 3] == '\n' {
-            return .Some(i)
-        }
-    }
-    .None
-}
-
 pub fn faults_stream_head(mut stream: FaultsStream) -> str
     needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { Failed } {
     loop {
-        if faults_find_header_end(stream.buffer.view_of()) is .Some(end) {
+        if find_header_end(stream.buffer.view_of()) is .Some(end) {
             let taken = faults_stream_take(mut stream, end + 4)
             return std.text.from_utf8_lossy(taken.view_of())
         }
@@ -302,7 +292,7 @@ pub fn faults_stream_body_received(mut stream: FaultsStream, minimum: u64) -> bo
     let end = std.sys.Clock.now() + DEADLINE_NS
     loop {
         let raw = stream.buffer.view_of()
-        if faults_find_header_end(raw) is .Some(header) {
+        if find_header_end(raw) is .Some(header) {
             if raw.len() - (header + 4) >= minimum { return true }
         }
         if stream.ended || stream.error_code != 0 { return false }
@@ -311,31 +301,6 @@ pub fn faults_stream_body_received(mut stream: FaultsStream, minimum: u64) -> bo
         }
         let _ = faults_stream_wait_event(mut stream, 10_000_000)?
     }
-}
-
-pub fn faults_parse_reply(method: str, data: std.bytes.Bytes) -> Reply fails { Failed } {
-    let raw = data.view_of()
-    let header_end = faults_find_header_end(raw) ?? { fail Failed { message: "the emulator sent no whole reply header" } }
-    let head = std.text.from_utf8_lossy(raw[0..header_end])
-    let lines = head.split("\r\n")
-    if lines.len() == 0 { fail Failed { message: "the reply has no status line" } }
-    let status_parts = lines[0].split(" ")
-    if status_parts.len() < 2 { fail Failed { message: "the reply has no status code" } }
-    let status = std.num.parse_u64(status_parts[1]) ?? { fail Failed { message: "the reply status is malformed" } }
-    let headers: Map<str, str> = Map.new()
-    for i in 1..lines.len() {
-        let line = lines[i]
-        if line.is_empty() { continue }
-        let colon = line.find(":") ?? { fail Failed { message: "the reply has a header without a colon" } }
-        let name = std.text.ascii_lower_str(line[0..colon].clone())
-        let value = line[colon + 1..line.len()].trim()
-        headers.insert(move name, move value)
-    }
-    let body = std.bytes.Bytes.new()
-    body.push_bytes(raw[header_end + 4..raw.len()])
-    let reply = Reply { status, headers, body }
-    check_length(method, reply)?
-    reply
 }
 
 pub fn faults_stream_reply(mut stream: FaultsStream) -> Reply
@@ -350,7 +315,7 @@ pub fn faults_stream_reply(mut stream: FaultsStream) -> Reply
     }
     faults_stream_close(mut stream)
     match outcome {
-        .Ok(bytes) => faults_parse_reply(stream.method, bytes)?,
+        .Ok(bytes) => parse_reply(stream.method, bytes)?,
         .Err(Failed { message }) => fail Failed { message },
     }
 }
@@ -386,9 +351,9 @@ pub fn faults_begin_late(
     if length > 0 && !has_type { head.push_str("Content-Type: application/json\r\n") }
     head.push_str("Content-Length: $length\r\nExpect: 100-continue\r\n\r\n")
     let stream = faults_stream_open_raw(view, std.text.from_utf8_lossy(head.view_of()))?
+    errdefer faults_stream_close(mut stream)
     let continue_bytes = faults_stream_exact(mut stream, FAULTS_CONTINUE.len())?
     if !std.bytes.eq(continue_bytes.view_of(), std.bytes.of_str(FAULTS_CONTINUE).view_of()) {
-        faults_stream_close(mut stream)
         fail Failed { message: "the emulator did not send 100 Continue" }
     }
     stream
@@ -398,9 +363,9 @@ pub fn faults_begin_control(view: AccountView, name: str, length: u64, method: s
     needs { std.os.Libc, std.sys.Net, std.sys.Clock } fails { Failed } {
     let request = "${method} /_putilator/$name HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer ${view.secret}\r\nContent-Type: application/json\r\nContent-Length: $length\r\nExpect: 100-continue\r\nConnection: close\r\n\r\n"
     let stream = faults_stream_open_raw(view, request)?
+    errdefer faults_stream_close(mut stream)
     let continue_bytes = faults_stream_exact(mut stream, FAULTS_CONTINUE.len())?
     if !std.bytes.eq(continue_bytes.view_of(), std.bytes.of_str(FAULTS_CONTINUE).view_of()) {
-        faults_stream_close(mut stream)
         fail Failed { message: "the emulator did not send 100 Continue" }
     }
     stream
@@ -469,7 +434,10 @@ pub fn faults_find_fault(mut world: World, view: AccountView, operation: str) ->
 
 pub fn faults_fault_state(mut world: World, view: AccountView, operation: str) -> FaultsState
     needs { std.sys.Net, std.sys.Clock } fails { Failed } {
-    let item = faults_find_fault(mut world, view, operation)?
+    faults_state_of(faults_find_fault(mut world, view, operation)?)?
+}
+
+pub fn faults_state_of(item: std.json.Value) -> FaultsState fails { Failed } {
     FaultsState {
         acted: account_u64(account_field(item, "acted")?)?,
         waiting: account_u64(account_field(item, "waiting")?)?,
@@ -617,11 +585,6 @@ pub fn faults_log_unknown_options(entry: std.json.Value) -> Vec<str> fails { Fai
     let out: Vec<str> = []
     for i in 0..items.len() { out.push(account_string(account_index(items, i)?)?) }
     out
-}
-
-pub fn faults_log_operation_count(mut world: World, view: AccountView, operation: str) -> u64
-    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
-    faults_log_entry_count(mut world, view, operation)?
 }
 
 pub fn faults_status_of(mut world: World, view: AccountView, path: str) -> u64

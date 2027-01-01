@@ -251,10 +251,6 @@ pub fn tear_draw_example_more(mut choices: TearChoices) -> Vec<str> {
     tear_list_draw(tear_steps_list(true), mut choices)
 }
 
-pub fn tear_draw_orders(mut choices: TearChoices) -> Vec<str> {
-    tear_list_draw(tear_steps_list(false), mut choices)
-}
-
 // Replay tokens
 
 pub struct TearOwner {
@@ -954,7 +950,6 @@ pub struct TearSettings {
 pub struct TearProperty {
     pub name: str
     pub file: str
-    pub identity_file: str
     pub cover: Vec<(str, u64)> = []
     pub parallel: u64 = 1
 }
@@ -1262,7 +1257,7 @@ pub fn tear_check_property(
     settings: TearSettings,
     say: str -> (),
 ) -> Result<TearReport, TearPropertyError> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
-    let owner = TearOwner { name: prop.name.clone(), file: prop.identity_file.clone() }
+    let owner = TearOwner { name: prop.name.clone(), file: prop.file.clone() }
     let recorded_at = tear_recorded_at()
     if settings.replay is .Some(replay_view) {
         let token = replay_view.clone()

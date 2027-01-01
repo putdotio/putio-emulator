@@ -1,36 +1,21 @@
 namespace putilator_native
 
-priv fn why_not_whole(method: str, text: str) -> Vec<str> {
+priv fn why_not_whole(method: str, text: str) -> str {
     let bytes = std.bytes.Bytes.new()
     bytes.push_str(text)
-    let first = try {
+    try {
         let _ = parse_reply(method, bytes)?
         ""
     } catch {
         Failed { message } => message.clone(),
     }
-    let second = try {
-        let _ = faults_parse_reply(method, bytes)?
-        ""
-    } catch {
-        Failed { message } => message.clone(),
-    }
-    let third = match cli_parse_reply(method, bytes) {
-        .Ok(_) => "",
-        .Err(Failed { message }) => message.clone(),
-    }
-    let fourth = match tear_parse_reply(method, bytes) {
-        .Ok(_) => "",
-        .Err(Failed { message }) => message.clone(),
-    }
-    [first, second, third, fourth]
 }
 
-test "every reply parser refuses a body that is not as long as the reply says" {
+test "a body that is not as long as the reply says is refused" {
     let head = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n"
-    for why in why_not_whole("GET", "${head}Tid") { assert why == "the length of the reply is 3, not 4" }
-    for why in why_not_whole("GET", "${head}Tides") { assert why == "the length of the reply is 5, not 4" }
-    for why in why_not_whole("GET", "${head}Tide") { assert why == "" }
-    for why in why_not_whole("HEAD", head) { assert why == "" }
-    for why in why_not_whole("GET", "HTTP/1.1 204 No Content\r\n\r\n") { assert why == "" }
+    assert why_not_whole("GET", "${head}Tid") == "the length of the reply is 3, not 4"
+    assert why_not_whole("GET", "${head}Tides") == "the length of the reply is 5, not 4"
+    assert why_not_whole("GET", "${head}Tide") == ""
+    assert why_not_whole("HEAD", head) == ""
+    assert why_not_whole("GET", "HTTP/1.1 204 No Content\r\n\r\n") == ""
 }

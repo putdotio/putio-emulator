@@ -17,7 +17,7 @@ pub struct UpdatesClient {
     chunk_left: u64 = 0
 }
 
-pub fn updates_at(account: TearAccount, time: str) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+pub fn updates_at(account: AccountView, time: str) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
     let body = "{\"now\":\"2030-01-01T${time}Z\"}"
     let _ = tear_control(account, "POST", "clock", body)?
     .Ok(())
@@ -180,7 +180,7 @@ pub fn updates_client_leave(mut client: UpdatesClient) needs { std.os.Libc, std.
     tear_wire_leave(mut client.wire)
 }
 
-pub fn updates_client_open(world: TearAccount, session: str) -> Result<UpdatesClient, Failed> needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
+pub fn updates_client_open(world: AccountView, session: str) -> Result<UpdatesClient, Failed> needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     let session_path = "/socket/sockjs/000/$session"
     let path = "$session_path/xhr_streaming?t=1"
     let bytes = tear_http_request_bytes(world, "POST", path, [], [])
@@ -226,7 +226,7 @@ pub fn updates_client_open(world: TearAccount, session: str) -> Result<UpdatesCl
 }
 
 pub fn updates_client_send(
-    world: TearAccount,
+    world: AccountView,
     mut client: UpdatesClient,
     messages: Vec<str>,
 ) -> Result<u64, Failed> needs { std.sys.Net, std.sys.Clock } {
@@ -239,7 +239,7 @@ pub fn updates_client_send(
 }
 
 pub fn updates_client_send_one(
-    world: TearAccount,
+    world: AccountView,
     mut client: UpdatesClient,
     message: str,
 ) -> Result<u64, Failed> needs { std.sys.Net, std.sys.Clock } {
@@ -247,7 +247,7 @@ pub fn updates_client_send_one(
     updates_client_send(world, mut client, messages)
 }
 
-pub fn updates_client_signed_in(world: TearAccount, session: str) -> Result<UpdatesClient, Failed> needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
+pub fn updates_client_signed_in(world: AccountView, session: str) -> Result<UpdatesClient, Failed> needs { std.os.Libc, std.sys.Net, std.sys.Clock } {
     let client = match updates_client_open(world, session) {
         .Ok(value) => value,
         .Err(err) => return .Err(err),
@@ -302,8 +302,4 @@ pub fn updates_client_wait_for(mut client: UpdatesClient, name: str) -> Result<s
         }
     }
     .Err(Failed { message: "no $name" })
-}
-
-pub fn updates_fault_first(account: TearAccount) -> Result<FaultState, Failed> needs { std.sys.Net, std.sys.Clock } {
-    tear_faults_first(account)
 }

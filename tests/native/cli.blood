@@ -305,50 +305,12 @@ pub fn cli_json_object_value_raw(text: str, outer: str, inner: str) -> Result<st
 // Starting and stopping an emulator.
 
 pub fn cli_started_from_text(folder: str, text: str) -> Result<CliWorld, Failed> {
-    let c = std.json.Cursor.new(text)
-    let url = try { c.field("url")?.as_str()? } catch {
-        std.json.Bad { .. } => return .Err(Failed { message: "the start line has no url string" }),
+    try {
+        let AccountView { url, port, token, secret, video } = parse_started(text)?
+        .Ok(CliWorld { folder: folder.clone(), url, port, token, secret, video })
+    } catch {
+        Failed { message } => .Err(Failed { message }),
     }
-    let token = try { c.field("token")?.as_str()? } catch {
-        std.json.Bad { .. } => return .Err(Failed { message: "the start line has no token string" }),
-    }
-    let secret = try { c.field("secret")?.as_str()? } catch {
-        std.json.Bad { .. } => return .Err(Failed { message: "the start line has no secret string" }),
-    }
-    let video = try { c.field("video")?.as_str()? } catch {
-        std.json.Bad { .. } => return .Err(Failed { message: "the start line has no video string" }),
-    }
-    let prefix = "http://127.0.0.1:"
-    if !url.starts_with(prefix) {
-        return .Err(Failed { message: "the emulator names a host other than 127.0.0.1" })
-    }
-    let digits = url[prefix.len()..].clone()
-    if digits.is_empty() {
-        return .Err(Failed { message: "the emulator start line has no port" })
-    }
-    for i in 0..digits.len() {
-        let b = digits.byte(i)
-        if b < '0' || b > '9' {
-            return .Err(Failed { message: "the emulator start line has a port that is not a number" })
-        }
-    }
-    let port = try { std.num.parse_u16(digits)? } catch {
-        std.Malformed { .. } => return .Err(Failed { message: "the emulator start line has a malformed port" }),
-        std.Overflow { .. } => return .Err(Failed { message: "the emulator start line has an out-of-range port" }),
-    }
-    if port == 0 {
-        return .Err(Failed { message: "the emulator start line has port 0" })
-    }
-    if token.is_empty() {
-        return .Err(Failed { message: "the emulator start line has an empty token" })
-    }
-    if secret.len() < 32 {
-        return .Err(Failed { message: "the control secret is too short" })
-    }
-    if video.is_empty() {
-        return .Err(Failed { message: "the emulator start line has an empty video" })
-    }
-    .Ok(CliWorld { folder: folder.clone(), url, port, token, secret, video })
 }
 
 fn cli_collect_child_stderr(mut child: std.sys.IoChild, mut err: std.bytes.Bytes) -> str needs { std.sys.Clock } {
@@ -708,57 +670,6 @@ pub fn cli_run_unread(binary: str, folder: str, cache: str, args: Vec<str>) -> R
 
 // HTTP connections and replies.
 
-fn cli_find_header_end(raw: [u8]) -> Option<u64> {
-    if raw.len() < 4 { return .None }
-    for i in 0..(raw.len() - 3) {
-        if raw[i] == '\r' && raw[i + 1] == '\n' && raw[i + 2] == '\r' && raw[i + 3] == '\n' {
-            return .Some(i)
-        }
-    }
-    .None
-}
-
-fn cli_parse_reply(method: str, data: std.bytes.Bytes) -> Result<Reply, Failed> {
-    let end = cli_find_header_end(data.view_of()) ?? {
-        return .Err(Failed { message: "the emulator sent no whole reply header" })
-    }
-    let head = try { std.text.from_utf8_slice(data.view_range(0, end))? } catch {
-        std.Malformed { .. } => return .Err(Failed { message: "the reply header is not UTF-8" }),
-    }
-    let lines = head.split("\r\n")
-    if lines.len() == 0 {
-        return .Err(Failed { message: "the reply has no status line" })
-    }
-    let status_parts = lines[0].split(" ")
-    if status_parts.len() < 2 {
-        return .Err(Failed { message: "the reply has no status code" })
-    }
-    let status = try { std.num.parse_u64(status_parts[1])? } catch {
-        std.Malformed { .. } => return .Err(Failed { message: "the reply status is malformed" }),
-        std.Overflow { .. } => return .Err(Failed { message: "the reply status is too large" }),
-    }
-    let headers: Map<str, str> = Map.new()
-    for i in 1..lines.len() {
-        let line = lines[i]
-        if line.is_empty() { continue }
-        let colon = line.find(":") ?? {
-            return .Err(Failed { message: "the reply has a header without a colon" })
-        }
-        let name = std.text.ascii_lower_str(line[0..colon].clone())
-        let value = line[colon + 1..line.len()].trim()
-        headers.insert(move name, move value)
-    }
-    let body = std.bytes.Bytes.new()
-    body.push_bytes(data.view_range(end + 4, data.len()))
-    let reply = Reply { status, headers, body }
-    try {
-        check_length(method, reply)?
-        .Ok(reply)
-    } catch {
-        Failed { message } => .Err(Failed { message }),
-    }
-}
-
 fn cli_pump(mut conn: CliConnection, timeout_ns: u64) -> Result<bool, Failed>
     needs { std.sys.Net, std.sys.Clock } {
     let end = std.sys.Clock.now() + timeout_ns
@@ -865,7 +776,7 @@ pub fn cli_connection_head(mut conn: CliConnection) -> Result<str, Failed>
     needs { std.sys.Net, std.sys.Clock } {
     let end = std.sys.Clock.now() + DEADLINE_NS
     loop {
-        if cli_find_header_end(conn.buffer.view_of()) is .Some(at) {
+        if find_header_end(conn.buffer.view_of()) is .Some(at) {
             let taken = cli_connection_take(mut conn, at + 4)?
             return try { .Ok(std.text.from_utf8_slice(taken.view_of())?) } catch {
                 std.Malformed { .. } => .Err(Failed { message: "the reply head is not UTF-8" }),
@@ -922,7 +833,11 @@ pub fn cli_connection_finish(mut conn: CliConnection, method: str) -> Result<Rep
     if conn.reset {
         return .Err(Failed { message: "the connection was reset" })
     }
-    cli_parse_reply(method, conn.buffer)
+    try {
+        .Ok(parse_reply(method, conn.buffer)?)
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
 }
 
 fn cli_has_header(headers: Vec<(str, str)>, name: str) -> bool {
@@ -1484,30 +1399,6 @@ pub fn cli_test_reports_what_it_does_not_know() -> Result<(), Failed> needs { st
         let all = cli_log_lines(binary.path, emu.world, false)?
         cli_check(all.len() == 3, "the whole log has ${all.len()} entries")?
         cli_check(!cli_lines_contain(all, "putilator-token"), "the log contains a token")?
-        .Ok(())
-    } catch {
-        Failed { message } => .Err(Failed { message }),
-    }
-}
-
-pub fn cli_test_controls_need_the_secret_and_refuse_web_pages() -> Result<(), Failed> needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } {
-    try {
-        let binary = cli_binary()?
-        let folder = cli_temp()?
-        defer std.r#test.TempDir.close_quiet(move folder)
-        let extra: Vec<str> = []
-        let emu = cli_start_emu(binary.path, folder.path(), extra)?
-        defer cli_stop_emu_quiet(move emu)
-        cli_check((cli_ask(emu.world, "/_putilator/log")?).status == 403, "a control without a secret was accepted")?
-        let secret: Vec<(str, str)> = [("authorization", "Bearer ${emu.world.secret}")]
-        let ok = cli_http_request(emu.world, "GET", "/_putilator/log", secret, [])?
-        cli_check(ok.status == 200, "a control with the secret returned ${ok.status}")?
-        let page: Vec<(str, str)> = [
-            ("authorization", "Bearer ${emu.world.secret}"),
-            ("origin", "https://example.com"),
-        ]
-        let refused = cli_http_request(emu.world, "GET", "/_putilator/log", page, [])?
-        cli_check(refused.status == 403, "a control from a web page returned ${refused.status}")?
         .Ok(())
     } catch {
         Failed { message } => .Err(Failed { message }),

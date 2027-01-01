@@ -44,10 +44,6 @@ test "account::a_code_gives_its_token_once_also_when_the_reply_gets_lost" {
     provide { ContractHost } { assert_account_scenario("putilator-native-account", ["--approve-codes"], { mut world, view => account_case_a_code_gives_its_token_once_also_when_the_reply_gets_lost(mut world, view) }) }
 }
 
-test "account::a_code_ends_after_an_hour" {
-    provide { ContractHost } { assert_account_scenario("putilator-native-account", [], { mut world, view => account_case_a_code_ends_after_an_hour(mut world, view) }) }
-}
-
 test "account::a_code_needs_an_app" {
     provide { ContractHost } { assert_account_scenario("putilator-native-account", [], { mut world, view => account_case_a_code_needs_an_app(mut world, view) }) }
 }

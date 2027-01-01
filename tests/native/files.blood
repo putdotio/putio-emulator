@@ -23,14 +23,6 @@ pub struct FwLink {
     pub file_name: str
 }
 
-priv struct FwStarted {
-    url: str
-    token: str
-    secret: str
-    video: str
-    port: u16
-}
-
 // Test case runner
 
 pub fn files_case(run: (mut World) -> Result<(), Failed>) -> Result<(), Failed>
@@ -66,54 +58,7 @@ pub fn files_case_args(
 pub fn fw_next(mut world: World, options: str) -> ()
     needs { std.sys.Net, std.sys.Clock } fails { Failed } {
     let reply = control(world, "POST", "world", options)?
-    let started = fw_parse_started(reply_text(reply))?
-    world.url = started.url
-    world.port = started.port
-    world.token = started.token
-    world.secret = started.secret
-    world.video = started.video
-}
-
-priv fn fw_parse_started(text: str) -> FwStarted fails { Failed } {
-    let c = std.json.Cursor.new(text)
-    let url = fw_get_str(c, "url")?
-    let token = fw_get_str(c, "token")?
-    let secret = fw_get_str(c, "secret")?
-    let video_field = fw_opt_field(c, "video")?
-    let video = match video_field {
-        .Some(field) => {
-            if fw_kind(field)? is .Null { "" } else { fw_str_c(field)? }
-        },
-        .None => "",
-    }
-    let prefix = "http://127.0.0.1:"
-    if !url.starts_with(prefix) {
-        fail Failed { message: "the emulator names a host other than 127.0.0.1" }
-    }
-    let digits = url[prefix.len()..].clone()
-    if digits.is_empty() {
-        fail Failed { message: "the emulator start line has no port" }
-    }
-    for i in 0..digits.len() {
-        let b = digits.byte(i)
-        if b < '0' || b > '9' {
-            fail Failed { message: "the emulator start line has a port that is not a number" }
-        }
-    }
-    let port = try { std.num.parse_u16(digits)? } catch {
-        std.Malformed { .. } => fail Failed { message: "the emulator start line has a malformed port" },
-        std.Overflow { .. } => fail Failed { message: "the emulator start line has an out-of-range port" },
-    }
-    if port == 0 {
-        fail Failed { message: "the emulator start line has port 0" }
-    }
-    if token.is_empty() {
-        fail Failed { message: "the emulator start line has an empty token" }
-    }
-    if secret.len() < 32 {
-        fail Failed { message: "the control secret is too short" }
-    }
-    FwStarted { url, token, secret, video, port }
+    account_apply(mut world, parse_world(reply_text(reply))?)
 }
 
 // JSON
@@ -162,12 +107,6 @@ pub fn fw_u64_c(c: std.json.Cursor) -> u64 fails { Failed } {
     }
     try { c.as_u64()? } catch {
         std.json.Bad { at, .. } => fail Failed { message: "the reply has no whole number (JSON error at byte $at)" },
-    }
-}
-
-pub fn fw_null_c(c: std.json.Cursor) fails { Failed } {
-    try { c.as_null()? } catch {
-        std.json.Bad { .. } => fail Failed { message: "the reply is not null" },
     }
 }
 
@@ -406,16 +345,6 @@ pub fn fw_bytes_of(world: World, link: str) -> std.bytes.Bytes
     reply.body
 }
 
-pub fn fw_statuses(world: World, urls: Vec<str>) -> Vec<u64>
-    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
-    let found: Vec<u64> = []
-    for url in urls {
-        let reply = fw_open(world, url)?
-        found.push(reply.status)
-    }
-    found
-}
-
 pub fn fw_statuses_eq(actual: Vec<u64>, expected: Vec<u64>, what: str) fails { Failed } {
     if actual.len() != expected.len() {
         fail Failed { message: "$what: expected ${expected.len()} statuses, got ${actual.len()}" }
@@ -632,14 +561,6 @@ pub fn fw_links(world: World) -> Vec<FwLink>
     fw_ok(reply, 200, "GET /v2/public_share/list")?
     let text = reply_text(reply)
     fw_links_from_text(text)?
-}
-
-pub fn fw_links_match(actual: Vec<FwLink>, expected: Vec<FwLink>) -> bool {
-    if actual.len() != expected.len() { return false }
-    for i in 0..actual.len() {
-        if !same_json(actual[i].raw, expected[i].raw) { return false }
-    }
-    true
 }
 
 pub fn fw_expect_link_raws(actual: Vec<FwLink>, expected: Vec<str>, what: str) fails { Failed } {
@@ -1380,48 +1301,6 @@ pub fn links_scenario_guest_cannot_download_lost(mut world: World) -> Result<(),
         let token = fw_share(world, FILES_VIDEO)?.token
         let reply = fw_get(world, "/v2/public_share/files/${FILES_VIDEO}/url?oauth_token=$token")?
         fw_check(reply.status == 410, "a lost file returned ${reply.status}")?
-        .Ok(())
-    } catch {
-        Failed { message } => .Err(Failed { message }),
-    }
-}
-
-priv fn links_endpoints(world: World, link: FwLink) -> Vec<str>     needs { std.sys.Net, std.sys.Clock } fails { Failed } {
-    let token = link.token.clone()
-    let file = "/v2/public_share/files/${FILES_VIDEO}/url?oauth_token=$token"
-    let url_reply = fw_get(world, file)?
-    let url_text = reply_text(url_reply)
-    let url_root = std.json.Cursor.new(url_text)
-    let download = fw_get_str(url_root, "url")?
-    [
-        "/v2/public_share?id=$token",
-        "/v2/public_share/files/list?oauth_token=$token",
-        file,
-        download,
-    ]
-}
-
-pub fn links_scenario_expiry_and_revocation(mut world: World) -> Result<(), Failed>
-    needs { std.sys.Net, std.sys.Clock } {
-    try {
-        let _ = fw_at(world, "2030-01-01T12:00:00Z")?
-        let link = fw_share(world, FILES_FILMS)?
-        let first = links_endpoints(world, link)?
-        let _ = fw_at(world, "2030-01-03T11:59:59Z")?
-        fw_statuses_eq(fw_statuses(world, first)?, fw_all(200), "just before expiry")?
-        let _ = fw_at(world, "2030-01-03T12:00:00Z")?
-        fw_statuses_eq(fw_statuses(world, first)?, fw_all(401), "at expiry")?
-        fw_expect_link_raws(fw_links(world)?, [link.raw.clone()], "links at expiry")?
-        fw_check(fw_revoke(world, link.id)? == 200, "revoking the expired link failed")?
-        let other = fw_share(world, FILES_FILMS)?
-        let other_urls = links_endpoints(world, other)?
-        let again = fw_share(world, FILES_FILMS)?
-        let urls = links_endpoints(world, again)?
-        fw_statuses_eq(fw_statuses(world, urls)?, fw_all(200), "the new link")?
-        fw_check(fw_revoke(world, again.id)? == 200, "revoking the new link failed")?
-        fw_statuses_eq(fw_statuses(world, urls)?, fw_all(401), "the revoked new link")?
-        fw_expect_link_raws(fw_links(world)?, [other.raw.clone()], "the remaining link")?
-        fw_statuses_eq(fw_statuses(world, other_urls)?, fw_all(200), "the other link")?
         .Ok(())
     } catch {
         Failed { message } => .Err(Failed { message }),

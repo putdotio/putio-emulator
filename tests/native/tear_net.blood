@@ -4,24 +4,6 @@ namespace putilator_native
 const TEAR_NET_POLL_NS: u64 = 1_000_000
 const TEAR_NET_CHUNK: u64 = 65_536
 
-pub struct TearAccount {
-    pub url: str
-    pub port: u16
-    pub token: str
-    pub secret: str
-    pub video: str
-}
-
-pub fn tear_account_of(world: World) -> TearAccount {
-    TearAccount {
-        url: world.url.clone(),
-        port: world.port,
-        token: world.token.clone(),
-        secret: world.secret.clone(),
-        video: world.video.clone(),
-    }
-}
-
 fn tear_digits(text: str) -> bool {
     if text.is_empty() { return false }
     for i in 0..text.len() {
@@ -29,54 +11,6 @@ fn tear_digits(text: str) -> bool {
         if b < '0' || b > '9' { return false }
     }
     true
-}
-
-pub fn tear_account_parse(text: str) -> Result<TearAccount, Failed> {
-    let c = std.json.Cursor.new(text)
-    let parsed: Result<TearAccount, Failed> = try {
-        let url = c.field("url")?.as_str()?
-        let token = c.field("token")?.as_str()?
-        let secret = c.field("secret")?.as_str()?
-        let video = c.field("video")?.as_str()?
-        Result.Ok(TearAccount { url, port: 0, token, secret, video })
-    } catch {
-        std.json.Bad { .. } => Result.Err(Failed { message: "the start line is not a whole world" }),
-    }
-    let account = match parsed {
-        .Ok(value) => value,
-        .Err(err) => return .Err(err),
-    }
-    let prefix = "http://127.0.0.1:"
-    if !account.url.starts_with(prefix) {
-        return .Err(Failed { message: "the emulator names a host other than 127.0.0.1" })
-    }
-    let digits = account.url[prefix.len()..].clone()
-    if !tear_digits(digits) {
-        return .Err(Failed { message: "the emulator start line has a malformed port" })
-    }
-    let port = try { std.num.parse_u16(digits)? } catch {
-        std.Malformed { .. } => return .Err(Failed { message: "the emulator start line has a malformed port" }),
-        std.Overflow { .. } => return .Err(Failed { message: "the emulator start line has an out-of-range port" }),
-    }
-    if port == 0 {
-        return .Err(Failed { message: "the emulator start line has port 0" })
-    }
-    if account.token.is_empty() {
-        return .Err(Failed { message: "the emulator start line has an empty token" })
-    }
-    if account.secret.len() < 32 {
-        return .Err(Failed { message: "the control secret is too short" })
-    }
-    if account.video.is_empty() {
-        return .Err(Failed { message: "the emulator start line has an empty video" })
-    }
-    .Ok(TearAccount {
-        url: account.url,
-        port,
-        token: account.token,
-        secret: account.secret,
-        video: account.video,
-    })
 }
 
 fn tear_connect(port: u16) -> Result<std.os.Fd, Failed> needs { std.sys.Net } {
@@ -110,7 +44,7 @@ fn tear_set_nonblocking(fd: std.os.Fd, on: bool) -> Result<(), Failed> needs { s
 }
 
 pub fn tear_http_request_bytes(
-    account: TearAccount,
+    account: AccountView,
     method: str,
     path: str,
     headers: Vec<(str, str)>,
@@ -129,12 +63,6 @@ pub fn tear_http_request_bytes(
     out.push_str("\r\n")
     out.push_bytes(body)
     out
-}
-
-fn tear_parse_reply(method: str, data: std.bytes.Bytes) -> Result<Reply, Failed> {
-    try { .Ok(parse_reply(method, data)?) } catch {
-        Failed { message } => .Err(Failed { message }),
-    }
 }
 
 pub fn tear_ok(label: str, result: Result<(), Failed>) -> bool needs { std.sys.Stdio } {
@@ -174,7 +102,7 @@ fn tear_read_eof(fd: std.os.Fd, mut buffer: std.bytes.Bytes, deadline_ns: u64) -
 }
 
 pub fn tear_request(
-    account: TearAccount,
+    account: AccountView,
     method: str,
     path: str,
     headers: Vec<(str, str)>,
@@ -199,11 +127,13 @@ pub fn tear_request(
         .Ok(_) => {},
         .Err(err) => return .Err(err),
     }
-    tear_parse_reply(method, buffer)
+    try { .Ok(parse_reply(method, buffer)?) } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
 }
 
 pub fn tear_control(
-    account: TearAccount,
+    account: AccountView,
     method: str,
     name: str,
     body: str,
@@ -220,17 +150,21 @@ pub fn tear_control(
     .Ok(reply)
 }
 
-pub fn tear_world_open(root: TearAccount, options: str) -> Result<TearAccount, Failed> needs { std.sys.Net, std.sys.Clock } {
+pub fn tear_world_open(root: AccountView, options: str) -> Result<AccountView, Failed> needs { std.sys.Net, std.sys.Clock } {
     let reply = tear_control(root, "POST", "world", options)?
-    tear_account_parse(tear_reply_text(reply))
+    try {
+        .Ok(parse_started(tear_reply_text(reply))?)
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
 }
 
-pub fn tear_world_close(account: TearAccount) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+pub fn tear_world_close(account: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
     let _ = tear_control(account, "POST", "close", "")?
     .Ok(())
 }
 
-pub fn tear_path_of(account: TearAccount, link: str) -> Result<str, Failed> {
+pub fn tear_path_of(account: AccountView, link: str) -> Result<str, Failed> {
     if !link.starts_with(account.url) {
         return .Err(Failed { message: "a reply links to another host" })
     }
@@ -433,7 +367,7 @@ pub fn tear_json_raw(text: str, key: str) -> Result<str, Failed> {
     .Ok(std.text.from_utf8_lossy(raw))
 }
 
-pub fn tear_post_json(account: TearAccount, path: str, body: str) -> Result<Reply, Failed> needs { std.sys.Net, std.sys.Clock } {
+pub fn tear_post_json(account: AccountView, path: str, body: str) -> Result<Reply, Failed> needs { std.sys.Net, std.sys.Clock } {
     let headers: Vec<(str, str)> = [
         ("authorization", "Bearer ${account.token}"),
         ("content-type", "application/json"),
@@ -442,13 +376,13 @@ pub fn tear_post_json(account: TearAccount, path: str, body: str) -> Result<Repl
     tear_request(account, "POST", path, headers, bytes.view_of())
 }
 
-pub fn tear_get_authed(account: TearAccount, path: str) -> Result<Reply, Failed> needs { std.sys.Net, std.sys.Clock } {
+pub fn tear_get_authed(account: AccountView, path: str) -> Result<Reply, Failed> needs { std.sys.Net, std.sys.Clock } {
     let headers: Vec<(str, str)> = [("authorization", "Bearer ${account.token}")]
     tear_request(account, "GET", path, headers, [])
 }
 
 pub fn tear_set_fault(
-    account: TearAccount,
+    account: AccountView,
     operation: str,
     effect_json: str,
     times: Option<u64>,
@@ -462,42 +396,32 @@ pub fn tear_set_fault(
     .Ok(())
 }
 
-pub fn tear_release(account: TearAccount, operation: str) -> Result<u64, Failed> needs { std.sys.Net, std.sys.Clock } {
+pub fn tear_release(account: AccountView, operation: str) -> Result<u64, Failed> needs { std.sys.Net, std.sys.Clock } {
     let body = "{\"operation\":${std.json.encode(operation)}}"
     let reply = tear_control(account, "POST", "fault/release", body)?
     tear_json_u64(tear_reply_text(reply), "released")
 }
 
-pub fn tear_reset(account: TearAccount) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+pub fn tear_reset(account: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
     let _ = tear_control(account, "POST", "reset", "")?
     .Ok(())
 }
 
-pub fn tear_fault_clear(account: TearAccount) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
+pub fn tear_fault_clear(account: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
     let _ = tear_control(account, "POST", "fault/clear", "")?
     .Ok(())
 }
 
-pub fn tear_faults_first(account: TearAccount) -> Result<FaultState, Failed> needs { std.sys.Net, std.sys.Clock } {
-    let reply = tear_control(account, "GET", "fault", "")?
-    let text = tear_reply_text(reply)
-    let c = std.json.Cursor.new(text)
-    let parsed: Result<FaultState, Failed> = try {
-        let faults = c.field("faults")?
-        let items = faults
-        let next = items.next_elem()?
-        let .Some(item) = next else { return .Err(Failed { message: "the fault reply has no faults" }) }
-        let acted = item.field("acted")?.as_u64()?
-        let waiting = item.field("waiting")?.as_u64()?
-        let times = item.field("times")?.as_u64()?
-        Result.Ok(FaultState { acted, waiting, times })
+pub fn tear_faults_first(account: AccountView) -> Result<FaultsState, Failed> needs { std.sys.Net, std.sys.Clock } {
+    try {
+        let faults = account_field(account_reply_value(tear_control(account, "GET", "fault", "")?)?, "faults")?
+        .Ok(faults_state_of(account_index(faults, 0)?)?)
     } catch {
-        std.json.Bad { .. } => Result.Err(Failed { message: "the fault reply is not JSON" }),
+        Failed { message } => .Err(Failed { message }),
     }
-    parsed
 }
 
-pub fn tear_faults_waiting_total(account: TearAccount) -> Result<u64, Failed> needs { std.sys.Net, std.sys.Clock } {
+pub fn tear_faults_waiting_total(account: AccountView) -> Result<u64, Failed> needs { std.sys.Net, std.sys.Clock } {
     let reply = tear_control(account, "GET", "fault", "")?
     let text = tear_reply_text(reply)
     let c = std.json.Cursor.new(text)
@@ -518,7 +442,7 @@ pub fn tear_faults_waiting_total(account: TearAccount) -> Result<u64, Failed> ne
     parsed
 }
 
-pub fn tear_log_len(account: TearAccount) -> Result<u64, Failed> needs { std.sys.Net, std.sys.Clock } {
+pub fn tear_log_len(account: AccountView) -> Result<u64, Failed> needs { std.sys.Net, std.sys.Clock } {
     let reply = tear_control(account, "GET", "log", "")?
     let text = tear_reply_text(reply)
     let c = std.json.Cursor.new(text)

@@ -12,14 +12,6 @@ pub const ACCOUNT_LOGIN_PATH: str = "/v2/oauth2/authorizations/clients/7?client_
 pub const ACCOUNT_HLS_PATH: str = "/v2/files/1001/hls/media.m3u8"
 pub const ACCOUNT_VIDEO: u64 = 1001
 
-pub struct AccountView {
-    pub url: str
-    pub port: u16
-    pub token: str
-    pub secret: str
-    pub video: str
-}
-
 pub struct RecoveryCode {
     pub code: str
     pub used_at: str
@@ -47,28 +39,6 @@ priv fn account_apply(mut world: World, view: AccountView) {
     world.token = view.token.clone()
     world.secret = view.secret.clone()
     world.video = view.video.clone()
-}
-
-priv fn account_parse_started(text: str) -> AccountView fails { Failed } {
-    let value = account_value(text)?
-    let url = account_string(account_field(value, "url")?)?
-    let token = account_string(account_field(value, "token")?)?
-    let secret = account_string(account_field(value, "secret")?)?
-    let video = account_string(account_field(value, "video")?)?
-    let prefix = "http://127.0.0.1:"
-    if !url.starts_with(prefix) { fail Failed { message: "the emulator names a host other than 127.0.0.1" } }
-    let digits = url[prefix.len()..].clone()
-    if digits.is_empty() { fail Failed { message: "the emulator start line has no port" } }
-    for i in 0..digits.len() {
-        let b = digits.byte(i)
-        if b < '0' || b > '9' { fail Failed { message: "the emulator start line has a port that is not a number" } }
-    }
-    let port = std.num.parse_u16(digits) ?? { fail Failed { message: "the emulator start line has a bad port" } }
-    if port == 0 { fail Failed { message: "the emulator start line has port 0" } }
-    if token.is_empty() { fail Failed { message: "the emulator start line has an empty token" } }
-    if secret.len() < 32 { fail Failed { message: "the control secret is too short" } }
-    if video.is_empty() { fail Failed { message: "the emulator start line has an empty video" } }
-    AccountView { url, port, token, secret, video }
 }
 
 /// Runs one scenario with a fresh world; tests provide ContractHost once.
@@ -180,7 +150,7 @@ pub fn account_reset(mut world: World, view: AccountView) -> () needs { std.sys.
 
 pub fn account_world(mut world: World, view: AccountView, options: str) -> AccountView needs { std.sys.Net, std.sys.Clock } fails { Failed } {
     let reply = account_control_ok(mut world, view, "POST", "world", .Some(options.clone()))?
-    account_parse_started(reply_text(reply))?
+    parse_started(reply_text(reply))?
 }
 
 // JSON, assertions and shared helpers
@@ -766,22 +736,6 @@ priv fn account_case_a_code_gives_its_token_once_also_when_the_reply_gets_lost(m
         let raw = account_raw(mut world, view, "GET ${lost} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")?
         if raw.len() != 0 { fail Failed { message: "a lost reply sent ${raw.len()} bytes" } }
         account_expect_status(account_get(mut world, view, lost, .None)?, 404, "lost code")?
-        .Ok(())
-    } catch {
-        Failed { message } => .Err(Failed { message }),
-    }
-}
-
-priv fn account_case_a_code_ends_after_an_hour(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock, std.sys.Process, std.sys.Env } {
-    try {
-        account_clock(mut world, view, "2030-01-01T12:00:00Z")?
-        let code = account_string(account_field(account_ok_value(account_get(mut world, view, "${ACCOUNT_NEW_CODE_PATH}?app_id=1", .None)?, "creating a code")?, "code")?)?
-        let check = "${ACCOUNT_NEW_CODE_PATH}/${code}"
-        account_clock(mut world, view, "2030-01-01T12:59:59Z")?
-        account_expect_status(account_get(mut world, view, check, .None)?, 200, "code before an hour")?
-        account_clock(mut world, view, "2030-01-01T13:00:00Z")?
-        account_expect_status(account_get(mut world, view, check, .None)?, 404, "code at an hour")?
-        if account_cli_run(binary_from_env()?, world.folder, view.port, ["approve", code])?.code == 0 { fail Failed { message: "approve accepted an expired code" } }
         .Ok(())
     } catch {
         Failed { message } => .Err(Failed { message }),

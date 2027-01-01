@@ -33,17 +33,34 @@ priv fn wire_real_launcher() -> WireLauncher needs { std.sys.Env, std.sys.Fs } f
 
 priv fn wire_run_named(launcher: WireLauncher, name: str) -> Result<(), Failed>
     needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
+    if name == WIRE_SCENARIO_APART { return wire_scenario_apart(launcher) }
+    let run = match wire_run_start(launcher, "putilator-wire") {
+        .Ok(found) => found,
+        .Err(Failed { message }) => return .Err(Failed { message }),
+    }
+    let target = wire_copy_target(run.target)
+    let outcome: Result<(), Failed> = try {
+        wire_body_named(name, target, launcher.deadline_ns)?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    wire_finish_run(move run, outcome, launcher.deadline_ns)
+}
+
+/// The scenarios that need one program.
+priv fn wire_body_named(name: str, target: WireTarget, deadline_ns: u64) -> ()
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
     match name {
-        "an interrupted upload goes on from the last byte that arrived" => wire_scenario_interrupted(launcher),
-        "HEAD shows the bytes of a request that still runs" => wire_scenario_visible(launcher),
-        "HEAD takes the upload away from the old writer" => wire_scenario_head_takes(launcher),
-        "a newer PATCH takes the upload away from the old writer" => wire_scenario_patch_takes(launcher),
-        "a wrong offset does not take the upload away" => wire_scenario_wrong_offset(launcher),
-        "a lost final reply leaves one whole file before HEAD" => wire_scenario_lost_reply(launcher),
-        "a repeated part adds nothing" => wire_scenario_repeated(launcher),
-        "a reset forgets every upload" => wire_scenario_reset(launcher),
-        "worlds and processes share no upload" => wire_scenario_apart(launcher),
-        _ => .Err(Failed { message: "unknown wire scenario: $name" }),
+        "an interrupted upload goes on from the last byte that arrived" => wire_body_interrupted(target, deadline_ns)?,
+        "HEAD shows the bytes of a request that still runs" => wire_body_visible(target, deadline_ns)?,
+        "HEAD takes the upload away from the old writer" => wire_body_head_takes(target, deadline_ns)?,
+        "a newer PATCH takes the upload away from the old writer" => wire_body_patch_takes(target, deadline_ns)?,
+        "a wrong offset does not take the upload away" => wire_body_wrong_offset(target, deadline_ns)?,
+        "a lost final reply leaves one whole file before HEAD" => wire_body_lost_reply(target, deadline_ns)?,
+        "a repeated part adds nothing" => wire_body_repeated(target, deadline_ns)?,
+        "a reset forgets every upload" => wire_body_reset(target, deadline_ns)?,
+        _ => fail Failed { message: "unknown wire scenario: $name" },
     }
 }
 
@@ -495,10 +512,19 @@ priv fn wire_body_head_takes(target: WireTarget, deadline_ns: u64) -> () needs {
     let visible = wire_begin_visible(target, upload, content.view_of(), WIRE_MB, deadline_ns)?
     let offset = visible.offset
     let old = visible.conn
+    let early: Result<Reply, Failed> = try {
+        .Ok(wire_patch_text(target, upload, offset + 1, "x", deadline_ns)?)
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
     wire_conn_write(mut old, wrong.view_range(WIRE_MB, wrong.len()))
     let old_reply = wire_conn_reply(move old, "PATCH", deadline_ns)?
     wire_check_tus(old_reply)?
     wire_is_refused(old_reply, 409, "the old writer after HEAD")?
+    match early {
+        .Ok(reply) => wire_is_refused(reply, 409, "a wrong offset after HEAD")?,
+        .Err(Failed { message }) => fail Failed { message },
+    }
     let after = wire_offset_of(target, upload, content.len(), deadline_ns)?
     wire_check(after.offset == offset, "the offset after the old writer")?
     let id = wire_finish(target, upload, content.view_of(), after.offset, deadline_ns)?
@@ -826,134 +852,6 @@ priv fn wire_copy_target(target: WireTarget) -> WireTarget {
     }
 }
 
-priv fn wire_scenario_interrupted(launcher: WireLauncher) -> Result<(), Failed>
-    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
-    let run = match wire_run_start(launcher, "putilator-wire-upload") {
-        .Ok(found) => found,
-        .Err(Failed { message }) => return .Err(Failed { message }),
-    }
-    let target = wire_copy_target(run.target)
-    let outcome: Result<(), Failed> = try {
-        wire_body_interrupted(target, launcher.deadline_ns)?
-        .Ok(())
-    } catch {
-        Failed { message } => .Err(Failed { message }),
-    }
-    wire_finish_run(move run, outcome, launcher.deadline_ns)
-}
-
-priv fn wire_scenario_visible(launcher: WireLauncher) -> Result<(), Failed>
-    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
-    let run = match wire_run_start(launcher, "putilator-wire-visible") {
-        .Ok(found) => found,
-        .Err(Failed { message }) => return .Err(Failed { message }),
-    }
-    let target = wire_copy_target(run.target)
-    let outcome: Result<(), Failed> = try {
-        wire_body_visible(target, launcher.deadline_ns)?
-        .Ok(())
-    } catch {
-        Failed { message } => .Err(Failed { message }),
-    }
-    wire_finish_run(move run, outcome, launcher.deadline_ns)
-}
-
-priv fn wire_scenario_head_takes(launcher: WireLauncher) -> Result<(), Failed>
-    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
-    let run = match wire_run_start(launcher, "putilator-wire-head") {
-        .Ok(found) => found,
-        .Err(Failed { message }) => return .Err(Failed { message }),
-    }
-    let target = wire_copy_target(run.target)
-    let outcome: Result<(), Failed> = try {
-        wire_body_head_takes(target, launcher.deadline_ns)?
-        .Ok(())
-    } catch {
-        Failed { message } => .Err(Failed { message }),
-    }
-    wire_finish_run(move run, outcome, launcher.deadline_ns)
-}
-
-priv fn wire_scenario_patch_takes(launcher: WireLauncher) -> Result<(), Failed>
-    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
-    let run = match wire_run_start(launcher, "putilator-wire-patch") {
-        .Ok(found) => found,
-        .Err(Failed { message }) => return .Err(Failed { message }),
-    }
-    let target = wire_copy_target(run.target)
-    let outcome: Result<(), Failed> = try {
-        wire_body_patch_takes(target, launcher.deadline_ns)?
-        .Ok(())
-    } catch {
-        Failed { message } => .Err(Failed { message }),
-    }
-    wire_finish_run(move run, outcome, launcher.deadline_ns)
-}
-
-priv fn wire_scenario_wrong_offset(launcher: WireLauncher) -> Result<(), Failed>
-    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
-    let run = match wire_run_start(launcher, "putilator-wire-wrong") {
-        .Ok(found) => found,
-        .Err(Failed { message }) => return .Err(Failed { message }),
-    }
-    let target = wire_copy_target(run.target)
-    let outcome: Result<(), Failed> = try {
-        wire_body_wrong_offset(target, launcher.deadline_ns)?
-        .Ok(())
-    } catch {
-        Failed { message } => .Err(Failed { message }),
-    }
-    wire_finish_run(move run, outcome, launcher.deadline_ns)
-}
-
-priv fn wire_scenario_lost_reply(launcher: WireLauncher) -> Result<(), Failed>
-    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
-    let run = match wire_run_start(launcher, "putilator-wire-lost") {
-        .Ok(found) => found,
-        .Err(Failed { message }) => return .Err(Failed { message }),
-    }
-    let target = wire_copy_target(run.target)
-    let outcome: Result<(), Failed> = try {
-        wire_body_lost_reply(target, launcher.deadline_ns)?
-        .Ok(())
-    } catch {
-        Failed { message } => .Err(Failed { message }),
-    }
-    wire_finish_run(move run, outcome, launcher.deadline_ns)
-}
-
-priv fn wire_scenario_repeated(launcher: WireLauncher) -> Result<(), Failed>
-    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
-    let run = match wire_run_start(launcher, "putilator-wire-repeated") {
-        .Ok(found) => found,
-        .Err(Failed { message }) => return .Err(Failed { message }),
-    }
-    let target = wire_copy_target(run.target)
-    let outcome: Result<(), Failed> = try {
-        wire_body_repeated(target, launcher.deadline_ns)?
-        .Ok(())
-    } catch {
-        Failed { message } => .Err(Failed { message }),
-    }
-    wire_finish_run(move run, outcome, launcher.deadline_ns)
-}
-
-priv fn wire_scenario_reset(launcher: WireLauncher) -> Result<(), Failed>
-    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
-    let run = match wire_run_start(launcher, "putilator-wire-reset") {
-        .Ok(found) => found,
-        .Err(Failed { message }) => return .Err(Failed { message }),
-    }
-    let target = wire_copy_target(run.target)
-    let outcome: Result<(), Failed> = try {
-        wire_body_reset(target, launcher.deadline_ns)?
-        .Ok(())
-    } catch {
-        Failed { message } => .Err(Failed { message }),
-    }
-    wire_finish_run(move run, outcome, launcher.deadline_ns)
-}
-
 priv fn wire_scenario_apart(launcher: WireLauncher) -> Result<(), Failed>
     needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Clock } {
     let one = match wire_run_start(launcher, "putilator-wire-one") {
@@ -997,17 +895,6 @@ priv fn wire_scenario_apart(launcher: WireLauncher) -> Result<(), Failed>
             .Err(Failed { message })
         },
     }
-}
-
-/// A runner that fails after starting one program, to check that cleanup keeps the error.
-priv fn wire_scenario_made_up(launcher: WireLauncher) -> Result<(), Failed>
-    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
-    let run = match wire_run_start(launcher, "putilator-wire-fail") {
-        .Ok(found) => found,
-        .Err(Failed { message }) => return .Err(Failed { message }),
-    }
-    let outcome: Result<(), Failed> = .Err(Failed { message: "made up" })
-    wire_finish_run(move run, outcome, launcher.deadline_ns)
 }
 
 pub const WIRE_FIXTURE_SHORT_NS: u64 = 1_500_000_000

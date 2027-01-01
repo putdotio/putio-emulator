@@ -5,7 +5,7 @@ fn tear_quick_settings(replay: Option<str>, folder: Option<str>) -> TearSettings
 }
 
 fn tear_example_property() -> TearProperty {
-    TearProperty { name: "example", file: "example.test.mjs", identity_file: "example.test.mjs", cover: [], parallel: 1 }
+    TearProperty { name: "example", file: "example.test.mjs", cover: [], parallel: 1 }
 }
 
 fn tear_same_names(a: Vec<str>, b: Vec<str>) -> bool {
@@ -96,7 +96,7 @@ fn tear_test_failure_shrinks_and_replays() -> Result<(), Failed> needs { std.sys
     }
     if passed.runs != 1u64 { return .Err(Failed { message: "the passing replay ran ${passed.runs} times" }) }
 
-    let other = TearProperty { name: "other", file: "example.test.mjs", identity_file: "example.test.mjs", cover: [], parallel: 1 }
+    let other = TearProperty { name: "other", file: "example.test.mjs", cover: [], parallel: 1 }
     let wrong_owner = match tear_check_property(
         other,
         tear_draw_example,
@@ -154,7 +154,7 @@ fn tear_rare_body(steps: Vec<str>, mut collect: TearCollector) -> Result<(), Tea
 
 fn tear_test_too_rare() -> Result<(), Failed> needs { std.sys.Fs, std.sys.Clock, std.tasks.Tasks } {
     let prop = TearProperty {
-        name: "example", file: "example.test.mjs", identity_file: "example.test.mjs",
+        name: "example", file: "example.test.mjs",
         cover: [("any", 90u64), ("rare", 10u64)], parallel: 1,
     }
     let failure = match tear_check_property(
@@ -173,7 +173,7 @@ fn tear_test_too_rare() -> Result<(), Failed> needs { std.sys.Fs, std.sys.Clock,
     tear_expect_contains(failure.message, "rare in 0.0% of runs, needs 10% (never hit)", "the rare label")?
 
     let only_any = TearProperty {
-        name: "example", file: "example.test.mjs", identity_file: "example.test.mjs",
+        name: "example", file: "example.test.mjs",
         cover: [("any", 90u64)], parallel: 1,
     }
     let report = match tear_check_property(
@@ -355,7 +355,7 @@ fn tear_test_parallel_order() -> Result<(), Failed> needs { std.sys.Fs, std.sys.
     let calls = std.sync.Shared.new_mutex<u64>(0u64)
     let finished = std.sync.Shared.new_mutex<Vec<bool>>([])
     let concurrent_prop = TearProperty {
-        name: "example", file: "example.test.mjs", identity_file: "example.test.mjs", cover: [], parallel: 4u64,
+        name: "example", file: "example.test.mjs", cover: [], parallel: 4u64,
     }
     let outcome = tear_check_property(
         concurrent_prop,
