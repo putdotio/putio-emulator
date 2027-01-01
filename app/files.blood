@@ -38,11 +38,18 @@ priv fn files_answer(mut w: World, c: Call) -> Reply fails { Refusal } {
         "files.search" => files_search(w, c)?,
         "files.search.continue" => files_found(w, c, files_continued(c)?),
         "files.next" => files_next(w, c)?,
-        "media.screenshot" | "media.thumbnail" => media_content("image/jpeg", asset_bytes("counter.jpg"), ""),
-        "media.icon" => media_content("image/png", asset_bytes("icon.png"), ""),
+        "media.screenshot" | "media.thumbnail" => Reply { is_closed: true, ..picture("image/jpeg", "counter.jpg", 864_000) },
+        "media.icon" => files_icon(c.key),
         "trash.list" | "trash.list.continue" | "trash.restore" | "trash.delete" | "trash.empty" => trash_answer(mut w, c)?,
         _ => organize_answer(mut w, c)?,
     }
+}
+
+priv fn files_icon(name: str) -> Reply {
+    let r = media_content("image/png", asset_bytes("icon.png"), "")
+    r.headers.insert("content-disposition", "inline; filename=$name")
+    r.is_closed = true
+    move r
 }
 
 // Errors
@@ -510,8 +517,8 @@ priv struct FilesRow {
     at: u64
     id: u64
     lower: str
-    /// Folders have no position, so they come after everything that can have one.
-    is_last: u64 = 0
+    /// Among files that nobody opened, folders come last in both directions.
+    is_last: bool = false
     parts: Vec<FilesNamePart> = []
     number: u64 = 0
     text: str = ""
@@ -519,7 +526,6 @@ priv struct FilesRow {
 
 priv fn files_row(files: Files, at: u64, field: str) -> FilesRow {
     let lower = files_lower(files.items[at].name)
-    let is_folder = files.items[at].kind == "FOLDER"
     let row = FilesRow { at, id: files.items[at].id, lower: lower.clone() }
     match field {
         "NAME" => { row.parts = files_name_parts(lower) }
@@ -528,19 +534,19 @@ priv fn files_row(files: Files, at: u64, field: str) -> FilesRow {
         "MODIFIED" => { row.text = files.items[at].updated_at.clone() }
         "BEST" => { row.number = files.items[at].name.len() }
         "TYPE" => { row.text = files.items[at].kind.clone() }
+        // `WATCH`. What nobody opened is older than the rest.
         _ => {
-            if is_folder { row.is_last = 1 } else { row.number = files.items[at].start_from }
+            row.text = files.items[at].first_accessed_at.clone()
+            row.is_last = files.items[at].kind == "FOLDER"
         }
     }
     row
 }
 
 priv fn files_row_order(a: FilesRow, b: FilesRow, descending: bool) -> Ordering {
-    let group = a.is_last.cmp(b.is_last)
-    if !(group is .Equal) { return group }
     let wanted = std.Ord.cmp(a.parts, b.parts).then(a.number.cmp(b.number)).then(a.text.cmp(b.text))
     let order = if descending { wanted.reverse() } else { wanted }
-    order.then(a.lower.cmp(b.lower)).then(a.id.cmp(b.id))
+    order.then(a.is_last.cmp(b.is_last)).then(a.lower.cmp(b.lower)).then(a.id.cmp(b.id))
 }
 
 /// `NAME_ASC` and its like. A search sorts by `BEST`, the shortest name first.
@@ -787,7 +793,7 @@ priv fn files_add_details(w: World, c: Call, f: File, suffix: str, has_mp4: bool
         fields.insert("mp4_stream_url", quote(signed_url(w, c.base, "/v2/files/${f.id}/mp4/stream")))
     }
     if files_asks(c, "stream_url", suffix) {
-        fields.insert("stream_url", quote(content_url(w, c.base, f.id)))
+        fields.insert("stream_url", quote(content_url(c.base, f.id, w.download_token)))
     }
     if files_asks(c, "media_metadata", suffix) {
         fields.insert("media_metadata", files_video_metadata(f))

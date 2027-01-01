@@ -179,6 +179,7 @@ test "the link page takes small letters and names the app" {
     let linked = auth_test_link(mut w, std.text.ascii_lower_str(code))
     assert linked.status == 200
     assert auth_test_text(linked).contains("\"id\":9,\"name\":\"TV\"")
+    assert auth_test_text(linked).contains("\"callback\":\"https://example.com\"")
     assert w.auth.logins.len() == 2
 }
 

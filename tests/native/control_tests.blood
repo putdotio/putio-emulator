@@ -92,7 +92,7 @@ priv fn control_denied_flow(mut world: World, view: AccountView) -> Result<(), F
         let video = account_get(mut world, second, account_path(second, second.video)?, .None)?
         faults_check(video.status == 200, "a denied control expired a link")?
         let link = faults_share(mut world, second, 1001)?
-        faults_check(account_optional_string_value(link, "created_at")? == .Some("2030-01-01T12:00:00"), "a denied control moved the clock")?
+        faults_check(account_optional_string_value(link, "created_at")? == .Some("2030-01-01T12:00:00.000000"), "a denied control moved the clock")?
     }
 }
 

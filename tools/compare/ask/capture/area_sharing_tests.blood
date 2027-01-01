@@ -48,7 +48,7 @@ test "a guest stream follows a redirect only where a request may go, and leaves 
         live_with_fake(|account, _, _| {
             for pair in [
                 ("https://s1.put.io/stream/1003?x=1", 3u64),
-                ("https://s1.put.io/stream/1003?oauth_token=putilator-link-2", 0),
+                ("https://s1.put.io/stream/1003?oauth_token=putilator-link-2", 3),
                 ("https://example.com/stream/1003", 0),
                 ("https://s1.put.io/another/1003", 0),
             ] {
@@ -59,7 +59,7 @@ test "a guest stream follows a redirect only where a request may go, and leaves 
                     let has_token = pair.0.contains("oauth_token=")
                     live_expect(!has_token || pair.0.ends_with("=${ask.side.guest_token}"), "the link has another token")?
                     let stored: u64 = 0
-                    for one in FakeLog.asked() { if one.host == "s1.put.io" { stored += 1 } }
+                    for one in FakeLog.asked() { if one.host == "s1.put.io" && pair.0.ends_with(one.path) { stored += 1 } }
                     live_expect(stored == pair.1, "${pair.0}: $stored requests")?
                     live_expect(FakeLog.broken().is_empty(), FakeLog.broken())?
                     live_expect(cap_own_links(mut ask.side)?.is_empty(), "a link is left")?

@@ -54,6 +54,8 @@ a file that it did not make. Outside the folder its rules allow only these chang
 | A login | With the client name `putilator-compare`, and never the login of the account token |
 | A setting | `theater_mode`. The run puts it back |
 
+Each upload also stays in the history of the account.
+
 Use an account that nothing else uses: put.io cannot refuse a change when something else changed first.
 
 Build the three programs first. Use a secret manager to provide `PUTIO_TEST_TOKEN` only to
@@ -67,7 +69,8 @@ this command. Keep the value out of shell history and build environments.
   saving keys or trusting other certificates.
 - It tries `COMPARE` with a made-up example before the first request.
 - It sends only the requests of `cap_rules` in [`guard.blood`](ask/capture/guard.blood), only to put.io,
-  and follows no redirect. Storage hosts never get the token of the account, of a login or of a public link.
+  and follows no redirect. Storage hosts never get the token of the account or of a login. They get the token
+  of the run's own public link only in an address that put.io gave.
 - It needs TLS 1.3 and trusts the certificates of this machine. Blood has not had its TLS audited, so use
   an account that holds nothing of value.
 - Before each change it asks the account where the file is, and refuses one that is not below the folder.

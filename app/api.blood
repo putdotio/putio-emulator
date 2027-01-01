@@ -26,6 +26,8 @@ pub struct Reply {
     pub body: std.bytes.Bytes = std.bytes.Bytes.new(),
     /// A client can read the body in parts with `Range`.
     pub ranged: bool = false,
+    /// The usual headers for pages of other sites stay out.
+    pub is_closed: bool = false,
     /// `putilator` does not know the request or a part of it.
     pub unknown: bool = false,
 }

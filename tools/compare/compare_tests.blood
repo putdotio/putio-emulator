@@ -167,10 +167,11 @@ test "a search and the history keep only what the samples have" {
     let ours = r#"{"files": [{"id": 1002, "name": "a.mp4"}], "total": 1}"#
     assert compare_one("search northbound", live, ours)?.is_clean
     assert !compare_one("list a folder", live, ours)?.is_clean
-    let events = r#"{"events": [{"type": "upload", "x": 1}, {"type": "transfer_completed", "id": 5, "file_id": null}]}"#
-    let sample = r#"{"events": [{"type": "transfer_completed", "id": 1, "file_id": 1002}]}"#
+    let events = r#"{"events": [{"type": "file_shared", "x": 1}, {"type": "upload", "id": 5, "file_id": 12}, {"type": "upload", "id": 4}]}"#
+    let sample = r#"{"events": [{"type": "upload", "id": 2, "file_id": 1002}, {"type": "transfer_completed", "id": 1}]}"#
     assert compare_one("history", events, sample)?.is_clean
-    let without_id = r#"{"events": [{"type": "transfer_completed", "file_id": 1002}]}"#
+    assert !compare_one("history", events, r#"{"events": []}"#)?.is_clean
+    let without_id = r#"{"events": [{"type": "upload", "file_id": 1002}]}"#
     assert compare_one("history", events, without_id)?.text.contains("body events 0 id is missing in putilator")
 }
 
@@ -192,6 +193,8 @@ test "a new login and its app keep what a client acts on" {
     let app = r#"{"app": {"id": 5, "name": "a", "description": "b", "has_icon": false, "website": "c"}}"#
     let other = r#"{"app": {"id": 5, "name": "d", "description": "e", "has_icon": true, "website": "f"}}"#
     assert compare_one("link a code", app, other)?.is_clean
+    assert compare_one("link a code", app.replace("false", "null"), other)?.is_clean
+    assert !compare_one("link a code", app, other.replace("true", "\"yes\""))?.is_clean
     assert !compare_one("link a code", app, other.replace("5", "6"))?.is_clean
     assert !compare_one("link a code", app, other.replace("\"name\": \"d\", ", ""))?.is_clean
 }
@@ -259,7 +262,7 @@ test "a public link differs in more than its number, and only the links of the s
 }
 
 test "a guest gets an address and the same files" {
-    let here = r#"{"url": "http://127.0.0.1:7888/v2/public_share/files/1002/stream"}"#
+    let here = r#"{"url": "http://127.0.0.1:7888/download/1002"}"#
     assert compare_one("guest address of a video", r#"{"url": "https://s1.put.io/download/12?x=1"}"#, here)?.is_clean
     assert !compare_one("guest address of a video", r#"{"url": null}"#, here)?.is_clean
     let live = r#"{"files": [{"name": "b"}, {"name": "a"}]}"#

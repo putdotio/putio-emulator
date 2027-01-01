@@ -125,13 +125,15 @@ test "a number in a name comes before a text, and a tie goes by id" {
     assert std.text.join(order, " ") == "7 8 6 5 4 9"
 }
 
-test "folders come last when the position sorts" {
+test "the watch order goes by the first time, and what nobody opened is the oldest" {
     let w = files_test_world()
     let _ = files_add_folder(mut w.files, 103, "A folder", "NAME_ASC", FILES_TEST_NOON)
     let .Some(first) = file_index(w.files, 1003) else { fail NotFound {} }
-    w.files.items[first].start_from = 9
+    w.files.items[first].first_accessed_at = "2030-01-01T12:00:00"
+    let .Some(second) = file_index(w.files, 1004) else { fail NotFound {} }
+    w.files.items[second].start_from = 9
     let up = files_test_get(mut w, "files.list", 0, [("parent_id", "103"), ("sort_by", "WATCH_ASC")])
-    assert files_test_names(up) == "Low Tide – Episode 2.mp4|Low Tide – Episode 1.mp4|A folder"
+    assert files_test_names(up) == "Low Tide – Episode 2.mp4|A folder|Low Tide – Episode 1.mp4"
     let down = files_test_get(mut w, "files.list", 0, [("parent_id", "103"), ("sort_by", "WATCH_DESC")])
     assert files_test_names(down) == "Low Tide – Episode 1.mp4|Low Tide – Episode 2.mp4|A folder"
 }

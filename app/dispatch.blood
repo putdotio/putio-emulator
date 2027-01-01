@@ -13,6 +13,7 @@ priv fn identify(w: World, mut c: Call, access: Access) -> Option<Reply> {
     let allowed = match access {
         .Public => true,
         .Account => c.scope == "account",
+        .Media if c.scope == "guest" => guest_reads(w, c),
         .Media | .Subtitle | .Torrent => c.scope == "account" || c.scope == "download",
         .Guest => c.scope == "guest",
     }

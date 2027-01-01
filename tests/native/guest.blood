@@ -74,8 +74,7 @@ pub fn guest_scenario_sees_only_link(mut world: World) -> Result<(), Failed>
         fw_check(top_ids.len() == 1 && top_ids[0] == FILES_LOW_TIDE, "the guest top is wrong: $top_text")?
         let top_root = std.json.Cursor.new(top_text)
         let top_parent = fw_field(top_root, "parent")?
-        let parent_id = fw_field(top_parent, "parent_id")?
-        fw_check(fw_kind(parent_id)? is .Null, "the folder above stays unknown: $top_text")?
+        fw_check(fw_get_u64(top_parent, "parent_id")? == 0, "the folder above is wrong: $top_text")?
         let below = guest_bearer(world, "${GUEST_LIST}?parent_id=${FILES_LOW_TIDE}&breadcrumbs=1", token)?
         fw_ok(below, 200, "GET the guest folder")?
         let below_text = reply_text(below)
@@ -99,10 +98,12 @@ pub fn guest_scenario_sees_only_link(mut world: World) -> Result<(), Failed>
         }
         for outside in [0u64, FILES_FILMS, FILES_VIDEO, 999_999] {
             let list = guest_bearer(world, "${GUEST_LIST}?parent_id=$outside", token)?
-            fw_refused(list, 404, "NotFound")?
-            for way in ["url", "stream", "mp4/stream"] {
-                let reply = guest_bearer(world, "/v2/public_share/files/$outside/$way", token)?
-                fw_refused(reply, 404, "NotFound")?
+            fw_refused(list, 404, if outside == 999_999 { "NotFound" } else { "FileNotFound" })?
+            let address = guest_bearer(world, "/v2/public_share/files/$outside/url", token)?
+            fw_refused(address, 404, "FileNotFound")?
+            for path in ["/stream/$outside", "/download/$outside", "/v2/files/$outside/mp4/stream"] {
+                let reply = guest_bearer(world, path, token)?
+                fw_refused(reply, 401, "invalid_scope")?
             }
         }
         let negative = guest_bearer(world, "${GUEST_LIST}?parent_id=-1", token)?
@@ -122,10 +123,10 @@ pub fn guest_scenario_one_file_not_folder(mut world: World) -> Result<(), Failed
         fw_check(own.status == 200, "the linked file URL returned ${own.status}")?
         for outside in [FILES_FILMS, 1002u64, FILES_EPISODE] {
             let reply = guest_bearer(world, "/v2/public_share/files/$outside/url", token)?
-            fw_refused(reply, 404, "NotFound")?
+            fw_refused(reply, 404, "FileNotFound")?
         }
         let folder = guest_bearer(world, "${GUEST_LIST}?parent_id=${FILES_FILMS}", token)?
-        fw_refused(folder, 404, "NotFound")?
+        fw_refused(folder, 404, "FileNotFound")?
         .Ok(())
     } catch {
         Failed { message } => .Err(Failed { message }),
@@ -279,10 +280,10 @@ pub fn guest_scenario_file_leaves_shared_folder(mut world: World) -> Result<(), 
         let paths = guest_saved(world, link, FILES_VIDEO)?
         let moved = fw_post(world, "/v2/files/move", "{\"file_ids\":\"${FILES_VIDEO}\",\"parent_id\":${FILES_SHOWS}}")?
         fw_check(moved.status == 200, "moving the shared file returned ${moved.status}")?
-        for path in [paths[2].clone(), paths[3].clone()] {
-            let reply = fw_get(world, path)?
-            fw_refused(reply, 404, "NotFound")?
-        }
+        let address = fw_get(world, paths[2])?
+        fw_refused(address, 404, "FileNotFound")?
+        let download = fw_get(world, paths[3])?
+        fw_refused(download, 401, "invalid_scope")?
         let kept = guest_statuses(world, [paths[0].clone(), paths[1].clone()])?
         fw_statuses_eq(kept, [200u64, 200], "the folder page and list")?
         .Ok(())
@@ -372,7 +373,7 @@ pub fn guest_scenario_revocation_blocks_new_download(mut world: World) -> Result
         let download = paths[3].clone()
         let expected = fw_get(world, download)?
         fw_check(expected.status == 200, "the expected download returned ${expected.status}")?
-        let _ = fw_fault(world, "sharing.public.stream", "{\"bytes_per_second\":250000}", ",\"times\":1")?
+        let _ = fw_fault(world, "media.download", "{\"bytes_per_second\":250000}", ",\"times\":1")?
         let stream = fw_begin(world, "GET", download, [], "")?
         let outcome: Result<(), Failed> = try {
             let end = std.sys.Clock.now() + DEADLINE_NS

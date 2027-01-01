@@ -271,7 +271,9 @@ priv fn upload_keep(
         return .Transfer(add_torrent(mut w, handoff.name, parent, c.now, move bytes, c.micros))
     }
     let file = uploaded_file(handoff.name, parent, c.now, move bytes, c.micros)
-    .File(add_file(mut w.files, move file))
+    let id = add_file(mut w.files, move file)
+    history_add_upload(mut w, id, c.now)
+    .File(id)
 }
 
 /// Gives complete bytes their owner. The folder can be gone since the upload began.

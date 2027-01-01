@@ -124,7 +124,7 @@ pub fn auth_reply(mut w: World, c: Call) -> Reply {
         "auth.logout" => auth_logout(mut w, c),
         "auth.apps" | "auth.apps.short-path" => auth_apps(w),
         "auth.apps.revoke" => auth_revoke_app(mut w, c),
-        "auth.apps.icon" => media_content("image/png", asset_bytes("icon.png"), ""),
+        "auth.apps.icon" => picture("image/png", "icon.png", 2_592_000),
         "auth.apps.popular" => auth_popular_apps(),
         "auth.sessions" | "auth.sessions.short-path" => auth_sessions(w, c),
         "auth.sessions.revoke" => auth_revoke_session(mut w, c),
@@ -218,7 +218,7 @@ priv fn auth_check_code(mut w: World, c: Call) -> Reply {
 priv fn auth_link_device(mut w: World, c: Call) -> Reply {
     let code = std.text.ascii_upper_str(auth_field(c, "code"))
     let .Some(index) = auth_waiting(w, code, c.now) else { return not_found() }
-    let app = auth_app_json(w.auth.codes[index].app_id, w.auth.codes[index].client_name)
+    let app = "\"callback\":\"https://example.com\",${auth_app_json(w.auth.codes[index].app_id, w.auth.codes[index].client_name)}"
     let _ = approve(mut w, code, c.now)
     ok("\"app\":{$app}")
 }

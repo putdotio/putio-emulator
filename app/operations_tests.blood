@@ -67,17 +67,17 @@ priv fn op_test_access(access: Access) -> u64 {
 }
 
 test "operations keep the evidence of every answer" {
-    assert operations().len() == 122
-    assert op_test_evidence(.Live) == 58
-    assert op_test_evidence(.Documented) == 28
-    assert op_test_evidence(.Assumed) == 36
+    assert operations().len() == 120
+    assert op_test_evidence(.Live) == 79
+    assert op_test_evidence(.Documented) == 24
+    assert op_test_evidence(.Assumed) == 17
 }
 
 test "operations keep who may use them" {
     assert op_test_access(.Account) == 85
     assert op_test_access(.Media) == 16
     assert op_test_access(.Public) == 14
-    assert op_test_access(.Guest) == 5
+    assert op_test_access(.Guest) == 3
     assert op_test_access(.Subtitle) == 1
     assert op_test_access(.Torrent) == 1
 }
@@ -269,7 +269,7 @@ test "operations_json writes one object per operation" {
 test "operations_json sorts options and separates operations" {
     let ops = operations()
     let two: Vec<Operation> = [ops[0].clone(), ops[1].clone()]
-    assert operations_json(two) == r#"[{"evidence":"documented","form":{},"method":"GET","name":"auth.code.create","path":"/v2/oauth2/oob/code","query":{"app_id":"number","client_name":"text"}},{"evidence":"documented","form":{},"method":"GET","name":"auth.code.check","path":"/v2/oauth2/oob/code/{code}","query":{}}]"#
+    assert operations_json(two) == r#"[{"evidence":"live","form":{},"method":"GET","name":"auth.code.create","path":"/v2/oauth2/oob/code","query":{"app_id":"number","client_name":"text"}},{"evidence":"live","form":{},"method":"GET","name":"auth.code.check","path":"/v2/oauth2/oob/code/{code}","query":{}}]"#
     assert op_test_json("files.move") == r#"[{"evidence":"live","form":{"cursor":"text","exclude_ids":"text","file_ids":"text","parent_id":"number"},"method":"POST","name":"files.move","path":"/v2/files/move","query":{}}]"#
 }
 

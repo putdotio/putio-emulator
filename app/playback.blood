@@ -46,12 +46,12 @@ pub fn signed_url(w: World, base: str, path: str) -> str {
     "${base}${path}?oauth_token=${w.download_token}"
 }
 
-pub fn content_url(w: World, base: str, id: u64) -> str {
-    "${base}/stream/${id}?u=file-${id}&stream=1&oauth_token=${w.download_token}"
+pub fn content_url(base: str, id: u64, token: str) -> str {
+    "${base}/stream/${id}?u=file-${id}&stream=1&oauth_token=${token}"
 }
 
-priv fn play_download_url(w: World, base: str, id: u64) -> str {
-    "${base}/download/${id}?u=file-${id}&oauth_token=${w.download_token}"
+pub fn download_url(base: str, id: u64, token: str) -> str {
+    "${base}/download/${id}?u=file-${id}&oauth_token=${token}"
 }
 
 /// A file that a client may read in parts.
@@ -64,9 +64,21 @@ pub fn media_content(content_type: str, move bytes: std.bytes.Bytes, name: str) 
     move r
 }
 
+/// A picture, which comes whole.
+pub fn picture(content_type: str, asset: str, seconds: u64) -> Reply {
+    let r = Reply { content_type: content_type.clone(), body: asset_bytes(asset) }
+    r.headers.insert("cache-control", "public, max-age=$seconds")
+    move r
+}
+
 priv fn play_disposition(kind: str, name: str) -> str {
-    let safe = name.replace("\"", "'")
-    "${kind}; filename=\"${safe}\""
+    let plain = std.bytes.Bytes.new()
+    for i in 0..name.len() {
+        let b = name.byte(i)
+        if b == '"' { plain.push_byte('\'') } else if b < 128 { plain.push_byte(b) }
+    }
+    let simple = "${kind}; filename=\"${plain.to_str() ?? ""}\""
+    if name.is_ascii() { simple } else { "${simple}; filename*=UTF-8''${url_encode(name)}" }
 }
 
 priv fn play_text(content_type: str, text: str) -> Reply {
@@ -110,15 +122,15 @@ priv fn play_answer(mut w: World, c: Call) -> Reply fails { MediaRefusal } {
         }
         "files.url" => {
             let _ = media_content_file(w, c.id)?
-            ok("\"url\":${quote(play_download_url(w, c.base, c.id))}")
+            ok("\"url\":${quote(download_url(c.base, c.id, w.download_token))}")
         }
         "files.download" => {
             let _ = media_content_file(w, c.id)?
-            play_redirect(play_download_url(w, c.base, c.id))
+            play_redirect(download_url(c.base, c.id, w.download_token))
         }
         "files.stream" => {
             let _ = media_content_file(w, c.id)?
-            play_redirect(content_url(w, c.base, c.id))
+            play_redirect(content_url(c.base, c.id, w.download_token))
         }
         "files.xspf" => play_xspf(w, c)?,
         "files.hls" => {
@@ -135,7 +147,8 @@ priv fn play_answer(mut w: World, c: Call) -> Reply fails { MediaRefusal } {
         "media.hls.subtitle-segment" => play_subtitle_segment(w, c)?,
         "media.content" | "media.download" => {
             let at = media_content_file(w, c.id)?
-            play_mark_accessed(mut w, at, c.now)
+            // Only the owner opens a file for the first time.
+            if c.scope != "guest" { play_mark_accessed(mut w, at, c.now) }
             media_content(w.files.items[at].mime, file_bytes(w.files.items[at]), w.files.items[at].name)
         }
         _ => conversion_answer(mut w, c)?,
@@ -316,7 +329,7 @@ priv fn play_xspf(w: World, c: Call) -> Reply fails { MediaRefusal } {
     let text: str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<playlist version=\"1\" xmlns=\"http://xspf.org/ns/0/\"><trackList>"
     for i in played {
         let title = play_escaped(w.files.items[i].name)
-        let url = play_escaped(play_download_url(w, c.base, w.files.items[i].id))
+        let url = play_escaped(download_url(c.base, w.files.items[i].id, w.download_token))
         text.push("<track><title>${title}</title><location>${url}</location></track>")
     }
     text.push("</trackList></playlist>\n")
@@ -517,5 +530,6 @@ priv fn play_subtitle_segment(w: World, c: Call) -> Reply fails { MediaRefusal }
     if play_segment_name(c) != "seg-1.vtt" { fail .Missing }
     let r = play_text("text/vtt; charset=utf-8", play_webvtt(play_file_text(w.files.items[at])))
     r.headers.insert("cache-control", "no-cache")
+    r.ranged = true
     move r
 }

@@ -72,6 +72,9 @@ priv fn cap_continue(method: str, shape: str) -> CapRule {
     CapRule { method: method.clone(), shape: shape.clone(), effect: .Continues, places: [] }
 }
 
+/// Pictures of accounts have a host of their own.
+const CAP_AVATAR: str = "/v1/{}"
+
 priv fn cap_rules() -> Vec<CapRule> {
     let rules: Vec<CapRule> = []
     for shape in [
@@ -92,7 +95,7 @@ priv fn cap_rules() -> Vec<CapRule> {
         CAP_PLAN, "/v2/ifttt-client/status", "/v2/oauth/apps/{}/icon",
         "/avatars/{}", "/screenshots/{}", "/thumbnails/{}", "/images/file_types/{}",
         "/v2/public_share", "/v2/public_share/files/list", "/v2/public_share/files/{}/url",
-        "/v2/public_share/files/{}/stream", CAP_CODE, "/v2/oauth2/oob/code/{}",
+        CAP_AVATAR, CAP_CODE, "/v2/oauth2/oob/code/{}",
     ] { rules.push(cap_read("GET", shape)) }
     rules.push(cap_read("OPTIONS", "/v2/files/list"))
     rules.push(cap_read("HEAD", "/stream/{}"))
@@ -453,9 +456,10 @@ priv fn cap_takes_token(side: CapSide, url: str) -> bool fails { Failed } {
     origin == side.base
 }
 
-/// A storage host may get the download token in a signed link, but no other one.
+/// A storage host may get the download token and the token of our own public link, which put.io puts in
+/// their addresses, but no other one.
 priv fn cap_holds_token(side: CapSide, url: str) -> bool {
-    for token in [side.token.clone(), side.login_token.clone(), side.guest_token.clone()] {
+    for token in [side.token.clone(), side.login_token.clone()] {
         if !token.is_empty() && url.contains(token) { return true }
     }
     false

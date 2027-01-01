@@ -213,7 +213,7 @@ test "history pages survive removing the boundary event" {
     assert second.contains("\"id\":1,") && second.contains("\"has_more\":false")
     assert transfer_test_event(mut w, 1).status == 404
     let cleared = transfers_reply(mut w, transfer_test_call("history.clear", 0))
-    assert transfer_test_body(cleared).contains("\"success\":\"OK\"")
+    assert transfer_test_body(cleared) == "{\"status\":\"OK\"}"
     assert transfer_test_history(mut w, "", "").contains("\"events\":[]")
 }
 

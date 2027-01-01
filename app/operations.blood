@@ -379,12 +379,12 @@ priv fn op_settings() -> Vec<OperationOption> {
 
 priv fn op_area_auth() -> Vec<Operation> {
     [
-        op_entry("auth.code.create", "GET", "/v2/oauth2/oob/code", .Public, .Documented, [
+        op_entry("auth.code.create", "GET", "/v2/oauth2/oob/code", .Public, .Live, [
             op_option("app_id", .Number),
             op_option("client_name", .Text),
         ], []),
-        op_entry("auth.code.check", "GET", "/v2/oauth2/oob/code/{code}", .Public, .Documented, [], []),
-        op_entry("auth.code.link", "POST", "/v2/oauth2/oob/code", .Account, .Assumed, [], [op_option("code", .Text)]),
+        op_entry("auth.code.check", "GET", "/v2/oauth2/oob/code/{code}", .Public, .Live, [], []),
+        op_entry("auth.code.link", "POST", "/v2/oauth2/oob/code", .Account, .Live, [], [op_option("code", .Text)]),
         op_entry("auth.token.validate", "GET", "/v2/oauth2/validate", .Public, .Live, [], []),
         op_entry("auth.login", "PUT", "/v2/oauth2/authorizations/clients/{client}", .Public, .Assumed, [
             op_option("callback_url", .Text),
@@ -416,15 +416,15 @@ priv fn op_area_auth() -> Vec<Operation> {
             op_option("key", .Text),
             op_option("password", .Text),
         ]),
-        op_entry("auth.logout", "POST", "/v2/oauth/grants/logout", .Account, .Assumed, [], []),
+        op_entry("auth.logout", "POST", "/v2/oauth/grants/logout", .Account, .Live, [], []),
         op_entry("auth.apps", "GET", "/v2/oauth/grants/", .Account, .Live, [], []),
         op_entry("auth.apps.short-path", "GET", "/v2/oauth/grants", .Account, .Live, [], []),
         op_entry("auth.apps.revoke", "POST", "/v2/oauth/grants/{id}/delete", .Account, .Assumed, [], []),
-        op_entry("auth.apps.icon", "GET", "/v2/oauth/apps/{id}/icon", .Account, .Assumed, [], []),
+        op_entry("auth.apps.icon", "GET", "/v2/oauth/apps/{id}/icon", .Account, .Live, [], []),
         op_entry("auth.apps.popular", "GET", "/v2/oauth/apps/popular", .Account, .Live, [], []),
         op_entry("auth.sessions", "GET", "/v2/oauth/clients/", .Account, .Live, [], []),
         op_entry("auth.sessions.short-path", "GET", "/v2/oauth/clients", .Account, .Live, [], []),
-        op_entry("auth.sessions.revoke", "POST", "/v2/oauth/clients/{id}/delete", .Account, .Assumed, [], []),
+        op_entry("auth.sessions.revoke", "POST", "/v2/oauth/clients/{id}/delete", .Account, .Live, [], []),
         op_entry("auth.sessions.revoke-all", "POST", "/v2/oauth/clients/delete-all", .Account, .Assumed, [], []),
     ]
 }
@@ -449,16 +449,16 @@ priv fn op_area_account() -> Vec<Operation> {
             [],
         ),
         op_entry("account.routes", "GET", "/v2/tunnel/routes", .Account, .Live, [], []),
-        op_entry("account.plan", "GET", "/v2/payment/info", .Account, .Assumed, [], []),
-        op_entry("account.ifttt", "GET", "/v2/ifttt-client/status", .Account, .Assumed, [], []),
+        op_entry("account.plan", "GET", "/v2/payment/info", .Account, .Live, [], []),
+        op_entry("account.ifttt", "GET", "/v2/ifttt-client/status", .Account, .Live, [], []),
         op_entry("rss.list", "GET", "/v2/rss/list", .Account, .Live, [], []),
         op_entry("account.clear", "POST", "/v2/account/clear", .Account, .Assumed, [], op_cleared()),
         op_entry("config", "GET", "/v2/config", .Account, .Live, [], []),
         op_entry("config.save", "PUT", "/v2/config", .Account, .Documented, [], [op_option("config", .Text)]),
         op_entry("config.get", "GET", "/v2/config/{key}", .Account, .Live, [], []),
-        op_entry("config.set", "PUT", "/v2/config/{key}", .Account, .Assumed, [], [op_option("value", .Text)]),
-        op_entry("config.delete", "DELETE", "/v2/config/{key}", .Account, .Assumed, [], []),
-        op_entry("media.avatar", "GET", "/avatars/{key}", .Public, .Assumed, [], []),
+        op_entry("config.set", "PUT", "/v2/config/{key}", .Account, .Live, [], [op_option("value", .Text)]),
+        op_entry("config.delete", "DELETE", "/v2/config/{key}", .Account, .Live, [], []),
+        op_entry("media.avatar", "GET", "/avatars/{key}", .Public, .Live, [], []),
     ]
 }
 
@@ -507,9 +507,9 @@ priv fn op_area_files() -> Vec<Operation> {
             [op_option("file_type", .OneOf(op_file_types()))],
             [],
         ),
-        op_entry("media.screenshot", "GET", "/screenshots/{key}", .Public, .Assumed, [], []),
-        op_entry("media.thumbnail", "GET", "/thumbnails/{key}", .Public, .Assumed, [], []),
-        op_entry("media.icon", "GET", "/images/file_types/{key}", .Public, .Assumed, [], []),
+        op_entry("media.screenshot", "GET", "/screenshots/{key}", .Public, .Live, [], []),
+        op_entry("media.thumbnail", "GET", "/thumbnails/{key}", .Public, .Live, [], []),
+        op_entry("media.icon", "GET", "/images/file_types/{key}", .Public, .Live, [], []),
     ]
 }
 
@@ -708,7 +708,7 @@ priv fn op_area_trash() -> Vec<Operation> {
     [
         op_entry("trash.list", "GET", "/v2/trash/list", .Account, .Live, [op_option("per_page", .Number)], []),
         op_entry(
-            "trash.list.continue", "POST", "/v2/trash/list/continue", .Account, .Assumed,
+            "trash.list.continue", "POST", "/v2/trash/list/continue", .Account, .Live,
             [op_option("per_page", .Number)],
             [
                 op_option("cursor", .Text),
@@ -729,7 +729,7 @@ priv fn op_area_history() -> Vec<Operation> {
         ], []),
         op_entry("history.torrent", "GET", "/v2/events/{id}/torrent", .Torrent, .Documented, [], []),
         op_entry("history.clear", "POST", "/v2/events/delete", .Account, .Assumed, [], []),
-        op_entry("history.delete", "POST", "/v2/events/delete/{id}", .Account, .Assumed, [], []),
+        op_entry("history.delete", "POST", "/v2/events/delete/{id}", .Account, .Live, [], []),
     ]
 }
 
@@ -741,16 +741,14 @@ priv fn op_area_sharing() -> Vec<Operation> {
         op_entry("sharing.files", "GET", "/v2/files/shared", .Account, .Documented, [], []),
         op_entry("sharing.shared-with-v2", "GET", "/v2/files/{id}/shared-with-v2", .Account, .Live, [], []),
         op_entry("sharing.links", "GET", "/v2/public_share/list", .Account, .Live, [], []),
-        op_entry("sharing.links.create", "POST", "/v2/public_share/{id}", .Account, .Documented, [], []),
-        op_entry("sharing.links.revoke", "DELETE", "/v2/public_share/{id}", .Account, .Documented, [], []),
-        op_entry("sharing.public", "GET", "/v2/public_share", .Guest, .Assumed, [op_option("id", .Text)], []),
+        op_entry("sharing.links.create", "POST", "/v2/public_share/{id}", .Account, .Live, [], []),
+        op_entry("sharing.links.revoke", "DELETE", "/v2/public_share/{id}", .Account, .Live, [], []),
+        op_entry("sharing.public", "GET", "/v2/public_share", .Guest, .Live, [op_option("id", .Text)], []),
         op_entry(
-            "sharing.public.files", "GET", "/v2/public_share/files/list", .Guest, .Assumed,
+            "sharing.public.files", "GET", "/v2/public_share/files/list", .Guest, .Live,
             op_guest_list_options(),
             [],
         ),
-        op_entry("sharing.public.url", "GET", "/v2/public_share/files/{id}/url", .Guest, .Assumed, [], []),
-        op_entry("sharing.public.stream", "GET", "/v2/public_share/files/{id}/stream", .Guest, .Assumed, [], []),
-        op_entry("sharing.public.mp4", "GET", "/v2/public_share/files/{id}/mp4/stream", .Guest, .Assumed, [], []),
+        op_entry("sharing.public.url", "GET", "/v2/public_share/files/{id}/url", .Guest, .Live, [], []),
     ]
 }
