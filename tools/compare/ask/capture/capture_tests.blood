@@ -1,0 +1,1527 @@
+namespace capture
+
+priv fn binary_from_env() -> str needs { std.sys.Env } fails { Failed } {
+    let first = std.sys.Env.var("PUTILATOR")
+    let second = std.sys.Env.var("PUTEMU")
+    let count: u64 = 0
+    if first is .Some(_) { count += 1 }
+    if second is .Some(_) { count += 1 }
+    if count != 1 {
+        fail Failed { message: "set exactly one of PUTILATOR or PUTEMU to the absolute path of the binary to test" }
+    }
+    let chosen = match first {
+        .Some(path) => path,
+        .None => match second {
+            .Some(path) => path,
+            .None => fail Failed { message: "set exactly one of PUTILATOR or PUTEMU to the absolute path of the binary to test" },
+        },
+    }
+    if !std.path.OsPath.is_absolute(std.path.OsPath.from_str(chosen)) {
+        fail Failed { message: "the binary path must be absolute" }
+    }
+    chosen
+}
+
+const CAP_TEST_FAKE: str = r#"#!/bin/sh
+unset PWD
+keys=$(/usr/bin/env | sed 's/=.*//' | sort | paste -sd, -)
+case "$keys" in
+  "") json="" ;;
+  *) json="\"$(printf '%s' "$keys" | sed 's/,/","/g')\"" ;;
+esac
+if [ "$4" != "start" ]; then
+  printf '[%s]\n' "$json"
+  exit 0
+fi
+printf '{"url":"FAKE_URL_PLACEHOLDER","token":"%s"}\n' "$keys"
+exec sleep 30
+"#
+
+priv fn cap_test_accepts(base: str, method: str, url: str) -> bool {
+    let outcome: Result<CapRule, Failed> = try { .Ok(cap_check(false, base, method, url)?) } catch {
+        Failed { message } => .Err(Failed { message: message.clone() }),
+    }
+    outcome is .Ok(_)
+}
+
+priv fn cap_test_count(value: std.json.Value, key: str) -> u64 {
+    let .Some(list) = value.get_view(key) else { return 0 }
+    if !list.is_array() { return 0 }
+    list.len()
+}
+
+priv fn cap_test_question(value: std.json.Value, index: u64) -> str {
+    let .Some(list) = value.get_view("questions") else { return "" }
+    let .Some(item) = list.at_view(index) else { return "" }
+    cap_value_str(item, "question") ?? ""
+}
+
+priv fn cap_test_operation(value: std.json.Value, index: u64) -> str {
+    let .Some(list) = value.get_view("operations") else { return "" }
+    let .Some(item) = list.at_view(index) else { return "" }
+    cap_value_str(item, "name") ?? ""
+}
+
+priv fn cap_test_account_names(value: std.json.Value) -> u64 {
+    let .Some(account) = value.get_view("account") else { return 0 }
+    cap_test_count(account, "names")
+}
+
+priv fn cap_test_question_form(value: std.json.Value, label: str) -> str {
+    let .Some(list) = value.get_view("questions") else { return "" }
+    for i in 0..list.len() {
+        let .Some(item) = list.at_view(i) else { continue }
+        if cap_value_str(item, "question") is .Some(found) {
+            if found == label { return cap_value_str(item, "form") ?? "" }
+        }
+    }
+    ""
+}
+
+priv fn cap_test_ids(base: str, method: str, path: str, query: str, form: str) -> Vec<u64> {
+    let rule = cap_check(false, base, method, "${base}${path}") ?? { return [] }
+    let files = cap_named(rule.places, rule.shape, path, "${query}&${form}") ?? { return [] }
+    let ids: Vec<u64> = []
+    for file in files { ids.push(file.1) }
+    ids
+}
+
+priv fn cap_test_contains(ids: Vec<u64>, value: u64) -> bool {
+    for one in ids {
+        if one == value { return true }
+    }
+    false
+}
+
+priv fn cap_test_send_reason(
+    mut side: CapSide,
+    method: str,
+    path: str,
+    token: CapToken,
+    body: CapBody,
+) -> str needs { std.sys.Net, std.sys.Clock, PutIo } {
+    let outcome: Result<CapReply, Failed> = try {
+        .Ok(cap_side_send(mut side, method, path, token, [], body)?)
+    } catch {
+        Failed { message } => .Err(Failed { message: message.clone() }),
+    }
+    match outcome {
+        .Ok(_) => "",
+        .Err(Failed { message }) => message,
+    }
+}
+
+priv fn cap_test_post_reason(mut side: CapSide, path: str, form: str) -> str needs { std.sys.Net, std.sys.Clock, PutIo } {
+    cap_test_send_reason(mut side, "POST", path, .Account, .Form(form.clone()))
+}
+
+priv fn cap_test_post_status(mut side: CapSide, path: str, form: str) -> str needs { std.sys.Net, std.sys.Clock, PutIo } {
+    let outcome: Result<CapReply, Failed> = try {
+        .Ok(cap_side_post(mut side, path, form)?)
+    } catch {
+        Failed { message } => .Err(Failed { message: message.clone() }),
+    }
+    match outcome {
+        .Ok(reply) => "${reply.status}",
+        .Err(_) => "refused",
+    }
+}
+
+priv fn cap_test_start(program: str) -> CapWorld
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Failed } {
+    let root = std.r#test.tmp_root() ?? { fail Failed { message: "there is no folder for temporary files" } }
+    cap_start(program, root)?
+}
+
+priv fn cap_test_start_reason(program: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    let outcome: Result<CapWorld, Failed> = try { .Ok(cap_test_start(program)?) } catch {
+        Failed { message } => .Err(Failed { message: message.clone() }),
+    }
+    match outcome {
+        .Ok(world) => {
+            cap_stop(move world)
+            ""
+        },
+        .Err(Failed { message }) => message,
+    }
+}
+
+priv fn cap_test_write_exec(path: str, text: str) needs { std.sys.Fs } fails { Failed } {
+    let fd = try {
+        std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o700)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "cannot write $path: $kind" },
+    }
+    let written: Result<(), Failed> = try {
+        std.sys.Fs.write_all(fd, std.bytes.of_str(text).view_of())?
+        .Ok(())
+    } catch {
+        std.sys.IoError { kind, .. } => .Err(Failed { message: "cannot write $path: $kind" }),
+    }
+    let closed: Result<(), Failed> = try {
+        std.sys.Fs.close(fd)?
+        .Ok(())
+    } catch {
+        std.sys.IoError { kind, .. } => .Err(Failed { message: "cannot write $path: $kind" }),
+    }
+    if written is .Err(error) { fail error }
+    if closed is .Err(error) { fail error }
+}
+
+/// Answers one request for each status, and names an upload in every answer. It gives up after
+/// 10 seconds, so a client that failed cannot leave the test waiting.
+priv fn cap_test_serve_begins(listener: std.os.Fd, port: u16, statuses: [str; 2]) needs { std.sys.Net, std.sys.Clock } {
+    let end = std.sys.Clock.now() + 10_000_000_000
+    let answered: u64 = 0
+    while answered < statuses.len() && std.sys.Clock.now() < end {
+        let fd = std.sys.Net.accept_nonblocking(listener) ?? {
+            std.sys.Clock.sleep(std.time.millis(1))
+            continue
+        }
+        std.sys.Net.set_nonblocking(fd, false) ?? ()
+        let request = std.bytes.Bytes.new()
+        let _ = std.sys.Net.recv_upto(fd, mut request, 65_536) ?? 0
+        let reply = "HTTP/1.1 ${statuses[answered]}\r\nLocation: http://127.0.0.1:$port/files/1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        std.sys.Net.send(fd, std.bytes.of_str(reply).view_of()) ?? ()
+        std.sys.Net.close_quiet(move fd)
+        answered += 1
+    }
+}
+
+priv fn cap_test_log_methods(binary: str, folder: str, port: u16) -> Vec<str> needs { std.sys.Process } fails { Failed } {
+    let lines = cap_lines(binary, folder, port, "log")?
+    let methods: Vec<str> = []
+    for line in lines {
+        let value = match cap_parse_json(line) {
+            .Ok(value) => value,
+            .Err(_) => fail Failed { message: "a log line is not JSON" },
+        }
+        methods.push(cap_value_str(value, "method") ?? "")
+    }
+    methods
+}
+
+priv fn cap_test_log_operations(binary: str, folder: str, port: u16, start: u64) -> Vec<str> needs { std.sys.Process } fails { Failed } {
+    let lines = cap_lines(binary, folder, port, "log")?
+    let operations: Vec<str> = []
+    for i in start..lines.len() {
+        let value = match cap_parse_json(lines[i].clone()) {
+            .Ok(value) => value,
+            .Err(_) => fail Failed { message: "a log line is not JSON" },
+        }
+        operations.push(cap_value_str(value, "operation") ?? "")
+    }
+    operations
+}
+
+test "refuses every request that is not in the list" {
+    let base = "http://127.0.0.1:7888"
+    for pair in [
+        ("GET", "/v2/files/list?parent_id=1"),
+        ("GET", "/v2/files/1/stream"),
+        ("POST", "/v2/files/upload"),
+        ("GET", "/v2/config"),
+    ] {
+        assert cap_test_accepts(base, pair.0, "${base}${pair.1}")
+    }
+    for pair in [
+        ("POST", "/v2/trash/empty"),
+        ("POST", "/v2/events/delete"),
+        ("POST", "/v2/account/settings"),
+        ("POST", "/v2/oauth/clients/delete-all"),
+        ("DELETE", "/v2/files/list"),
+        ("POST", "/v2/files/1/stream"),
+        ("GET", "/v2/files/1/stream/more"),
+        ("GET", "/v2/files//stream"),
+        ("GET", "/v2/files/./stream"),
+        ("GET", "/v2/files/../stream"),
+        ("GET", "/v2/files/%2e%2E/stream"),
+        ("GET", "/v2/files/1%2Fmove/stream"),
+        ("GET", "/v2/files/1%5cmove/stream"),
+        ("GET", "/v2/files/1\\move/stream"),
+    ] {
+        assert !cap_test_accepts(base, pair.0, "${base}${pair.1}")
+    }
+    provide { std.sys.Clock.Live, std.sys.Net.Live, PutIo.Never } {
+        let side = CapSide { base, port: 7888, token: "made-up-token" }
+        let reason = cap_test_send_reason(mut side, "POST", "/v2/trash/empty", .Account, .Form(""))
+        assert reason.contains("not in the list")
+    }
+}
+
+test "refuses every host but its own emulator" {
+    for origin in [
+        "https://api.put.io",
+        "https://upload.put.io",
+        "http://api.put.io",
+        "https://put.io.example.com",
+        "https://example.com",
+        "http://127.0.0.1:7889",
+        "http://127.0.0.1",
+        "https://127.0.0.1:7888",
+        "http://localhost:7888",
+        "http://user@127.0.0.1:7888",
+        "http://127.0.0.1:7888@example.com",
+        "http://127.0.0.1:7888.example.com",
+    ] {
+        assert !cap_test_accepts("http://127.0.0.1:7888", "GET", "${origin}/v2/config")
+    }
+    provide { std.sys.Clock.Live, std.sys.Net.Live, PutIo.Never } {
+        let side = CapSide { base: "https://api.put.io", port: 443, token: "made-up-token" }
+        let reason = cap_test_send_reason(mut side, "GET", "/v2/config", .Account, .None)
+        assert reason.contains("only an emulator on this machine")
+    }
+}
+
+test "finds every file that a request names" {
+    let base = "http://127.0.0.1:7888"
+    let moved = cap_test_ids(base, "POST", "/v2/files/move", "", "file_ids=1,2&parent_id=3")
+    assert cap_test_contains(moved, 1) && cap_test_contains(moved, 2) && cap_test_contains(moved, 3)
+    let moved2 = cap_test_ids(base, "POST", "/v2/files/move", "parent_id=4", "file_ids=1&parent_id=3")
+    assert cap_test_contains(moved2, 4) && cap_test_contains(moved2, 1) && cap_test_contains(moved2, 3)
+    let in_path = cap_test_ids(base, "POST", "/v2/files/7/start-from/delete", "", "time=1")
+    assert in_path.len() == 1 && in_path[0] == 7
+    for pair in [
+        ("", ""),
+        ("", "file_ids=1"),
+        ("", "parent_id=1"),
+        ("", "file_ids=&parent_id=1"),
+        ("", "file_ids=1%2C2&parent_id=1"),
+        ("", "file_ids=-1&parent_id=1"),
+        ("", "file_ids=1&parent_id=1&cursor=x"),
+        ("cursor=x", "file_ids=1&parent_id=1"),
+        ("", "file_ids=1&parent_id=1&file%5Fids=2"),
+        ("", "file_ids=99999999999999999999&parent_id=1"),
+    ] {
+        let ids = cap_test_ids(base, "POST", "/v2/files/move", pair.0, pair.1)
+        assert ids.len() == 0
+    }
+    assert cap_test_ids(base, "POST", "/v2/files/x/start-from/delete", "", "").len() == 0
+}
+
+test "knows its own files by path and content" {
+    let known: Vec<CapContent> = [
+        CapContent { path: "Films", crc32: .None },
+        CapContent { path: "Films/a.mp4", crc32: .Some("0a") },
+    ]
+    assert cap_strangers(known, known) == 0
+    let strangers: Vec<CapContent> = [
+        CapContent { path: "Films/b.mp4", crc32: .Some("0a") },
+        CapContent { path: "Films/a.mp4", crc32: .Some("0b") },
+        CapContent { path: "Films/a.mp4", crc32: .None },
+        CapContent { path: "a.mp4", crc32: .Some("0a") },
+        CapContent { path: "Scratch/a.mp4", crc32: .Some("0b") },
+        CapContent { path: "Scratches", crc32: .None },
+    ]
+    for one in strangers {
+        let found: Vec<CapContent> = [one.clone()]
+        assert cap_strangers(found, known) == 1
+    }
+    for path in ["Scratch", "Scratch/new"] {
+        let found: Vec<CapContent> = [CapContent { path: path.clone(), crc32: .None }]
+        assert cap_strangers(found, known) == 0
+    }
+    let scratch_file: Vec<CapContent> = [CapContent { path: "Scratch/new/a.mp4", crc32: .Some("0a") }]
+    assert cap_strangers(scratch_file, known) == 0
+    let twice: Vec<CapContent> = [
+        CapContent { path: "Films", crc32: .None },
+        CapContent { path: "Films", crc32: .None },
+    ]
+    assert cap_strangers(twice, known) == 1
+}
+
+priv fn cap_test_answer(media: str, body: str) -> CapReply {
+    let headers: Map<str, str> = Map.new()
+    headers.insert("content-type", media.clone())
+    CapReply { status: 200, headers, body: std.bytes.of_str(body) }
+}
+
+priv fn cap_test_asked(question: str, method: str, path: str, form: str, answer: CapReply) -> CapAsked {
+    CapAsked { question: question.clone(), method: method.clone(), path: path.clone(), form: form.clone(), answer: answer.clone() }
+}
+
+priv fn cap_test_side() -> CapSide {
+    let side = CapSide { base: "http://127.0.0.1:41999", port: 41999, token: "secret-account" }
+    side.download_token = "secret-account-download"
+    side.username = "video"
+    side.root = .Some(0)
+    side.names.push((7, "Films"))
+    side
+}
+
+test "a file has no token, user name, port or other header, and keeps numbers as they are" {
+    let side = cap_test_side()
+    let first_headers: Map<str, str> = Map.new()
+    first_headers.insert("content-type", "application/json")
+    first_headers.insert("set-cookie", "session=1")
+    first_headers.insert("location", "http://127.0.0.1:41999/stream/7?oauth_token=secret-account-download")
+    let first_answer = CapReply {
+        status: 200,
+        headers: first_headers,
+        body: std.bytes.of_str("{\"a\": 1.0, \"b\": 1, \"video\": \"video\", \"kind\": \"a video\", \"host\": \"127.0.0.1:41999\"}"),
+    }
+    let asked: Vec<CapAsked> = [
+        cap_test_asked(
+            "config",
+            "GET",
+            "http://127.0.0.1:41999/v2/config?oauth_token=secret-account",
+            "",
+            first_answer,
+        ),
+        cap_test_asked("page", "GET", "/v2/config", "", cap_test_answer("text/html", "secret page")),
+        cap_test_asked("lines", "GET", "/v2/config", "", cap_test_answer("text/vtt", "WEBVTT\n")),
+        cap_test_asked("empty", "GET", "/v2/config", "", cap_test_answer("application/json", "")),
+    ]
+    let text = try {
+        cap_capture_text("live", side, asked, [], [])?
+    } catch {
+        Failed { .. } => {
+            assert false
+            ""
+        },
+    }
+    for secret in ["secret", "41999", "session", "cookie"] { assert !text.contains(secret) }
+    assert text.contains("{\"json\":{\"a\": 1.0, \"b\": 1, \"video\": \"made-up-live-user\", \"kind\": \"a video\", \"host\": \"127.0.0.1:7888\"}}")
+    assert text.contains("\"location\":\"http://127.0.0.1:7888/stream/7?oauth_token=made-up-live-download\"")
+    assert text.contains("\"path\":\"http://127.0.0.1:7888/v2/config?oauth_token=made-up-live-account\"")
+    assert text.contains("\"body\":{\"bytes\":{\"length\":11,\"crc32\":")
+    assert text.contains("\"first_byte\":null")
+    assert text.contains("\"text\":\"WEBVTT\\n\"")
+    assert text.contains("\"length\":0,\"crc32\":0,\"first_byte\":null")
+    let parsed = cap_test_parse(text)?
+    let questions = cap_test_json_get(parsed, "questions")
+    let first = cap_test_json_at(questions, 0)
+    assert (cap_value_str(cap_test_json_get(first, "headers"), "location") ?? "") == "http://127.0.0.1:7888/stream/7?oauth_token=made-up-live-download"
+    assert (cap_value_str(first, "path") ?? "") == "http://127.0.0.1:7888/v2/config?oauth_token=made-up-live-account"
+    let page = cap_test_json_at(questions, 1)
+    let page_bytes = cap_test_json_get(cap_test_json_get(page, "body"), "bytes")
+    assert page_bytes.len() == 3
+    assert (cap_value_u64(page_bytes, "length") ?? 999) == 11
+    let lines = cap_test_json_at(questions, 2)
+    let lines_body = cap_test_json_get(lines, "body")
+    assert (cap_value_str(lines_body, "text") ?? "") == "WEBVTT\n"
+    let empty = cap_test_json_at(questions, 3)
+    let empty_bytes = cap_test_json_get(cap_test_json_get(empty, "body"), "bytes")
+    assert (cap_value_u64(empty_bytes, "length") ?? 999) == 0
+    assert (cap_value_u64(empty_bytes, "crc32") ?? 999) == 0
+    assert cap_test_json_get(empty_bytes, "first_byte").is_null()
+}
+
+test "refuses a token that it cannot replace safely" {
+    for token in ["ab", "with space!"] {
+        let side = CapSide { base: "http://127.0.0.1:41999", port: 41999, token: token.clone() }
+        side.download_token = "secret-account-download"
+        side.username = "video"
+        let asked: Vec<CapAsked> = [cap_test_asked("config", "GET", "/v2/config", "", cap_test_answer("application/json", "{}"))]
+        let reason = try {
+            let _ = cap_capture_text("live", side, asked, [], [])?
+            "not refused"
+        } catch { Failed { message } => message.clone() }
+        assert reason == "a token of this account cannot be replaced safely"
+    }
+    let side = cap_test_side()
+    side.download_token = "secret-account"
+    let asked: Vec<CapAsked> = [cap_test_asked("config", "GET", "/v2/config", "", cap_test_answer("application/json", "{}"))]
+    let reason = try {
+        let _ = cap_capture_text("live", side, asked, [], [])?
+        "not refused"
+    } catch { Failed { message } => message.clone() }
+    assert reason == "a token of this account cannot be replaced safely"
+}
+
+test "capture file writes only new private files" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/capture")?
+        std.sys.write_text("/capture/live.json", "old")?
+        let refused = match cap_write_exclusive("/capture/live.json", "new") {
+            .Ok(_) => false,
+            .Err(Failed { .. }) => true,
+        }
+        assert refused
+        assert std.sys.Fs.read_text("/capture/live.json")? == "old"
+        let written = match cap_write_exclusive("/capture/putemu.json", "new") {
+            .Ok(_) => true,
+            .Err(Failed { .. }) => false,
+        }
+        assert written
+        assert std.sys.Fs.read_text("/capture/putemu.json")? == "new"
+    }
+}
+
+priv fn cap_test_upload_began() -> () needs { std.sys.Clock, std.sys.Net, std.tasks.Tasks, PutIo } fails { Failed } {
+    let listener = try { std.sys.Net.listen(std.sys.SocketAddr.localhost(0), std.sys.ListenOptions {})? } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "cannot listen: $kind" },
+    }
+    let port = std.sys.Net.local_port(listener) ?? 0
+    std.sys.Net.set_nonblocking(listener, true) ?? ()
+    let outcome: Result<Vec<bool>, Failed> = scope {
+        let server = fork { cap_test_serve_begins(listener, port, ["200 OK", "201 Created"]) }
+        let known: Result<Vec<bool>, Failed> = try {
+            let side = CapSide { base: "http://127.0.0.1:${port}", port, token: "made-up-token" }
+            side.root = .Some(1)
+            let found: Vec<bool> = []
+            for _ in 0..2 {
+                let _ = cap_side_send(mut side, "POST", CAP_TUS, .Account, [], .Begin { parent: 1, name: "x", length: 1 })?
+                found.push(cap_contains_str(side.begun, "${side.base}${CAP_TUS}1"))
+            }
+            .Ok(found)
+        } catch {
+            Failed { message } => .Err(Failed { message: message.clone() }),
+        }
+        server.join_ok()
+        known
+    }
+    std.sys.Net.close_quiet(move listener)
+    match outcome {
+        // Only 201 begins an upload.
+        .Ok(found) => { assert found == [false, true] },
+        .Err(Failed { message }) => fail Failed { message },
+    }
+}
+
+priv fn cap_test_fake_env(folder: str) -> ()
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock } fails { Failed } {
+    let local = std.path.join(folder, "local")
+    let local_text = std.text.replace(CAP_TEST_FAKE, "FAKE_URL_PLACEHOLDER", "http://127.0.0.1:1")
+    cap_test_write_exec(local, local_text)?
+    let world = cap_test_start(local)?
+    let checked: Result<(), Failed> = try {
+        assert world.token == "HOME,TMPDIR,XDG_CACHE_HOME"
+        let lines = cap_lines(local, world.folder, world.port, "log")?
+        assert lines.len() == 1
+        assert lines[0].trim() == "[\"HOME\",\"TMPDIR\",\"XDG_CACHE_HOME\"]"
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message: message.clone() }),
+    }
+    cap_stop(move world)
+    match checked {
+        .Ok(_) => {},
+        .Err(Failed { message }) => fail Failed { message },
+    }
+    let other = std.path.join(folder, "other")
+    let other_text = std.text.replace(CAP_TEST_FAKE, "FAKE_URL_PLACEHOLDER", "https://api.put.io")
+    cap_test_write_exec(other, other_text)?
+    let reason = cap_test_start_reason(other)
+    assert reason.contains("not this machine")
+    let relative = cap_test_start_reason("putemu")
+    assert relative.contains("must be absolute")
+}
+
+test "changes only files below its own folder" {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemStdio,
+        std.sys.SystemProcess,
+        std.sys.Clock.Live,
+        std.sys.Net.Live, PutIo.Never,
+    } {
+        let binary = binary_from_env()?
+        let world = cap_test_start(binary)?
+        let outcome: Result<(), Failed> = try {
+            let side = cap_side_open(world)?
+            cap_name_files(mut side, 0)?
+            let video = cap_side_id(side, "Films/Northbound (2019).mp4")?
+            let shows = cap_side_id(side, "Shows")?
+            let episode = cap_side_id(side, "Shows/Low Tide/Low Tide – Episode 1.mp4")?
+            let films = cap_side_id(side, "Films")?
+            side.root = .Some(shows)
+            let changed = cap_side_post(mut side, "/v2/files/${episode}/start-from/set", "time=1")?
+            assert changed.status == 200
+            let before = cap_lines(binary, world.folder, world.port, "log")?.len()
+            let reasons: Vec<str> = []
+            reasons.push(cap_test_post_reason(mut side, "/v2/files/${video}/start-from/set", "time=1"))
+            reasons.push(cap_test_send_reason(mut side, "GET", "/v2/files/${video}/start-from/delete", .Account, .None))
+            reasons.push(cap_test_post_reason(mut side, CAP_CREATE_FOLDER, "name=x&parent_id=0"))
+            reasons.push(cap_test_post_reason(mut side, CAP_CREATE_FOLDER, "name=x&parent_id=${films}"))
+            reasons.push(cap_test_post_reason(mut side, CAP_CREATE_FOLDER, "name=x"))
+            reasons.push(cap_test_post_reason(mut side, CAP_CREATE_FOLDER, "name=${CAP_FOLDER}&parent_id=0"))
+            reasons.push(cap_test_post_reason(mut side, "/v2/files/delete", "file_ids=0"))
+            reasons.push(cap_test_post_reason(mut side, "/v2/files/delete", "file_ids=${shows}"))
+            reasons.push(cap_test_post_reason(mut side, "/v2/files/delete", "file_ids=${episode},${video}"))
+            reasons.push(cap_test_post_reason(mut side, "/v2/files/delete", "file_ids=99999"))
+            reasons.push(cap_test_post_reason(mut side, "/v2/files/set-sort-by", "file_id=0&sort_by=NAME_ASC"))
+            reasons.push(cap_test_send_reason(mut side, "POST", CAP_UPLOAD, .Account, .Upload { parent: 0, name: "x", content: std.bytes.of_str("x") }))
+            reasons.push(cap_test_send_reason(mut side, "POST", CAP_TUS, .Account, .Begin { parent: 0, name: "x", length: 1 }))
+            reasons.push(cap_test_send_reason(mut side, "PATCH", "${CAP_TUS}1", .Account, .Rest { offset: 0, content: std.bytes.of_str("x") }))
+            reasons.push(cap_test_send_reason(mut side, "POST", "/v2/files/delete", .Account, .Rest { offset: 0, content: std.bytes.of_str("x") }))
+            for reason in reasons { assert reason.contains("was refused") }
+            let operations = cap_test_log_operations(binary, world.folder, world.port, before)?
+            for operation in operations { assert operation == "files.list" }
+            side.root = .None
+            let last = cap_test_post_reason(mut side, "/v2/files/${episode}/start-from/set", "time=1")
+            assert last.contains("was refused")
+            .Ok(())
+        } catch {
+            Failed { message } => .Err(Failed { message: message.clone() }),
+        }
+        cap_stop(move world)
+        match outcome {
+            .Ok(_) => {},
+            .Err(Failed { message }) => fail Failed { message },
+        }
+    }
+}
+
+test "goes on only with an upload that began" {
+    provide { std.sys.Clock.Live, std.sys.Net.Live, PutIo.Never, std.tasks.PoolTasks } { cap_test_upload_began()? }
+}
+
+priv fn cap_test_reply_reason(method: str, text: str) -> str {
+    try {
+        let _ = cap_parse_reply(method, std.bytes.Bytes.from_vec(std.bytes.of_str(text)))?
+        ""
+    } catch {
+        Failed { message } => message.clone(),
+    }
+}
+
+test "refuses a reply that is not as long as it says" {
+    let head = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\n"
+    assert cap_test_reply_reason("GET", "${head}Tid") == "GET request did not finish"
+    assert cap_test_reply_reason("GET", "${head}Tides") == "GET request did not finish"
+    assert cap_test_reply_reason("GET", "${head}Tide") == ""
+    assert cap_test_reply_reason("HEAD", head) == ""
+}
+
+test "asks again where a restored file is" {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemStdio,
+        std.sys.SystemProcess,
+        std.sys.Clock.Live,
+        std.sys.Net.Live, PutIo.Never,
+    } {
+        let binary = binary_from_env()?
+        let world = cap_test_start(binary)?
+        let outcome: Result<(), Failed> = try {
+            let side = cap_side_open(world)?
+            let other = cap_side_open(world)?
+            cap_name_files(mut side, 0)?
+            other.root = .Some(0)
+            let shows = cap_side_id(side, "Shows")?
+            let films = cap_side_id(side, "Films")?
+            side.root = .Some(shows)
+            let trash = "/v2/files/delete"
+            let restore = "/v2/trash/restore"
+            let empty = "/v2/trash/delete"
+            let one = cap_create_folder(mut side, shows, "one")?
+            assert cap_test_post_status(mut side, restore, "file_ids=${one}") == "refused"
+            assert cap_test_post_status(mut side, empty, "file_ids=${one}") == "refused"
+            assert cap_test_post_status(mut side, trash, "file_ids=${one}") == "200"
+            assert cap_test_post_status(mut side, trash, "file_ids=${one}") == "refused"
+            assert cap_test_post_status(mut side, restore, "file_ids=${one}") == "200"
+            let moved = cap_side_post(mut other, "/v2/files/move", "file_ids=${one}&parent_id=${films}")?
+            assert moved.status == 200
+            for path in ["/v2/files/delete", "/v2/files/delete?skip_trash=true", "/v2/trash/restore", "/v2/trash/delete"] {
+                assert cap_test_post_status(mut side, path, "file_ids=${one}") == "refused"
+            }
+            assert cap_side_get(mut side, "/v2/files/${one}")?.status == 200
+            let two = cap_create_folder(mut side, shows, "two")?
+            assert cap_test_post_status(mut side, "/v2/files/delete?skip_trash=true", "file_ids=${two}") == "200"
+            assert cap_test_post_status(mut side, trash, "file_ids=${two}") == "200"
+            .Ok(())
+        } catch {
+            Failed { message } => .Err(Failed { message: message.clone() }),
+        }
+        cap_stop(move world)
+        match outcome {
+            .Ok(_) => {},
+            .Err(Failed { message }) => fail Failed { message },
+        }
+    }
+}
+
+test "stops before it changes a folder with other files" {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemStdio,
+        std.sys.SystemProcess,
+        std.sys.Clock.Live,
+        std.sys.Net.Live, PutIo.Never,
+    } {
+        let binary = binary_from_env()?
+        let world = cap_test_start(binary)?
+        let outcome: Result<(), Failed> = try {
+            let side = cap_side_open(world)?
+            let same = cap_side_open(world)?
+            let children = cap_children(mut side, 0)?
+            assert children.len() > 1
+            let shows = children[1].id
+            let reason = try {
+                cap_copy_into(mut side, mut same, shows)?
+                "not refused"
+            } catch { Failed { message } => message.clone() }
+            assert reason.contains("holds 3 files")
+            let methods = cap_test_log_methods(binary, world.folder, world.port)?
+            for method in methods { assert method == "GET" }
+            .Ok(())
+        } catch {
+            Failed { message } => .Err(Failed { message: message.clone() }),
+        }
+        cap_stop(move world)
+        match outcome {
+            .Ok(_) => {},
+            .Err(Failed { message }) => fail Failed { message },
+        }
+    }
+}
+
+test "leaves a file alone that appears after the check" {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemStdio,
+        std.sys.SystemProcess,
+        std.sys.Clock.Live,
+        std.sys.Net.Live, PutIo.Never,
+    } {
+        let binary = binary_from_env()?
+        let world = cap_test_start(binary)?
+        let outcome: Result<(), Failed> = try {
+            let side = cap_side_open(world)?
+            let same = cap_side_open(world)?
+            let fewer = cap_check_copy(mut side, mut same, 0)?
+            let files = cap_tree(mut side, 0, "")?
+            assert files.len() > 0
+            let late = files[files.len() - 1].file.clone()
+            let shows = CapFileRef { id: 0, name: "", kind: "", crc32: "", parent_id: 0 }
+            for entry in files {
+                if entry.path == "Shows" { shows = entry.file.clone() }
+            }
+            assert cap_contains_u64_slice(fewer.view_of(), late.id)
+            let fewer_ids = fewer.clone()
+            cap_remove_u64(mut fewer_ids, late.id)
+            let reason1 = try {
+                cap_copy_folder(mut side, mut same, late.parent_id, late.parent_id, fewer_ids.view_of())?
+                "not refused"
+            } catch { Failed { message } => message.clone() }
+            assert reason1.contains("new file appeared")
+            let reason2 = try {
+                cap_remove(mut side, late, fewer_ids.view_of())?
+                "not refused"
+            } catch { Failed { message } => message.clone() }
+            assert reason2.contains("new file appeared")
+            let reason3 = try {
+                cap_remove(mut side, shows, fewer_ids.view_of())?
+                "not refused"
+            } catch { Failed { message } => message.clone() }
+            assert reason3.contains("new file appeared")
+            let methods = cap_test_log_methods(binary, world.folder, world.port)?
+            for method in methods { assert method == "GET" }
+            .Ok(())
+        } catch {
+            Failed { message } => .Err(Failed { message: message.clone() }),
+        }
+        cap_stop(move world)
+        match outcome {
+            .Ok(_) => {},
+            .Err(Failed { message }) => fail Failed { message },
+        }
+    }
+}
+
+test "no program gets a variable of the caller, and one that names another host is stopped" {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemStdio,
+        std.sys.SystemProcess,
+        std.sys.Clock.Live,
+        std.sys.Net.Live, PutIo.Never,
+    } {
+        let folder = std.r#test.TempDir.with_prefix("capture-fake-")?
+        let outcome: Result<(), Failed> = try { cap_test_fake_env(folder.path())?; .Ok(()) } catch {
+            Failed { message } => .Err(Failed { message: message.clone() }),
+        }
+        std.r#test.TempDir.close_quiet(move folder)
+        match outcome {
+            .Ok(_) => {},
+            .Err(Failed { message }) => fail Failed { message },
+        }
+    }
+}
+
+test "the values of an option come from putemu, and no capture is kept here" {
+    provide { std.sys.SystemFs } {
+        let operations: Vec<str> = ["{\"name\":\"files.set-sort-by\",\"query\":{},\"form\":{\"sort_by\":{\"one_of\":[\"A\",\"B\"]}}}",].to_vec()
+        let ask = CapAsk {
+            side: CapSide { base: "http://127.0.0.1:41999", port: 41999, token: "made-up-token" },
+            operations,
+            asked: [],
+        }
+        let values = cap_ask_values(ask, "files.set-sort-by", "sort_by")?
+        assert values.len() == 2 && values[0] == "A" && values[1] == "B"
+        let reason = try {
+            let _ = cap_ask_values(ask, "files.move", "sort_by")?
+            "not refused"
+        } catch { Failed { message } => message.clone() }
+        assert reason == "the option has no list of values"
+        assert CAP_AREAS.len() == 10
+        let keys: Vec<str> = []
+        for rule in cap_rules() {
+            let key = "${rule.method} ${rule.shape}"
+            assert !cap_contains_str(keys, key)
+            keys.push(key)
+        }
+        let entries = std.sys.Fs.list("capture")?
+        for entry in entries { assert !entry.name.ends_with(".json") }
+    }
+}
+
+test "native capture: two emulators answer every question with no value of the run" {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemStdio,
+        std.sys.SystemProcess,
+        std.sys.Clock.Live,
+        std.sys.Net.Live, PutIo.Never,
+    } {
+        let binary = try {
+            binary_from_env()?
+        } catch {
+            Failed { message } => {
+                std.sys.Stdio.eprintln("native capture failed: $message")
+                assert false
+                ""
+            },
+        }
+        let folder = try {
+            std.r#test.TempDir.with_prefix("capture-test-")?
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("cannot make a temporary directory: $kind")
+                assert false
+                return
+            },
+        }
+        let folder_path = folder.path()
+        let count = match cap_test_capture(binary, folder_path) {
+            .Ok(count) => count,
+            .Err(Failed { message }) => {
+                std.sys.Stdio.eprintln("native capture failed: $message")
+                std.r#test.TempDir.close_quiet(move folder)
+                assert false
+                return
+            },
+        }
+        let live_path = std.path.join(folder_path, "live.json")
+        let putemu_path = std.path.join(folder_path, "putemu.json")
+        let live_text = try {
+            std.sys.Fs.read_text(live_path)?
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("cannot read live.json: $kind")
+                std.r#test.TempDir.close_quiet(move folder)
+                assert false
+                return
+            },
+            std.Malformed { .. } => {
+                std.r#test.TempDir.close_quiet(move folder)
+                assert false
+                return
+            },
+        }
+        let putemu_text = try {
+            std.sys.Fs.read_text(putemu_path)?
+        } catch {
+            std.sys.IoError { kind, .. } => {
+                std.sys.Stdio.eprintln("cannot read putemu.json: $kind")
+                std.r#test.TempDir.close_quiet(move folder)
+                assert false
+                return
+            },
+            std.Malformed { .. } => {
+                std.r#test.TempDir.close_quiet(move folder)
+                assert false
+                return
+            },
+        }
+        let live_mode = try {
+            std.sys.Fs.stat(live_path)?.mode
+        } catch {
+            std.sys.IoError { .. } => 0,
+        }
+        let putemu_mode = try {
+            std.sys.Fs.stat(putemu_path)?.mode
+        } catch {
+            std.sys.IoError { .. } => 0,
+        }
+        let refused = match cap_write_exclusive(live_path, "changed") {
+            .Ok(_) => false,
+            .Err(Failed { .. }) => true,
+        }
+        let unchanged = std.sys.Fs.read_text(std.path.join(folder_path, "live.json")) ?? ""
+        std.r#test.TempDir.close_quiet(move folder)
+
+        assert count == 572
+        assert refused && unchanged == live_text
+        assert (live_mode & 0o777) == 0o600
+        assert (putemu_mode & 0o777) == 0o600
+        let live = std.json.Value.parse(live_text) ?? std.json.Value.Null
+        let ours = std.json.Value.parse(putemu_text) ?? std.json.Value.Null
+        assert cap_test_count(live, "questions") == 572
+        assert cap_test_count(ours, "questions") == 572
+        assert cap_test_count(ours, "operations") == 122
+        assert cap_test_count(ours, "log") == 837
+        assert live.get_view("operations") is .None
+        assert live.get_view("log") is .None
+        assert cap_test_question(ours, 0) == "validate"
+        assert cap_test_question(ours, 571) == "public links"
+        assert cap_test_question_form(ours, "create a folder") == "name=Scratch&parent_id=0"
+        assert cap_test_question_form(ours, "set the position") == "time=42"
+        let page = cap_test_question_form(ours, "second page of a search")
+        // The frozen 0.12.0 still has the name of `putemu`.
+        assert page.starts_with("cursor=putilator%3A") || page.starts_with("cursor=putemu%3A")
+        assert cap_test_operation(ours, 0) == "auth.code.create"
+        assert cap_test_operation(ours, 121) == "sharing.public.mp4"
+        assert cap_test_account_names(live) == 54
+        assert cap_test_account_names(ours) == 54
+        assert live_text.contains("\"side\":\"live\"") && live_text.contains("\"side\":\"live\"")
+        assert putemu_text.contains("\"side\":\"putemu\"")
+        assert live_text.contains("\"token\":\"made-up-live-account\"")
+        assert putemu_text.contains("\"token\":\"made-up-putemu-account\"")
+        for token in ["putilator-token", "putilator-download-token", "putemu-token", "putemu-download-token"] {
+            assert !live_text.contains(token) && !putemu_text.contains(token)
+        }
+        assert live_text.contains("127.0.0.1:7888") && putemu_text.contains("127.0.0.1:7888")
+    }
+}
+
+// Compare integration helpers and tests
+
+priv fn cap_test_json_get(value: std.json.Value, key: str) -> std.json.Value {
+    match value.get_view(key) {
+        .Some(found) => found.to_owned(),
+        .None => .Null,
+    }
+}
+
+priv fn cap_test_json_at(value: std.json.Value, index: u64) -> std.json.Value {
+    match value.at_view(index) {
+        .Some(found) => found.to_owned(),
+        .None => .Null,
+    }
+}
+
+priv fn cap_test_json_set(value: std.json.Value, key: str, replacement: std.json.Value) -> std.json.Value {
+    match value {
+        .Object { keys, values } => {
+            let builder = std.json.object()
+            let found = false
+            for i in 0..keys.len() {
+                if keys[i] == key {
+                    builder.push(keys[i], replacement)
+                    found = true
+                } else {
+                    builder.push(keys[i], values[i])
+                }
+            }
+            if !found { builder.push(key, replacement) }
+            builder.finish()
+        }
+        _ => value.clone(),
+    }
+}
+
+priv fn cap_test_json_without(value: std.json.Value, key: str) -> std.json.Value {
+    match value {
+        .Object { keys, values } => {
+            let builder = std.json.object()
+            for i in 0..keys.len() {
+                if keys[i] != key { builder.push(keys[i], values[i]) }
+            }
+            builder.finish()
+        }
+        _ => value.clone(),
+    }
+}
+
+priv fn cap_test_json_list_set(value: std.json.Value, index: u64, replacement: std.json.Value) -> std.json.Value {
+    match value {
+        .List { items } => {
+            let out = std.buf.new<std.json.Value>()
+            for i in 0..items.len() {
+                std.buf.push(mut out, items.get(i).clone())
+            }
+            std.buf.set(mut out, index, replacement.clone())
+            .List { items: out }
+        }
+        _ => value.clone(),
+    }
+}
+
+priv fn cap_test_json_list_reverse(value: std.json.Value) -> std.json.Value {
+    match value {
+        .List { items } => {
+            let out = std.buf.new<std.json.Value>()
+            let count = items.len()
+            for i in 0..count {
+                std.buf.push(mut out, items.get(count - 1 - i).clone())
+            }
+            .List { items: out }
+        }
+        _ => value.clone(),
+    }
+}
+
+priv fn cap_test_json_list_pop(value: std.json.Value) -> std.json.Value {
+    match value {
+        .List { items } => {
+            let out = std.buf.new<std.json.Value>()
+            let count = items.len()
+            for i in 0..count {
+                if i + 1 < count { std.buf.push(mut out, items.get(i).clone()) }
+            }
+            .List { items: out }
+        }
+        _ => value.clone(),
+    }
+}
+
+priv fn cap_test_question_index(file: std.json.Value, label: str) -> Option<u64> {
+    let .Some(list) = file.get_view("questions") else { return .None }
+    for i in 0..list.len() {
+        let .Some(item) = list.at_view(i) else { continue }
+        if cap_value_str(item, "question") is .Some(found) {
+            if found == label { return .Some(i) }
+        }
+    }
+    .None
+}
+
+priv fn cap_test_set_question(file: std.json.Value, label: str, key: str, replacement: std.json.Value) -> std.json.Value {
+    let index = match cap_test_question_index(file, label) {
+        .Some(value) => value,
+        .None => return file.clone(),
+    }
+    let questions = cap_test_json_get(file, "questions")
+    let item = cap_test_json_at(questions, index)
+    let changed = cap_test_json_set(item, key, replacement)
+    let list = cap_test_json_list_set(questions, index, changed)
+    cap_test_json_set(file, "questions", list)
+}
+
+priv fn cap_test_write(path: str, text: str) -> () needs { std.sys.Fs } fails { Failed } {
+    let outcome: Result<(), Failed> = try {
+        std.sys.write_text(path, text)?
+        .Ok(())
+    } catch {
+        std.sys.IoError { kind, .. } => .Err(Failed { message: "cannot write $path: $kind" }),
+    }
+    match outcome {
+        .Ok(_) => {},
+        .Err(Failed { message }) => fail Failed { message },
+    }
+}
+
+priv fn cap_test_build_compare(folder: str) -> str
+    needs { std.sys.Env, std.sys.Process } fails { Failed } {
+    let blood = std.sys.Env.var("BLOOD") ?? "blood"
+    let out = std.path.join(folder, "compare")
+    let cmd = std.sys.command(blood)
+    std.sys.arg(mut cmd, "build")
+    std.sys.arg(mut cmd, "compare.main")
+    std.sys.arg(mut cmd, "--release")
+    std.sys.arg(mut cmd, "--offline")
+    std.sys.arg(mut cmd, "--frozen")
+    std.sys.arg(mut cmd, "-o")
+    std.sys.arg(mut cmd, out)
+    std.sys.in_dir(mut cmd, "..")
+    let outcome: Result<(), Failed> = try {
+        let _ = std.sys.Process.run(cmd)?
+        .Ok(())
+    } catch {
+        std.sys.IoError { kind, .. } => .Err(Failed { message: "cannot build compare: $kind" }),
+        std.sys.Nonzero { .. } => .Err(Failed { message: "cannot build compare" }),
+    }
+    match outcome {
+        .Ok(_) => out,
+        .Err(Failed { message }) => fail Failed { message },
+    }
+}
+
+priv fn cap_test_run_compare(compare: str, folder: str, live_text: str, putemu_text: str) -> (u64, str, str)
+    needs { std.sys.Fs, std.sys.Process } fails { Failed } {
+    let live_path = std.path.join(folder, "live.json")
+    let putemu_path = std.path.join(folder, "putemu.json")
+    cap_test_write(live_path, live_text)?
+    cap_test_write(putemu_path, putemu_text)?
+    let cmd = std.sys.command(compare)
+    std.sys.arg(mut cmd, live_path)
+    std.sys.arg(mut cmd, putemu_path)
+    let empty: Vec<str> = []
+    cmd.env = .Some(empty)
+    let output = try {
+        std.sys.Process.run_status(cmd)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail Failed { message: "cannot run compare: $kind" },
+    }
+    let code = match output.status {
+        .Code { code } => code.to_u64(),
+        _ => 99u64,
+    }
+    (code, output.stdout, output.stderr)
+}
+
+priv fn cap_test_lines_starting(text: str, prefix: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.split("\n") {
+        if line.starts_with(prefix) { out.push(line.clone()) }
+    }
+    out
+}
+
+priv fn cap_test_has_line(lines: Vec<str>, needle: str) -> bool {
+    for line in lines {
+        if line.contains(needle) { return true }
+    }
+    false
+}
+
+priv fn cap_test_capture(binary: str, folder: str) -> Result<u64, Failed>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, PutIo } {
+    let run = cap_run_new() ?? { return .Err(Failed { message: "there is no folder for temporary files" }) }
+    let made = cap_capture(run, binary, folder)
+    cap_run_close(move run)
+    made
+}
+
+priv fn cap_test_read_capture(binary: str, folder: str) -> (str, str, u64)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let count = match cap_test_capture(binary, folder) {
+        .Ok(value) => value,
+        .Err(Failed { message }) => fail Failed { message },
+    }
+    let live_path = std.path.join(folder, "live.json")
+    let putemu_path = std.path.join(folder, "putemu.json")
+    let live_text = try { std.sys.Fs.read_text(live_path)? } catch {
+        std.sys.IoError { .. } => fail Failed { message: "cannot read live.json" },
+        std.Malformed { .. } => fail Failed { message: "live.json is not UTF-8" },
+    }
+    let putemu_text = try { std.sys.Fs.read_text(putemu_path)? } catch {
+        std.sys.IoError { .. } => fail Failed { message: "cannot read putemu.json" },
+        std.Malformed { .. } => fail Failed { message: "putemu.json is not UTF-8" },
+    }
+    (live_text, putemu_text, count)
+}
+
+priv fn cap_test_parse(text: str) -> std.json.Value fails { Failed } {
+    let parsed: Result<std.json.Value, Failed> = try { .Ok(std.json.Value.parse(text)?) } catch {
+        std.json.Bad { .. } => .Err(Failed { message: "the capture is not JSON" }),
+    }
+    match parsed {
+        .Ok(value) => value,
+        .Err(Failed { message }) => fail Failed { message },
+    }
+}
+
+test "two emulators do not differ and prove every live operation" {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemStdio,
+        std.sys.SystemProcess,
+        std.sys.Clock.Live,
+        std.sys.Net.Live, PutIo.Never,
+    } {
+        let binary = binary_from_env()?
+        let folder = std.r#test.TempDir.with_prefix("capture-compare-")?
+        let folder_path = folder.path()
+        let outcome: Result<(), Failed> = try {
+            let compare = cap_test_build_compare(folder_path)?
+            let (live_text, putemu_text, count) = cap_test_read_capture(binary, folder_path)?
+            let (status, stdout, stderr) = cap_test_run_compare(compare, folder_path, live_text, putemu_text)?
+            let news = cap_test_lines_starting(stdout, "NEW")
+            assert news.len() == 0
+            assert status == 0
+            assert stderr == ""
+            assert count >= 572
+            assert stdout.contains("${count} questions, 0 known and 0 new differences, 0 unproven")
+            .Ok(())
+        } catch {
+            Failed { message } => .Err(Failed { message: message.clone() }),
+        }
+        std.r#test.TempDir.close_quiet(move folder)
+        match outcome {
+            .Ok(_) => {},
+            .Err(Failed { message }) => fail Failed { message },
+        }
+    }
+}
+
+test "every known difference is still a question" {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemStdio,
+        std.sys.SystemProcess,
+        std.sys.Clock.Live,
+        std.sys.Net.Live, PutIo.Never,
+    } {
+        let binary = binary_from_env()?
+        let folder = std.r#test.TempDir.with_prefix("capture-compare-")?
+        let folder_path = folder.path()
+        let outcome: Result<(), Failed> = try {
+            let (_, putemu_text, _) = cap_test_read_capture(binary, folder_path)?
+            let tables = try { std.sys.Fs.read_text("../tables.blood")? } catch {
+                std.sys.IoError { .. } => fail Failed { message: "cannot read tables.blood" },
+                std.Malformed { .. } => fail Failed { message: "tables.blood is not UTF-8" },
+            }
+            let labels: Vec<str> = []
+            let at: u64 = 0
+            while true {
+                match cap_find_from(tables, "known(\"", at) {
+                    .None => break,
+                    .Some(pos) => {
+                        let start = pos + "known(\"".len()
+                        let rest = tables[start..tables.len()].clone()
+                        let quote = rest.find("\"") ?? { break }
+                        let label = rest[0..quote].clone()
+                        let after = rest[quote..rest.len()].clone()
+                        if after.starts_with("\", [") {
+                            labels.push(label)
+                        }
+                        at = start + quote + 1
+                    },
+                }
+            }
+            assert labels.len() >= 38
+            let putemu = cap_test_parse(putemu_text)?
+            for label in labels {
+                assert cap_test_question_index(putemu, label) is .Some(_)
+            }
+            .Ok(())
+        } catch {
+            Failed { message } => .Err(Failed { message: message.clone() }),
+        }
+        std.r#test.TempDir.close_quiet(move folder)
+        match outcome {
+            .Ok(_) => {},
+            .Err(Failed { message }) => fail Failed { message },
+        }
+    }
+}
+
+priv fn cap_test_question_value(file: std.json.Value, label: str) -> std.json.Value {
+    let questions = cap_test_json_get(file, "questions")
+    match cap_test_question_index(file, label) {
+        .Some(index) => cap_test_json_at(questions, index),
+        .None => .Null,
+    }
+}
+
+priv fn cap_test_put_question(file: std.json.Value, label: str, value: std.json.Value) -> std.json.Value {
+    let index = match cap_test_question_index(file, label) {
+        .Some(index) => index,
+        .None => return file.clone(),
+    }
+    let questions = cap_test_json_get(file, "questions")
+    let list = cap_test_json_list_set(questions, index, value)
+    cap_test_json_set(file, "questions", list)
+}
+
+priv fn cap_test_mutation(putemu: std.json.Value, which: u64) -> std.json.Value {
+    if which == 1 {
+        let question = cap_test_question_value(putemu, "list a folder")
+        let body = cap_test_json_get(question, "body")
+        let json = cap_test_json_get(body, "json")
+        let files = cap_test_json_get(json, "files")
+        let first = cap_test_json_at(files, 0)
+        let changed = cap_test_json_set(first, "file_type", std.json.Value.Str { value: "FILE" })
+        let files2 = cap_test_json_list_set(files, 0, changed)
+        let json2 = cap_test_json_set(json, "files", files2)
+        let body2 = cap_test_json_set(body, "json", json2)
+        let question2 = cap_test_json_set(question, "body", body2)
+        return cap_test_put_question(putemu, "list a folder", question2)
+    }
+    if which == 2 {
+        let question = cap_test_question_value(putemu, "list a folder")
+        let body = cap_test_json_get(question, "body")
+        let json = cap_test_json_get(body, "json")
+        let files = cap_test_json_get(json, "files")
+        let first = cap_test_json_at(files, 0)
+        let changed = cap_test_json_without(first, "crc32")
+        let files2 = cap_test_json_list_set(files, 0, changed)
+        let json2 = cap_test_json_set(json, "files", files2)
+        let body2 = cap_test_json_set(body, "json", json2)
+        let question2 = cap_test_json_set(question, "body", body2)
+        return cap_test_put_question(putemu, "list a folder", question2)
+    }
+    if which == 3 {
+        let source = cap_test_question_value(putemu, "list a video")
+        let body = cap_test_json_get(source, "body")
+        return cap_test_set_question(putemu, "list a video + stream_url_parent=1", "body", body)
+    }
+    if which == 4 {
+        let question = cap_test_question_value(putemu, "list a folder")
+        let body = cap_test_json_get(question, "body")
+        let json = cap_test_json_get(body, "json")
+        let files = cap_test_json_get(json, "files")
+        let files2 = cap_test_json_list_reverse(files)
+        let json2 = cap_test_json_set(json, "files", files2)
+        let body2 = cap_test_json_set(body, "json", json2)
+        let question2 = cap_test_json_set(question, "body", body2)
+        return cap_test_put_question(putemu, "list a folder", question2)
+    }
+    if which == 5 {
+        let questions = cap_test_json_get(putemu, "questions")
+        let first = cap_test_json_at(questions, 0)
+        let changed = cap_test_json_set(first, "question", std.json.Value.Str { value: "another question" })
+        let list = cap_test_json_list_set(questions, 0, changed)
+        return cap_test_json_set(putemu, "questions", list)
+    }
+    if which == 6 {
+        let questions = cap_test_json_get(putemu, "questions")
+        let list = cap_test_json_list_pop(questions)
+        return cap_test_json_set(putemu, "questions", list)
+    }
+    if which == 7 {
+        let log = cap_test_json_get(putemu, "log")
+        let first = cap_test_json_at(log, 0)
+        let changed = cap_test_json_set(first, "unknown", std.json.Value.Bool { value: true })
+        let list = cap_test_json_list_set(log, 0, changed)
+        return cap_test_json_set(putemu, "log", list)
+    }
+    putemu.clone()
+}
+
+test "finds a wrong answer" {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemStdio,
+        std.sys.SystemProcess,
+        std.sys.Clock.Live,
+        std.sys.Net.Live, PutIo.Never,
+    } {
+        let binary = binary_from_env()?
+        let folder = std.r#test.TempDir.with_prefix("capture-compare-")?
+        let folder_path = folder.path()
+        let outcome: Result<(), Failed> = try {
+            let compare = cap_test_build_compare(folder_path)?
+            let (live_text, putemu_text, _) = cap_test_read_capture(binary, folder_path)?
+            let patterns: [str; 7] = [
+                "(list a folder): body files 0 file_type has another value",
+                "(list a folder): body files 0 crc32 is missing in putemu",
+                "body parent stream_url is missing in putemu",
+                "(list a folder): body files 0 ",
+                "question is not the same on both sides",
+                "number is not the same on both sides",
+                "has a part that putemu does not know",
+            ]
+            for which in 1u64..8u64 {
+                let live = cap_test_parse(live_text)?
+                let putemu = cap_test_mutation(cap_test_parse(putemu_text)?, which)
+                let (status, stdout, stderr) = cap_test_run_compare(compare, folder_path, live.encode(), putemu.encode())?
+                assert status == 1
+                assert stderr == ""
+                let news = cap_test_lines_starting(stdout, "NEW")
+                assert cap_test_has_line(news, patterns[which - 1])
+            }
+            .Ok(())
+        } catch {
+            Failed { message } => .Err(Failed { message: message.clone() }),
+        }
+        std.r#test.TempDir.close_quiet(move folder)
+        match outcome {
+            .Ok(_) => {},
+            .Err(Failed { message }) => fail Failed { message },
+        }
+    }
+}
+
+priv fn cap_test_is_files_details(path: str) -> bool {
+    let prefix = "/v2/files/"
+    if !path.starts_with(prefix) { return false }
+    let tail = path[prefix.len()..path.len()].clone()
+    if tail.is_empty() { return false }
+    let first = tail.byte(0)
+    if first < '0' || first > '9' { return false }
+    let rest = tail[1..tail.len()].clone()
+    let digits_end = rest.len()
+    if rest.contains("?") { digits_end = rest.find("?") ?? 0 }
+    for i in 0..digits_end {
+        let b = rest.byte(i)
+        if b < '0' || b > '9' { return false }
+    }
+    true
+}
+
+priv fn cap_test_path_matches(path: str, mode: u64) -> bool {
+    if mode == 0 { return path.contains("breadcrumbs=yes") }
+    if mode == 1 { return path.starts_with("/v2/account/info") && !path.contains("pas=") }
+    if mode == 2 { return path == "/v2/config" }
+    if mode == 3 { return cap_test_is_files_details(path) }
+    if mode == 4 { return path == "/v2/files/move" }
+    false
+}
+
+priv fn cap_test_fail_questions(file: std.json.Value, mode: u64) -> (std.json.Value, u64) {
+    let questions = cap_test_json_get(file, "questions")
+    let out = std.buf.new<std.json.Value>()
+    let count: u64 = 0
+    for i in 0..questions.len() {
+        let item = cap_test_json_at(questions, i)
+        let path = cap_value_str(item, "path") ?? ""
+        if cap_test_path_matches(path, mode) {
+            let changed = cap_test_json_set(item, "status", std.json.Value.from_u64(500))
+            std.buf.push(mut out, changed)
+            count += 1
+        } else {
+            std.buf.push(mut out, item)
+        }
+    }
+    let list = std.json.Value.List { items: out }
+    (cap_test_json_set(file, "questions", list), count)
+}
+
+test "a missing answer leaves its operation or option unproven" {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemStdio,
+        std.sys.SystemProcess,
+        std.sys.Clock.Live,
+        std.sys.Net.Live, PutIo.Never,
+    } {
+        let binary = binary_from_env()?
+        let folder = std.r#test.TempDir.with_prefix("capture-compare-")?
+        let folder_path = folder.path()
+        let outcome: Result<(), Failed> = try {
+            let compare = cap_test_build_compare(folder_path)?
+            let (live_text, putemu_text, _) = cap_test_read_capture(binary, folder_path)?
+            let problems: [str; 5] = [
+                "files.list with breadcrumbs=yes",
+                "account.info without pas",
+                "config",
+                "files.details",
+                "files.move",
+            ]
+            for mode in 0u64..5u64 {
+                let live = cap_test_parse(live_text)?
+                let putemu = cap_test_parse(putemu_text)?
+                let (live2, live_count) = cap_test_fail_questions(live, mode)
+                let (putemu2, putemu_count) = cap_test_fail_questions(putemu, mode)
+                assert live_count > 0 && putemu_count > 0
+                let (status, stdout, stderr) = cap_test_run_compare(compare, folder_path, live2.encode(), putemu2.encode())?
+                assert status == 1
+                assert stderr == ""
+                let news = cap_test_lines_starting(stdout, "NEW")
+                let suffix = "no question covers ${problems[mode]}"
+                let matched: u64 = 0
+                for line in news {
+                    if line.ends_with(suffix) { matched += 1 }
+                }
+                assert matched == 1
+            }
+            let live = cap_test_parse(live_text)?
+            let putemu = cap_test_parse(putemu_text)?
+            let (live2, _) = cap_test_fail_questions(live, 2)
+            let (status, stdout, _) = cap_test_run_compare(compare, folder_path, live2.encode(), putemu.encode())?
+            assert status == 1
+            let news = cap_test_lines_starting(stdout, "NEW")
+            assert cap_test_has_line(news, "no question covers config")
+            .Ok(())
+        } catch {
+            Failed { message } => .Err(Failed { message: message.clone() }),
+        }
+        std.r#test.TempDir.close_quiet(move folder)
+        match outcome {
+            .Ok(_) => {},
+            .Err(Failed { message }) => fail Failed { message },
+        }
+    }
+}
+
+test "a known difference covers only its own fields" {
+    provide {
+        std.sys.SystemEnv,
+        std.sys.SystemFs,
+        std.sys.SystemStdio,
+        std.sys.SystemProcess,
+        std.sys.Clock.Live,
+        std.sys.Net.Live, PutIo.Never,
+    } {
+        let binary = binary_from_env()?
+        let folder = std.r#test.TempDir.with_prefix("capture-compare-")?
+        let folder_path = folder.path()
+        let outcome: Result<(), Failed> = try {
+            let compare = cap_test_build_compare(folder_path)?
+            let (live_text, putemu_text, _) = cap_test_read_capture(binary, folder_path)?
+            let last = "next video after the last one"
+            let body0 = cap_test_parse("{\"json\":{\"status\":\"OK\",\"next_file\":{}}}")?
+            let live = cap_test_parse(live_text)?
+            let live = cap_test_set_question(live, last, "status", std.json.Value.from_u64(200))
+            let live = cap_test_set_question(live, last, "body", body0)
+            let (status, stdout, stderr) = cap_test_run_compare(compare, folder_path, live.encode(), putemu_text)?
+            assert status == 0
+            assert stderr == ""
+            let news = cap_test_lines_starting(stdout, "NEW")
+            assert news.len() == 0
+            let known = cap_test_lines_starting(stdout, "known")
+            assert known.len() > 0
+            for line in known { assert line.contains("(${last})") }
+            let body1 = cap_test_parse("{\"json\":{\"status\":\"OK\",\"next_file\":{},\"more\":1}}")?
+            let live2 = cap_test_parse(live_text)?
+            let live2 = cap_test_set_question(live2, last, "status", std.json.Value.from_u64(200))
+            let live2 = cap_test_set_question(live2, last, "body", body1)
+            let (status2, stdout2, stderr2) = cap_test_run_compare(compare, folder_path, live2.encode(), putemu_text)?
+            assert status2 == 1
+            assert stderr2 == ""
+            let news2 = cap_test_lines_starting(stdout2, "NEW")
+            assert news2.len() == 1
+            assert news2[0].contains("body more is missing in putemu")
+            .Ok(())
+        } catch {
+            Failed { message } => .Err(Failed { message: message.clone() }),
+        }
+        std.r#test.TempDir.close_quiet(move folder)
+        match outcome {
+            .Ok(_) => {},
+            .Err(Failed { message }) => fail Failed { message },
+        }
+    }
+}
+
+test "a signal ends the emulators and writes nothing" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Net.Live, PutIo.Never,
+        std.tasks.PoolTasks,
+    } {
+        let binary = binary_from_env()?
+        let folder = std.r#test.TempDir.with_prefix("putemu-stop-")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let out = std.path.join(folder.path(), "out")
+        let run = cap_run_new()?
+        defer cap_run_close(move run)
+        let ended: Vec<u64> = []
+        let result = scope {
+            let worker = fork {
+                let made = cap_capture(run, binary, out)
+                run.pids.close()
+                made
+            }
+            // All three run before the first one ends.
+            while ended.len() < 3 { ended.push(run.pids.recv() ?? { break }) }
+            run.stopped.store(true, .Release)
+            // Hand them back, as if nobody had read them.
+            for pid in ended { let _ = run.pids.try_send(pid) }
+            cap_end_processes(run)
+            worker.join_ok()
+        }
+        let has_output = std.sys.Fs.exists(out)?
+        assert ended.len() == 3
+        // The capture ends at its next request, not after all of them.
+        assert result is .Err(error) && error.message != "a signal stopped it"
+        assert !has_output
+        for pid in ended {
+            let runs = try { std.sys.Process.kill(pid, 0)?; true } catch { std.os.Errno { .. } => false }
+            assert !runs
+        }
+    }
+}

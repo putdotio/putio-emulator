@@ -1,0 +1,10 @@
+/// The capture of two emulators on this machine:
+///
+///     local PUTEMU FOLDER
+///
+/// It never reaches another host and never replaces a file.
+namespace local
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, capture.PutIo.Never } { capture.capture(std.os.args()) }
+}

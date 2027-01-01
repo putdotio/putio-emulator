@@ -7,11 +7,13 @@ Install Git and the [Blood release](https://github.com/anomalyco/blood/releases)
 suite also needs [Node.js](https://nodejs.org/). Linux builds need Clang and LLD. On
 Apple silicon use macOS 26 or newer and the Xcode Command Line Tools.
 [`package.sh`](tools/package/package.sh) refuses a compiler that is too old.
-From the repository root, fetch the packages in [the lockfile](app/package.lock):
+From the repository root, fetch the packages in the lockfiles of [the app](app/package.lock) and of
+[the comparison](tools/compare/ask/package.lock):
 
 ```sh
 (cd app && blood pkg fetch)
-git diff --exit-code -- app/package.lock
+(cd tools/compare/ask && blood pkg fetch)
+git diff --exit-code -- app/package.lock tools/compare/ask/package.lock
 ```
 
 ## Run locally

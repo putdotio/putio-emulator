@@ -1,0 +1,278 @@
+/// The comparison of put.io with one local emulator, for an operator with a test account.
+///
+/// It keeps copies of the sample files in one folder of that account. Replies stay in memory and go to
+/// the comparison program through a pipe: nothing here writes a file.
+namespace capture
+
+const LIVE_TOKEN: str = "PUTIO_TEST_TOKEN"
+const LIVE_SWITCH: str = "--ask-put.io"
+const LIVE_USAGE: str = "Usage: live --ask-put.io PUTEMU COMPARE\n\n  Compares putemu with put.io. It changes the test account of PUTIO_TEST_TOKEN, only below the folder\n  putemu-fixture. PUTEMU and COMPARE are absolute paths. README.md says how to set the token"
+/// They can save the keys of a connection, or change which servers it trusts.
+const LIVE_UNSAFE: [str; 3] = ["SSLKEYLOGFILE", "SSL_CERT_FILE", "SSL_CERT_DIR"]
+const LIVE_OUTPUT_LIMIT: u64 = 8_388_608
+const LIVE_COMPARE_NS: u64 = 120_000_000_000
+const LIVE_WAIT_NS: u64 = 5_000_000
+const LIVE_UNFINISHED: str = "the comparison program did not finish"
+
+/// What the operator gets: 0 for a clean comparison, 1 for a difference or a missing proof, and 2 when
+/// the sides were not compared.
+priv struct LiveEnd {
+    code: u8
+    text: str
+}
+
+priv struct LiveRequest {
+    token: str
+    putemu: str
+    compare: str
+}
+
+priv fn live_check_program(path: str) needs { std.sys.Fs } fails { Failed } {
+    let os_path = std.path.OsPath.from_str(path)
+    if !std.path.OsPath.is_absolute(os_path) {
+        fail Failed { message: "the paths of putemu and of the comparison must be absolute" }
+    }
+    let found = try { std.sys.Fs.stat_follow_os(os_path)? } catch {
+        std.sys.IoError { .. } => fail Failed { message: "putemu or the comparison is not a program" },
+    }
+    if !(found.kind is .File) || found.mode & 0o111 == 0 {
+        fail Failed { message: "putemu or the comparison is not a program" }
+    }
+}
+
+/// It is off without the switch and the token, in CI, and with a variable that weakens TLS.
+priv fn live_request(args: Vec<str>) -> LiveRequest needs { std.sys.Env, std.sys.Fs } fails { Failed } {
+    if args.len() != 3 || args[0] != LIVE_SWITCH { fail Failed { message: LIVE_USAGE } }
+    for name in LIVE_UNSAFE {
+        if std.sys.Env.var(name) is .Some(_) { fail Failed { message: "live: unset $name first" } }
+    }
+    if std.sys.Env.var("CI") is .Some(_) { fail Failed { message: "live: this does not run in CI" } }
+    let .Some(token) = std.sys.Env.var(LIVE_TOKEN) else {
+        fail Failed { message: "live: set $LIVE_TOKEN to the token of a test account" }
+    }
+    if !cap_token_safe(token) { fail Failed { message: "live: $LIVE_TOKEN is not a token" } }
+    for path in args[1..3] {
+        try { live_check_program(path)? } catch {
+            Failed { message } => fail Failed { message: "live: $message" },
+        }
+    }
+    LiveRequest { token, putemu: args[1].clone(), compare: args[2].clone() }
+}
+
+/// Adds what the comparison has to say within `wait_ns`. Returns whether it can say more.
+priv fn live_hear(mut child: std.sys.IoChild, is_stdout: bool, mut into: std.bytes.Bytes, wait_ns: u64) -> bool
+    fails { std.sys.IoError } {
+    try {
+        let count = if is_stdout {
+            std.sys.IoChild.read_stdout_within(mut child, mut into, wait_ns)?
+        } else {
+            std.sys.IoChild.read_stderr_within(mut child, mut into, wait_ns)?
+        }
+        count > 0
+    } catch {
+        std.sys.IoError { kind: .TimedOut, .. } => true,
+        _ => ?,
+    }
+}
+
+/// Sends `input` and reads at the same time, so neither side waits for the other. Stops at the limit
+/// for its output, at the deadline and at a signal. Returns no code when it stopped.
+priv fn live_talk(mut child: std.sys.IoChild, input: [u8], mut out: std.bytes.Bytes, mut words: std.bytes.Bytes, limit_ns: u64) -> Option<u8>
+    needs { std.sys.Process, std.sys.Clock } fails { std.sys.IoError } {
+    let end = std.sys.Clock.now() + limit_ns
+    let sent: u64 = 0
+    let more_out = true
+    let more_words = true
+    while more_out || more_words {
+        if std.sys.Clock.now() >= end || out.len() > LIVE_OUTPUT_LIMIT || words.len() > LIVE_OUTPUT_LIMIT { return .None }
+        if sent < input.len {
+            sent += try { std.sys.IoChild.write_some(mut child, input[sent..input.len])? } catch {
+                std.sys.IoError { kind: .WouldBlock, .. } => 0,
+                // It can end before it read everything. Its exit code says why.
+                std.sys.IoError { kind: .BrokenPipe, .. } => input.len - sent,
+                _ => ?,
+            }
+            if sent == input.len { std.sys.IoChild.close_stdin(mut child) }
+        }
+        if more_out { more_out = live_hear(mut child, true, mut out, LIVE_WAIT_NS)? }
+        if more_words { more_words = live_hear(mut child, false, mut words, if more_out { 0 } else { LIVE_WAIT_NS })? }
+    }
+    let now = std.sys.Clock.now()
+    match std.sys.IoChild.wait_within(mut child, if now < end { end - now } else { 0 })? {
+        .Some(.Code { code }) => .Some(code),
+        _ => .None,
+    }
+}
+
+/// Runs the comparison with both sides on its standard input and with no variable at all.
+priv fn live_compare(program: str, live: str, putemu: str, limit_ns: u64 = LIVE_COMPARE_NS) -> (u8, str)
+    needs { std.sys.Process, std.sys.Clock } fails { Failed } {
+    let command = std.sys.command(program)
+    std.sys.arg(mut command, "-")
+    command.env = .Some([])
+    let child = try { std.sys.spawn_io(command, std.sys.SpawnOptions.piped())? } catch {
+        std.sys.IoError { .. } => fail Failed { message: LIVE_UNFINISHED },
+    }
+    let input = std.bytes.of_str("[$live,$putemu]")
+    let out = std.bytes.Bytes.new()
+    let words = std.bytes.Bytes.new()
+    let ended = try { live_talk(mut child, input.view_of(), mut out, mut words, limit_ns)? } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    std.sys.IoChild.abort(move child)
+    if ended is .Some(code) {
+        if code == 0 || code == 1 { return (code, std.text.from_utf8_lossy(out.view_of())) }
+        // Its own words only. Anything else could quote a reply.
+        let reason = std.text.from_utf8_lossy(words.view_of())
+        if code == 2 && reason.starts_with("compare: ") && cap_find_from(reason, "\n", 0) is .Some(at) && at + 1 == reason.len() {
+            fail Failed { message: reason.trim() }
+        }
+    }
+    fail Failed { message: LIVE_UNFINISHED }
+}
+
+/// A small file of this program itself. Nothing in it is from an account.
+priv fn live_example(role: str) -> str fails { Failed } {
+    let side = CapSide {
+        base: "http://$CAP_HOST", port: 7888, token: "example-account", download_token: "example-download",
+        username: "example-user", root: .Some(0), names: [(1, "Films")],
+    }
+    let headers: Map<str, str> = Map.new()
+    headers.insert("content-type", CAP_JSON_TYPE.clone())
+    let reply = CapReply {
+        status: 200, headers,
+        body: std.bytes.of_str("{\"status\":\"OK\",\"parent\":{\"id\":1,\"name\":\"Films\"},\"files\":[]}"),
+    }
+    let asked = CapAsked { question: "list a folder", method: "GET", path: "/v2/files/list?parent_id=1", form: "", answer: reply }
+    let operation = "{\"name\":\"files.list\",\"method\":\"GET\",\"path\":\"/v2/files/list\",\"evidence\":\"live\",\"query\":{\"parent_id\":\"integer\"},\"form\":{}}"
+    let line = "{\"method\":\"GET\",\"path\":\"/v2/files/list\",\"unknown\":false,\"unknown_options\":[]}"
+    cap_capture_text(role, side, [asked], [operation], [line])?
+}
+
+/// A comparison that does not know this format must fail before put.io gets a request.
+priv fn live_try_out(program: str) needs { std.sys.Process, std.sys.Clock } fails { Failed } {
+    // One question proves little, so the exit code is 1. Equal sides still have no difference.
+    let (_, report) = live_compare(program, live_example("live")?, live_example("putemu")?)?
+    if !report.contains("1 questions, 0 known and 0 new differences") || !report.contains("This proves nothing about put.io itself") {
+        fail Failed { message: "the comparison program does not know the format of this program" }
+    }
+}
+
+/// Gives `putemu` the sort order of the account, because new folders show it. Only `putemu` is changed.
+priv fn live_sort(mut ask_ours: CapAsk, mut live: CapSide) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let ours = ask_ours.side
+    if ours.live || cap_local_host(ours.base) is .None { fail Failed { message: "only putemu can change its settings" } }
+    let answer = cap_side_json(mut live, "/v2/account/settings")?
+    let sort = ""
+    if answer.get_view("settings") is .Some(settings) { sort = cap_value_str(settings, "sort_by") ?? "" }
+    if !cap_contains_str(cap_ask_values(ask_ours, "files.set-sort-by", "sort_by")?, sort) {
+        fail Failed { message: "the account has a sort order that putemu does not know" }
+    }
+    let headers: Vec<(str, str)> = [
+        ("authorization", "Bearer ${ours.token}"), ("content-type", "application/x-www-form-urlencoded"),
+    ]
+    let form = std.bytes.of_str("sort_by=$sort")
+    let saved = cap_http_request(ours.port, "POST", "/v2/account/settings", headers, form.view_of())?
+    if saved.status != 200 { fail Failed { message: "putemu did not save the sort order" } }
+}
+
+priv fn live_ask_both(program: str, token: str, from: CapWorld, ours_world: CapWorld) -> (str, str)
+    needs { std.sys.Process, std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let source = cap_side_open(from)?
+    let operations = cap_lines(program, ours_world.folder, ours_world.port, "operations")?
+    let live = CapSide { live: true, base: PUT_IO, port: 443, token: token.clone() }
+    cap_side_enter(mut live)?
+    cap_copy(mut source, mut live)?
+    let ours = cap_side_open(ours_world)?
+    cap_name_files(mut ours, 0)?
+    let ask_ours = CapAsk { side: ours, operations: operations.clone(), asked: [] }
+    live_sort(mut ask_ours, mut live)?
+    let ask_live = CapAsk { side: live, operations: operations.clone(), asked: [] }
+    cap_journey(mut ask_live)?
+    cap_journey(mut ask_ours)?
+    let log = cap_lines(program, ours_world.folder, ours_world.port, "log")?
+    (
+        cap_capture_text("live", ask_live.side, ask_live.asked, [], [])?,
+        cap_capture_text("putemu", ask_ours.side, ask_ours.asked, operations, log)?,
+    )
+}
+
+priv fn live_ask(run: CapRun, program: str, token: str) -> (str, str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let from = cap_start(program, run.root)?
+    let _ = run.pids.try_send(from.child.pid().to_u64())
+    let ours = match cap_try_start(program, run.root) {
+        .Ok(world) => world,
+        .Err(error) => {
+            cap_stop(move from)
+            fail error
+        },
+    }
+    let _ = run.pids.try_send(ours.child.pid().to_u64())
+    let both: Result<(str, str), Failed> = try { .Ok(live_ask_both(program, token, from, ours)?) } catch {
+        Failed { message } => .Err(Failed { message: message.clone() }),
+    }
+    cap_stop(move ours)
+    cap_stop(move from)
+    match both {
+        .Ok(texts) => texts,
+        .Err(error) => fail error,
+    }
+}
+
+priv fn live_run(run: CapRun, request: LiveRequest) -> LiveEnd
+    needs { std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, PutIo } {
+    try {
+        live_try_out(request.compare)?
+        let (live, putemu) = live_ask(run, request.putemu, request.token)?
+        let (code, report) = live_compare(request.compare, live, putemu)?
+        LiveEnd { code, text: report.trim_end() }
+    } catch {
+        // Every message is one of this program, so it has no value of the account.
+        Failed { message } => LiveEnd { code: 2, text: "live: $message" },
+    }
+}
+
+/// The program of `../live`, which gives the way to put.io.
+pub fn live(args: Vec<str>) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Signals, std.tasks.Tasks, PutIo } {
+    let request = try { live_request(args)? } catch {
+        Failed { message } => {
+            std.sys.Stdio.eprintln(message)
+            return 2
+        },
+    }
+    let signals = std.sys.Signals.open([.Int, .Term]) ?? {
+        std.sys.Stdio.eprintln("live: cannot watch for signals")
+        return 2
+    }
+    let run = cap_run_new() ?? {
+        std.sys.Stdio.eprintln("live: there is no folder for temporary files")
+        std.sys.Signals.close(move signals) ?? ()
+        return 2
+    }
+    let code: Option<u8> = .None
+    let end = scope {
+        let token = std.tasks.scope_token()
+        let worker = fork {
+            let made = live_run(run, request)
+            run.done.store(true, .Release)
+            made
+        }
+        code = cap_watch(signals, run, .Some(token))
+        worker.join_ok()
+    }
+    cap_run_close(move run)
+    std.sys.Signals.close(move signals) ?? ()
+    if code is .Some(stopped) { return stopped }
+    if end.code == 2 {
+        std.sys.Stdio.eprintln(end.text)
+        return 2
+    }
+    try {
+        std.sys.Stdio.write_out("${end.text}\n")?
+        end.code
+    } catch {
+        std.sys.IoError { .. } => 2,
+    }
+}

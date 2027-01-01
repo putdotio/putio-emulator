@@ -1,0 +1,599 @@
+/// live.blood against a made-up put.io. It is an emulator on this machine behind a layer that takes the
+/// place of TLS: no test here can open a connection to another host, and every token is made up.
+namespace capture
+
+const FAKE_TOKEN: str = "made-up-secret-account"
+const FAKE_DOWNLOAD: str = "made-up-secret-download"
+const FAKE_USER: str = "secret-person"
+
+/// What the made-up put.io does besides its work.
+priv enum FakePlan {
+    Plain
+    /// Someone makes a file in the folder after the check of the copy.
+    LateFile { folder: u64 }
+    /// Someone moves the copied `Films` out of the folder.
+    Takes { to: u64 }
+    /// A stream redirects to this address.
+    Redirects { to: str }
+    /// Every reply to this path is this one.
+    Answers { path: str, status: u64, body: str }
+    /// The connection fails.
+    Breaks
+    /// The operator presses Ctrl-C during this request.
+    Stops { at: u64 }
+}
+
+priv struct FakeAsked {
+    method: str
+    host: str
+    path: str
+    form: str
+}
+
+priv struct FakeAccount {
+    base: str
+    port: u16
+    token: str
+    download: str
+}
+
+priv struct FakeState {
+    asked: Vec<FakeAsked> = []
+    lists: u64 = 0
+    taken: bool = false
+    /// The first rule that a request broke.
+    broken: str = ""
+}
+
+priv shareable service FakeLog {
+    fn asked() -> Vec<FakeAsked>
+    fn broken() -> str
+}
+
+/// A change by someone else, that the comparison does not see.
+priv fn fake_direct(account: FakeAccount, method: str, path: str, form: str) -> std.json.Value
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let body = std.bytes.of_str(form)
+    let headers: Vec<(str, str)> = [
+        ("authorization", "Bearer ${account.token}"), ("content-type", "application/x-www-form-urlencoded"),
+    ]
+    cap_answer_json(cap_http_request(account.port, method, path, headers, body.view_of())?)?
+}
+
+priv fn fake_create(account: FakeAccount, name: str, parent: u64) -> u64 needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let made = fake_direct(account, "POST", CAP_CREATE_FOLDER, "name=$name&parent_id=$parent")?
+    let .Some(file) = made.get_view("file") else { fail Failed { message: "no folder" } }
+    cap_value_u64(file, "id") ?? { fail Failed { message: "no folder" } }
+}
+
+priv fn fake_inside(account: FakeAccount, text: str) -> str {
+    std.text.replace(std.text.replace(text, FAKE_TOKEN, account.token), FAKE_DOWNLOAD, account.download)
+}
+
+/// The hosts, the tokens and the user name that put.io would have.
+priv fn fake_outside(account: FakeAccount, text: str) -> str {
+    let out = text.clone()
+    for pair in [("/files/", "upload"), ("/stream/", "s1"), ("/download/", "s1"), ("/hls/", "s1")] {
+        out = std.text.replace(out, "${account.base}${pair.0}", "https://${pair.1}.put.io${pair.0}")
+    }
+    out = std.text.replace(out, account.base, "https://api.put.io")
+    out = std.text.replace(out, account.download, FAKE_DOWNLOAD)
+    out = std.text.replace(out, account.token, FAKE_TOKEN)
+    std.text.replace(out, "\"robin\"", "\"${FAKE_USER}\"")
+}
+
+priv fn fake_rule(host: str, path: str, headers: Vec<(str, str)>) -> str {
+    if host != "api.put.io" && host != "upload.put.io" && host != "s1.put.io" { return "another host: $host" }
+    if host == "s1.put.io" {
+        if path.contains(FAKE_TOKEN) { return "a storage host got the token" }
+        for pair in headers { if pair.1.contains(FAKE_TOKEN) { return "a storage host got the token" } }
+    }
+    ""
+}
+
+priv fn fake_answer(
+    state: std.sync.Mutex<FakeState>,
+    account: FakeAccount,
+    plan: FakePlan,
+    method: str,
+    host: str,
+    path: str,
+    headers: Vec<(str, str)>,
+    body: [u8],
+) -> CapReply needs { std.sys.Net, std.sys.Clock, std.sys.Process } fails { Failed } {
+    let broken = fake_rule(host, path, headers)
+    let is_list = plan is .LateFile { folder } && path.starts_with("/v2/files/list?parent_id=$folder&")
+    let (count, lists) = state.with(|mut s: FakeState| -> (u64, u64) {
+        s.asked.push(FakeAsked { method: method.clone(), host: host.clone(), path: path.clone(), form: std.text.from_utf8_lossy(body) })
+        if s.broken.is_empty() { s.broken = broken.clone() }
+        if is_list { s.lists += 1 }
+        (s.asked.len(), s.lists)
+    })
+    if plan is .Breaks { fail Failed { message: "$method request did not finish" } }
+    if plan is .Stops { at } && count == at {
+        let _ = try { std.sys.Process.kill(std.sys.Process.pid().to_u64(), std.os.SIGTERM)?; true } catch { std.os.Errno { .. } => false }
+        // Long enough for the program to hear it. The request itself still gets its reply.
+        for _ in 0..200 { if std.tasks.scope_cancelled() { break }; std.sys.Clock.sleep(std.time.millis(5)) }
+    }
+    // The first list is the check. The copy lists the folder again before it changes anything.
+    if plan is .LateFile { folder } && is_list && lists == 2 { let _ = fake_create(account, "Late", folder)? }
+    if plan is .Answers { path: wanted, status, body: text } && path.starts_with(wanted) {
+        return CapReply { status, headers: Map.new(), body: std.bytes.of_str(text) }
+    }
+    let inside: Vec<(str, str)> = []
+    for pair in headers {
+        // The request below counts the bytes itself.
+        if pair.0 != "content-length" { inside.push((pair.0.clone(), fake_inside(account, pair.1))) }
+    }
+    let reply = cap_http_request(account.port, method, fake_inside(account, path), inside, body)?
+    let outside: Map<str, str> = Map.new()
+    for (name, value) in reply.headers.entries() { outside.insert(name.clone(), fake_outside(account, value)) }
+    let media = outside.get("content-type") ?? ""
+    let is_text = media.contains("json") || media.contains("mpegurl") || media.contains("vtt") || media.contains("xspf")
+    let bytes = if is_text { std.bytes.of_str(fake_outside(account, cap_reply_text(reply))) } else { reply.body.clone() }
+    if plan is .Redirects { to } && path.contains("/stream?") { outside.insert("location", to.clone()) }
+    let answer = CapReply { status: reply.status, headers: outside, body: bytes }
+    if plan is .Takes { to } && path.starts_with(CAP_CREATE_FOLDER) && cap_reply_text(answer).contains("\"name\":\"Films\"") {
+        let is_first = state.with(|mut s: FakeState| -> bool { let first = !s.taken; s.taken = true; first })
+        if is_first {
+            let _ = fake_direct(account, "POST", "/v2/files/move", "file_ids=${cap_file_id(answer)?}&parent_id=$to")?
+        }
+    }
+    answer
+}
+
+priv layer PutIo.Fake(account: FakeAccount, plan: FakePlan): PutIo, FakeLog needs { std.sys.Net, std.sys.Clock, std.sys.Process } {
+    let state: std.sync.Mutex<FakeState> = std.sync.Mutex.new<FakeState>(FakeState {})
+
+    fn request(method: str, host: str, path: str, headers: Vec<(str, str)>, body: [u8]) -> CapReply fails { Failed } {
+        fake_answer(state, account, plan, method, host, path, headers, body)?
+    }
+    fn asked() -> Vec<FakeAsked> { state.with(|mut s: FakeState| -> Vec<FakeAsked> { s.asked.clone() }) }
+    fn broken() -> str { state.with(|mut s: FakeState| -> str { s.broken.clone() }) }
+}
+
+priv fn fake_account(world: CapWorld) -> FakeAccount needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let account = FakeAccount { base: world.url.clone(), port: world.port, token: world.token.clone(), download: "" }
+    let answer = fake_direct(account, "GET", "/v2/account/info?download_token=1", "")?
+    let .Some(info) = answer.get_view("info") else { fail Failed { message: "no account" } }
+    account.download = cap_value_str(info, "download_token") ?? ""
+    account
+}
+
+/// A comparison program that keeps what it got in `folder`. `end` runs only for replies of put.io.
+priv fn fake_compare(folder: str, end: str) -> str needs { std.sys.Fs } fails { Failed } {
+    let path = std.path.join(folder, "compare")
+    cap_test_write_exec(path, """
+        #!/bin/sh
+        unset PWD
+        /usr/bin/env | sed 's/=.*//' >'$folder/env'
+        echo "$$*" >'$folder/args'
+        cat >'$folder/input'
+        if grep -q '"origin":"put.io"' '$folder/input'; then :; $end
+        else echo '1 questions, 0 known and 0 new differences'; echo 'This proves nothing about put.io itself'; fi
+
+        """)?
+    path
+}
+
+/// What one run of the whole program did.
+priv struct LiveSeen {
+    code: u8
+    out: str
+    err: str
+    asked: Vec<FakeAsked>
+    broken: str
+}
+
+priv fn live_seen_text(seen: LiveSeen) -> str { "${seen.code} ${seen.out}${seen.err}".trim_end() }
+
+/// Runs the program as an operator would, and checks what every run must keep.
+priv fn live_operate(account: FakeAccount, plan: FakePlan, folder: str, args: Vec<str>, env: Vec<(str, str)>) -> LiveSeen
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock, std.sys.Signals, std.tasks.Tasks } fails { Failed } {
+    let work = std.path.join(folder, "work")
+    std.sys.Fs.make_dir_all(work) ?? { fail Failed { message: "no work folder" } }
+    let patch = std.sys.EnvPatch.new()
+    for name in ["CI", "SSLKEYLOGFILE", "SSL_CERT_FILE", "SSL_CERT_DIR"] { patch = (move patch).unset(name) }
+    for pair in [("TMPDIR", work.clone()), (LIVE_TOKEN.clone(), FAKE_TOKEN.clone())] {
+        patch = (move patch).set(pair.0, pair.1) ?? { fail Failed { message: "no variable" } }
+    }
+    for pair in env { patch = (move patch).set(pair.0, pair.1) ?? { fail Failed { message: "no variable" } } }
+    let seen = provide { std.sys.Env.Overlay(move patch), std.sys.Stdio.Capture, PutIo.Fake(account, plan) } {
+        let code = live(args)
+        LiveSeen {
+            code,
+            out: std.sys.Stdio.Capture.stdout_text() ?? "not text",
+            err: std.sys.Stdio.Capture.stderr_text() ?? "not text",
+            asked: FakeLog.asked(),
+            broken: FakeLog.broken(),
+        }
+    }
+    let text = "${seen.out}${seen.err}"
+    for secret in [FAKE_TOKEN, FAKE_DOWNLOAD, FAKE_USER, "robin@example.com", "111222333444", account.token.clone(), account.download.clone()] {
+        if text.contains(secret) { fail Failed { message: "the output has a live value" } }
+    }
+    if !seen.broken.is_empty() { fail Failed { message: seen.broken.clone() } }
+    let left = std.sys.Fs.list(work) ?? { fail Failed { message: "no work folder" } }
+    if left.len() > 0 { fail Failed { message: "a file is left: ${left[0].name}" } }
+    for one in seen.asked {
+        let _ = cap_check(true, PUT_IO, one.method, "https://${one.host}${one.path}")?
+    }
+    seen
+}
+
+/// One made-up put.io with a folder for the test.
+priv fn live_with_fake(work: (FakeAccount, str, str) -> () fails E)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Net, std.sys.Clock } fails { Failed, E } {
+    let binary = binary_from_env()?
+    let world = cap_test_start(binary)?
+    defer cap_stop(move world)
+    let folder = std.r#test.TempDir.with_prefix("putemu-live-") ?? { fail Failed { message: "no folder" } }
+    defer std.r#test.TempDir.close_quiet(move folder)
+    let account = fake_account(world)?
+    work(account, binary, folder.path())?
+}
+
+priv fn live_expect(ok: bool, what: str) needs { std.sys.Stdio } fails { Failed } {
+    if !ok {
+        std.sys.Stdio.eprintln(what)
+        fail Failed { message: what.clone() }
+    }
+}
+
+priv fn live_read(folder: str, name: str) -> str needs { std.sys.Fs } fails { Failed } {
+    std.sys.Fs.read_text(std.path.join(folder, name)) ?? { fail Failed { message: "no $name" } }
+}
+
+priv fn live_only_reads(asked: Vec<FakeAsked>, from: u64) needs { std.sys.Stdio } fails { Failed } {
+    for i in from..asked.len() {
+        live_expect(asked[i].method == "GET", "${asked[i].method} ${asked[i].path} was sent")?
+    }
+}
+
+priv layer LiveHost = {
+    std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.Clock.Live,
+    std.sys.Net.Live, std.sys.Signals.Live, std.tasks.PoolTasks,
+}
+
+test "live is off: put.io gets nothing without the switch, a token and a clean start" {
+    provide { LiveHost } {
+        live_with_fake(|account, binary, folder| {
+            let compare = fake_compare(folder, "exit 0")?
+            let good: Vec<str> = [LIVE_SWITCH.clone(), binary.clone(), compare.clone()]
+            let cases: Vec<(Vec<str>, Vec<(str, str)>, str)> = [
+                ([], [], "Usage"),
+                ([binary.clone(), compare.clone()], [], "Usage"),
+                ([binary.clone(), compare.clone(), LIVE_SWITCH.clone()], [], "Usage"),
+                ([LIVE_SWITCH.clone(), binary.clone()], [], "Usage"),
+                ([LIVE_SWITCH.clone(), "putemu", compare.clone()], [], "must be absolute"),
+                ([LIVE_SWITCH.clone(), binary.clone(), "/missing"], [], "is not a program"),
+                ([LIVE_SWITCH.clone(), binary.clone(), folder.clone()], [], "is not a program"),
+                (good.clone(), [(LIVE_TOKEN.clone(), "")], "is not a token"),
+                (good.clone(), [(LIVE_TOKEN.clone(), "made up\r\nx: y")], "is not a token"),
+                (good.clone(), [("CI", "true")], "does not run in CI"),
+                (good.clone(), [("SSLKEYLOGFILE", "/x")], "unset SSLKEYLOGFILE"),
+                (good.clone(), [("SSL_CERT_FILE", "/x")], "unset SSL_CERT_FILE"),
+                (good.clone(), [("SSL_CERT_DIR", "")], "unset SSL_CERT_DIR"),
+            ]
+            for one in cases {
+                let seen = live_operate(account, .Plain, folder, one.0, one.1)?
+                live_expect(seen.code == 2 && seen.err.contains(one.2), "${one.2}: ${live_seen_text(seen)}")?
+                live_expect(seen.asked.len() == 0, "put.io got a request")?
+            }
+        })?
+        provide { std.sys.Env.Empty } {
+            let reason = try { let _ = live_request([LIVE_SWITCH.clone(), "/bin/sh", "/bin/sh"])?; "" } catch {
+                Failed { message } => message.clone(),
+            }
+            assert reason.contains("set PUTIO_TEST_TOKEN")
+        }
+    }
+}
+
+test "live stops at an old or broken comparison program before the first request" {
+    provide { LiveHost } {
+        live_with_fake(|account, binary, folder| {
+            for script in ["echo Usage >&2; exit 2", "exit 0", "kill -9 $$", "echo 'This proves nothing about put.io itself'; exit 1", "echo 'This proves nothing about put.io itself'; exit 3"] {
+                let path = std.path.join(folder, "old")
+                let _ = std.sys.Fs.remove(path) ?? ()
+                cap_test_write_exec(path, "#!/bin/sh\n$script\n")?
+                let seen = live_operate(account, .Plain, folder, [LIVE_SWITCH.clone(), binary.clone(), path], [])?
+                live_expect(seen.code == 2 && seen.err.starts_with("live: the comparison program"), "$script: ${live_seen_text(seen)}")?
+                live_expect(seen.asked.len() == 0, "put.io got a request")?
+            }
+        })?
+    }
+}
+
+priv fn live_outside(account: FakeAccount) -> str needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let list = fake_direct(account, "GET", "/v2/files/list?parent_id=0&per_page=1000", "")?
+    let out = ""
+    let .Some(files) = list.get_view("files") else { fail Failed { message: "no files" } }
+    for i in 0..files.len() {
+        let .Some(file) = files.at_view(i) else { continue }
+        let name = cap_value_str(file, "name") ?? ""
+        if name == CAP_FOLDER { continue }
+        out.push("${cap_value_u64(file, "id") ?? 0} $name ${cap_value_u64(file, "size") ?? 0} ${cap_value_str(file, "updated_at") ?? ""}\n")
+    }
+    out
+}
+
+test "live compares through a pipe, takes over the sort order and changes only its own folder" {
+    provide { LiveHost } {
+        live_with_fake(|account, binary, folder| {
+            let _ = fake_direct(account, "POST", "/v2/account/settings", "sort_by=SIZE_DESC")?
+            let before = live_outside(account)?
+            live_expect(!before.is_empty(), "no files outside")?
+            let compare = fake_compare(folder, "echo fine; echo; exit 1")?
+            let seen = live_operate(account, .Plain, folder, [LIVE_SWITCH.clone(), binary.clone(), compare], [])?
+            live_expect(live_seen_text(seen) == "1 fine", live_seen_text(seen))?
+            live_expect(live_outside(account)? == before, "a file outside the folder changed")?
+
+            live_expect(live_read(folder, "args")? == "-\n" && live_read(folder, "env")?.trim().is_empty(), "the comparison got more: ${live_read(folder, "env")?}")?
+            let input = live_read(folder, "input")?
+            for secret in [FAKE_TOKEN, FAKE_DOWNLOAD, FAKE_USER] { live_expect(!input.contains(secret), "a secret in the input")? }
+            let both = cap_test_parse(input)?
+            let live_side = cap_test_json_at(both, 0)
+            let ours = cap_test_json_at(both, 1)
+            live_expect(cap_value_str(live_side, "origin") == .Some("put.io"), "the live side is not put.io")?
+            live_expect(cap_value_str(ours, "origin") == .Some("synthetic"), "the other side is not synthetic")?
+            let count = cap_test_count(live_side, "questions")
+            live_expect(count >= 572 && cap_test_count(ours, "questions") == count && cap_test_count(ours, "log") >= count, "$count questions")?
+            let made = std.json.encode(cap_test_question_value(ours, "create a folder"))
+            live_expect(made.contains("\"sort_by\":\"SIZE_DESC\""), "putemu has another sort order")?
+
+            let hosts: Vec<str> = []
+            for one in seen.asked {
+                cap_add_str(mut hosts, one.host)
+                let uploads = one.path.starts_with(CAP_UPLOAD) || one.path.starts_with(CAP_TUS)
+                live_expect(uploads == (one.host == "upload.put.io"), "${one.method} went to ${one.host}")?
+                live_expect(!one.path.starts_with("/v2/account/settings") || one.method == "GET", "the settings changed")?
+            }
+            live_expect(hosts.len() == 3, "${hosts.len()} hosts")?
+
+        })?
+    }
+}
+
+test "live and the real comparison find no difference, also when the folder is there already" {
+    provide { LiveHost } {
+        live_with_fake(|account, binary, folder| {
+            let source_world = cap_test_start(binary)?
+            defer cap_stop(move source_world)
+            provide { PutIo.Fake(account, .Plain) } {
+                let source = cap_side_open(source_world)?
+                let side = CapSide { live: true, base: PUT_IO, port: 443, token: FAKE_TOKEN }
+                cap_side_enter(mut side)?
+                cap_copy(mut source, mut side)?
+            }
+            let compare = cap_test_build_compare(folder)?
+            let seen = live_operate(account, .Plain, folder, [LIVE_SWITCH.clone(), binary.clone(), compare], [])?
+            live_expect(seen.code == 0, live_seen_text(seen))?
+            live_expect(seen.out.contains("0 new differences, 0 unproven\nLive side put.io, putemu side synthetic"), seen.out)?
+            for one in seen.asked {
+                live_expect(!one.path.starts_with(CAP_CREATE_FOLDER) || one.form != "name=$CAP_FOLDER&parent_id=0", "it made the folder again")?
+            }
+        })?
+    }
+}
+
+test "live shows nothing that a broken comparison says" {
+    provide { LiveHost } {
+        live_with_fake(|account, binary, folder| {
+            let compare = fake_compare(folder, "cat '$folder/input' >&2; exit 3")?
+            let seen = live_operate(account, .Plain, folder, [LIVE_SWITCH.clone(), binary.clone(), compare], [])?
+            live_expect(live_seen_text(seen) == "2 live: $LIVE_UNFINISHED", "it said more")?
+        })?
+    }
+}
+
+test "only a reason of the comparison itself comes through, and only with its exit code" {
+    provide { LiveHost } {
+        let folder = std.r#test.TempDir.with_prefix("putemu-live-")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let cases: Vec<(str, str)> = [
+            ("echo 'compare: a reason' >&2; exit 2", "compare: a reason"),
+            ("echo 'a live value' >&2; exit 2", LIVE_UNFINISHED),
+            ("echo 'compare: a live value' >&2; exit 3", LIVE_UNFINISHED),
+            ("printf 'compare: a reason\\na live value\\n' >&2; exit 2", LIVE_UNFINISHED),
+        ]
+        for i in 0..cases.len() {
+            let one = cases[i].clone()
+            let path = std.path.join(folder.path(), "compare-$i")
+            cap_test_write_exec(path, "#!/bin/sh\ncat >/dev/null\n${one.0}\n")?
+            let reason = try { let _ = live_compare(path, "{}", "{}")?; "a report" } catch {
+                Failed { message } => message.clone(),
+            }
+            assert reason == one.1
+        }
+    }
+}
+
+test "a comparison that says too much or never ends is stopped" {
+    provide { LiveHost } {
+        let folder = std.r#test.TempDir.with_prefix("putemu-live-")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        // More than a pipe holds, so a program that does not read it blocks the writer.
+        let large = "\"${"x".repeat(1_000_000)}\""
+        let cases: Vec<(str, u64)> = [
+            ("exec /usr/bin/yes", 20_000_000_000), ("exec /usr/bin/yes >&2", 20_000_000_000),
+            ("exec /bin/sleep 60", 200_000_000), ("exec >&- 2>&-; exec /bin/sleep 60", 200_000_000),
+        ]
+        for i in 0..cases.len() {
+            let path = std.path.join(folder.path(), "compare-$i")
+            cap_test_write_exec(path, "#!/bin/sh\n${cases[i].0}\n")?
+            let start = std.sys.Clock.now()
+            let reason = try { let _ = live_compare(path, large, "{}", cases[i].1)?; "a report" } catch {
+                Failed { message } => message.clone(),
+            }
+            assert reason == LIVE_UNFINISHED
+            assert std.sys.Clock.now() - start < 10_000_000_000
+        }
+        let path = std.path.join(folder.path(), "echo")
+        cap_test_write_exec(path, "#!/bin/sh\nexec /bin/cat\n")?
+        let (code, report) = live_compare(path, large, "{}")?
+        assert code == 0
+        assert report == "[$large,{}]"
+    }
+}
+
+test "a signal also ends the comparison itself" {
+    provide { LiveHost } {
+        let folder = std.r#test.TempDir.with_prefix("putemu-live-")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let path = std.path.join(folder.path(), "compare")
+        cap_test_write_exec(path, "#!/bin/sh\nexec /bin/sleep 60\n")?
+        let start = std.sys.Clock.now()
+        let reason = scope {
+            let token = std.tasks.scope_token()
+            let worker = fork {
+                try { let _ = live_compare(path, "{}", "{}")?; "a report" } catch { Failed { message } => message.clone() }
+            }
+            token.cancel()
+            worker.join_ok()
+        }
+        assert reason == LIVE_UNFINISHED
+        assert std.sys.Clock.now() - start < 10_000_000_000
+    }
+}
+
+test "live stops before any change at a folder with a file of someone else" {
+    provide { LiveHost } {
+        live_with_fake(|account, binary, folder| {
+            let own = fake_create(account, CAP_FOLDER, 0)?
+            let _ = fake_create(account, "Holiday", own)?
+            let compare = fake_compare(folder, "exit 0")?
+            let seen = live_operate(account, .Plain, folder, [LIVE_SWITCH.clone(), binary.clone(), compare], [])?
+            live_expect(seen.code == 2 && seen.err.contains("holds 1 files that this command did not make. Nothing was changed"), live_seen_text(seen))?
+            live_only_reads(seen.asked, 0)?
+        })?
+    }
+}
+
+test "live leaves a file alone that appears after the check" {
+    provide { LiveHost } {
+        live_with_fake(|account, binary, folder| {
+            let own = fake_create(account, CAP_FOLDER, 0)?
+            let compare = fake_compare(folder, "exit 0")?
+            let seen = live_operate(account, .LateFile { folder: own }, folder, [LIVE_SWITCH.clone(), binary.clone(), compare], [])?
+            live_expect(seen.code == 2 && seen.err.contains("a new file appeared"), live_seen_text(seen))?
+            live_only_reads(seen.asked, 0)?
+            let list = std.json.encode(fake_direct(account, "GET", "/v2/files/list?parent_id=$own", "")?)
+            live_expect(list.contains("\"name\":\"Late\""), "the file is gone")?
+        })?
+    }
+}
+
+test "live does not change a file any more that someone moved out of the folder" {
+    provide { LiveHost } {
+        live_with_fake(|account, binary, folder| {
+            // The root folder has another Films, so a move to there would do nothing.
+            let elsewhere = fake_create(account, "Elsewhere", 0)?
+            let compare = fake_compare(folder, "exit 0")?
+            let seen = live_operate(account, .Takes { to: elsewhere }, folder, [LIVE_SWITCH.clone(), binary.clone(), compare], [])?
+            live_expect(seen.code == 2 && seen.err.contains("was refused: it names a file that is not below putemu-fixture"), live_seen_text(seen))?
+            let last: u64 = 0
+            for i in 0..seen.asked.len() { if seen.asked[i].path.starts_with(CAP_CREATE_FOLDER) { last = i } }
+            live_expect(last > 0 && last + 1 < seen.asked.len(), "nothing was asked after the move")?
+            live_only_reads(seen.asked, last + 1)?
+        })?
+    }
+}
+
+test "live follows no redirect to another host, and a storage host gets no token" {
+    provide { LiveHost } {
+        live_with_fake(|account, _, _| {
+            let other = "a host that is not put.io"
+            for pair in [
+                ("https://example.com/stream/1?x=1", other.clone()), ("https://put.io.example.com/stream/1", other.clone()),
+                ("https://notput.io/stream/1", other.clone()), ("http://s1.put.io/stream/1", other.clone()),
+                ("https://s1.put.io:8443/stream/1", other.clone()), ("https://user@s1.put.io/stream/1", other.clone()),
+                ("https://127.0.0.1/stream/1", other.clone()), ("https://put.io/stream/1", other.clone()),
+                ("https://api.put.io/v2/files/secret-person/zip", "GET /v2/files/*/* is not in the list"),
+            ] {
+                provide { PutIo.Fake(account, .Redirects { to: pair.0.clone() }) } {
+                    let side = CapSide { live: true, base: PUT_IO, port: 443, token: FAKE_TOKEN }
+                    cap_side_enter(mut side)?
+                    let answer = cap_side_send(mut side, "GET", "/v2/files/1001/stream", .Download, [], .None)?
+                    let count = FakeLog.asked().len()
+                    let reason = cap_test_send_reason(mut side, "GET", cap_answer_location(answer)?, .None, .None)
+                    live_expect(reason.contains(pair.1), "${pair.0}: $reason")?
+                    for token in [CapToken.Account, CapToken.Download, CapToken.Wrong] {
+                        let refused = cap_test_send_reason(mut side, "GET", "https://s1.put.io/stream/1", token, .None)
+                        live_expect(refused.contains("does not get a token"), refused)?
+                    }
+                    live_expect(FakeLog.asked().len() == count, "a refused request was sent")?
+                }
+            }
+        })?
+    }
+}
+
+priv fn live_accepts(base: str, method: str, url: str) -> bool {
+    try { let _ = cap_check(true, base, method, url)?; true } catch { Failed { .. } => false }
+}
+
+test "live refuses requests that are not in the list" {
+    for pair in [
+        ("GET", "https://api.put.io/v2/files/list?parent_id=1"), ("GET", "https://api.put.io/v2/files/1/stream"),
+        ("POST", "https://upload.put.io/v2/files/upload"), ("GET", "https://s1.eu.put.io/stream/1"),
+    ] { assert live_accepts(PUT_IO, pair.0, pair.1) }
+    for pair in [
+        ("POST", "https://api.put.io/v2/trash/empty"), ("POST", "https://api.put.io/v2/events/delete"),
+        ("POST", "https://api.put.io/v2/account/settings"), ("POST", "https://api.put.io/v2/oauth/clients/delete-all"),
+        ("DELETE", "https://api.put.io/v2/files/list"), ("POST", "https://api.put.io/v2/files/1/stream"),
+        ("GET", "https://api.put.io/v2/files/1/stream/more"), ("GET", "https://api.put.io/v2/files//stream"),
+        ("GET", "https://api.put.io/v2/files/./stream"), ("GET", "https://api.put.io/v2/files/../stream"),
+        ("GET", "https://api.put.io/v2/files/%2e%2E/stream"), ("GET", "https://api.put.io/v2/files/1%2Fmove/stream"),
+        ("GET", "https://api.put.io/v2/files/1%5cmove/stream"), ("GET", "http://api.put.io/v2/files/list"),
+        ("GET", "https://put.io.example.com/v2/files/list"), ("GET", "https://example.com/v2/files/list"),
+        ("GET", "https://notput.io/v2/files/list"), ("GET", "https://put.io/v2/files/list"),
+        ("GET", "https://-a.put.io/v2/files/list"), ("GET", "https://API.put.io/v2/files/list"),
+        ("GET", "https://.put.io/v2/files/list"), ("GET", "http://127.0.0.1:7888/v2/config"),
+    ] { assert !live_accepts(PUT_IO, pair.0, pair.1) }
+    // The rules of put.io are no way around the rule for an emulator.
+    assert !live_accepts("http://127.0.0.1:7888", "GET", "https://api.put.io/v2/config")
+    assert !cap_test_accepts("http://127.0.0.1:7888", "GET", "https://api.put.io/v2/config")
+    assert !cap_test_accepts(PUT_IO, "GET", "https://upload.put.io/v2/config")
+}
+
+test "live does not compare an account with an unknown sort order" {
+    provide { LiveHost } {
+        live_with_fake(|account, binary, folder| {
+            let compare = fake_compare(folder, "exit 0")?
+            let plan = FakePlan.Answers { path: "/v2/account/settings", status: 200, body: "{\"settings\":{\"sort_by\":\"secret-person&theme=x\"}}" }
+            let seen = live_operate(account, plan, folder, [LIVE_SWITCH.clone(), binary.clone(), compare], [])?
+            live_expect(live_seen_text(seen) == "2 live: the account has a sort order that putemu does not know", live_seen_text(seen))?
+        })?
+    }
+}
+
+test "an error of live shows no value of the account" {
+    provide { LiveHost } {
+        live_with_fake(|account, binary, folder| {
+            let compare = fake_compare(folder, "exit 0")?
+            let cases: Vec<(FakePlan, str)> = [
+                (.Answers { path: "/", status: 200, body: "<secret-person> made-up-secret-account" }, "a reply is not JSON"),
+                (.Answers { path: "/", status: 401, body: "secret-person" }, "status 401"),
+                (.Answers { path: "/", status: 200, body: "{\"info\":{}}" }, "no download_token"),
+                (.Breaks, "GET request did not finish"),
+            ]
+            for one in cases {
+                let seen = live_operate(account, one.0, folder, [LIVE_SWITCH.clone(), binary.clone(), compare.clone()], [])?
+                live_expect(seen.code == 2 && seen.err.contains(one.1), "${one.1}: ${live_seen_text(seen)}")?
+                live_expect(seen.asked.len() == 1, "${seen.asked.len()} requests")?
+            }
+        })?
+    }
+}
+
+test "a signal ends live: put.io gets no other request, and no emulator is left" {
+    provide { LiveHost } {
+        live_with_fake(|account, binary, folder| {
+            let compare = fake_compare(folder, "exit 0")?
+            let seen = live_operate(account, .Stops { at: 40 }, folder, [LIVE_SWITCH.clone(), binary.clone(), compare], [])?
+            live_expect(live_seen_text(seen) == "143", live_seen_text(seen))?
+            live_expect(seen.asked.len() == 40, "${seen.asked.len()} requests")?
+        })?
+    }
+}

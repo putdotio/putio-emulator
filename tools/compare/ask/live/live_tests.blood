@@ -1,0 +1,63 @@
+/// The way to put.io without a network: a stub takes the place of the HTTP client.
+namespace live
+
+priv fn ask(method: str, host: str, path: str, headers: Vec<(str, str)>, body: str) -> Result<capture.CapReply, str>
+    needs { http.Client } {
+    let bytes = std.bytes.of_str(body)
+    try { .Ok(send(method, host, path, headers, bytes.view_of())?) } catch {
+        capture.Failed { message } => .Err(message.clone()),
+    }
+}
+
+priv fn reason(answer: Result<capture.CapReply, str>) -> str {
+    match answer { .Ok(_) => "an answer", .Err(why) => why.clone() }
+}
+
+test "a request goes out once over TLS, with its headers, and keeps the reply as it is" {
+    let bytes: Vec<u8> = [0, 255, 10]
+    let headers = http.ClientHeaders.new()
+    headers.append("Location", "https://s1.put.io/stream/1")?
+    let config = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.ok(.Post, .Any, 302, headers, bytes.clone()))
+    provide { http.Client.Stub(config) } {
+        let answer = ask("POST", "upload.put.io", "/v2/files/upload?a=%2F", [("x-one", "1"), ("content-length", "4")], "body")
+        let .Ok(reply) = answer else { assert false; return }
+        assert reply.status == 302
+        assert reply.body == bytes
+        assert (reply.headers.get("location") ?? "") == "https://s1.put.io/stream/1"
+        let sent = http.ClientStubCtrl.requests()
+        assert sent.len() == 1
+        assert sent[0].url == "https://upload.put.io/v2/files/upload?a=%2F"
+        assert sent[0].headers.get("x-one") == .Some("1")
+        assert sent[0].headers.get("content-length") == .None
+        assert sent[0].body.len() == 4
+    }
+}
+
+test "only put.io gets a request" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        for host in ["example.com", "put.io.example.com", "notput.io", "put.io", "api.put.io:8443", "user@api.put.io", "127.0.0.1", ""] {
+            assert reason(ask("GET", host, "/v2/config", [], "")) == "only put.io gets a request of this side"
+        }
+        assert reason(ask("GET", "api.put.io", "@example.com/", [], "")) == "only put.io gets a request of this side"
+        assert reason(ask("DELETE", "api.put.io", "/v2/config", [], "")) == "a request has an unknown method"
+        assert reason(ask("GET", "api.put.io", "/v2/config", [("x", "a\r\nb: c")], "")) == "GET request has a header that cannot be sent"
+        assert http.ClientStubCtrl.request_count() == 0
+    }
+}
+
+test "an error has no address, and says when the host cannot be trusted" {
+    for kind in [http.TlsErrorKind.UnknownCa, .HostnameMismatch, .Expired, .BadCert] {
+        let config = http.ClientStubConfig.empty()
+            .with_route(http.StubRoute.err(.Get, .Any, .Tls { kind, detail: "secret" }))
+        provide { http.Client.Stub(config) } {
+            assert reason(ask("GET", "api.put.io", "/v2/secret", [], "")) == "GET request found no TLS connection that it can trust"
+        }
+    }
+    let config = http.ClientStubConfig.empty()
+        .with_route(http.StubRoute.err(.Get, .Any, .Connect { detail: "secret" }))
+    provide { http.Client.Stub(config) } {
+        assert reason(ask("GET", "api.put.io", "/v2/secret", [], "")) == "GET request did not finish"
+        assert http.ClientStubCtrl.request_count() == 1
+    }
+}
