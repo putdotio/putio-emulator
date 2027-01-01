@@ -42,13 +42,6 @@ pub struct RequestLog {
     pub records_dropped: u64 = 0,
 }
 
-/// The answer of `GET /_putilator/log`.
-@derive(std.Json)
-pub struct LogPage {
-    pub dropped: u64 = 0,
-    pub requests: Vec<LogEntry> = [],
-}
-
 /// A whole request before its tokens are hidden. Only `record_text` may turn it into text.
 pub struct SentRequest {
     pub method: str = "",
@@ -225,11 +218,6 @@ pub fn records_json(w: World) -> Result<str, str> {
         return .Err("this world does not record. Make one with `putilator world --record`")
     }
     .Ok("{\"dropped\":${w.log.records_dropped},\"requests\":[${std.text.join(w.log.records, ",")}]}")
-}
-
-/// The answer of `GET /_putilator/log`, for a command that prints it.
-priv fn log_page(reply: str) -> LogPage fails { std.json.Bad } {
-    std.json.decode<LogPage>(reply)?
 }
 
 /// One request as `putilator log` prints it.

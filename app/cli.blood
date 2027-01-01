@@ -185,7 +185,7 @@ priv fn cli_run(args: CliArgs) -> u8
         },
         .Log { unknown } => {
             let reply = cli_ask(port, "GET", "log", "")?
-            let has_reader = cli_write(cli_log_text(reply, unknown, json))?
+            let has_reader = cli_write(cli_log_text(reply, unknown, json)?)?
             let dropped = cli_number(reply, "dropped") ?? 0
             if has_reader && dropped > 0 {
                 std.sys.Stdio.eprintln("putilator: $dropped older requests are gone from the log")
@@ -225,13 +225,13 @@ pub fn cli_world_text(started: std.json.Value) -> str {
     "put.io API emulator runs at $url\nSigned-in token: $token\nPlay a video in your browser: $video\n"
 }
 
-priv fn cli_log_text(reply: std.json.Value, only_unknown: bool, json: bool) -> str {
+priv fn cli_log_text(reply: std.json.Value, only_unknown: bool, json: bool) -> str fails { CliError } {
     let out = ""
     let .Some(requests) = reply.get_view("requests") else { return out }
     for i in 0..requests.len() {
         if requests.at_view(i) is .Some(entry) {
             if !only_unknown || cli_is_true(entry, "unknown") {
-                let line = if json { std.json.encode(entry) } else { cli_request_line(entry) }
+                let line = if json { std.json.encode(entry) } else { log_line(cli_log_entry(entry)?) }
                 out.push(line)
                 out.push("\n")
             }
@@ -240,67 +240,9 @@ priv fn cli_log_text(reply: std.json.Value, only_unknown: bool, json: bool) -> s
     out
 }
 
-/// One request of the log as a line without a newline. `serve` can print it too.
-pub fn cli_request_line(entry: std.json.Value) -> str {
-    let out = match cli_number(entry, "status") {
-        .Some(status) => "$status ",
-        .None => "--- ",
-    }
-    out.push(cli_pad(cli_text(entry, "method"), 4))
-    out.push(" ")
-    let operation = cli_text(entry, "operation")
-    if operation.is_empty() {
-        out.push(cli_text(entry, "path"))
-        out.push("  <- putilator does not know this request")
-    } else {
-        out.push(operation)
-    }
-    if cli_number(entry, "file") is .Some(file) {
-        out.push(" $file")
-    }
-    if cli_number(entry, "segment") is .Some(segment) {
-        out.push(" segment $segment")
-    }
-    let ignored = cli_unknown_options(entry)
-    if !ignored.is_empty() {
-        let names = std.text.join(ignored, ", ")
-        out.push("  <- putilator ignored $names")
-    } else if cli_is_true(entry, "unknown") && !operation.is_empty() {
-        out.push("  <- putilator does not know a part of this request")
-    }
-    if entry.get_view("fault") is .Some(fault) {
-        out.push(cli_fault_text(fault))
-    }
-    out
-}
-
-priv fn cli_unknown_options(entry: std.json.Value) -> Vec<str> {
-    let names: Vec<str> = []
-    let .Some(options) = entry.get_view("unknown_options") else { return names }
-    for i in 0..options.len() {
-        if options.at_view(i) is .Some(option) {
-            if option.as_str() is .Some(name) {
-                names.push(name.clone())
-            }
-        }
-    }
-    names
-}
-
-/// What a fault did: a name such as `hold`, or a name with its number such as `status=503`.
-priv fn cli_fault_text(fault: std.json.Value) -> str {
-    match fault {
-        .Str { value } => "  <- fault $value",
-        .Object { keys, values } => {
-            let out = ""
-            for i in 0..keys.len() {
-                let name = keys.get(i)
-                let value = values.get(i)
-                out.push("  <- fault $name=$value")
-            }
-            out
-        },
-        .Null | .Bool { .. } | .Number { .. } | .List { .. } => "",
+priv fn cli_log_entry(request: std.json.Value) -> LogEntry fails { CliError } {
+    std.json.decode<LogEntry>(std.json.encode(request)) catch {
+        std.json.Bad { .. } => fail CliError { message: "cannot read a request of the log" }
     }
 }
 
