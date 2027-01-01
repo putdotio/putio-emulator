@@ -71,7 +71,7 @@ fn orders_trial_wait_for_held(trial: OrdersTrial) -> Result<(), Failed> needs { 
         if std.sys.Clock.now() >= end {
             return .Err(Failed { message: "the held write never happened" })
         }
-        std.sys.Clock.sleep(std.time.nanos(5_000_000u64))
+        std.sys.Clock.sleep(std.time.nanos(TEAR_NET_POLL_NS))
     }
 }
 
@@ -83,7 +83,7 @@ fn orders_trial_wait_for_log(trial: OrdersTrial) -> Result<(), Failed> needs { s
         if std.sys.Clock.now() >= end {
             return .Err(Failed { message: "the request in the log never happened" })
         }
-        std.sys.Clock.sleep(std.time.nanos(5_000_000u64))
+        std.sys.Clock.sleep(std.time.nanos(TEAR_NET_POLL_NS))
     }
 }
 
