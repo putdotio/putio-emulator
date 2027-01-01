@@ -1,0 +1,56 @@
+namespace capture
+
+priv fn cap_wait_for(mut ask: CapAsk, file: u64) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    for _ in 0..40 {
+        let reply = cap_side_send(mut ask.side, "GET", "/v2/files/$file", .Account, [], .None)?
+        if reply.status == 200 { return }
+        std.sys.Clock.sleep(std.time.millis(500))
+    }
+    fail Failed { message: "a restored file did not come back" }
+}
+
+priv fn cap_area_trash(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let scratch = cap_ask_scratch(mut ask, "create a folder to delete from")?
+    let one = cap_ask_create(mut ask, "create One", scratch, "Scratch/One")?
+    let below = cap_ask_create(mut ask, "create Below", one, "Scratch/One/Below")?
+    let entries = "/v2/trash/list?per_page=1000"
+    let ids = "file_ids=${one}"
+
+    let _ = cap_ask_post(mut ask, "move to the trash", "/v2/files/delete", ids)?
+    let _ = cap_ask_get(mut ask, "trash", entries)?
+    let _ = cap_ask_get(mut ask, "details of a file in the trash", "/v2/files/${one}")?
+    let _ = cap_ask_get(mut ask, "list a folder in the trash", cap_list(one))?
+    let _ = cap_ask_post(mut ask, "restore", "/v2/trash/restore", ids)?
+    cap_wait_for(mut ask, below)?
+    let _ = cap_ask_get(mut ask, "trash after a restore", entries)?
+    let _ = cap_ask_get(mut ask, "details of a restored folder", "/v2/files/${one}")?
+    let _ = cap_ask_get(mut ask, "details of what is below it", "/v2/files/${below}")?
+
+    let _ = cap_ask_post(mut ask, "move One away", "/v2/files/delete", ids)?
+    let other = cap_ask_create(mut ask, "create another One", scratch, "Scratch/Other")?
+    let _ = cap_ask_post(mut ask, "give it the old name", "/v2/files/rename", "file_id=${other}&name=One")?
+    cap_next_second()
+    let _ = cap_ask_post(mut ask, "restore to a taken name", "/v2/trash/restore", ids)?
+    cap_wait_for(mut ask, below)?
+    let _ = cap_ask_get(mut ask, "list after that restore", cap_list(scratch))?
+    let _ = cap_ask_post(mut ask, "delete the other One", CAP_FOR_GOOD, "file_ids=${other}")?
+
+    let _ = cap_ask_post(mut ask, "move to the trash again", "/v2/files/delete", ids)?
+    let _ = cap_ask_post(mut ask, "delete from the trash", "/v2/trash/delete", ids)?
+    let _ = cap_ask_post(mut ask, "restore what is gone", "/v2/trash/restore", ids)?
+    let _ = cap_ask_post(mut ask, "delete what is gone", "/v2/trash/delete", ids)?
+
+    let _ = cap_ask_post(mut ask, "delete a missing file", "/v2/files/delete", ids)?
+    for value in CAP_FLAG_VALUES {
+        for flag in ["partial_delete", "skip_nonexistents", "skip_owner_check"] {
+            let _ = cap_ask_post(mut ask, "delete a missing file + ${flag}=${value}", "/v2/files/delete?${flag}=${value}", ids)?
+            let two = cap_ask_create(mut ask, "create Two for ${flag}=${value}", scratch, "Scratch/Two")?
+            let _ = cap_ask_post(mut ask, "delete + ${flag}=${value}", "${CAP_FOR_GOOD}&${flag}=${value}", "file_ids=${two}")?
+        }
+        let two = cap_ask_create(mut ask, "create Two for ${value}", scratch, "Scratch/Two")?
+        let _ = cap_ask_post(mut ask, "delete + skip_trash=${value}", "/v2/files/delete?skip_trash=${value}", "file_ids=${two}")?
+        let _ = cap_ask_post(mut ask, "delete from the trash after skip_trash=${value}", "/v2/trash/delete", "file_ids=${two}")?
+    }
+    let _ = cap_ask_post(mut ask, "a wrong trash cursor", "/v2/trash/list/continue", "cursor=zzz")?
+    let _ = cap_ask_post(mut ask, "delete the folder at the end", CAP_FOR_GOOD, "file_ids=${scratch}")?
+}

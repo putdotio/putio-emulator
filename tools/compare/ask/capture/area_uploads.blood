@@ -1,0 +1,92 @@
+namespace capture
+
+const CAP_SUBTITLE: str = "1\n00:00:01,000 --> 00:00:04,000\nThe counter shows the current second.\n\n2\n00:00:05,000 --> 00:00:09,000\nNorthbound, first line.\n\n3\n00:00:30,000 --> 00:00:34,000\nHalfway.\n\n4\n00:00:50,000 --> 00:00:55,000\nTen seconds left.\n"
+
+priv fn cap_subtitle() -> Vec<u8> {
+    std.bytes.of_str(CAP_SUBTITLE)
+}
+
+priv fn cap_ask_upload(mut ask: CapAsk, question: str, parent: u64, name: str) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let answer = cap_side_upload(mut ask.side, parent, name, cap_subtitle())?
+    if answer.status == 200 {
+        let id = cap_file_id(answer)?
+        cap_side_name(mut ask.side, id, name)
+    }
+    let form = "parent_id=$parent&filename=$name&file=$name"
+    let _ = cap_ask_add(mut ask, question, "POST", move answer, CAP_UPLOAD, form)
+}
+
+priv fn cap_tus_part(
+    mut ask: CapAsk,
+    question: str,
+    method: str,
+    url: str,
+    body: CapBody,
+) -> CapReply needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let form = if method == "PATCH" { "body=x" } else { "" }
+    let answer = cap_side_send(mut ask.side, method, url, .Account, [], body)?
+    cap_ask_add(mut ask, question, method, move answer, url, form)
+}
+
+priv fn cap_ask_tus(mut ask: CapAsk, parent: u64, name: str) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let content = cap_subtitle()
+    let half = content.len() / 2
+    let first = content.slice(0, half)
+    let rest = content.slice(half, content.len())
+    let address_url = "${cap_upload_base(ask.side)}${CAP_TUS}"
+    let begun = cap_tus_part(mut ask, "begin a tus upload", "POST", address_url, .Begin { parent, name: name.clone(), length: content.len() })?
+    let address = cap_answer_location(begun)?
+    let questions: [str; 4] = [
+        "send half of a tus upload",
+        "ask how far a tus upload came",
+        "send a wrong part of a tus upload",
+        "send the rest of a tus upload",
+    ]
+    let methods: [str; 4] = ["PATCH", "HEAD", "PATCH", "PATCH"]
+    let parts: Vec<CapBody> = [
+        .Rest { offset: 0, content: first },
+        .None,
+        .Rest { offset: 1, content: std.bytes.of_str("x") },
+        .Rest { offset: half, content: rest },
+    ]
+    for i in 0..4 {
+        let body = parts[i]
+        let answer = cap_tus_part(mut ask, questions[i], methods[i], address, body)?
+        if cap_header(answer, "putio-file-id") is .Some(text) {
+            if text.is_empty() { fail Failed { message: "file without an id" } }
+            let parsed: Result<u64, Failed> = try { .Ok(std.num.parse_u64(text)?) } catch {
+                std.Malformed { .. } => .Err(Failed { message: "file without an id" }),
+                std.Overflow { .. } => .Err(Failed { message: "file without an id" }),
+            }
+            let id = match parsed {
+                .Ok(value) => value,
+                .Err(error) => fail error,
+            }
+            if id == 0 || id > CAP_MAX_SAFE_INTEGER { fail Failed { message: "file without an id" } }
+            cap_side_name(mut ask.side, id, name)
+            let _ = cap_ask_get(mut ask, "the file of a tus upload", "/v2/files/$id")?
+        }
+    }
+}
+
+priv fn cap_area_uploads(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let video = cap_side_id(ask.side, "Films/Northbound (2019).mp4")?
+    let missing = cap_side_id(ask.side, CAP_MISSING)?
+    let scratch = cap_ask_scratch(mut ask, "create a folder for uploads")?
+    let names = [
+        "upload a subtitle",
+        "upload a text",
+        "upload an unknown type",
+        "upload without an extension",
+        "upload into a missing folder",
+        "upload into a file",
+        "upload to a taken name",
+    ]
+    let folders: [u64; 7] = [scratch, scratch, scratch, scratch, missing, video, scratch]
+    let files = ["new.srt", "new.txt", "new.putilator", "new", "new.srt", "new.srt", "new.srt"]
+    for i in 0..7 {
+        cap_ask_upload(mut ask, names[i], folders[i], files[i])?
+    }
+    cap_ask_tus(mut ask, scratch, "tus.txt")?
+    let _ = cap_ask_post(mut ask, "delete the uploads", CAP_FOR_GOOD, "file_ids=${scratch}")?
+}

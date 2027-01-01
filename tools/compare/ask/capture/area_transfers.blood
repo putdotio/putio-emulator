@@ -1,0 +1,9 @@
+namespace capture
+
+priv fn cap_area_transfers(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let _ = cap_ask_get(mut ask, "number of transfers", "/v2/transfers/count")?
+    let _ = cap_ask_get(mut ask, "transfers", "/v2/transfers/list")?
+    let _ = cap_ask_get(mut ask, "a page of transfers", "/v2/transfers/list?per_page=1000")?
+    let _ = cap_ask_get(mut ask, "a missing transfer", "/v2/transfers/1")?
+    let _ = cap_ask_get(mut ask, "videos on their way to MP4", "/v2/mp4/queue")?
+}

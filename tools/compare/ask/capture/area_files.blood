@@ -1,0 +1,171 @@
+namespace capture
+
+const CAP_LIST_FLAGS: [str; 16] = [
+    "breadcrumbs",
+    "codecs_parent",
+    "hidden",
+    "media_info_parent",
+    "media_metadata",
+    "media_metadata_parent",
+    "mp4_status",
+    "mp4_status_parent",
+    "mp4_stream_url",
+    "mp4_stream_url_parent",
+    "no_cursor",
+    "stream_url",
+    "stream_url_parent",
+    "total",
+    "video_metadata",
+    "video_metadata_parent",
+]
+
+const CAP_DETAILS_FLAGS: [str; 8] = [
+    "codecs",
+    "media_info",
+    "media_metadata",
+    "mp4_status",
+    "mp4_stream_url",
+    "start_from",
+    "stream_url",
+    "video_metadata",
+]
+
+priv fn cap_json_has_str(value: std.json.Value, key: str) -> bool {
+    cap_value_str(value, key).is_some()
+}
+
+priv fn cap_cursor_of(value: std.json.Value) -> str fails { Failed } {
+    "cursor=${cap_uri_component(cap_json_required_str(value, "cursor", "cursor")?)}"
+}
+
+priv fn cap_all_flags(names: [str; 16], value: str) -> str {
+    let out = ""
+    for i in 0..names.len() {
+        if i > 0 { out.push("&") }
+        out.push("${names[i]}=${value}")
+    }
+    out
+}
+
+priv fn cap_all_details(names: [str; 8], value: str) -> str {
+    let out = ""
+    for i in 0..names.len() {
+        if i > 0 { out.push("&") }
+        out.push("${names[i]}=${value}")
+    }
+    out
+}
+
+priv fn cap_area_files(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let missing = cap_side_id(ask.side, CAP_MISSING)?
+    let films = cap_side_id(ask.side, "Films")?
+    let video = cap_side_id(ask.side, "Films/Northbound (2019).mp4")?
+    let subtitle = cap_side_id(ask.side, "Films/Northbound (2019).en.srt")?
+    let episode = cap_side_id(ask.side, "Shows/Low Tide/Low Tide – Episode 1.mp4")?
+
+    let link_reply = cap_side_send(mut ask.side, "GET", cap_file(video, "stream"), .Download, [], .None)?
+    let link = cap_answer_location(link_reply)?
+    let _ = cap_side_send(mut ask.side, "GET", link, .None, [], .None)?
+    let _ = cap_side_get(mut ask.side, cap_file(episode, "hls/media.m3u8"))?
+
+    let _ = cap_ask_send(mut ask, "list with the download token", "GET", "/v2/files/list", .Download, [], .None)?
+    let _ = cap_ask_get(mut ask, "list the root", "/v2/files/list")?
+    let _ = cap_ask_get(mut ask, "list the root + parent_id", cap_list(0))?
+    let names = ["a folder", "a video", "a text file"]
+    let ids: [u64; 3] = [films, video, subtitle]
+    for n in 0..3 {
+        let name = names[n]
+        let id = ids[n]
+        let titles = ["list ${name}", "details of ${name}"]
+        let paths = [cap_list(id), "/v2/files/$id"]
+        let marks = ["&", "?"]
+        for kind in 0..2 {
+            let title = titles[kind]
+            let path = paths[kind]
+            let mark = marks[kind]
+            let _ = cap_ask_get(mut ask, title, path)?
+            if kind == 0 {
+                for flag in CAP_LIST_FLAGS {
+                    let _ = cap_ask_get(mut ask, "${title} + ${flag}=1", "${path}${mark}${flag}=1")?
+                }
+                for value in CAP_FLAG_VALUES {
+                    let _ = cap_ask_get(mut ask, "${title} + every flag ${value}", "${path}${mark}${cap_all_flags(CAP_LIST_FLAGS, value)}")?
+                }
+            } else {
+                for flag in CAP_DETAILS_FLAGS {
+                    let _ = cap_ask_get(mut ask, "${title} + ${flag}=1", "${path}${mark}${flag}=1")?
+                }
+                for value in CAP_FLAG_VALUES {
+                    let _ = cap_ask_get(mut ask, "${title} + every flag ${value}", "${path}${mark}${cap_all_details(CAP_DETAILS_FLAGS, value)}")?
+                }
+            }
+        }
+    }
+    let shared = "/v2/files/list/items-shared-with-you"
+    let _ = cap_ask_get(mut ask, "shared with you", shared)?
+    let _ = cap_ask_get(mut ask, "shared with you", "/v2/files/list?parent_id=-2")?
+    for path in ["${shared}?", "/v2/files/list?parent_id=-2&"] {
+        let _ = cap_ask_get(mut ask, "shared with you, only NOPE", "${path}file_type=NOPE")?
+    }
+    for value in CAP_FLAG_VALUES {
+        let _ = cap_ask_get(mut ask, "shared with you", "${shared}?${cap_all_flags(CAP_LIST_FLAGS, value)}")?
+    }
+    for value in CAP_FLAG_VALUES {
+        let _ = cap_ask_get(mut ask, "one page with no_cursor=${value}", "${cap_list(films)}&per_page=1&no_cursor=${value}")?
+    }
+    for content in ["video/mp4", "video", "nope"] {
+        let _ = cap_ask_get(mut ask, "list only content ${content}", "${cap_list(films)}&content_type=${content}")?
+    }
+    let _ = cap_ask_get(mut ask, "details of a missing file", "/v2/files/${missing}")?
+    let _ = cap_ask_get(mut ask, "details of the root", "/v2/files/0")?
+    for kind in ["VIDEO", "TEXT", "FOLDER", "VIDEO,TEXT", "NOPE"] {
+        let _ = cap_ask_get(mut ask, "list only ${kind}", "${cap_list(films)}&file_type=${kind}")?
+    }
+
+    let search = "/v2/files/search"
+    let _ = cap_ask_get(mut ask, "search without a page size", "${search}?query=northbound")?
+    for query in ["northbound", "Low+Tide", "episode", "tide+1", "1+tide", "srt", "north", "bound"] {
+        let _ = cap_ask_get(mut ask, "search ${query}", "${search}?query=${query}&per_page=1000")?
+    }
+    for option in ["type", "file_type"] {
+        for kind in ["VIDEO", "TEXT,PDF"] {
+            let _ = cap_ask_get(mut ask, "search + ${option}=${kind}", "${search}?query=northbound&per_page=1000&${option}=${kind}")?
+        }
+    }
+    let _ = cap_ask_get(mut ask, "search for nothing", "${search}?query=&per_page=1")?
+    let _ = cap_ask_get(mut ask, "search without a query", "${search}?per_page=1")?
+    let _ = cap_ask_get(mut ask, "search for a long text", "${search}?query=${cap_long_text()}")?
+    let found_body = cap_side_json(mut ask.side, "${search}?query=tide&per_page=1")?
+    let found = cap_cursor_of(found_body)?
+    let suffix_names = ["", " + per_page", " + per_page in the form"]
+    let suffix_queries = ["", "?per_page=1", ""]
+    let suffix_forms = [found.clone(), found.clone(), "${found}&per_page=1"]
+    for i in 0..3 {
+        let _ = cap_ask_post(mut ask, "second page of a search${suffix_names[i]}", "${search}/continue${suffix_queries[i]}", suffix_forms[i].clone())?
+    }
+    let _ = cap_ask_post(mut ask, "a wrong search cursor", "${search}/continue", "cursor=zzz")?
+    let _ = cap_ask_get(mut ask, "list a missing folder", cap_list(missing))?
+
+    let first_reply = cap_ask_get(mut ask, "first page", "${cap_list(films)}&per_page=1")?
+    let page = cap_answer_json(first_reply)?
+    let _ = cap_ask_post(mut ask, "page 2 + per_page in the form", "/v2/files/list/continue", "${cap_cursor_of(page)?}&per_page=1")?
+    let number: u64 = 2
+    while cap_json_has_str(page, "cursor") {
+        let form = cap_cursor_of(page)?
+        let reply = cap_ask_post(mut ask, "page $number", "/v2/files/list/continue?per_page=1", form)?
+        page = cap_answer_json(reply)?
+        number += 1
+    }
+    let _ = cap_ask_post(mut ask, "a wrong cursor", "/v2/files/list/continue", "cursor=zzz")?
+
+    let last = cap_side_id(ask.side, "Shows/Low Tide/Low Tide – Episode 2.mp4")?
+    let _ = cap_ask_get(mut ask, "next video", cap_file(episode, "next-file?file_type=VIDEO"))?
+    let _ = cap_ask_get(mut ask, "next video after the last one", cap_file(last, "next-file?file_type=VIDEO"))?
+    let _ = cap_ask_get(mut ask, "next file without a type", cap_file(episode, "next-file"))?
+    let _ = cap_ask_get(mut ask, "missing file: next-file?file_type=VIDEO", cap_file(missing, "next-file?file_type=VIDEO"))?
+    let preflight: Vec<(str, str)> = [
+        ("access-control-request-method", "POST"),
+        ("access-control-request-headers", "content-type"),
+    ]
+    let _ = cap_ask_send(mut ask, "browser preflight", "OPTIONS", "/v2/files/list", .None, preflight, .None)?
+}

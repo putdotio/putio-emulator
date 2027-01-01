@@ -1,0 +1,389 @@
+/// The rules of what may be sent, and the checks that a change stays below the folder of this program.
+/// `cap_side_send` in side.blood asks them before every request.
+namespace capture
+
+const CAP_FOLDER: str = "putilator-fixture"
+const CAP_CREATE_FOLDER: str = "/v2/files/create-folder"
+const CAP_UPLOAD: str = "/v2/files/upload"
+const CAP_TUS: str = "/files/"
+const CAP_FOR_GOOD: str = "/v2/files/delete?skip_trash=true"
+
+const CAP_HARMLESS: [str; 8] = [
+    "name",
+    "partial_delete",
+    "skip_nonexistents",
+    "skip_owner_check",
+    "skip_trash",
+    "sort_by",
+    "time",
+    "watched",
+]
+
+@derive(Copy) priv enum CapEffect { Reads, Changes, Continues }
+
+@derive(Copy) priv enum CapPlaceKind { Into, Below, Trashed }
+
+priv struct CapPlace {
+    kind: CapPlaceKind
+    field: str
+}
+
+priv struct CapRule {
+    method: str
+    shape: str
+    effect: CapEffect
+    places: Vec<CapPlace>
+}
+
+priv fn cap_remove_u64(mut xs: Vec<u64>, value: u64) {
+    for i in 0..xs.len() {
+        if xs[i] == value {
+            let _ = xs.try_remove(i)
+            return
+        }
+    }
+}
+
+priv fn cap_place(kind: CapPlaceKind, field: str) -> CapPlace {
+    CapPlace { kind, field: field.clone() }
+}
+
+priv fn cap_read(method: str, shape: str) -> CapRule {
+    CapRule { method: method.clone(), shape: shape.clone(), effect: .Reads, places: [] }
+}
+
+priv fn cap_change(method: str, shape: str, places: Vec<CapPlace>) -> CapRule {
+    CapRule { method: method.clone(), shape: shape.clone(), effect: .Changes, places: places.clone() }
+}
+
+priv fn cap_continue(method: str, shape: str) -> CapRule {
+    CapRule { method: method.clone(), shape: shape.clone(), effect: .Continues, places: [] }
+}
+
+priv fn cap_rules() -> Vec<CapRule> {
+    let rules: Vec<CapRule> = []
+    for shape in [
+        "/v2/oauth2/validate", "/v2/oauth/grants/", "/v2/oauth/grants", "/v2/oauth/clients/", "/v2/oauth/clients",
+        "/v2/oauth/apps/popular",
+        "/v2/account/info", "/v2/account/settings", "/v2/account/confirmation/list", "/v2/tunnel/routes",
+        "/v2/rss/list", "/v2/config", "/v2/config/{}",
+        "/v2/files/list", "/v2/files/list/items-shared-with-you", "/v2/files/{}/next-file", "/v2/files/{}",
+        "/v2/files/search",
+        "/v2/files/{}/subtitles", "/v2/files/{}/subtitles/{}", "/v2/files/{}/start-from", "/v2/files/{}/url",
+        "/v2/files/{}/download", "/v2/files/{}/xspf", "/v2/files/{}/mp4", "/v2/files/{}/mp4/stream",
+        "/v2/files/{}/stream", "/v2/files/{}/hls/media.m3u8", "/hls/playlist/{}/{}", "/hls/stream-new/{}/{}",
+        "/hls/stream/{}/{}", "/download/{}", "/stream/{}",
+        "/v2/transfers/count", "/v2/transfers/list", "/v2/transfers/{}", "/v2/mp4/queue",
+        "/v2/trash/list", "/v2/events/list",
+        "/v2/friends/list", "/v2/friends/waiting-requests", "/v2/friends/waiting-requests-count", "/v2/files/shared",
+        "/v2/files/{}/shared-with-v2", "/v2/public_share/list",
+    ] { rules.push(cap_read("GET", shape)) }
+    rules.push(cap_read("OPTIONS", "/v2/files/list"))
+    rules.push(cap_read("HEAD", "/stream/{}"))
+    for shape in ["/v2/files/list/continue", "/v2/files/search/continue", "/v2/trash/list/continue"] {
+        rules.push(cap_read("POST", shape))
+    }
+    rules.push(cap_change("POST", "/v2/files/{}/start-from/set", [cap_place(.Below, "{}")]))
+    rules.push(cap_change("GET", "/v2/files/{}/start-from/delete", [cap_place(.Below, "{}")]))
+    rules.push(cap_change("POST", "/v2/files/{}/start-from", [cap_place(.Below, "{}")]))
+    rules.push(cap_change("POST", "/v2/files/{}/start-from/delete", [cap_place(.Below, "{}")]))
+    rules.push(cap_change("POST", "/v2/files/rename", [cap_place(.Below, "file_id")]))
+    rules.push(cap_change("POST", "/v2/files/move", [cap_place(.Below, "file_ids"), cap_place(.Into, "parent_id")]))
+    rules.push(cap_change("POST", "/v2/files/watch-status", [cap_place(.Below, "file_ids")]))
+    rules.push(cap_change("POST", "/v2/trash/restore", [cap_place(.Trashed, "file_ids")]))
+    rules.push(cap_change("POST", "/v2/trash/delete", [cap_place(.Trashed, "file_ids")]))
+    rules.push(cap_change("POST", "/v2/files/set-sort-by", [cap_place(.Into, "file_id")]))
+    rules.push(cap_change("POST", CAP_CREATE_FOLDER, [cap_place(.Into, "parent_id")]))
+    rules.push(cap_change("POST", CAP_UPLOAD, [cap_place(.Into, "parent_id")]))
+    rules.push(cap_change("POST", CAP_TUS, [cap_place(.Into, "parent_id")]))
+    rules.push(cap_continue("HEAD", "/files/{}"))
+    rules.push(cap_continue("PATCH", "/files/{}"))
+    rules.push(cap_change("POST", "/v2/files/delete", [cap_place(.Below, "file_ids")]))
+    rules
+}
+
+priv fn cap_split_url(url: str) -> (str, str, str) fails { Failed } {
+    let scheme_end = url.find("://") ?? { fail Failed { message: "the address is not valid" } }
+    if scheme_end == 0 { fail Failed { message: "the address is not valid" } }
+    for i in 0..scheme_end {
+        let b = url.byte(i)
+        if b < 'a' || b > 'z' { fail Failed { message: "the address is not valid" } }
+    }
+    let host_end = url.len()
+    for i in scheme_end + 3..url.len() {
+        let b = url.byte(i)
+        if b == '/' || b == '?' || b == '#' {
+            host_end = i
+            break
+        }
+    }
+    if host_end == scheme_end + 3 { fail Failed { message: "the address is not valid" } }
+    for i in 0..url.len() {
+        if url.byte(i) == '#' { fail Failed { message: "the address is not valid" } }
+    }
+    let origin = url[0..host_end].clone()
+    if host_end == url.len() {
+        return (origin, "/", "")
+    }
+    let rest = url[host_end..url.len()].clone()
+    if rest.starts_with("?") {
+        return (origin, "/", rest[1..rest.len()].clone())
+    }
+    if rest.contains("?") {
+        let at = rest.find("?") ?? 0
+        (origin, rest[0..at].clone(), rest[at + 1..rest.len()].clone())
+    } else {
+        (origin, rest, "")
+    }
+}
+
+priv fn cap_is_name(part: str) -> bool {
+    let small = std.text.ascii_lower_str(part)
+    if small == "" || small == "." || small == ".." { return false }
+    if small.contains("%2e") || small.contains("%2f") || small.contains("%5c") || small.contains("\\") {
+        return false
+    }
+    true
+}
+
+priv fn cap_fits(shape: str, path: str) -> bool {
+    let expected = shape.split("/")
+    let parts = path.split("/")
+    if expected.len() != parts.len() { return false }
+    for i in 0..expected.len() {
+        if expected[i] == "{}" {
+            if !cap_is_name(parts[i]) { return false }
+        } else if expected[i] != parts[i] {
+            return false
+        }
+    }
+    true
+}
+
+priv fn cap_is_word(part: str, rules: Vec<CapRule>) -> bool {
+    for rule in rules {
+        for word in rule.shape.split("/") {
+            if word == part { return true }
+        }
+    }
+    false
+}
+
+priv fn cap_path_shape(path: str, rules: Vec<CapRule>) -> str {
+    let out = ""
+    let parts = path.split("/")
+    for i in 0..parts.len() {
+        if i > 0 { out.push("/") }
+        if cap_is_word(parts[i], rules) { out.push(parts[i].clone()) } else { out.push("*") }
+    }
+    out
+}
+
+/// Finds the rule of a request. Without `live` only the one emulator is allowed, so put.io is not.
+priv fn cap_check(live: bool, base: str, method: str, url: str) -> CapRule fails { Failed } {
+    let (origin, path, _) = cap_split_url(url)?
+    if live {
+        if base != PUT_IO || put_io_host(origin) is .None {
+            fail Failed { message: "$method goes to a host that is not put.io" }
+        }
+    } else if origin != base {
+        fail Failed { message: "$method goes to a host that is not this putilator" }
+    }
+    let rules = cap_rules()
+    for rule in rules {
+        if rule.method == method && cap_fits(rule.shape, path) { return rule.clone() }
+    }
+    fail Failed { message: "$method ${cap_path_shape(path, rules)} is not in the list of allowed requests" }
+}
+
+priv fn cap_harmless(name: str) -> bool {
+    for one in CAP_HARMLESS {
+        if one == name { return true }
+    }
+    false
+}
+
+priv fn cap_named(places: Vec<CapPlace>, shape: str, path: str, joined: str) -> Vec<(CapPlace, u64)> fails { Failed } {
+    let fields: Vec<(str, str)> = []
+    let parts = path.split("/")
+    let expected = shape.split("/")
+    for i in 0..expected.len() {
+        if expected[i].starts_with("{") {
+            fields.push(("{}", parts[i].clone()))
+        }
+    }
+    for pair in joined.split("&") {
+        if pair.is_empty() { continue }
+        if pair.contains("=") {
+            let at = pair.find("=") ?? 0
+            fields.push((pair[0..at].clone(), pair[at + 1..pair.len()].clone()))
+        } else {
+            fields.push((pair.clone(), ""))
+        }
+    }
+    let files: Vec<(CapPlace, u64)> = []
+    for field in fields {
+        let found: Option<CapPlace> = .None
+        for place in places {
+            if place.field == field.0 { found = .Some(place.clone()); break }
+        }
+        if found is .Some(place) {
+            for text in field.1.split(",") {
+                if text.is_empty() { fail Failed { message: "${field.0} is not a file id" } }
+                for i in 0..text.len() {
+                    let b = text.byte(i)
+                    if b < '0' || b > '9' { fail Failed { message: "${field.0} is not a file id" } }
+                }
+                let parsed: Result<u64, Failed> = try { .Ok(std.num.parse_u64(text)?) } catch {
+                    std.Malformed { .. } => .Err(Failed { message: "${field.0} is not a file id" }),
+                    std.Overflow { .. } => .Err(Failed { message: "${field.0} is not a file id" }),
+                }
+                let id = match parsed {
+                    .Ok(value) => value,
+                    .Err(error) => fail error,
+                }
+                if id > CAP_MAX_SAFE_INTEGER { fail Failed { message: "${field.0} is not a file id" } }
+                files.push((place.clone(), id))
+            }
+        } else if !cap_harmless(field.0) {
+            fail Failed { message: "${field.0} can name a file" }
+        }
+    }
+    for place in places {
+        let has_field = for file in files {
+            if file.0.field == place.field { break true }
+        } else { false }
+        if !has_field { fail Failed { message: "the request has no ${place.field}" } }
+    }
+    files
+}
+
+priv fn cap_body_rest(body: CapBody) -> bool {
+    match body {
+        .Rest { .. } => true,
+        _ => false,
+    }
+}
+
+priv fn cap_body_parent(body: CapBody) -> Option<u64> {
+    match body {
+        .Upload { parent, .. } => .Some(parent),
+        .Begin { parent, .. } => .Some(parent),
+        _ => .None,
+    }
+}
+
+priv fn cap_body_form(body: CapBody) -> str {
+    match body {
+        .Form(form) => form.clone(),
+        _ => "",
+    }
+}
+
+priv fn cap_guard(
+    mut side: CapSide,
+    rule: CapRule,
+    url: str,
+    body: CapBody,
+) -> Vec<u64> needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    if rule.effect is .Reads { return [] }
+    if rule.effect is .Continues {
+        if cap_contains_str(side.begun, url) { return [] }
+        fail Failed { message: "${rule.method} ${rule.shape} was refused: it is not from this run" }
+    }
+    if cap_body_rest(body) {
+        fail Failed { message: "${rule.method} ${rule.shape} was refused: it does not send bytes" }
+    }
+    let form = match cap_body_parent(body) {
+        .Some(parent) => "parent_id=$parent",
+        .None => cap_body_form(body),
+    }
+    let (_, path, query) = cap_split_url(url)?
+    let joined = "${query}&${form}"
+    let files = try { cap_named(rule.places, rule.shape, path, joined)? } catch {
+        Failed { message } => fail Failed { message: "${rule.method} ${rule.shape} was refused: $message" },
+    }
+    if rule.shape == CAP_CREATE_FOLDER && side.root is .None && form == "name=${CAP_FOLDER}&parent_id=0" {
+        return []
+    }
+    let changed: Vec<u64> = []
+    for entry in files {
+        if !cap_is_own(mut side, entry.0, entry.1)? {
+            fail Failed { message: "${rule.method} ${rule.shape} was refused: it names a file that is not below ${CAP_FOLDER}" }
+        }
+        changed.push(entry.1)
+    }
+    changed
+}
+
+priv fn cap_is_own(mut side: CapSide, place: CapPlace, id: u64) -> bool needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    if place.kind is .Trashed {
+        return cap_contains_u64(side.trashed, id) || cap_contains_u64(side.gone, id)
+    }
+    if place.kind is .Into && side.root is .Some(root) && id == root { return true }
+    match cap_is_below(mut side, id)? {
+        .Some(below) => below,
+        .None => cap_contains_u64(side.gone, id),
+    }
+}
+
+priv fn cap_is_below(mut side: CapSide, file: u64) -> Option<bool> needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let root = match side.root {
+        .Some(value) => value,
+        .None => return .Some(false),
+    }
+    let next = file
+    for _ in 0..20 {
+        if next == 0 || next == root {
+            return .Some(next == root && file != root)
+        }
+        let answer = cap_side_send(mut side, "GET", "/v2/files/list?parent_id=$next&per_page=1", .Account, [], .None)?
+        if answer.status == 404 {
+            if next == file { return .None } else { return .Some(false) }
+        }
+        let value = cap_answer_json(answer)?
+        let parent_id: u64 = 0
+        if value.get_view("parent") is .Some(parent) {
+            if cap_value_u64(parent, "parent_id") is .Some(id) { parent_id = id }
+        }
+        next = parent_id
+    }
+    .Some(false)
+}
+
+priv fn cap_remember(mut side: CapSide, shape: str, for_good: bool, changed: Vec<u64>) {
+    for file in changed {
+        if shape == "/v2/files/delete" {
+            if for_good { cap_add_u64(mut side.gone, file) } else { cap_add_u64(mut side.trashed, file) }
+        }
+        if shape == "/v2/trash/restore" || shape == "/v2/trash/delete" {
+            cap_remove_u64(mut side.trashed, file)
+        }
+        if shape == "/v2/trash/delete" {
+            cap_add_u64(mut side.gone, file)
+        }
+    }
+}
+
+priv fn cap_add_u64(mut xs: Vec<u64>, value: u64) {
+    if !cap_contains_u64(xs, value) { xs.push(value) }
+}
+
+/// Storage hosts get signed links, never the token of the account.
+priv fn cap_takes_token(side: CapSide, url: str) -> bool fails { Failed } {
+    let (origin, _, _) = cap_split_url(url)?
+    if side.live { return origin == PUT_IO || origin == PUT_IO_UPLOADS || cap_contains_str(side.begun, url) }
+    origin == side.base
+}
+
+priv fn cap_local_host(base: str) -> Option<str> {
+    let prefix = "http://127.0.0.1:"
+    if !base.starts_with(prefix) { return .None }
+    let rest = base[prefix.len()..base.len()].clone()
+    if rest.is_empty() { return .None }
+    for i in 0..rest.len() {
+        let b = rest.byte(i)
+        if b < '0' || b > '9' { return .None }
+    }
+    .Some(base[7..base.len()].clone())
+}

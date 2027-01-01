@@ -1,0 +1,7 @@
+namespace capture
+
+priv fn cap_area_history(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let _ = cap_ask_get(mut ask, "history", "/v2/events/list?per_page=1000")?
+    let _ = cap_ask_get(mut ask, "history before the start", "/v2/events/list?before=1")?
+    let _ = cap_ask_get(mut ask, "history without a size", "/v2/events/list")?
+}

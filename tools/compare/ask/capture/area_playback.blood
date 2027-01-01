@@ -1,0 +1,155 @@
+namespace capture
+
+priv fn cap_before_question(text: str) -> str {
+    if !text.contains("?") { return text.clone() }
+    let at = text.find("?") ?? 0
+    text[0..at].clone()
+}
+
+priv fn cap_answer_links(reply: CapReply) -> Vec<str> {
+    let text = cap_reply_text(reply)
+    let links: Vec<str> = []
+    let start: u64 = 0
+    for i in 0..text.len() + 1 {
+        let at_end = i == text.len()
+        let split = at_end || text.byte(i) == '"' || text.byte(i) == '\n'
+        if split {
+            if i > start {
+                let part = text[start..i].clone()
+                if part.starts_with("http") { links.push(part) }
+            }
+            start = i + 1
+        }
+    }
+    links
+}
+
+priv fn cap_subtitle_track(reply: CapReply) -> str fails { Failed } {
+    let value = cap_answer_json(reply)?
+    let .Some(subtitles) = value.get_view("subtitles") else { fail Failed { message: "there is no subtitle" } }
+    if !subtitles.is_array() || subtitles.len() == 0 { fail Failed { message: "there is no subtitle" } }
+    let .Some(first) = subtitles.at_view(0) else { fail Failed { message: "there is no subtitle" } }
+    match cap_value_str(first, "url") {
+        .Some(url) => url,
+        .None => fail Failed { message: "there is no subtitle" },
+    }
+}
+
+priv fn cap_storage_url(value: std.json.Value) -> str fails { Failed } {
+    match cap_value_str(value, "url") {
+        .Some(url) => url,
+        .None => fail Failed { message: "there is no storage address" },
+    }
+}
+
+priv fn cap_first_link(links: Vec<str>, what: str) -> str fails { Failed } {
+    if links.len() == 0 { fail Failed { message: "there is no $what" } }
+    links[0].clone()
+}
+
+priv fn cap_area_playback(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let missing = cap_side_id(ask.side, CAP_MISSING)?
+    let films = cap_side_id(ask.side, "Films")?
+    let video = cap_side_id(ask.side, "Films/Northbound (2019).mp4")?
+    let subtitle = cap_side_id(ask.side, "Films/Northbound (2019).en.srt")?
+    let episode = cap_side_id(ask.side, "Shows/Low Tide/Low Tide – Episode 1.mp4")?
+    let bad_names = ["a wrong", "no"]
+    let bad_tokens: [CapToken; 2] = [.Wrong, .None]
+
+    let link = cap_answer_location(cap_ask_send(mut ask, "stream", "GET", cap_file(video, "stream"), .Download, [], .None)?)?
+    let _ = cap_ask_get(mut ask, "stream with the account token", cap_file(video, "stream"))?
+    for i in 0..2 {
+        let _ = cap_ask_send(mut ask, "stream with ${bad_names[i]} token", "GET", cap_file(video, "stream"), bad_tokens[i], [], .None)?
+    }
+
+    let tracks_reply = cap_ask_get(mut ask, "subtitles", cap_file(video, "subtitles"))?
+    let track = cap_subtitle_track(tracks_reply)?
+    let _ = cap_ask_get(mut ask, "subtitles of a video without them", cap_file(episode, "subtitles"))?
+    let _ = cap_ask_send(mut ask, "subtitle file", "GET", track, .None, [], .None)?
+    let _ = cap_ask_send(mut ask, "subtitle file + format", "GET", "${track}&format=webvtt", .None, [], .None)?
+    let _ = cap_ask_get(mut ask, "a missing subtitle", cap_file(video, "subtitles/nope"))?
+
+    let position = cap_file(video, "start-from")
+    let _ = cap_ask_get(mut ask, "position", position)?
+    let _ = cap_ask_post(mut ask, "set the position", "${position}/set", "time=42")?
+    let _ = cap_ask_get(mut ask, "position after set", position)?
+    let _ = cap_ask_get(mut ask, "list after set", cap_list(films))?
+    let _ = cap_ask_post(mut ask, "set a position with a fraction", "${position}/set", "time=30.7")?
+    let _ = cap_ask_get(mut ask, "position after a fraction", position)?
+    let _ = cap_ask_get(mut ask, "clear the position", "${position}/delete")?
+    let _ = cap_ask_get(mut ask, "position after clear", position)?
+    let _ = cap_ask_post(mut ask, "set no position", "${position}/set", "")?
+    let _ = cap_ask_post(mut ask, "set a negative position", "${position}/set", "time=-1")?
+    let _ = cap_ask_post(mut ask, "save the position", position, "time=42")?
+    let _ = cap_ask_get(mut ask, "position after save", position)?
+    let _ = cap_ask_post(mut ask, "clear the position with a post", "${position}/delete", "")?
+    let _ = cap_ask_get(mut ask, "position after that", position)?
+    let _ = cap_ask_get(mut ask, "position of a folder", cap_file(films, "start-from"))?
+    let _ = cap_ask_get(mut ask, "position of a text file", cap_file(subtitle, "start-from"))?
+
+    let media_names = ["a video", "a folder", "a missing file"]
+    let media_ids: [u64; 3] = [video, films, missing]
+    for i in 0..3 {
+        let name = media_names[i]
+        let id = media_ids[i]
+        let _ = cap_ask_get(mut ask, "storage address of ${name}", cap_file(id, "url"))?
+        let _ = cap_ask_send(mut ask, "download of ${name}", "GET", cap_file(id, "download"), .Download, [], .None)?
+    }
+    let shows = cap_side_id(ask.side, "Shows")?
+    let low_tide = cap_side_id(ask.side, "Shows/Low Tide")?
+    let playlist_names = ["a video", "a folder", "a folder of folders", "a folder of videos", "a subtitle", "a missing file"]
+    let playlist_ids: [u64; 6] = [video, films, shows, low_tide, subtitle, missing]
+    for i in 0..6 {
+        let _ = cap_ask_send(mut ask, "VLC playlist of ${playlist_names[i]}", "GET", cap_file(playlist_ids[i], "xspf"), .Download, [], .None)?
+    }
+    let storage_reply = cap_side_json(mut ask.side, cap_file(video, "url"))?
+    let storage = cap_storage_url(storage_reply)?
+    let _ = cap_ask_send(mut ask, "downloaded video", "GET", storage, .None, [], .None)?
+
+    let hls = cap_file(video, "hls/media.m3u8")
+    for languages in ["eng", "fre", "nope", ""] {
+        let _ = cap_ask_get(mut ask, "subtitles + languages=${languages}", cap_file(video, "subtitles?languages=${languages}"))?
+        let _ = cap_ask_send(mut ask, "HLS + subtitle_languages=${languages}", "GET", "${hls}?subtitle_languages=${languages}", .Download, [], .None)?
+    }
+    let _ = cap_ask_get(mut ask, "conversion", cap_file(video, "mp4"))?
+    let _ = cap_ask_get(mut ask, "conversion of a folder", cap_file(films, "mp4"))?
+    let _ = cap_ask_send(mut ask, "converted video", "GET", cap_file(video, "mp4/stream"), .Download, [], .None)?
+    let _ = cap_ask_send(mut ask, "stream of a folder", "GET", cap_file(films, "stream"), .Download, [], .None)?
+    for rest in ["subtitles", "start-from", "mp4", "stream", "hls/media.m3u8", "mp4/stream"] {
+        let _ = cap_ask_get(mut ask, "missing file: ${rest}", cap_file(missing, rest))?
+    }
+
+    let _ = cap_ask_send(mut ask, "video file, headers only", "HEAD", link, .None, [], .None)?
+    let _ = cap_ask_send(mut ask, "video file", "GET", link, .None, [], .None)?
+    for range in ["bytes=0-99", "bytes=1000-", "bytes=-500", "bytes=99999999-"] {
+        let headers: Vec<(str, str)> = [("range", range.clone())]
+        let _ = cap_ask_send(mut ask, "video ${range}", "GET", link, .None, headers, .None)?
+    }
+
+    let master_reply = cap_ask_send(mut ask, "HLS", "GET", hls, .Download, [], .None)?
+    let master = cap_answer_links(master_reply)
+    for count in [0u64, 1] {
+        let _ = cap_ask_send(mut ask, "HLS + max_subtitle_count ${count}", "GET", "${hls}?max_subtitle_count=${count}", .Download, [], .None)?
+    }
+    let queries: Vec<str> = []
+    for value in CAP_FLAG_VALUES { queries.push("original=${value}") }
+    queries.push("max_subtitle_count=-1")
+    queries.push("subtitle_key=all")
+    for query in queries {
+        let _ = cap_ask_send(mut ask, "HLS + ${query}", "GET", "${hls}?${query}", .Download, [], .None)?
+    }
+    let _ = cap_ask_send(mut ask, "HLS without subtitles", "GET", cap_file(episode, "hls/media.m3u8"), .Download, [], .None)?
+    let _ = cap_ask_send(mut ask, "HLS of a text file", "GET", cap_file(subtitle, "hls/media.m3u8"), .Download, [], .None)?
+    if master.len() != 3 { fail Failed { message: "the HLS playlist has other links than expected" } }
+    let pictures = master[0].clone()
+    let keyframes = master[1].clone()
+    let subtitles = master[2].clone()
+    let _ = cap_ask_send(mut ask, "HLS video playlist without a token", "GET", cap_before_question(pictures), .None, [], .None)?
+    let segments_reply = cap_ask_send(mut ask, "HLS video playlist", "GET", pictures, .None, [], .None)?
+    let segments = cap_answer_links(segments_reply)
+    let _ = cap_ask_send(mut ask, "HLS segment", "GET", cap_first_link(segments, "segment")?, .None, [], .None)?
+    let _ = cap_ask_send(mut ask, "HLS keyframes", "GET", keyframes, .None, [], .None)?
+    let cues_reply = cap_ask_send(mut ask, "HLS subtitle playlist", "GET", subtitles, .None, [], .None)?
+    let cues = cap_answer_links(cues_reply)
+    let _ = cap_ask_send(mut ask, "HLS subtitle", "GET", cap_first_link(cues, "subtitle segment")?, .None, [], .None)?
+}

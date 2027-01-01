@@ -56,7 +56,7 @@ this command. Keep the value out of shell history and build environments.
 - It is off without the switch and the token. It refuses to run in CI, and with a variable that is for
   saving keys or trusting other certificates.
 - It tries `COMPARE` with a made-up example before the first request.
-- It sends only the requests of `cap_rules` in [`capture.blood`](ask/capture/capture.blood), only to put.io,
+- It sends only the requests of `cap_rules` in [`guard.blood`](ask/capture/guard.blood), only to put.io,
   and follows no redirect. Storage hosts never get the token of the account.
 - It needs TLS 1.3 and trusts the certificates of this machine. Blood has not had its TLS audited, so use
   an account that holds nothing of value.
@@ -87,8 +87,9 @@ and never calls them proven. An error, or a reply that a known difference covers
 
 ## Add a question
 
-1. Ask it in its area in [`capture.blood`](ask/capture/capture.blood).
-2. Put a new request in `cap_rules` there, with every file that it changes.
+1. Ask it in the file of its area, such as [`area_files.blood`](ask/capture/area_files.blood).
+2. Put a new request in `cap_rules` in [`guard.blood`](ask/capture/guard.blood), with every file that it
+   changes.
 3. When only a part of the reply counts, give its label that part in
    [`question.blood`](question.blood). A label that is not there compares the whole reply.
 4. A difference that stays, or an option that no question sends, goes into

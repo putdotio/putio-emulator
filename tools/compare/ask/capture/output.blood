@@ -1,0 +1,203 @@
+/// The text of one side for the comparison, without the values of its account.
+namespace capture
+
+const CAP_HOST: str = "127.0.0.1:7888"
+const CAP_JSON_TYPE: str = "application/json"
+
+const CAP_HEADERS: [str; 16] = [
+    "accept-ranges",
+    "access-control-allow-credentials",
+    "access-control-allow-headers",
+    "access-control-allow-methods",
+    "access-control-allow-origin",
+    "access-control-expose-headers",
+    "access-control-max-age",
+    "cache-control",
+    "content-disposition",
+    "content-range",
+    "content-type",
+    "location",
+    "putio-file-id",
+    "tus-resumable",
+    "upload-length",
+    "upload-offset",
+]
+
+priv fn cap_body_text(reply: CapReply) -> str {
+    let media = cap_header(reply, "content-type") ?? ""
+    let text = cap_reply_text(reply)
+    if media.starts_with(CAP_JSON_TYPE) && cap_parse_json(text).is_ok() {
+        return "{\"json\":${text}}"
+    }
+    let is_text = media.contains("mpegurl") || media.starts_with("text/vtt")
+        || media.starts_with("application/xspf") || media.starts_with(CAP_JSON_TYPE)
+    if is_text && reply.body.len() > 0 {
+        return "{\"text\":${cap_json_string(text)}}"
+    }
+    let first = if reply.body.len() > 0 { "${reply.body[0]}" } else { "null" }
+    let crc = std.hash.crc32(reply.body.view_of())
+    "{\"bytes\":{\"length\":${reply.body.len()},\"crc32\":$crc,\"first_byte\":$first}}"
+}
+
+priv fn cap_question_text(one: CapAsked) -> str {
+    let out = "{\"question\":${cap_json_string(one.question)},\"method\":${cap_json_string(one.method)},\"path\":${cap_json_string(one.path)},\"form\":${cap_json_string(one.form)},\"status\":${one.answer.status},\"headers\":{"
+    let first = true
+    for name in CAP_HEADERS {
+        if cap_header(one.answer, name) is .Some(value) {
+            if !first { out.push(",") }
+            first = false
+            out.push("${cap_json_string(name)}:${cap_json_string(value)}")
+        }
+    }
+    out.push("},\"body\":${cap_body_text(one.answer)}}")
+    out
+}
+
+priv fn cap_token_safe(text: str) -> bool {
+    if text.len() < 8 { return false }
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        let ok = (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+priv fn cap_not_field(text: str, after: u64) -> bool {
+    let at = after
+    while at < text.len() {
+        let b = text.byte(at)
+        if b == ' ' || b == '\t' || b == '\n' || b == '\r' || b == 11 || b == 12 {
+            at += 1
+        } else {
+            return b != ':'
+        }
+    }
+    true
+}
+
+priv fn cap_replace_username(text: str, target: str, replacement: str) -> str {
+    let out = ""
+    let at: u64 = 0
+    while at < text.len() {
+        match cap_find_from(text, target, at) {
+            .None => {
+                out.push(text[at..text.len()].clone())
+                break
+            },
+            .Some(pos) => {
+                out.push(text[at..pos].clone())
+                if cap_not_field(text, pos + target.len()) {
+                    out.push(replacement)
+                } else {
+                    out.push(target)
+                }
+                at = pos + target.len()
+            },
+        }
+    }
+    out
+}
+
+priv fn cap_clean_text(text: str, side: CapSide, role: str) -> str {
+    let out = text.clone()
+    if cap_local_host(side.base) is .Some(host) {
+        out = std.text.replace(out, host, CAP_HOST)
+    }
+    if side.download_token.len() > side.token.len() {
+        out = std.text.replace(out, side.download_token, "made-up-${role}-download")
+        out = std.text.replace(out, side.token, "made-up-${role}-account")
+    } else {
+        out = std.text.replace(out, side.token, "made-up-${role}-account")
+        out = std.text.replace(out, side.download_token, "made-up-${role}-download")
+    }
+    cap_replace_username(out, cap_json_string(side.username), cap_json_string("made-up-${role}-user"))
+}
+
+priv fn cap_log_entries(lines: Vec<str>) -> str fails { Failed } {
+    let out = "["
+    for i in 0..lines.len() {
+        let value = match cap_parse_json(lines[i].clone()) {
+            .Ok(value) => value,
+            .Err(_) => fail Failed { message: "a log line is not JSON" },
+        }
+        let method = cap_value_str(value, "method") ?? ""
+        let path = cap_value_str(value, "path") ?? ""
+        let unknown = cap_value_bool(value, "unknown") ?? false
+        let options = "["
+        if value.get_view("unknown_options") is .Some(list) {
+            if list.is_array() {
+                for j in 0..list.len() {
+                    if j > 0 { options.push(",") }
+                    let .Some(item) = list.at_view(j) else { continue }
+                    match item.as_str() {
+                        .Some(text) => options.push(cap_json_string(text)),
+                        .None => options.push("null"),
+                    }
+                }
+            }
+        }
+        options.push("]")
+        if i > 0 { out.push(",") }
+        out.push("{\"method\":${cap_json_string(method)},\"path\":${cap_json_string(path)},\"unknown\":${if unknown {"true"} else {"false"}},\"unknown_options\":${options}}")
+    }
+    out.push("]")
+    out
+}
+
+priv fn cap_capture_text(
+    role: str,
+    side: CapSide,
+    asked: Vec<CapAsked>,
+    operations: Vec<str>,
+    log: Vec<str>,
+) -> str fails { Failed } {
+    let account_token = "made-up-${role}-account"
+    let account_download = "made-up-${role}-download"
+    let account_user = "made-up-${role}-user"
+    if !cap_token_safe(side.token) || !cap_token_safe(side.download_token) || side.token == side.download_token {
+        fail Failed { message: "a token of this account cannot be replaced safely" }
+    }
+    let names = "["
+    for i in 0..side.names.len() {
+        if i > 0 { names.push(",") }
+        names.push("{\"id\":${side.names[i].0},\"name\":${cap_json_string(side.names[i].1)}}")
+    }
+    names.push("]")
+    let account = "{\"token\":${cap_json_string(account_token)},\"download_token\":${cap_json_string(account_download)},\"username\":${cap_json_string(account_user)}"
+    if side.root is .Some(root) {
+        account.push(",\"root\":${root}")
+    }
+    account.push(",\"names\":${names}}")
+    let questions = "[\n"
+    for i in 0..asked.len() {
+        if i > 0 { questions.push(",\n") }
+        let one = cap_question_text(asked[i].clone())
+        questions.push(cap_clean_text(one, side, role))
+    }
+    questions.push("\n]")
+    let parts = "\"format\":\"putilator-capture-1\""
+    parts.push(if side.live { ",\n\"origin\":\"put.io\"" } else { ",\n\"origin\":\"synthetic\"" })
+    parts.push(",\n\"side\":${cap_json_string(role)}")
+    parts.push(",\n\"account\":${account}")
+    parts.push(",\n\"questions\":${questions}")
+    if role == "putilator" {
+        parts.push(",\n\"operations\":[${std.text.join(operations, ",")}]")
+        let log_text = cap_clean_text(cap_log_entries(log)?, side, role)
+        parts.push(",\n\"log\":${log_text}")
+    }
+    let text = "{${parts}}\n"
+    if cap_local_host(side.base) is .Some(host) {
+        if host != CAP_HOST && text.contains(host) {
+            fail Failed { message: "the file still holds a token or an address of this account" }
+        }
+    }
+    if text.contains(side.token) || text.contains(side.download_token) {
+        fail Failed { message: "the file still holds a token or an address of this account" }
+    }
+    match cap_parse_json(text) {
+        .Ok(_) => {},
+        .Err(_) => fail Failed { message: "the file is not JSON" },
+    }
+    text
+}
