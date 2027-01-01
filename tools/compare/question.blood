@@ -17,14 +17,27 @@ pub enum Part {
     Transfers
     Conversions
     OwnEntries
+    OwnPage
+    Plan
     RestoredList
     TakenName
     TusPart
+    LinkedApp
+    Login
+    OwnLogins
+    NewLink
+    OwnLinks
+    Address
+    AnyOrder
 }
+
+/// The `client_name` of every login that the questions make.
+const OWN_LOGIN: str = "putilator-compare"
 
 priv fn part_of(label: str) -> Part {
     match label {
-        "account" | "account + platform" | "confirmations" | "confirmations + type" | "routes" | "RSS feeds" | "a config value" | "settings" => .Types
+        "account" | "account + platform" | "confirmations" | "confirmations + type" | "routes" | "RSS feeds" | "a config value" | "settings" | "IFTTT" => .Types
+        "plan" => .Plan
         "validate" | "details of the root" | "number of transfers" | "friends" | "friend requests" | "number of friend requests" | "shared files" | "public links" => .Types
         "config" => .Config
         "list the root" | "list the root + parent_id" => .RootList
@@ -35,10 +48,18 @@ priv fn part_of(label: str) -> Part {
         "history without a size" => .EventFrame
         "transfers" | "a page of transfers" => .Transfers
         "videos on their way to MP4" => .Conversions
-        "trash" | "trash after a restore" => .OwnEntries
+        "trash" | "trash after a restore" | "first page of the trash" => .OwnEntries
+        "second page of the trash" | "second page of the trash + per_page" | "second page of the trash + per_page in the form" => .OwnPage
         "list after that restore" => .RestoredList
         "upload to a taken name" => .TakenName
         "begin a tus upload" | "send half of a tus upload" | "ask how far a tus upload came" | "send a wrong part of a tus upload" | "send the rest of a tus upload" => .TusPart
+        "link a code" => .LinkedApp
+        "validate a new login" | "validate the account after the logout" => .Login
+        "logins with a new one" | "logins after the revoke" => .OwnLogins
+        "make a public link" | "open a public link" | "open a public link + id" => .NewLink
+        "public links with the new one" | "public links after that" => .OwnLinks
+        "guest address of a video" => .Address
+        "guest list + sort_by=DATE_ASC" | "guest list + sort_by=DATE_DESC" | "guest list + sort_by=MODIFIED_ASC" | "guest list + sort_by=MODIFIED_DESC" => .AnyOrder
         _ => {
             if label.starts_with("account + ") || label.starts_with("oauth ") {
                 .Types
@@ -88,6 +109,9 @@ priv fn compared_part(question: Question, plain: Node) -> Node {
             let own = with_named_files(body)
             types_if_there(own, ["cursor", "total", "trash_size"])
         }
+        // Older entries of the account can follow.
+        .OwnPage => with_optional(with_named_files(body), body, "cursor", "text")
+        .Plan => plan_types(body)
         .RestoredList => with_restored_names(body)
         .TakenName => {
             let file = body.field("file")
@@ -96,7 +120,24 @@ priv fn compared_part(question: Question, plain: Node) -> Node {
                 .None => body.clone()
             }
         }
+        .NewLink => {
+            let link = body.field("public_share")
+            if link is .Object(_) { body.with("public_share", without_link_id(link)) } else { body.clone() }
+        }
+        .OwnLinks => own_links(body)
+        .Address => {
+            let is_address = match body.field("url") { .Text(text) => text.starts_with("<put.io>/"), _ => false }
+            if is_address { body.with("url", .Text("an address")) } else { body.clone() }
+        }
+        .AnyOrder => in_name_order(body)
         .TusPart => object([member("makes_a_file", .Bool(question.reply.header("putio-file-id").is_some()))])
+        // The app is the same on both sides, but each has its own words for it.
+        .LinkedApp => {
+            let app = body.field("app")
+            body.with("app", types_if_there(app, ["description", "has_icon", "name", "website"]))
+        }
+        .Login => types_if_there(body, ["token_id", "user_id"])
+        .OwnLogins => own_logins(body)
     }
     let part = plain.with("body", move left)
     if part_of(question.label) != Part.TusPart { return part }
@@ -128,6 +169,24 @@ priv fn types_if_there(node: Node, names: [str]) -> Node {
     left
 }
 
+/// The sample account has no plan, and the test account can have one. So a part that an account without a
+/// plan does not have counts only as there or not there.
+priv fn plan_types(body: Node) -> Node {
+    let left = body.types()
+    for name in ["plan", "last_payment"] { left = with_optional(left, body, name, "an object") }
+    for name in ["expiration_date", "extend_30", "extend_365", "pending_bitpay"] { left = with_optional(left, body, name, "text") }
+    left
+}
+
+/// Makes null and a value of this kind equal. A missing one and one of another kind still differ.
+priv fn with_optional(left: Node, body: Node, name: str, kind: str) -> Node {
+    let .Object(members) = body else { return left.clone() }
+    if place_of(members, name) is .None { return left.clone() }
+    let value = body.field(name)
+    if !(value is .Null) && value.kind() != kind { return left.clone() }
+    left.with(name, .Text("$kind or null"))
+}
+
 /// The account has other files too. This leaves only the ones that have a name instead of a number.
 priv fn with_named_files(body: Node) -> Node {
     let .List(items) = body.field("files") else { return body.clone() }
@@ -149,6 +208,52 @@ priv fn own_events(body: Node) -> Node {
     }
     let left = body.with("events", .List(move own))
     left.types()
+}
+
+/// The account has other logins too. Of its own ones the place, the program and the last use are not compared.
+priv fn own_logins(body: Node) -> Node {
+    let .List(items) = body.field("clients") else { return body.clone() }
+    let own: Vec<Node> = []
+    for item in items {
+        let is_own = match item.field("client_name") { .Text(name) => name == OWN_LOGIN, _ => false }
+        // The login of the account token can have the same name.
+        if !is_own || item.field("active") is .Bool(true) { continue }
+        let .Object(members) = item else { continue }
+        let found: Vec<Member> = []
+        for one in members {
+            let value: Node = match one.name {
+                "ip_address" | "last_used_at" | "user_agent" => .Text("not compared")
+                "app_name" | "created_at" | "id" => one.value.types()
+                _ => one.value.clone()
+            }
+            found.push(member(one.name, move value))
+        }
+        own.push(object(move found))
+    }
+    body.with("clients", .List(move own))
+}
+
+/// The copies are as old as their uploads and the samples all have one time, so an order by time differs.
+priv fn in_name_order(body: Node) -> Node {
+    let .List(items) = body.field("files") else { return body.clone() }
+    let files = items.clone()
+    files.sort_by({ a, b => name_text(a).cmp(name_text(b)) })
+    body.with("files", .List(move files))
+}
+
+priv fn name_text(file: Node) -> str { match file.field("name") { .Text(text) => text.clone(), _ => "" } }
+
+/// The number of a link is its own in every account.
+priv fn without_link_id(link: Node) -> Node { link.with("id", link.field("id").types()) }
+
+/// The account can have other links. This keeps the ones of the sample files.
+priv fn own_links(body: Node) -> Node {
+    let .List(items) = body.field("public_shares") else { return body.clone() }
+    let own: Vec<Node> = []
+    for item in items {
+        if item.field("user_file").field("id") is .Text(_) { own.push(without_link_id(item)) }
+    }
+    body.with("public_shares", .List(move own))
 }
 
 priv fn with_restored_names(body: Node) -> Node {

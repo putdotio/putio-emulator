@@ -50,6 +50,13 @@ priv fn cap_ask_add(mut ask: CapAsk, question: str, method: str, move answer: Ca
     copy
 }
 
+/// Keeps the place of a question that this side cannot get. The comparison reports it and never counts it
+/// as a proof.
+priv fn cap_not_asked(mut ask: CapAsk, question: str, method: str) {
+    let none = CapReply { status: 0, headers: Map.new(), body: [] }
+    let _ = cap_ask_add(mut ask, question, method, move none, "", "")
+}
+
 priv fn cap_ask_send(
     mut ask: CapAsk,
     question: str,

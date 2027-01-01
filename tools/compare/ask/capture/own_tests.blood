@@ -161,6 +161,74 @@ test "an event: only of a file below the folder" {
             let _ = own_send(mut side, "POST", "/v2/events/delete/2", .Account, .Form(""))?
             live_expect(cap_own_events(mut side)? == [3], "another event is gone")?
             live_expect(own_account(account)?.contains("Northbound"), "the event of someone else is gone")?
+
+            let left = own_account(account)?
+            let _ = own_send(mut side, "POST", "/v2/events/delete/$CAP_NO_EVENT", .Account, .Form(""))?
+            live_expect(own_account(account)? == left, "a missing event changed something")?
+        })?
+    }
+}
+
+test "a missing event is not deleted when the account can have it" {
+    provide { LiveHost } {
+        live_with_fake(|account, _, _| {
+            for events in ["{\"id\":2147483647}", "{\"id\":5},{\"id\":2147483648}", "{\"id\":\"5\"}"] {
+                provide { PutIo.Fake(account, .Answers { path: "/v2/events/list", status: 200, body: "{\"events\":[$events]}" }) } {
+                    let side = CapSide { live: true, base: PUT_IO, port: 443, token: FAKE_TOKEN }
+                    own_expect_refused(mut side, "POST", "/v2/events/delete/$CAP_NO_EVENT", .Account, .Form(""))?
+                    let ask = CapAsk { side: side.clone(), operations: [], asked: [] }
+                    cap_area_history(mut ask)?
+                    live_expect(ask.asked.len() == 4 && ask.asked[3].answer.status == 0, "the question was asked")?
+                    for one in FakeLog.asked() { live_expect(one.method == "GET", "${one.path} was sent")? }
+                }
+            }
+        })?
+    }
+}
+
+test "a picture at an address that the rules do not allow is not asked, and the run goes on" {
+    provide { LiveHost } {
+        live_with_fake(|account, _, _| {
+            provide { PutIo.Fake(account, .Plain) } {
+                let side = CapSide { live: true, base: PUT_IO, port: 443, token: FAKE_TOKEN, download_token: FAKE_DOWNLOAD, username: FAKE_USER, root: .Some(0) }
+                let ask = CapAsk { side, operations: [], asked: [] }
+                let addresses: Vec<Option<str>> = [
+                    .None, .Some(""), .Some("/avatars/1.png"), .Some("http://api.put.io/avatars/1.png"),
+                    .Some("https://example.com/avatars/1.png"), .Some("https://put.io.example.com/avatars/1.png"),
+                    .Some("https://s1.put.io/other/1.png"), .Some("https://api.put.io/thumbnails/1.png"),
+                    .Some("https://api.put.io/v2/files/1"), .Some("https://api.put.io/avatars/1.png?oauth_token=$FAKE_TOKEN"),
+                ]
+                for address in addresses { cap_ask_picture(mut ask, "picture of the account", address, "/avatars/{}")? }
+                live_expect(FakeLog.asked().len() == 0, "a picture was asked")?
+                for one in ask.asked { live_expect(one.answer.status == 0 && one.path.is_empty(), "it has a reply")? }
+                cap_ask_picture(mut ask, "picture of the account", .Some("https://s1.put.io/avatars/robin.png"), "/avatars/{}")?
+                let sent = FakeLog.asked()
+                live_expect(sent.len() == 1 && sent[0].path == "/avatars/robin.png", "the picture was not asked, or with a token")?
+                live_expect(ask.asked[10].answer.status == 200, "the picture has no reply")?
+                let text = cap_capture_text("live", ask.side, ask.asked, [], [])?
+                live_expect(text.contains("\"status\":0,\"headers\":{},\"body\":{\"bytes\":{\"length\":0,"), "a missing question has another form")?
+                live_expect(!text.contains("example.com"), "the capture has an address that was not asked")?
+            }
+        })?
+    }
+}
+
+test "payment data is gone before anything keeps it" {
+    provide { LiveHost } {
+        live_with_fake(|account, _, _| {
+            let body = "{\"plan\":{\"code\":\"1.5TB once\",\"storage_space\":987654},\"list\":[{\"price\":\"12.34\"}],\"on\":true,\"none\":null}"
+            provide { PutIo.Fake(account, .Answers { path: CAP_PLAN, status: 200, body }) } {
+                let side = CapSide { live: true, base: PUT_IO, port: 443, token: FAKE_TOKEN }
+                let reply = cap_side_get(mut side, CAP_PLAN)?
+                let left = cap_reply_text(reply)
+                live_expect(left == "{\"plan\":{\"code\":\"\",\"storage_space\":0},\"list\":[{\"price\":\"\"}],\"on\":false,\"none\":null}", left)?
+                live_expect(side.secrets.is_empty(), "a plan became a secret")?
+            }
+            provide { PutIo.Fake(account, .Answers { path: CAP_PLAN, status: 500, body: "pay 12.34" }) } {
+                let side = CapSide { live: true, base: PUT_IO, port: 443, token: FAKE_TOKEN }
+                let reply = cap_side_get(mut side, CAP_PLAN)?
+                live_expect(reply.status == 500 && reply.body.is_empty(), "the reply still has its text")?
+            }
         })?
     }
 }

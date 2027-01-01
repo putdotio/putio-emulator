@@ -4,4 +4,12 @@ priv fn cap_area_history(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, Pu
     let _ = cap_ask_get(mut ask, "history", "/v2/events/list?per_page=1000")?
     let _ = cap_ask_get(mut ask, "history before the start", "/v2/events/list?before=1")?
     let _ = cap_ask_get(mut ask, "history without a size", "/v2/events/list")?
+    // An upload makes no event in putilator, so no event of the run is on both sides. This proves the reply,
+    // not that an event goes away.
+    let question = "delete a missing event"
+    if cap_is_no_event(mut ask.side, CAP_NO_EVENT)? {
+        let _ = cap_ask_post(mut ask, question, "/v2/events/delete/$CAP_NO_EVENT", "")?
+    } else {
+        cap_not_asked(mut ask, question, "POST")
+    }
 }

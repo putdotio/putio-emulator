@@ -1,0 +1,70 @@
+namespace capture
+
+/// The sample files of the made-up put.io itself, with what `cap_ask_link` needs.
+priv fn sharing_ask() -> CapAsk needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let side = CapSide { live: true, base: PUT_IO, port: 443, token: FAKE_TOKEN }
+    cap_side_enter(mut side)?
+    cap_name_files(mut side, 0)?
+    let operations: Vec<str> = [
+        "{\"name\":\"sharing.public.files\",\"query\":{\"sort_by\":{\"one_of\":[\"NAME_ASC\"]}},\"form\":{}}",
+    ]
+    let ask = CapAsk { side, operations, asked: [] }
+    cap_make_missing(mut ask)?
+    ask
+}
+
+test "a refused link stops only its own questions, and the comparison says so" {
+    provide { LiveHost } {
+        live_with_fake(|account, binary, folder| {
+            let source_world = cap_test_start(binary)?
+            defer cap_stop(move source_world)
+            let shows = provide { PutIo.Fake(account, .Plain) } {
+                let source = cap_side_open(source_world)?
+                let side = CapSide { live: true, base: PUT_IO, port: 443, token: FAKE_TOKEN }
+                cap_side_enter(mut side)?
+                cap_copy(mut source, mut side)?
+                cap_side_id(side, "Shows")?
+            }
+            let compare = cap_test_build_compare(folder)?
+            let path = "/v2/public_share/$shows"
+            let plan = FakePlan.Answers { path: path.clone(), status: 403, body: "{\"error_type\":\"PUBLIC_SHARE_NOT_ALLOWED_PLAN\"}" }
+            let seen = live_operate(account, plan, folder, [LIVE_SWITCH.clone(), binary.clone(), compare], [])?
+            live_expect(seen.code == 1, live_seen_text(seen))?
+            live_expect(seen.out.contains("(make a public link): status has another value"), seen.out)?
+            live_expect(seen.out.contains("all questions: number is not the same on both sides"), seen.out)?
+            live_expect(!seen.out.contains("question is not the same on both sides"), seen.out)?
+            let links: u64 = 0
+            for one in seen.asked {
+                if one.method == "POST" && one.path.starts_with("/v2/public_share/") { links += 1 }
+                live_expect(!one.path.starts_with("/v2/public_share/files/"), "a guest asked without a link")?
+            }
+            live_expect(links == 1, "$links links")?
+        })?
+    }
+}
+
+test "a guest stream follows a redirect only where a request may go, and leaves no link" {
+    provide { LiveHost } {
+        live_with_fake(|account, _, _| {
+            for pair in [
+                ("https://s1.put.io/stream/1003?x=1", 3u64),
+                ("https://s1.put.io/stream/1003?oauth_token=putilator-link-2", 0),
+                ("https://example.com/stream/1003", 0),
+                ("https://s1.put.io/another/1003", 0),
+            ] {
+                provide { PutIo.Fake(account, .Redirects { to: pair.0.clone() }) } {
+                    let ask = sharing_ask()?
+                    cap_ask_link(mut ask)?
+                    // The second case names the token of its own link.
+                    let has_token = pair.0.contains("oauth_token=")
+                    live_expect(!has_token || pair.0.ends_with("=${ask.side.guest_token}"), "the link has another token")?
+                    let stored: u64 = 0
+                    for one in FakeLog.asked() { if one.host == "s1.put.io" { stored += 1 } }
+                    live_expect(stored == pair.1, "${pair.0}: $stored requests")?
+                    live_expect(FakeLog.broken().is_empty(), FakeLog.broken())?
+                    live_expect(cap_own_links(mut ask.side)?.is_empty(), "a link is left")?
+                }
+            }
+        })?
+    }
+}
