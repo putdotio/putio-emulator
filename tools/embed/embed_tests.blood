@@ -54,6 +54,7 @@ test "generates deterministic correct output for the explicit fixtures" {
         assert first.contains("priv const FILES_SUBTITLE_SIZE: u64 = 17\n")
         assert first.contains("priv const VIDEO_CRC: u32 = 62387523\n")
         assert first.contains("priv const SUBTITLE_CRC: u32 = 3797153198\n")
+        assert first.contains("priv const SITUATION_NAMES: str = \"expired-account, lost-file, multi-audio, one-503\"\n")
         assert first.contains("        \"expired-account\" => \"{\\\"account\\\":{\\\"status\\\":\\\"inactive\\\"}}\",\n")
         assert first.contains("        \"lost-file\" => \"{\\\"lost_files\\\":[1001,2]}\",\n")
         assert first.contains("        \"multi-audio\" => \"{\\\"multi_audio\\\":true}\",\n")

@@ -1,8 +1,5 @@
 namespace putilator
 
-/// The names that `builtin_situation` knows, as an error shows them.
-priv const SITUATION_NAMES: str = "expired-account, lost-file, multi-audio, one-503"
-
 /// JavaScript reads larger numbers wrong, and new files need IDs after it.
 priv const SITUATION_LAST_ID: u64 = 4_503_599_627_370_496
 

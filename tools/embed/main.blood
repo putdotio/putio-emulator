@@ -154,7 +154,13 @@ priv fn render(root: str, version: str) -> str needs { std.sys.Fs } fails { Refu
     b.push_u64(std.hash.crc32(assets[video].bytes).to_u64())
     b.push_str("\npriv const SUBTITLE_CRC: u32 = ")
     b.push_u64(std.hash.crc32(assets[subtitle].bytes).to_u64())
-    b.push_str("\n\n")
+    b.push_str("\n\n/// The names that `builtin_situation` knows, as an error shows them.\n")
+    b.push_str("priv const SITUATION_NAMES: str = \"")
+    for i in 0..SITUATIONS.len() {
+        if i > 0 { b.push_str(", ") }
+        b.push_str(SITUATIONS[i])
+    }
+    b.push_str("\"\n\n")
     b.push_str("pub fn builtin_situation(name: str) -> str {\n    match name {\n")
     for i in 0..SITUATIONS.len() {
         let name = SITUATIONS[i]

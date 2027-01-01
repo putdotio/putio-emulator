@@ -10,7 +10,6 @@ const CLI_REPLY_LIMIT: u64 = 67_108_864
 const CLI_READ_CHUNK: u64 = 65_536
 /// How long an emulator can stay silent, in seconds.
 const CLI_PATIENCE: i64 = 5
-const CLI_SITUATIONS: str = "expired-account, lost-file, multi-audio, one-503"
 
 /// Why a command failed, as a sentence for its reader.
 @derive(std.Eq, std.Show)
@@ -372,12 +371,9 @@ priv fn cli_world_options(options: CliWorld) -> str needs { std.sys.Fs } fails {
 
 /// A known name comes before a file with the same name. The emulator checks the content.
 priv fn cli_situation(name: str) -> str needs { std.sys.Fs } fails { cli.Usage } {
-    match name {
-        "expired-account" | "lost-file" | "multi-audio" | "one-503" => return quote(name),
-        _ => {},
-    }
+    if !builtin_situation(name).is_empty() { return quote(name) }
     let text = try { std.sys.Fs.read_text(name)? } catch {
-        std.sys.IoError { .. } | std.Malformed { .. } => fail cli.refuse("error: $name is not a file or a situation: ${CLI_SITUATIONS}"),
+        std.sys.IoError { .. } | std.Malformed { .. } => fail cli.refuse("error: ${situation_unknown(name)}"),
     }
     let content = try { std.json.Value.parse(text)? } catch {
         std.json.Bad { at, .. } => fail cli.refuse("error: $name is not JSON. Look at byte $at"),

@@ -269,6 +269,12 @@ test "says when nothing runs on the port" {
     }
 }
 
+test "the help names every built-in situation" {
+    for command in ["start --help", "world --help"] {
+        assert cli_test_refusal(command).contains("$SITUATION_NAMES or a JSON file")
+    }
+}
+
 test "no command shows the help as a complaint" {
     provide { CliTestNet, std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Random.Fixed, std.sys.Signals.Test, std.tasks.Tasks.Deterministic, std.os.Libc } {
         assert cli([]) == 2
