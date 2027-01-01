@@ -19,6 +19,12 @@ Build and test a put.io client without an account or a network connection.
 brew install putdotio/tap/putio-emulator
 ```
 
+For tests in TypeScript or JavaScript, install the [npm package](npm/README.md):
+
+```bash
+npm install --save-dev @putdotio/emulator
+```
+
 It runs on Linux and on Apple silicon Macs with macOS 26 or newer. You can also
 [build it yourself](CONTRIBUTING.md#run-locally).
 

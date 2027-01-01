@@ -1,31 +1,39 @@
 namespace release_gate
 
 priv const WORKFLOWS: str = "../../../.github/workflows"
+priv const SHARED: str = "uses: uinaf/.github/.github/workflows/"
 
 @derive(Copy, Eq)
-priv enum Finding { Clean, Secret, Writer, Identity }
+priv enum Finding { Clean, Secret, Writer, Identity, OwnCode }
 
-/// The jobs of a workflow that have this line, by name.
-priv fn jobs_with(workflow: str, permission: str) -> Vec<str> {
+/// The jobs of a workflow that have a line with this text, by name.
+priv fn jobs_with(workflow: str, text: str) -> Vec<str> {
     let found: Vec<str> = []
     let job = ""
     for line in workflow.lines() {
         let named = line.starts_with("  ") && !line.starts_with("   ") && !line.starts_with("  #")
         if named { job = line.trim().split(":")[0].clone() }
-        if line.trim() == permission { found.push(job.clone()) }
+        if line.contains(text) { found.push(job.clone()) }
     }
     found
 }
 
-/// No workflow reads a stored secret. Only the release can write here or prove who it is.
+/// No workflow reads a stored secret. Only the release can write here or prove who it is,
+/// in jobs that run no code from this repository.
 priv fn check(release: str, others: str) -> Finding {
     if std.text.lower(release).contains("secrets") || std.text.lower(others).contains("secrets") { return .Secret }
     for write in ["write-all", "contents: \"write\"", "contents: 'write'"] {
         if release.contains(write) || others.contains(write) { return .Writer }
     }
     if jobs_with(others, "contents: write").len() != 0 || others.contains("id-token") { return .Writer }
-    if std.text.join(jobs_with(release, "contents: write"), " ") != "publish" { return .Writer }
-    if std.text.join(jobs_with(release, "id-token: write"), " ") != "attest homebrew" { return .Identity }
+    if std.text.join(jobs_with(release, "contents: write"), " ") != "publish release" { return .Writer }
+    if std.text.join(jobs_with(release, "id-token: write"), " ") != "attest release homebrew" { return .Identity }
+    if std.text.join(jobs_with(release, "actions/checkout"), " ") != "build package" ||
+        std.text.join(jobs_with(release, "steps:"), " ") != "build package attest" ||
+        std.text.join(jobs_with(release, SHARED), " ") != "plan publish release homebrew" { return .OwnCode }
+    for line in release.lines() {
+        if line.contains(SHARED) && line.split("@")[1].split(" ")[0].len() != 40 { return .OwnCode }
+    }
     .Clean
 }
 
@@ -60,5 +68,12 @@ test "release::gate::the_rule_finds_each_fault" {
         assert check(release, others.replace("contents: read", "contents: write")) == Finding.Writer
         assert check(release, "$others      id-token: write\n") == Finding.Writer
         assert check(release.replace(build, "$build      id-token: write\n"), others) == Finding.Identity
+        let signing = "  attest:\n"
+        let npm = "    ${SHARED}publish-npm.yml@"
+        assert release.contains(signing) && release.contains(npm)
+        assert check(release.replace(signing, "$signing      - uses: actions/checkout@v7\n"), others) == Finding.OwnCode
+        for fault in ["    steps:\n$npm", "    uses: ./.github/workflows/npm.yml@", "${npm}main # "] {
+            assert check(release.replace(npm, fault), others) == Finding.OwnCode
+        }
     }
 }
