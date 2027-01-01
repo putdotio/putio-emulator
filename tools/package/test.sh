@@ -1,15 +1,10 @@
 #!/bin/sh
 # Tests the package driver with made-up tools and sysroots. Compiles nothing and works offline.
-# With --blood it also runs the tests of the scanner, which compiles it.
 set -eu
 LC_ALL=C
 export LC_ALL
 here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 root=$(CDPATH='' cd -- "$here/../.." && pwd -P)
-case "$#:${1:-}" in
-    0: | 1:--blood) ;;
-    *) echo "usage: test.sh [--blood]" >&2; exit 2 ;;
-esac
 
 temp=$(mktemp -d "${TMPDIR:-/tmp}/putilator-package-test.XXXXXX")
 trap 'rm -rf -- "$temp"' EXIT
@@ -22,7 +17,6 @@ FAKE_PINNED=$(sed -n 's/^ *toolchain: "\([^"]*\)".*/\1/p' "$root/app/package.blo
 oldest=$(sed -n 's/^CLANG_OLDEST=//p' "$here/package.sh")
 older=$((oldest - 1))
 export TMPDIR FAKE_LOG FAKE_PINNED
-compiler=${BLOOD:-blood}
 unset BLOOD BLOOD_CC BLOOD_MUSL_SYSROOT BLOOD_MACOSX_SDK SOURCE_DATE_EPOCH
 count=0
 # The folder of the tools that stand in for a Mac, or nothing.
@@ -167,7 +161,7 @@ archive=$temp/out/$name.tar.gz
 : >"$FAKE_LOG"
 passes "a pack" pack linux-x64 1.2.3 "$temp/program" "$temp/out"
 grep -q 'putilator_scan.main -- program linux-x64 ' "$FAKE_LOG" || fail "the program is not checked"
-grep -q "putilator_scan.main -- archive linux-x64 $name " "$FAKE_LOG" || fail "the archive is not checked"
+grep -q -- "-- archive linux-x64 $name [^ ]*/$name.tar.gz $root/LICENSE " "$FAKE_LOG" || fail "the archive is not checked"
 tar -tvzf "$archive" >"$temp/output"
 sed 's/^\([^ ]*\) \([^ ]*\) .*[0-9][0-9]:[0-9][0-9] /\1 \2 /' "$temp/output" >"$temp/list"
 cat >"$temp/expected" <<END
@@ -195,12 +189,6 @@ done
 refuses "a second pack" "exists already" pack linux-x64 1.2.3 "$temp/program" "$temp/out"
 passes "a pack elsewhere" pack linux-x64 1.2.3 "$temp/program" "$temp/again"
 cmp "$archive" "$temp/again/$name.tar.gz" || fail "two packs differ"
-: >"$FAKE_LOG"
-passes "a scan" scan linux-x64 1.2.3 "$archive"
-grep -qF -- "-- archive linux-x64 $name $archive $root/LICENSE " "$FAKE_LOG" || fail "a scan reads another file"
-cp "$archive" "$temp/other-1.2.3-linux-x64.tar.gz"
-refuses "another name for an archive" "is not named" scan linux-x64 1.2.3 "$temp/other-1.2.3-linux-x64.tar.gz"
-refuses "the name of another system" "is not named" scan linux-arm64 1.2.3 "$archive"
 for version in 1.2 01.2.3 1.2.3-rc.1 ../1.2.3 "1.2.3
 1.2.3"; do
     refuses "version $version" "is not a version" pack linux-x64 "$version" "$temp/program" "$temp/bad"
@@ -216,9 +204,6 @@ mkdir "$temp/licenses"
 refuses "no licenses" "has no license" pack linux-x64 1.2.4 "$temp/program" "$temp/out" "$temp/licenses"
 echo 'Text of a library' >"$temp/licenses/library.txt"
 passes "more licenses" pack linux-x64 1.2.4 "$temp/program" "$temp/out" "$temp/licenses"
-: >"$FAKE_LOG"
-passes "a scan with more licenses" scan linux-x64 1.2.4 "$temp/out/putilator-1.2.4-linux-x64.tar.gz" "$temp/licenses"
-grep -qF -- " $temp/out/putilator-1.2.4-linux-x64.tar.gz " "$FAKE_LOG" || fail "a scan with licenses reads another file"
 tar -xOzf "$temp/out/putilator-1.2.4-linux-x64.tar.gz" putilator-1.2.4-linux-x64/LIBRARY-LICENSES.txt |
     grep -qF 'Text of a library' || fail "the license of a library is missing"
 
@@ -328,9 +313,8 @@ SOURCE_DATE_EPOCH=1700000000 passes "the same pack" pack macos-arm64 1.2.3 "$tem
 cmp "$temp/mac-out/$name.tar.gz" "$temp/mac-again/$name.tar.gz" || fail "two packs for macOS differ"
 refuses "a pack for Linux with the tar of macOS" "needs GNU tar" pack linux-x64 1.2.6 "$temp/program" "$temp/bad"
 
-# Linux checks and packs it too.
+# Linux packs it too.
 mac=
-passes "a scan of macOS on Linux" scan macos-arm64 1.2.3 "$temp/mac-out/$name.tar.gz"
 SOURCE_DATE_EPOCH=1700000000 passes "a pack for macOS on Linux" pack macos-arm64 1.2.3 "$temp/program" "$temp/mac-gnu"
 cmp "$temp/mac-out/$name.tar.gz" "$temp/mac-gnu/$name.tar.gz" || fail "the two kinds of tar differ"
 tar -xOzf "$temp/mac-out/$name.tar.gz" "$name/LIBRARY-LICENSES.txt" >"$temp/output"
@@ -339,9 +323,3 @@ if grep -qF -- '- musl' "$temp/output"; then fail "the package for macOS names m
 [ -z "$(ls -A "$TMPDIR")" ] || fail "temporary files stay"
 
 echo "driver: $count checks passed"
-if [ "${1:-}" = --blood ]; then
-    cd -- "$here/scan"
-    BLOOD_OFFLINE=1 "$compiler" test
-else
-    echo "scanner: not tested. Run test.sh --blood, which compiles it"
-fi

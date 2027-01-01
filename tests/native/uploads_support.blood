@@ -1,8 +1,7 @@
 /// Shared support for the native upload and transfer contract tests.
 ///
-/// The helpers here stay private to this lane's tests: they speak the same HTTP
-/// surface as tests/contracts/uploads.test.mjs over real loopback sockets and
-/// keep every child and temporary directory bounded and cleaned up.
+/// They send real requests over loopback and keep every child and temporary
+/// directory bounded and cleaned up.
 namespace putilator_native
 
 pub const UPL_MB: u64 = 1_048_576

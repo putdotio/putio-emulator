@@ -28,6 +28,18 @@ export PUTILATOR="$work/putilator" PUTILATOR_WIRE_FIXTURE="$work/wire-fixture"
 export PUTILATOR_WIRE_LEAK=1
 (cd tools/embed && "$BLOOD" run embed.main --release --offline --frozen -- 0.0.0)
 if runs units; then
+    # A release packs the texts of the compiler and refuses them when these copies differ.
+    compiler=$(dirname "$(realpath "$(command -v "$BLOOD")")")
+    while read -r ours theirs; do
+        cmp "tools/release/licenses/$ours" "$compiler/$theirs" || {
+            echo "Copy $theirs of this Blood release to tools/release/licenses/$ours" >&2
+            exit 1
+        }
+    done <<'END'
+Blood.txt LICENSE
+extra/Blood-third-party.txt THIRD-PARTY-NOTICES.md
+extra/Unicode.txt UNICODE-LICENSE.txt
+END
     for project in tools/embed app tools/compare tools/package/scan tools/release/gate tools/clips; do
         (
             cd "$project"

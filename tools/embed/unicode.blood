@@ -1,10 +1,9 @@
 /// Pinned Unicode property boundaries for default lowercasing and final sigma.
 ///
-/// Provenance: generated once from Node.js v26.15.1 (Unicode 17.0, ICU 78.3) with the
-/// old `tools/embed.mjs` loop. That loop tested `/\p{Cased}/u` and
-/// `/\p{Case_Ignorable}/u` over U+0000..U+10FFFF and recorded every code point
-/// where membership changed, starting outside the property. The arrays are pinned
-/// here so asset generation uses no host Unicode data and needs no Node.js.
+/// Provenance: generated once from Node.js v26.15.1 (Unicode 17.0, ICU 78.3) by
+/// testing `/\p{Cased}/u` and `/\p{Case_Ignorable}/u` over U+0000..U+10FFFF and
+/// recording every code point where membership changed. The arrays are pinned here,
+/// so asset generation uses no Unicode data of the host.
 ///
 /// Each boundary toggles membership, starting outside at U+0000. `app/assets.blood`
 /// emits the same two arrays for `files_lower`.

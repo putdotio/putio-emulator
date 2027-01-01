@@ -1,4 +1,4 @@
-/// Native ports of tests/contracts/uploads.test.mjs, transfers section.
+/// Transfer contract cases.
 namespace putilator_native
 
 priv const TRANSFERS_LINK: str = "https://example.com/films/Tide%20Pools.mp4"

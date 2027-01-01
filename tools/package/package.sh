@@ -20,11 +20,8 @@ usage: package.sh preflight <system>
            Build the program, then pack and check it
        package.sh pack <system> <version> <program> <folder> [<licenses>]
            Check a program that is built already, pack it and check the archive
-       package.sh scan <system> <version> <archive> [<licenses>]
-           Check an archive
 
   <system>    linux-x64, linux-arm64 or macos-arm64. Build each one on its own system.
-              scan checks an archive for any of them
   <licenses>  a folder with one <library>.txt for each library in the program,
               besides Blood and, on Linux, musl
 
@@ -224,10 +221,6 @@ scanner() {
     )
 }
 
-scan_archive() {
-    scanner archive "$system" "$name" "$1" "$root/LICENSE" "$work/LIBRARY-LICENSES.txt"
-}
-
 # Writes $work/$name.tar with the same bytes for the same files.
 write_tar() {
     epoch=${SOURCE_DATE_EPOCH:-0}
@@ -272,7 +265,7 @@ pack() {
     scanner program "$system" "$content/putilator"
     write_tar
     gzip -n -9 "$work/$name.tar"
-    scan_archive "$work/$archive"
+    scanner archive "$system" "$name" "$work/$archive" "$root/LICENSE" "$work/LIBRARY-LICENSES.txt"
     # Only a checked archive gets here.
     cp -- "$work/$archive" "$folder/.$archive.$$"
     mv -- "$folder/.$archive.$$" "$folder/$archive"
@@ -331,16 +324,6 @@ case $task in
         start_work
         write_licenses "${4:-}"
         pack "$2" "$3"
-        ;;
-    scan)
-        if [ $# -lt 2 ] || [ $# -gt 3 ]; then usage; fi
-        select_version "$1"
-        check_blood
-        archive=$(absolute "$2")
-        [ "$(basename -- "$archive")" = "$name.tar.gz" ] || die "$archive is not named $name.tar.gz"
-        start_work
-        write_licenses "${3:-}"
-        scan_archive "$archive"
         ;;
     *) usage ;;
 esac
