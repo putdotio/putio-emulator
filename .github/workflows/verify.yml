@@ -35,8 +35,8 @@ jobs:
           git diff --exit-code -- app/package.lock
           sh .github/check-package.sh macos-arm64 0.0.0
   verify:
-    # Code from a fork stays off our own machines.
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-26.04-arm' || vars.CI_RUNNER_ARM64 }}
+    # GitHub passes no variables to pull requests from forks.
+    runs-on: ${{ vars.CI_RUNNER_ARM64 || 'ubuntu-24.04-arm' }}
     timeout-minutes: 15
     permissions:
       contents: read
