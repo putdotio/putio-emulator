@@ -260,7 +260,7 @@ test "the torrent of an event follows the history list" {
     assert op_test_name("GET", "/v2/events/first/torrent") == ""
 }
 
-test "operations_json writes the objects of the old command line" {
+test "operations_json writes one object per operation" {
     assert operations_json([]) == "[]"
     assert op_test_json("files.list.continue") == r#"[{"evidence":"live","form":{"cursor":"text","per_page":"number"},"method":"POST","name":"files.list.continue","path":"/v2/files/list/continue","query":{"per_page":"number"}}]"#
     assert op_test_json("history.torrent") == r#"[{"evidence":"documented","form":{},"method":"GET","name":"history.torrent","path":"/v2/events/{id}/torrent","query":{}}]"#

@@ -793,10 +793,10 @@ priv fn files_add_details(w: World, c: Call, f: File, suffix: str, has_mp4: bool
         fields.insert("need_convert", "${needs_conversion(f)}")
     }
     if has_mp4 && (wants_mp4 || (!suffix.is_empty() && wants_status)) {
-        fields.insert("mp4_stream_url", quote("${c.base}/v2/files/${f.id}/mp4/stream?oauth_token=${w.download_token}"))
+        fields.insert("mp4_stream_url", quote(signed_url(w, c.base, "/v2/files/${f.id}/mp4/stream")))
     }
     if files_asks(c, "stream_url", suffix) {
-        fields.insert("stream_url", quote("${c.base}/stream/${f.id}?u=file-${f.id}&stream=1&oauth_token=${w.download_token}"))
+        fields.insert("stream_url", quote(content_url(w, c.base, f.id)))
     }
     if files_asks(c, "media_metadata", suffix) {
         fields.insert("media_metadata", files_video_metadata(f))

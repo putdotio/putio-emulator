@@ -1,8 +1,5 @@
 namespace putilator
 
-/// What a client sends first. The account shows it as `push_token`.
-priv const UPDATES_TOKEN: str = "putilator-push-token"
-
 /// A client that lost its connection comes back much sooner.
 priv const UPDATES_FORGET_MS: u64 = 30_000
 
@@ -194,7 +191,7 @@ priv fn updates_send(mut w: World, c: Call) -> Reply {
     if messages.len() != 1 || w.updates.sessions[i].is_signed_in {
         return unknown("putilator does not know this message yet")
     }
-    if messages[0] == UPDATES_TOKEN {
+    if messages[0] == ACCOUNT_PUSH_TOKEN {
         // A change right after this reply must be news, so the client knows the world from here on.
         let base = w.updates.sessions[i].base.clone()
         let seen = updates_snapshot(w, base, c.now, c.micros)

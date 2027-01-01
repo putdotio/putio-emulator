@@ -227,7 +227,7 @@ priv fn op_segment_matches(template: str, t: u64, t_end: u64, path: str, p: u64,
     true
 }
 
-/// Whether the segment fits a `u64`. A leading `+` and leading zeros are fine, as in putilator.
+/// Whether the segment fits a `u64`. A leading `+` and leading zeros are fine.
 priv fn op_is_id(path: str, from: u64, to: u64) -> bool {
     let at = from
     if at < to && path.byte(at) == '+' {
