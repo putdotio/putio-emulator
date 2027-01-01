@@ -16,14 +16,14 @@ usage() {
     cat >&2 <<'END'
 usage: package.sh preflight <system>
            Check Blood, Clang and the musl sysroot or the macOS SDK. Compiles nothing
-       package.sh build <system> <version> <project> <entry> <folder> [<licenses>]
+       package.sh build <system> <version> <project> <entry> <folder>
            Build the program, then pack and check it
-       package.sh pack <system> <version> <program> <folder> [<licenses>]
+       package.sh pack <system> <version> <program> <folder>
            Check a program that is built already, pack it and check the archive
+       package.sh licenses <system>
+           Compare the license texts with those of Blood, and print what an archive holds
 
-  <system>    linux-x64, linux-arm64 or macos-arm64. Build each one on its own system.
-  <licenses>  a folder with one <library>.txt for each library in the program,
-              besides Blood and, on Linux, musl
+  <system>  linux-x64, linux-arm64 or macos-arm64. Build each one on its own system.
 
   BLOOD               the compiler (default: blood)
   BLOOD_CC            Clang (default: clang)
@@ -180,35 +180,23 @@ preflight() {
     esac
 }
 
-section() {
-    printf '\n%s\n\n- %s\n\n' \
-        '===============================================================================' "$1"
-    cat -- "$2"
-}
-
-write_licenses() {
-    musl=$here/../release/licenses/musl.txt
-    [ "$os" != linux ] || [ -f "$musl" ] || die "$musl is missing"
+# Prints the licenses of the libraries in the program.
+licenses() {
     program=$(command -v "$blood")
     toolchain=$(dirname -- "$(absolute "$program")")
-    for file in LICENSE UNICODE-LICENSE.txt THIRD-PARTY-NOTICES.md; do
-        [ -s "$toolchain/$file" ] || die "Blood has no $file next to its program"
-    done
-    {
-        echo 'putilator contains these libraries.'
-        section Blood "$toolchain/LICENSE"
-        # A program for macOS uses the C library of the system.
-        if [ "$os" = linux ]; then section musl "$musl"; fi
-        section Blood-third-party "$toolchain/THIRD-PARTY-NOTICES.md"
-        section Unicode "$toolchain/UNICODE-LICENSE.txt"
-        if [ -n "$1" ]; then
-            [ -d "$1" ] || die "$1 is not a folder"
-            for file in "$1"/*.txt; do
-                [ -s "$file" ] || die "$1 has no license, or an empty one"
-                section "$(basename -- "$file" .txt)" "$file"
-            done
-        fi
-    } >"$work/LIBRARY-LICENSES.txt"
+    while read -r ours theirs; do
+        [ -s "$toolchain/$theirs" ] || die "Blood has no $theirs next to its program"
+        cmp "$root/tools/release/licenses/$ours" "$toolchain/$theirs" >&2 ||
+            die "copy $theirs of this Blood release to tools/release/licenses/$ours"
+    done <<'END'
+Blood.txt LICENSE
+extra/Blood-third-party.txt THIRD-PARTY-NOTICES.md
+extra/Unicode.txt UNICODE-LICENSE.txt
+END
+    (
+        cd -- "$here/scan"
+        BLOOD_OFFLINE=1 "$blood" run archive.main -- licenses "$system" "$root"
+    )
 }
 
 # Runs the scanner with the names of this machine, which no package may show.
@@ -275,11 +263,12 @@ pack() {
 build() {
     project=$(absolute "$1")
     [ -f "$project/package.blood" ] || die "$project has no package.blood"
-    if [ -e "$project/package.lock" ] && [ -z "$licenses" ]; then
-        die "$project uses packages. Give the folder with their licenses"
+    if [ -e "$project/package.lock" ] && [ "$project" != "$root/app" ]; then
+        die "$project uses packages, and only app has their licenses"
     fi
     preflight
-    if [ "$project" = "$(absolute "$here/../../app")" ]; then
+    licenses >"$work/LIBRARY-LICENSES.txt"
+    if [ "$project" = "$root/app" ]; then
         (cd "$here/../embed" && "$blood" run embed.main --release --offline --frozen -- "$version")
     fi
     (
@@ -302,28 +291,29 @@ build() {
 task=$1
 select_system "$2"
 shift 2
-licenses=
 case $task in
     preflight)
         [ $# -eq 0 ] || usage
         preflight
         ;;
     build)
-        if [ $# -lt 4 ] || [ $# -gt 5 ]; then usage; fi
+        [ $# -eq 4 ] || usage
         select_version "$1"
-        if [ -n "${5:-}" ]; then licenses=$(absolute "$5"); fi
-        check_blood
         start_work
-        write_licenses "$licenses"
         build "$2" "$3" "$4"
         ;;
     pack)
-        if [ $# -lt 3 ] || [ $# -gt 4 ]; then usage; fi
+        [ $# -eq 3 ] || usage
         select_version "$1"
         check_blood
         start_work
-        write_licenses "${4:-}"
+        licenses >"$work/LIBRARY-LICENSES.txt"
         pack "$2" "$3"
+        ;;
+    licenses)
+        [ $# -eq 0 ] || usage
+        check_blood
+        licenses
         ;;
     *) usage ;;
 esac
