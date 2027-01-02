@@ -1,13 +1,14 @@
 /// A failed `assert` skips `defer` (https://github.com/anomalyco/blood/issues/15195), so started
 /// programs need a guard that ends when the test process closes its pipe. The guard kills its own
-/// process group, so descendants end too and a reused PID is never targeted.
+/// process group, so descendants end too and a reused PID is never targeted. The program keeps the pipe
+/// as its input: `script` on macOS prints more when its input ends.
 namespace putilator_native
 
 pub const GUARD_SCRIPT: str = r#"
 exec 3<&0
 ( while read -r _ <&3; do :; done; kill -9 0 ) </dev/null >/dev/null 2>&1 &
 exec 3<&-
-exec "$@" </dev/null
+exec "$@"
 "#
 
 /// Starts a command in its own process group, guarded by the test's stdin pipe.

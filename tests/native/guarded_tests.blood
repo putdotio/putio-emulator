@@ -3,32 +3,26 @@ namespace putilator_native
 const GUARD_TEST_PARENT: str = r#"
 fifo=$1
 guard=$2
-pidfile=$3
-/bin/sh -c "$guard" sh /bin/sh -c 'echo $$ > "$1"; exec /bin/sleep 30' sh "$pidfile" < "$fifo" &
+/bin/sh -c "$guard" sh /bin/sh -c 'echo started; exec /bin/sleep 30' < "$fifo" &
 child=$!
 exec 9>"$fifo"
 wait "$child"
 "#
 
-priv fn guard_test_wait_pid(path: str) -> u64 needs { std.sys.Fs, std.sys.Clock } {
-    for _ in 0..500u64 {
-        let text = std.sys.Fs.read_text(path) ?? ""
-        let trimmed = text.trim()
-        if !trimmed.is_empty() { return std.num.parse_u64(trimmed) ?? 0 }
-        std.sys.Clock.sleep(std.time.millis(10))
-    }
-    0
-}
-
-priv fn guard_test_gone(pid: u64) -> bool needs { std.sys.Process, std.sys.Clock } {
-    for _ in 0..500u64 {
-        let alive = try { std.sys.Process.kill(pid, 0)?; true } catch {
-            std.os.Errno { .. } => false,
+/// Reads until the output has a line, or until it ends when `line` is false. The output ends when the last
+/// program that holds it has ended, also when nobody has reaped that program yet.
+priv fn guard_test_read(mut child: std.sys.IoChild, mut out: std.bytes.Bytes, line: bool) -> bool
+    needs { std.sys.Clock } {
+    let end = std.sys.Clock.now() + START_NS
+    loop {
+        if line && stdout_count_lines(out) > 0 { return true }
+        if std.sys.Clock.now() >= end { return false }
+        let got: Option<u64> = try { Option.Some(child.read_stdout_within(mut out, 20_000_000)?) } catch {
+            std.sys.IoError { kind: std.sys.IoKind.TimedOut, .. } => Option.None,
+            std.sys.IoError { .. } => return false,
         }
-        if !alive { return true }
-        std.sys.Clock.sleep(std.time.millis(10))
+        if got == .Some(0) { return !line }
     }
-    false
 }
 
 test "a guarded program ends when its parent is killed" {
@@ -37,33 +31,24 @@ test "a guarded program ends when its parent is killed" {
         defer std.r#test.TempDir.close_quiet(move folder)
         let fifo = std.path.join(folder.path(), "alive")
         cli_make_fifo(fifo)?
-        let pidfile = std.path.join(folder.path(), "program.pid")
         let cmd = std.sys.command("/bin/sh")
-        for arg in ["-c", GUARD_TEST_PARENT, "sh", fifo, GUARD_SCRIPT, pidfile.clone()] {
-            std.sys.arg(mut cmd, arg)
-        }
+        for arg in ["-c", GUARD_TEST_PARENT, "sh", fifo, GUARD_SCRIPT] { std.sys.arg(mut cmd, arg) }
         let options = std.sys.SpawnOptions.piped()
         options.stdin = .Null
-        options.stdout = .Null
         options.stderr = .Null
         options.own_group = true
         let parent = std.sys.spawn_io(cmd, options)?
-        let parent_pid = parent.pid().to_u64()
-        let program_pid = guard_test_wait_pid(pidfile)
-        if program_pid == 0 {
+        let out = std.bytes.Bytes.new()
+        if !guard_test_read(mut parent, mut out, true) {
             parent.abort()
             fail Failed { message: "the guarded program did not start" }
         }
-        let _ = try { std.sys.Process.kill(parent_pid, std.sys.SIGKILL)?; true } catch {
+        let _ = try { std.sys.Process.kill(parent.pid().to_u64(), std.sys.SIGKILL)?; true } catch {
             std.os.Errno { .. } => false,
         }
-        // Reap the parent without aborting its group, which would hide a broken guard.
-        let _ = try { parent.wait()?; true } catch { std.sys.IoError { .. } => false }
-        if !guard_test_gone(program_pid) {
-            let _ = try { std.sys.Process.kill(program_pid, std.sys.SIGKILL)?; true } catch {
-                std.os.Errno { .. } => false,
-            }
-            fail Failed { message: "the guarded program stayed after its parent was killed" }
-        }
+        let ended = guard_test_read(mut parent, mut out, false)
+        // Only now: this ends the whole group, which would hide a broken guard.
+        parent.abort()
+        if !ended { fail Failed { message: "the guarded program stayed after its parent was killed" } }
     }
 }
