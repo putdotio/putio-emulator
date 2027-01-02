@@ -689,3 +689,12 @@ test "a copy of a shared folder keeps a lost video lost" {
     let played = playback_reply(mut w, c)
     assert played.status == 410 && friends_test_text(played).contains("\"error_type\":\"FILE_LOST\"")
 }
+
+test "a folder number that nobody has is unknown, also the smallest one" {
+    let w = friends_test_world()
+    for id in ["-99", "-9223372036854775808"] {
+        let c = friends_test_call("files.list", 0, FRIENDS_TEST_NOON)
+        c.query.insert("parent_id", id.clone())
+        assert files_reply(mut w, c).status == 501
+    }
+}

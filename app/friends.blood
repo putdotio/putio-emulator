@@ -390,8 +390,10 @@ pub fn friends_folder_id(place: u64) -> i64 {
 /// The person in `people` that a negative folder ID stands for.
 pub fn friends_folder_person(w: World, folder: i64) -> Option<u64> {
     if folder > -3 { return .None }
-    let place = (-folder - 3).to_u64()
-    if place < w.sharing.people.len() { .Some(place) } else { .None }
+    for place in 0..w.sharing.people.len() {
+        if friends_folder_id(place) == folder { return .Some(place) }
+    }
+    .None
 }
 
 pub fn friends_folder_index(w: World, folder: i64) -> Option<u64> {
