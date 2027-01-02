@@ -135,7 +135,31 @@ priv fn organize_move_problem(files: Files, id: u64, target: u64) -> Option<(u16
     .None
 }
 
+/// The form field of a move that is not one of its options, or an empty text.
+priv fn organize_move_unknown(c: Call) -> str {
+    let ops = operations()
+    let .Some(i) = resolve(ops, "POST", "/v2/files/move") else { return "" }
+    let names: Vec<str> = []
+    for key in c.form.keys_view() {
+        let known = for option in ops[i].form {
+            if option.name == key { break true }
+        } else { false }
+        if !known { names.push(key.clone()) }
+    }
+    names.sort()
+    if names.is_empty() { return "" }
+    names[0].clone()
+}
+
 priv fn organize_move(mut w: World, c: Call) -> Reply fails { Refusal } {
+    let unknown_field = organize_move_unknown(c)
+    if !unknown_field.is_empty() {
+        fail Refusal { reply: unknown("putilator does not know $unknown_field of files.move yet") }
+    }
+    let cursor = c.form.get("cursor") ?? ""
+    if cursor.is_empty() && files_ids(c, "file_ids")?.is_empty() {
+        fail Refusal { reply: invalid_value("file_ids") }
+    }
     let target = organize_number(c, "parent_id")?
     let _ = files_folder_at(w.files, target)?
     let errors: Vec<str> = []

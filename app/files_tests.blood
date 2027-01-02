@@ -455,3 +455,19 @@ test "shared files come from a friend and show the friend as sender" {
     let found_own = files_test_text(files_test_get(mut w, "files.search", 0, [("query", "northbound")]))
     assert found_own.contains("\"sender_name\":\"robin\"") && found_own.contains("\"is_shared\":false")
 }
+
+test "a move refuses unknown fields and an empty selection" {
+    let w = files_test_world()
+    for field in ["file_id", "name"] {
+        let name = field.clone()
+        let refused = files_test_post(mut w, "files.move", [(name, "x"), ("parent_id", "102")])
+        assert refused.status == 501 && refused.unknown
+        let body = files_test_text(refused)
+        assert body.contains("PUTILATOR_UNKNOWN_REQUEST") && body.contains(field)
+    }
+    let empty = files_test_post(mut w, "files.move", [("parent_id", "102")])
+    assert empty.status == 400 && files_test_text(empty).contains("Invalid value for key: 'file_ids'")
+    let no_ids = files_test_post(mut w, "files.move", [("parent_id", "102"), ("file_ids", "")])
+    assert no_ids.status == 400
+    assert files_test_folder(mut w, 0) == "Films|Shows"
+}
