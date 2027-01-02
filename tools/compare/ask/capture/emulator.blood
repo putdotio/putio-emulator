@@ -10,6 +10,8 @@ priv struct CapWorld {
     pub url: str
     pub port: u16
     pub token: str
+    /// Opens the controls of this putilator.
+    pub secret: str
     child: std.sys.IoChild
     temp: std.r#test.TempDir
 }
@@ -38,6 +40,11 @@ priv fn cap_parse_started(text: str) -> (str, u16, str) fails { Failed } {
     }
     if token.is_empty() { fail Failed { message: "putilator names no token" } }
     (url, port, token)
+}
+
+priv fn cap_secret_of(line: str) -> str {
+    let field = std.json.Cursor.new(line).field("secret") ?? { return "" }
+    field.as_str() ?? ""
 }
 
 priv fn cap_stop_raw(move child: std.sys.IoChild) needs { std.sys.Process } {
@@ -165,7 +172,7 @@ priv fn cap_start(program: str, root: str) -> CapWorld
             fail error
         },
     }
-    CapWorld { folder, url, port, token, child, temp }
+    CapWorld { folder, url, port, token, secret: cap_secret_of(line), child, temp }
 }
 
 priv fn cap_stop(move world: CapWorld) needs { std.sys.Process, std.sys.Fs } {
@@ -176,7 +183,7 @@ priv fn cap_stop(move world: CapWorld) needs { std.sys.Process, std.sys.Fs } {
 }
 
 priv fn cap_side_open(world: CapWorld) -> CapSide needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
-    let side = CapSide { base: world.url.clone(), port: world.port, token: world.token.clone() }
+    let side = CapSide { base: world.url.clone(), port: world.port, token: world.token.clone(), control: world.secret.clone() }
     cap_side_enter(mut side)?
     side
 }
