@@ -1,0 +1,54 @@
+namespace putilator_native
+
+const GUARD_TEST_PARENT: str = r#"
+fifo=$1
+guard=$2
+/bin/sh -c "$guard" sh /bin/sh -c 'echo started; exec /bin/sleep 30' < "$fifo" &
+child=$!
+exec 9>"$fifo"
+wait "$child"
+"#
+
+/// Reads until the output has a line, or until it ends when `line` is false. The output ends when the last
+/// program that holds it has ended, also when nobody has reaped that program yet.
+priv fn guard_test_read(mut child: std.sys.IoChild, mut out: std.bytes.Bytes, line: bool) -> bool
+    needs { std.sys.Clock } {
+    let end = std.sys.Clock.now() + START_NS
+    loop {
+        if line && stdout_count_lines(out) > 0 { return true }
+        if std.sys.Clock.now() >= end { return false }
+        let got: Option<u64> = try { Option.Some(child.read_stdout_within(mut out, 20_000_000)?) } catch {
+            std.sys.IoError { kind: std.sys.IoKind.TimedOut, .. } => Option.None,
+            std.sys.IoError { .. } => return false,
+        }
+        if got == .Some(0) { return !line }
+    }
+}
+
+test "a guarded program ends when its parent is killed" {
+    provide { ContractHost } {
+        let folder = std.r#test.TempDir.with_prefix("putilator-guard-")?
+        defer std.r#test.TempDir.close_quiet(move folder)
+        let fifo = std.path.join(folder.path(), "alive")
+        cli_make_fifo(fifo)?
+        let cmd = std.sys.command("/bin/sh")
+        for arg in ["-c", GUARD_TEST_PARENT, "sh", fifo, GUARD_SCRIPT] { std.sys.arg(mut cmd, arg) }
+        let options = std.sys.SpawnOptions.piped()
+        options.stdin = .Null
+        options.stderr = .Null
+        options.own_group = true
+        let parent = std.sys.spawn_io(cmd, options)?
+        let out = std.bytes.Bytes.new()
+        if !guard_test_read(mut parent, mut out, true) {
+            parent.abort()
+            fail Failed { message: "the guarded program did not start" }
+        }
+        let _ = try { std.sys.Process.kill(parent.pid().to_u64(), std.sys.SIGKILL)?; true } catch {
+            std.os.Errno { .. } => false,
+        }
+        let ended = guard_test_read(mut parent, mut out, false)
+        // Only now: this ends the whole group, which would hide a broken guard.
+        parent.abort()
+        if !ended { fail Failed { message: "the guarded program stayed after its parent was killed" } }
+    }
+}

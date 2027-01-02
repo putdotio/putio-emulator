@@ -89,10 +89,9 @@ fn stdout_start(binary: str, folder: str, kind: str, target: str, late: u64) -> 
     cmd.env = .Some(["HOME=$folder", "XDG_CACHE_HOME=$folder/cache", "TMPDIR=$folder", "PATH=/usr/bin:/bin", "TERM=dumb"])
     std.sys.timeout(mut cmd, CLI_CHILD_NS)
     let options = std.sys.SpawnOptions.piped()
-    options.stdin = .Pipe
     options.stdout = .Capture
     options.stderr = .Capture
-    try { std.sys.spawn_io(cmd, options)? } catch {
+    try { guard_spawn(cmd, mut options)? } catch {
         std.sys.IoError { kind: why, .. } => fail Failed { message: "cannot start ${words[0]}: $why" },
     }
 }
