@@ -344,6 +344,7 @@ priv fn auth_reset_password(mut w: World, c: Call) -> Reply {
 }
 
 priv fn auth_logout(mut w: World, c: Call) -> Reply {
+    if c.scope == "account" && c.session == 0 { return unknown("putilator cannot sign out the token of an app yet") }
     auth_sign_out(mut w, auth_own_login(c))
     ok("")
 }

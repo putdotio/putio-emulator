@@ -186,7 +186,7 @@ test "an app is registered, listed, edited, updated, regenerated and deleted" {
     assert edit.status == 200
     let edited = json_raw(apps_test_text(edit), "app")
     assert json_text(edited, "secret") == "putilator-secret-1001"
-    assert json_text(apps_test_text(edit), "token") == "putilator-app-token-1001"
+    assert json_text(apps_test_text(edit), "token") == "putilator-token-app-1001"
     assert json_text(edited, "callback") == "https://example.com/callback"
     assert json_raw(edited, "users") == "0"
 
@@ -213,9 +213,9 @@ test "an app is registered, listed, edited, updated, regenerated and deleted" {
 
     let regenerated = apps_reply(mut w, apps_test_call("oauth.apps.regenerate-token", 1001, APPS_TEST_NOW))
     assert regenerated.status == 200
-    assert json_text(apps_test_text(regenerated), "access_token") == "putilator-app-token-1001-1"
+    assert json_text(apps_test_text(regenerated), "access_token") == "putilator-token-app-1001-1"
     let after = apps_reply(mut w, apps_test_call("oauth.apps.edit", 1001, APPS_TEST_NOW))
-    assert json_text(apps_test_text(after), "token") == "putilator-app-token-1001-1"
+    assert json_text(apps_test_text(after), "token") == "putilator-token-app-1001-1"
 
     let icon = apps_test_send(mut w, "oauth.apps.icon.set", 1001, APPS_TEST_NOW, [("icon", "new.png")])
     assert icon.status == 200
@@ -515,6 +515,7 @@ test "destroying the account refuses its tokens until a reset" {
         device.query.insert("app_id", "1")
         let waiting = json_text(apps_test_text(auth_reply(mut w, device)), "code")
         let stream = updates_test_started(mut w, "open")
+        let _ = apps_test_account_save(mut w, [("password", "waiting-password"), ("current_password", "putilator-password")])
         w.sharing.links.push(ShareLink { id: 1, file: 1001, made_at: 0 })
         let wrong = apps_test_send(mut w, "account.destroy", 0, APPS_TEST_NOW, [("current_password", "wrong")])
         assert wrong.status == 400 && apps_test_error(wrong) == "INVALID_CURRENT_PASSWORD"
@@ -529,13 +530,14 @@ test "destroying the account refuses its tokens until a reset" {
         assert guest_session(w, "putilator-link-1", APPS_TEST_NOW) is .None
         assert apps_test_login(mut w, "Basic cm9iaW46cHV0aWxhdG9yLXBhc3N3b3Jk").status == 401
 
-        assert auth_session(w, "putilator-app-token-$id").0 == ""
+        assert auth_session(w, "${w.token}-app-$id").0 == ""
         assert updates_drain(mut w, mut stream, APPS_TEST_NOW, 0).close
         let _ = updates_test_open(mut w, "late")
         assert updates_test_send(mut w, "late", "[\"$ACCOUNT_PUSH_TOKEN\"]") == 204
         assert w.updates.sessions[0].is_refused
         assert apps_test_exchange(mut w, id, "putilator-secret-$id", traded, "authorization_code", "").status == 400
         assert !approve(mut w, waiting, APPS_TEST_NOW)
+        assert !account_confirm(mut w, "password_change", APPS_TEST_NOW)
         let reset = apps_test_call("auth.password.reset", 0, APPS_TEST_NOW)
         reset.form.insert("key", AUTH_RESET_KEY.clone())
         reset.form.insert("password", "another-password")
@@ -545,6 +547,53 @@ test "destroying the account refuses its tokens until a reset" {
         assert auth_session(w, w.token).0 == "account"
         assert w.apps.oauth.is_empty()
     }
+}
+
+test "no device signs in to a deleted account" {
+    let w = apps_test_world()
+    w.approve_codes = true
+    for (is_early, status) in [(true, 404u16), (false, 200)] {
+        let device = apps_test_call("auth.code.create", 0, APPS_TEST_NOW)
+        device.query.insert("app_id", "1")
+        w.account.destroyed = !is_early
+        let check = apps_test_call("auth.code.check", 0, APPS_TEST_NOW)
+        check.key = json_text(apps_test_text(auth_reply(mut w, device)), "code")
+        if is_early {
+            assert apps_test_send(mut w, "account.destroy", 0, APPS_TEST_NOW, [("current_password", "putilator-password")]).status == 200
+        }
+        let answer = auth_reply(mut w, check)
+        assert answer.status == status
+        if !is_early { assert json_raw(apps_test_text(answer), "oauth_token") == "null" }
+    }
+}
+
+test "an app looks the same in every reply" {
+    let w = apps_test_world()
+    let id = apps_test_register(mut w, "Same app")
+    let code = apps_test_call("auth.code.create", 0, APPS_TEST_NOW)
+    code.query.insert("app_id", "$id")
+    let link = apps_test_call("auth.code.link", 0, APPS_TEST_NOW)
+    link.form.insert("code", json_text(apps_test_text(auth_reply(mut w, code)), "code"))
+    let linked = json_raw(apps_test_text(auth_reply(mut w, link)), "app")
+    let read = json_raw(apps_test_text(apps_reply(mut w, apps_test_call("oauth.apps.get", id, APPS_TEST_NOW))), "app")
+    assert linked == read
+    assert json_text(read, "callback") == "https://example.com/callback"
+    assert json_text(read, "description") == "A made-up app for tests"
+
+    let _ = auth_reply(mut w, apps_test_call("auth.apps.revoke", id, APPS_TEST_NOW))
+    let list = apps_test_text(apps_reply(mut w, apps_test_call("oauth.apps.list", 0, APPS_TEST_NOW)))
+    assert list.contains("\"users\":0")
+
+    let c = apps_test_call("oauth.authorize", 0, APPS_TEST_NOW)
+    for (name, value) in [("client_id", "2"), ("response_type", "token"), ("client_name", "My phone")] { c.query.insert(name.clone(), value.clone()) }
+    assert apps_reply(mut w, c).status == 302
+    let player = apps_test_text(apps_reply(mut w, apps_test_call("oauth.apps.get", 2, APPS_TEST_NOW)))
+    assert json_text(json_raw(player, "app"), "name") == "Made-up player"
+
+    w.account.username = "sam"
+    assert apps_test_text(auth_reply(mut w, apps_test_call("auth.two-factor.generate", 0, APPS_TEST_NOW))).contains("putilator:sam?")
+    let logout = Call { session: 0, ..apps_test_call("auth.logout", 0, APPS_TEST_NOW) }
+    assert auth_reply(mut w, logout).status == 501
 }
 
 test "a password reset replaces a change that waits" {
@@ -566,6 +615,7 @@ test "the token of an app works until a new one, and a deleted app ends its logi
     let edit = apps_test_text(apps_reply(mut w, apps_test_call("oauth.apps.edit", first, APPS_TEST_NOW)))
     let old = json_text(edit, "token")
     assert auth_session(w, old) == ("account", 0)
+    assert old.starts_with(w.token)
     let new = json_text(apps_test_text(apps_test_send(mut w, "oauth.apps.regenerate-token", first, APPS_TEST_NOW, [])), "access_token")
     assert auth_session(w, old).0 == "" && auth_session(w, new).0 == "account"
 
@@ -583,7 +633,11 @@ test "the token of an app works until a new one, and a deleted app ends its logi
     let grants = apps_test_text(auth_reply(mut w, apps_test_call("auth.apps", 0, APPS_TEST_NOW)))
     assert grants.contains("A made-up app for tests")
 
+    let device = apps_test_call("auth.code.create", 0, APPS_TEST_NOW)
+    device.query.insert("app_id", "$first")
+    let waiting = json_text(apps_test_text(auth_reply(mut w, device)), "code")
     assert apps_test_send(mut w, "oauth.apps.delete", first, APPS_TEST_NOW, []).status == 200
+    assert !approve(mut w, waiting, APPS_TEST_NOW)
     assert auth_session(w, login).0 == "" && auth_session(w, new).0 == ""
     assert w.apps.codes.is_empty()
     assert auth_reply(mut w, apps_test_call("auth.apps.icon", first, APPS_TEST_NOW)).status == 404

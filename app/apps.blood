@@ -210,7 +210,7 @@ priv fn apps_register(mut w: World, c: Call) -> Reply {
         hidden: apps_form_bool(c, "hidden"),
         has_icon: c.form.contains("icon"),
         secret: "putilator-secret-$id",
-        token: "putilator-app-token-$id",
+        token: "${w.token}-app-$id",
     }
     let json = apps_own_json(w, app)
     w.apps.oauth.push(app)
@@ -250,13 +250,14 @@ priv fn apps_delete(mut w: World, c: Call) -> Reply {
         if w.auth.logins[i].app_id == id { w.auth.logins[i].state = .SignedOut }
     }
     w.apps.codes.retain { code => code.app_id != id }
+    w.auth.codes.retain { code => code.app_id != id }
     ok("")
 }
 
 priv fn apps_regenerate_token(mut w: World, c: Call) -> Reply {
     let .Some(at) = apps_own_at(w, c.id) else { return apps_missing() }
     w.apps.oauth[at].token_seq += 1
-    let token = "putilator-app-token-${c.id}-${w.apps.oauth[at].token_seq}"
+    let token = "${w.token}-app-${c.id}-${w.apps.oauth[at].token_seq}"
     w.apps.oauth[at].token = token.clone()
     ok("\"access_token\":${quote(token)}")
 }
@@ -403,6 +404,7 @@ priv fn apps_destroy(mut w: World, c: Call) -> Reply {
     w.account.destroyed = true
     w.apps.codes.clear()
     w.auth.codes.clear()
+    w.account.confirmations.clear()
     // This ends the open streams.
     w.updates.sessions.clear()
     ok("")
