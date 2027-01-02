@@ -64,12 +64,12 @@ priv fn cap_area_organize(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, P
     let _ = cap_ask_get(mut ask, "list where the folder was", cap_list(scratch))?
     let _ = cap_ask_get(mut ask, "details of a moved folder", "/v2/files/${alpha}")?
     let _ = cap_ask_get(mut ask, "breadcrumbs of a moved folder", "${cap_list(alpha)}&breadcrumbs=1")?
-    cap_next_second()
+    cap_next_second(mut ask)?
     let second = cap_ask_create(mut ask, "create a second Gamma", scratch, "Scratch/Gamma")?
     let _ = cap_ask_post(mut ask, "move to a name that exists", move_path, "file_ids=${second}&parent_id=${beta}")?
-    cap_next_second()
+    cap_next_second(mut ask)?
     let _ = cap_ask_create(mut ask, "create a folder with a number", scratch, "Scratch/z10")?
-    cap_next_second()
+    cap_next_second(mut ask)?
     let _ = cap_ask_create(mut ask, "create a folder with less", scratch, "Scratch/z9")?
     let sorts = cap_ask_values(ask, "files.set-sort-by", "sort_by")?
     for sort in sorts {

@@ -1,6 +1,6 @@
 #!/bin/sh
 # Run from the checkout after blood pkg fetch in app/ and tools/compare/ask/. Keep the locks unchanged.
-# A pull request runs the parts units and programs. Without a part it also runs the rest.
+# A pull request runs the parts units and programs side by side. Without a part both run, as in a release.
 set -eu
 part=${1:-all}
 case $part in
@@ -52,6 +52,17 @@ if runs units; then
         "$BLOOD" build archive.main --release --offline --frozen -o "$PUTILATOR_ARCHIVE"
         "$BLOOD" build archive.fixture.main --release --offline --frozen -o "$PUTILATOR_ARCHIVE_FIXTURE"
     )
+    (
+        cd tools/compare
+        "$BLOOD" build compare.main --release --offline --frozen -o "$work/compare"
+        "$work/compare" examples/live.json examples/putilator.json
+    )
+    (
+        cd tools/compare/ask
+        # Nothing here starts the two programs.
+        "$BLOOD" build local.main --release --offline --frozen -o "$work/ask-local"
+        "$BLOOD" build live.main --release --offline --frozen -o "$work/ask-live"
+    )
     node --test npm/pack/verify.mjs
 fi
 if runs programs; then
@@ -75,18 +86,8 @@ if runs programs; then
     npm --prefix npm run check
     npm --prefix npm run build
     npm --prefix npm test
-fi
-if [ "$part" = all ]; then
-    (
-        cd tools/compare
-        "$BLOOD" build compare.main --release --offline --frozen -o "$work/compare"
-        "$work/compare" examples/live.json examples/putilator.json
-    )
     (
         cd tools/compare/ask
         "$BLOOD" test --release --offline --frozen
-        # Nothing here starts the two programs.
-        "$BLOOD" build local.main --release --offline --frozen -o "$work/ask-local"
-        "$BLOOD" build live.main --release --offline --frozen -o "$work/ask-live"
     )
 fi

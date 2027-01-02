@@ -5,8 +5,7 @@ priv const CAP_MISSING_ZIP: u64 = 2_147_483_647
 
 priv fn cap_wait_zip(mut ask: CapAsk, id: u64) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     for attempt in 0..80 {
-        if attempt == 0 { std.sys.Clock.sleep(std.time.millis(2100)) }
-        else { std.sys.Clock.sleep(std.time.millis(500)) }
+        cap_pass(mut ask.side, if attempt == 0 { 2100 } else { 500 })?
         let reply = cap_side_send(mut ask.side, "GET", "/v2/zips/$id", .Account, [], .None)?
         if reply.status == 200 {
             let value = cap_answer_json(reply)?
@@ -19,8 +18,7 @@ priv fn cap_wait_zip(mut ask: CapAsk, id: u64) needs { std.sys.Net, std.sys.Cloc
 
 priv fn cap_wait_links(mut ask: CapAsk, id: u64) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     for attempt in 0..80 {
-        if attempt == 0 { std.sys.Clock.sleep(std.time.millis(2100)) }
-        else { std.sys.Clock.sleep(std.time.millis(500)) }
+        cap_pass(mut ask.side, if attempt == 0 { 2100 } else { 500 })?
         let reply = cap_side_send(mut ask.side, "GET", "/v2/download_links/$id", .Account, [], .None)?
         if reply.status == 200 {
             let value = cap_answer_json(reply)?

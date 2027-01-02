@@ -96,9 +96,7 @@ priv fn cap_ask_scratch(mut ask: CapAsk, question: str) -> u64 needs { std.sys.N
     cap_ask_create(mut ask, question, root, CAP_SCRATCH)?
 }
 
-priv fn cap_next_second() needs { std.sys.Clock } {
-    std.sys.Clock.sleep(std.time.millis(1100))
-}
+priv fn cap_next_second(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock } fails { Failed } { cap_pass(mut ask.side, 1100)? }
 
 priv fn cap_ask_values(ask: CapAsk, operation: str, option: str) -> Vec<str> fails { Failed } {
     for line in ask.operations {
