@@ -179,6 +179,38 @@
           "done": true
         }
       }
+    },
+    {
+      "question": "zip a folder",
+      "method": "POST",
+      "path": "/v2/zips/create",
+      "form": "file_ids=105",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "json": {
+          "status": "OK",
+          "done": true
+        }
+      }
+    },
+    {
+      "question": "links of a folder",
+      "method": "POST",
+      "path": "/v2/download_links/create",
+      "form": "file_ids=105",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "json": {
+          "status": "OK",
+          "done": true
+        }
+      }
     }
   ]
 }

@@ -37,6 +37,9 @@ priv struct CapSide {
     pub own_zips: Vec<u64> = []
     /// The setting before the first change.
     pub old_setting: Option<bool> = .None
+    /// The secret of a putilator that this program started, and the time at which its clock stands.
+    pub control: str = ""
+    pub clock_ns: i64 = 0
     /// Whether this run changed anything outside its folder.
     pub is_outside: bool = false
     /// Every other token and code in a reply. No output has them.
@@ -56,6 +59,21 @@ priv enum CapBody {
 
 priv fn cap_add_str(mut xs: Vec<str>, value: str) {
     if !cap_contains_str(xs, value) { xs.push(value.clone()) }
+}
+
+/// Lets time pass on this side. putilator moves its clock, and only put.io itself needs the wait.
+priv fn cap_pass(mut side: CapSide, millis: i64) needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    if side.control.is_empty() {
+        std.sys.Clock.sleep(std.time.millis(millis))
+        return
+    }
+    if side.clock_ns == 0 { side.clock_ns = std.sys.Clock.wall().ns }
+    side.clock_ns += millis * 1_000_000
+    let now = std.time.format_rfc3339(std.time.Timestamp { ns: side.clock_ns })
+    let headers: Vec<(str, str)> = [("Authorization", "Bearer ${side.control}"), ("Content-Type", "application/json")]
+    let body = std.bytes.of_str("{\"now\":\"$now\"}")
+    let reply = cap_http_request(side.port, "POST", "/_putilator/clock", headers, body.view_of())?
+    if reply.status != 200 { fail Failed { message: "putilator did not move its clock" } }
 }
 
 priv fn cap_http_request(

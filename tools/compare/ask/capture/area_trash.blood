@@ -29,7 +29,7 @@ priv fn cap_area_trash(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutI
     let _ = cap_ask_post(mut ask, "move One away", "/v2/files/delete", ids)?
     let other = cap_ask_create(mut ask, "create another One", scratch, "Scratch/Other")?
     let _ = cap_ask_post(mut ask, "give it the old name", "/v2/files/rename", "file_id=${other}&name=One")?
-    cap_next_second()
+    cap_next_second(mut ask)?
     let _ = cap_ask_post(mut ask, "restore to a taken name", "/v2/trash/restore", ids)?
     cap_wait_for(mut ask, below)?
     let _ = cap_ask_get(mut ask, "list after that restore", cap_list(scratch))?
@@ -54,7 +54,7 @@ priv fn cap_area_trash(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutI
     let three = cap_ask_create(mut ask, "create Three", scratch, "Scratch/Three")?
     let four = cap_ask_create(mut ask, "create Four", scratch, "Scratch/Four")?
     let _ = cap_ask_post(mut ask, "move Three to the trash", "/v2/files/delete", "file_ids=${three}")?
-    cap_next_second()
+    cap_next_second(mut ask)?
     let _ = cap_ask_post(mut ask, "move Four to the trash", "/v2/files/delete", "file_ids=${four}")?
     let more = "/v2/trash/list/continue"
     let page = cap_answer_json(cap_ask_get(mut ask, "first page of the trash", "/v2/trash/list?per_page=1")?)?
