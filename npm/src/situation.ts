@@ -25,6 +25,85 @@ export type OwnFeed = {
   items?: ReadonlyArray<{ title: string; id?: number; failed?: string; file?: number }>;
 };
 
+/** A subscription of a plan of a situation. */
+export type OwnSubscription = {
+  id?: number;
+  need_payment_information_update?: boolean;
+  next_billing_date?: string | null;
+  next_retry_date?: string | null;
+  status?: "ACTIVE" | "CANCELED" | "PAST_DUE" | "TRIALING" | null;
+  update_url?: string | null;
+};
+
+export type OwnPlanType = "onetime" | "subscription";
+
+/** A plan of an account in a situation. */
+export type OwnPlan = {
+  code?: string;
+  group_code?: string;
+  period_days?: number | null;
+  storage_space?: number | null;
+  subscription?: OwnSubscription | null;
+  type?: OwnPlanType | null;
+};
+
+export type OwnLastPayment = {
+  method?: string;
+  provider?: string;
+};
+
+export type OwnPaymentPlan = {
+  name?: string;
+  period_days?: number | null;
+  price?: string | null;
+  type?: OwnPlanType | null;
+};
+
+export type OwnRefund = {
+  amount_actual: string;
+};
+
+/** One payment in the history of a situation. */
+export type OwnPayment = {
+  id?: number;
+  amount: string;
+  amount_actual?: string | null;
+  amount_currency?: string;
+  actual_currency_code?: string | null;
+  coupon_code?: string | null;
+  date?: string | null;
+  invoice?: string | null;
+  plan?: OwnPaymentPlan | null;
+  refunded?: boolean;
+  refunds?: ReadonlyArray<OwnRefund> | null;
+  return_status?: string;
+  type?: string;
+};
+
+/** A member of a family in a situation. */
+export type OwnFamilyMember = {
+  id?: number;
+  name: string;
+  is_owner?: boolean;
+  created_at?: string | null;
+  disk_used?: number | null;
+};
+
+/** An invitation of a family in a situation. */
+export type OwnFamilyInvite = {
+  code: string;
+  created_at?: string | null;
+  user_id?: number | null;
+};
+
+/** A family that an account owns or joins in a situation. */
+export type OwnFamily = {
+  owner?: string | null;
+  plan?: string | null;
+  members?: ReadonlyArray<OwnFamilyMember> | null;
+  invites?: ReadonlyArray<OwnFamilyInvite> | null;
+};
+
 /** What goes wrong. Bytes count from the start of the reply. */
 export type Effect =
   | "hold"
@@ -64,14 +143,26 @@ export type SituationFriend = {
 export type Situation = {
   account?: {
     status?: "active" | "inactive" | "stranger";
-    days_until_files_are_deleted?: number;
     is_eligible_for_friend_invitation?: boolean;
+    days_until_files_are_deleted?: number | null;
+    plan?: OwnPlan | null;
+    expiration_date?: string | null;
+    extend_30?: string | null;
+    extend_365?: string | null;
+    has_pending_payment?: boolean;
+    last_payment?: OwnLastPayment | null;
+    pending_bitpay?: string | null;
+    can_create_sub_account?: boolean;
+    is_sub_account?: boolean;
+    family_owner?: string | null;
   };
   /** They replace the sample files. */
   files?: ReadonlyArray<OwnFile>;
   feeds?: ReadonlyArray<OwnFeed>;
   /** They replace the sample friends and requests. */
   friends?: ReadonlyArray<SituationFriend>;
+  payments?: ReadonlyArray<OwnPayment> | null;
+  family?: OwnFamily | null;
   /** These videos show in lists, but do not play. */
   lost_files?: ReadonlyArray<number>;
   /** Offer two HLS audio tracks with different test tones. */

@@ -70,6 +70,8 @@ pub enum Area {
     Rss
     Apps
     Downloads
+    Billing
+    Family
 }
 
 /// One request that putilator answers.
@@ -106,6 +108,8 @@ pub fn operations() -> Vec<Operation> {
     op_register(mut ops, .Rss, op_area_rss())
     op_register(mut ops, .Apps, op_area_apps())
     op_register(mut ops, .Downloads, op_area_downloads())
+    op_register(mut ops, .Billing, op_area_billing())
+    op_register(mut ops, .Family, op_area_family())
     ops
 }
 
@@ -260,11 +264,11 @@ priv fn op_is_id(path: str, from: u64, to: u64) -> bool {
     true
 }
 
-priv fn op_option(move name: str, move kind: OptionKind) -> OperationOption {
+pub fn op_option(move name: str, move kind: OptionKind) -> OperationOption {
     OperationOption { name, kind }
 }
 
-priv fn op_entry(
+pub fn op_entry(
     move name: str,
     move method: str,
     move path: str,

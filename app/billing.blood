@@ -1,0 +1,388 @@
+namespace putilator
+
+/// Made-up values and limits for the account, not those of put.io.
+priv const BILLING_DAY: i64 = 86_400
+priv const BILLING_CURRENCY: str = "USD"
+
+pub struct BillingSubscription {
+    pub id: u64 = 1
+    pub need_payment_information_update: bool = false
+    pub next_billing_date: Option<str> = .None
+    pub next_retry_date: Option<str> = .None
+    pub status: Option<str> = .Some("ACTIVE")
+    pub update_url: Option<str> = .None
+}
+
+pub struct BillingPlan {
+    pub code: str = "shelf-monthly"
+    pub group_code: str = "shelf"
+    pub period_days: u64 = 30
+    pub storage_space: u64 = 70
+    pub subscription: Option<BillingSubscription> = .Some(BillingSubscription {})
+    pub kind: str = "subscription"
+}
+
+pub struct BillingLastPayment {
+    pub method: str = ""
+    pub provider: str = ""
+}
+
+pub struct BillingRefund {
+    pub amount_actual: str = ""
+}
+
+/// One payment of the account's history.
+pub struct BillingPayment {
+    pub id: u64 = 0
+    pub amount: str = ""
+    pub amount_actual: Option<str> = .None
+    pub amount_currency: str = "USD"
+    pub actual_currency_code: Option<str> = .None
+    pub coupon_code: Option<str> = .None
+    pub date: str = ""
+    pub invoice: Option<str> = .None
+    pub plan_name: str = "Shelf"
+    pub plan_period_days: Option<u64> = .Some(30)
+    pub plan_price: Option<str> = .None
+    pub plan_type: Option<str> = .Some("subscription")
+    pub refunded: bool = false
+    pub refunds: Vec<BillingRefund> = []
+    pub return_status: str = "accepted"
+    pub kind: str = "subscription"
+}
+
+/// What the account has in the payment area. The sample account has no plan.
+pub struct Billing {
+    pub plan: Option<BillingPlan> = .None
+    pub expiration_date: Option<str> = .None
+    pub extend_30: Option<str> = .None
+    pub extend_365: Option<str> = .None
+    pub has_pending_payment: bool = false
+    pub last_payment: Option<BillingLastPayment> = .None
+    pub pending_bitpay: Option<str> = .None
+    /// The oldest first.
+    pub payments: Vec<BillingPayment> = []
+}
+
+priv struct BillingPlanSpec {
+    code: str
+    group: str
+    plan_name: str
+    period_days: u64
+    storage_space: u64
+    price: str
+    daily_price: str
+    path: str
+    kind: str
+}
+
+priv fn billing_plan_specs() -> Vec<BillingPlanSpec> {
+    [
+        BillingPlanSpec {
+            code: "shelf-monthly",
+            group: "shelf",
+            plan_name: "Shelf",
+            period_days: 30,
+            storage_space: 70,
+            price: "15.00",
+            daily_price: "0.50",
+            path: "shelf_monthly",
+            kind: "subscription",
+        },
+        BillingPlanSpec {
+            code: "shelf-yearly",
+            group: "shelf",
+            plan_name: "Shelf",
+            period_days: 365,
+            storage_space: 70,
+            price: "144.00",
+            daily_price: "0.40",
+            path: "shelf_yearly",
+            kind: "subscription",
+        },
+        BillingPlanSpec {
+            code: "shelf-once",
+            group: "shelf",
+            plan_name: "Shelf",
+            period_days: 30,
+            storage_space: 70,
+            price: "18.00",
+            daily_price: "0.60",
+            path: "shelf_once",
+            kind: "onetime",
+        },
+        BillingPlanSpec {
+            code: "attic-monthly",
+            group: "attic",
+            plan_name: "Attic",
+            period_days: 30,
+            storage_space: 300,
+            price: "30.00",
+            daily_price: "1.00",
+            path: "attic_monthly",
+            kind: "subscription",
+        },
+        BillingPlanSpec {
+            code: "attic-yearly",
+            group: "attic",
+            plan_name: "Attic",
+            period_days: 365,
+            storage_space: 300,
+            price: "300.00",
+            daily_price: "0.80",
+            path: "attic_yearly",
+            kind: "subscription",
+        },
+        BillingPlanSpec {
+            code: "attic-once",
+            group: "attic",
+            plan_name: "Attic",
+            period_days: 30,
+            storage_space: 300,
+            price: "36.00",
+            daily_price: "1.20",
+            path: "attic_once",
+            kind: "onetime",
+        },
+    ]
+}
+
+pub fn op_area_billing() -> Vec<Operation> {
+    [
+        op_entry("billing.plans", "GET", "/v2/payment/plans", .Public, .Documented, [], []),
+        op_entry("billing.history", "GET", "/v2/payment/history", .Account, .Documented, [], []),
+        op_entry("billing.options", "GET", "/v2/payment/options", .Public, .Documented, [], []),
+        op_entry("billing.invites", "GET", "/v2/payment/invites", .Account, .Documented, [], []),
+        op_entry(
+            "billing.change-plan", "GET", "/v2/payment/change_plan/{path}", .Account, .Documented,
+            [
+                op_option("coupon_code", .Text),
+                op_option("payment_type", .OneOf(["credit-card", "cryptocurrency"])),
+            ],
+            [],
+        ),
+        op_entry(
+            "billing.invoice", "GET", "/v2/payment/methods/paddle_billing/invoice/{id}", .Account,
+            .Documented,
+            [],
+            [],
+        ),
+    ]
+}
+
+pub fn billing_reply(mut w: World, c: Call) -> Reply {
+    billing_answer(mut w, c) catch { Refusal { reply } => reply }
+}
+
+priv fn billing_answer(mut w: World, c: Call) -> Reply fails { Refusal } {
+    match c.operation {
+        "account.plan" => billing_info_reply(w, c),
+        "billing.plans" => billing_plans_reply(),
+        "billing.history" => billing_history_reply(w),
+        "billing.options" => billing_options_reply(),
+        "billing.invites" => billing_invites_reply(),
+        "billing.change-plan" => billing_change_plan_reply(w, c)?,
+        "billing.invoice" => billing_invoice_reply(w, c)?,
+        _ => unknown("putilator does not know ${c.operation} yet"),
+    }
+}
+
+priv fn billing_opt_text(text: Option<str>) -> str {
+    match text {
+        .Some(value) => quote(value),
+        .None => "null",
+    }
+}
+
+priv fn billing_opt_number(value: Option<u64>) -> str {
+    match value {
+        .Some(number) => "$number",
+        .None => "null",
+    }
+}
+
+// Payment info
+
+pub fn billing_info_reply(w: World, c: Call) -> Reply {
+    let b = w.billing
+    let has_plan = b.plan is .Some(_)
+    let expiration_date = match b.expiration_date {
+        .Some(value) => quote(value),
+        .None => if b.plan is .Some(plan) {
+            quote(time_text(c.now + plan.period_days.to_i64() * BILLING_DAY))
+        } else {
+            "null"
+        },
+    }
+    let extend_30 = billing_opt_text(b.extend_30)
+    let extend_365 = billing_opt_text(b.extend_365)
+    let pending_bitpay = billing_opt_text(b.pending_bitpay)
+    let last_payment = match b.last_payment {
+        .Some(payment) => "{\"method\":${quote(payment.method)},\"provider\":${quote(payment.provider)}}",
+        .None => "null",
+    }
+    let plan = match b.plan {
+        .Some(found) => billing_plan_json(found),
+        .None => "null",
+    }
+    let fields = "\"expiration_date\":$expiration_date,\"extend_30\":$extend_30,\"extend_365\":$extend_365"
+    fields.push(",\"has_pending_payment\":${account_bool(b.has_pending_payment)}")
+    if has_plan {
+        if b.last_payment is .Some(_) { fields.push(",\"last_payment\":$last_payment") }
+    } else {
+        fields.push(",\"last_payment\":$last_payment")
+    }
+    fields.push(",\"pending_bitpay\":$pending_bitpay,\"plan\":$plan")
+    ok(fields)
+}
+
+priv fn billing_plan_json(plan: BillingPlan) -> str {
+    let out = "{\"code\":${quote(plan.code)},\"group_code\":${quote(plan.group_code)},\"period_days\":${plan.period_days}"
+    out.push(",\"storage_space\":${plan.storage_space}")
+    if plan.subscription is .Some(subscription) {
+        out.push(",\"subscription\":${billing_subscription_json(subscription)}")
+    }
+    out.push(",\"type\":${quote(plan.kind)}}")
+    out
+}
+
+priv fn billing_subscription_json(sub: BillingSubscription) -> str {
+    let status = billing_opt_text(sub.status)
+    let next_billing_date = billing_opt_text(sub.next_billing_date)
+    let next_retry_date = billing_opt_text(sub.next_retry_date)
+    let update_url = billing_opt_text(sub.update_url)
+    "{\"id\":${sub.id},\"need_payment_information_update\":${account_bool(sub.need_payment_information_update)},\"next_billing_date\":$next_billing_date,\"next_retry_date\":$next_retry_date,\"status\":$status,\"update_url\":$update_url}"
+}
+
+// Plans
+
+priv fn billing_plans_reply() -> Reply {
+    let groups: Vec<str> = []
+    for group in ["shelf", "attic"] {
+        groups.push(billing_group_json(group))
+    }
+    ok("\"plans\":[${std.text.join(groups, ",")}]")
+}
+
+priv fn billing_group_json(group: str) -> str {
+    let storage: u64 = if group == "attic" { 300 } else { 70 }
+    let invites: u64 = if group == "attic" { 7 } else { 3 }
+    let slots: u64 = if group == "attic" { 13 } else { 7 }
+    let sub_plans: Vec<str> = []
+    for spec in billing_plan_specs() {
+        if spec.group == group { sub_plans.push(billing_sub_plan_json(spec)) }
+    }
+    let common = "\"common_properties\":{\"family_invites\":$invites,\"seed_ratio\":1,\"seed_time\":17,\"storage_space\":$storage,\"torrent_slot\":$slots}"
+    "{$common,\"plan_group_code\":${quote(group)},\"sub_plans\":[${std.text.join(sub_plans, ",")}]}"
+}
+
+priv fn billing_sub_plan_json(spec: BillingPlanSpec) -> str {
+    let daily = quote(spec.daily_price)
+    let price = quote(spec.price)
+    "{\"code\":${quote(spec.code)},\"daily_price\":$daily,\"fastspring_url\":${quote(spec.path)},\"is_trial_subscription\":false,\"period_days\":${spec.period_days},\"price\":$price,\"subscription_trial_period\":null,\"type\":${quote(spec.kind)}}"
+}
+
+priv fn billing_plan_spec_at(path: str) -> Option<BillingPlanSpec> {
+    for spec in billing_plan_specs() {
+        if spec.path == path { return .Some(spec.clone()) }
+    }
+    .None
+}
+
+// History
+
+priv fn billing_history_reply(w: World) -> Reply {
+    let items: Vec<str> = []
+    for payment in w.billing.payments { items.push(billing_payment_json(payment)) }
+    ok("\"payments\":[${std.text.join(items, ",")}]")
+}
+
+priv fn billing_payment_json(payment: BillingPayment) -> str {
+    let out = "{\"amount\":${quote(payment.amount)}"
+    if payment.amount_actual is .Some(value) { out.push(",\"amount_actual\":${quote(value)}") }
+    out.push(",\"amount_currency\":${quote(payment.amount_currency)}")
+    if payment.actual_currency_code is .Some(value) {
+        out.push(",\"actual_currency_code\":${quote(value)}")
+    }
+    out.push(",\"coupon_code\":${billing_opt_text(payment.coupon_code)}")
+    out.push(",\"date\":${quote(payment.date)},\"id\":${payment.id}")
+    out.push(",\"invoice\":${billing_opt_text(payment.invoice)}")
+    let plan = "{\"name\":${quote(payment.plan_name)},\"period_days\":${billing_opt_number(payment.plan_period_days)},\"price\":${billing_opt_text(payment.plan_price)},\"type\":${billing_opt_text(payment.plan_type)}}"
+    out.push(",\"plan\":$plan,\"refunded\":${account_bool(payment.refunded)}")
+    let refunds: Vec<str> = []
+    for refund in payment.refunds { refunds.push("{\"amount_actual\":${quote(refund.amount_actual)}}") }
+    out.push(",\"refunds\":[${std.text.join(refunds, ",")}]")
+    out.push(",\"return_status\":${quote(payment.return_status)},\"type\":${quote(payment.kind)}}")
+    out
+}
+
+// Options and invites
+
+priv fn billing_options_reply() -> Reply {
+    let options = "[{\"discount_percent\":0,\"name\":\"credit-card\",\"suitable_plan_types\":[\"onetime\",\"subscription\"]},{\"discount_percent\":7,\"name\":\"cryptocurrency\",\"suitable_plan_types\":[\"onetime\",\"subscription\"]}]"
+    ok("\"options\":$options")
+}
+
+priv fn billing_invites_reply() -> Reply {
+    ok("\"vouchers\":[]")
+}
+
+// Plan change preview
+
+priv fn billing_change_plan_reply(w: World, c: Call) -> Reply fails { Refusal } {
+    if w.account.is_sub_account {
+        fail Refusal {
+            reply: api_error(403, "PAYMENT_SUB_ACCOUNT_NOT_ALLOWED", "A family member cannot change plans"),
+        }
+    }
+    let coupon = c.query.get_cloned("coupon_code") ?? ""
+    if !coupon.is_empty() {
+        fail Refusal {
+            reply: api_error(404, "PAYMENT_COUPON_CODE_NOT_FOUND", "This coupon code is not known"),
+        }
+    }
+    let .Some(target) = billing_plan_spec_at(c.key) else {
+        fail Refusal { reply: api_error(404, "PAYMENT_PLAN_NOT_FOUND", "This plan is not known") }
+    }
+    let current_plan = w.billing.plan
+    let current_type: Option<str> = .None
+    let provider: Option<str> = .None
+    let is_product_change = false
+    if current_plan is .Some(plan) {
+        current_type = .Some(plan.kind.clone())
+        if plan.subscription is .Some(_) { provider = .Some("Paddle") }
+        if plan.group_code != target.group { is_product_change = true }
+    }
+    let next_date: Option<str> = .None
+    if target.kind == "subscription" {
+        next_date = .Some(time_text(c.now + target.period_days.to_i64() * BILLING_DAY))
+    }
+    let next = billing_opt_text(next_date)
+    let current_plan_json = "{\"plan_type\":${billing_opt_text(current_type)},\"subscription_payment_provider\":${billing_opt_text(provider)}}"
+    let target_plan_json = "{\"hd_avail\":${target.storage_space},\"is_trial_subscription\":false,\"new_code\":${quote(target.code)},\"period_days\":${target.period_days},\"plan_code\":${quote(target.code)},\"plan_name\":${quote(target.plan_name)},\"plan_type\":${quote(target.kind)},\"price\":${quote(target.price)},\"simulated_expiration\":null,\"subscription_trial_period\":null}"
+    let price = quote(target.price)
+    let currency = quote(BILLING_CURRENCY)
+    let fastspring = "{\"charge_amount\":$price,\"currency\":$currency,\"prorated_amount\":null,\"refund_amount\":null}"
+    let paddle = "{\"charge_amount\":$price,\"currency\":$currency,\"next_billing_date\":$next}"
+    let paddle_billing = "{\"next_billing_date\":$next}"
+    let fields = "\"Fastspring\":$fastspring,\"Paddle\":$paddle,\"PaddleBilling\":$paddle_billing"
+    fields.push(",\"amount\":$price,\"charge_amount\":true,\"credit\":null,\"currency\":$currency")
+    fields.push(",\"current_plan\":$current_plan_json,\"is_product_change\":${account_bool(is_product_change)}")
+    fields.push(",\"new_remaining_days\":null,\"prorated\":$price,\"target_plan\":$target_plan_json")
+    ok(fields)
+}
+
+// Invoice link
+
+priv fn billing_invoice_reply(w: World, c: Call) -> Reply fails { Refusal } {
+    let found = false
+    for payment in w.billing.payments {
+        if payment.id == c.id { found = true }
+    }
+    if !found {
+        fail Refusal {
+            reply: api_error(404, "PADDLE_BILLING_PAYMENT_NOT_FOUND", "This payment is not known"),
+        }
+    }
+    ok("\"url\":${quote("https://example.com/invoice/${c.id}")}")
+}

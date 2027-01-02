@@ -1,0 +1,445 @@
+namespace putilator
+
+/// 2030-01-01T12:00:00Z
+priv const BILLING_TEST_NOON: i64 = 1_893_499_200
+
+priv fn billing_test_world() -> World {
+    World { files: sample_files() }
+}
+
+priv fn billing_test_call(operation: str) -> Call {
+    Call {
+        operation: operation.clone(),
+        base: "http://putilator",
+        scope: "account",
+        now: BILLING_TEST_NOON,
+    }
+}
+
+priv fn billing_test_text(r: Reply) -> str { r.body.to_str() ?? "not UTF-8" }
+
+priv fn billing_test_error(r: Reply) -> str { json_text(billing_test_text(r), "error_type") }
+
+priv fn billing_test_send(mut w: World, operation: str) -> Reply {
+    billing_reply(mut w, billing_test_call(operation))
+}
+
+priv fn billing_test_dispatch(mut w: World, method: str, path: str, token: str) -> Reply {
+    let ops = operations()
+    let .Some(at) = resolve(ops, method, path) else { assert false; return Reply {} }
+    let c = Call { method: method.clone(), path: path.clone(), now: BILLING_TEST_NOON }
+    bind_path(mut c, ops[at])
+    c.token = token.clone()
+    let upload = UploadRequest {}
+    dispatch(mut w, mut c, ops[at], mut upload)
+}
+
+priv fn billing_test_situation(raw: str) -> World {
+    let w = billing_test_world()
+    assert apply_situation(mut w, raw) == ""
+    w
+}
+
+priv fn billing_test_plan(raw: str) -> str {
+    let w = billing_test_situation(raw)
+    let info = billing_test_text(account_reply(mut w, billing_test_call("account.plan")))
+    json_raw(info, "plan")
+}
+
+test "the sample account has no plan and keeps the compared answer" {
+    let w = billing_test_world()
+    let r = account_reply(mut w, billing_test_call("account.plan"))
+    assert r.status == 200
+    assert billing_test_text(r) == "{\"status\":\"OK\",\"expiration_date\":null,\"extend_30\":null,\"extend_365\":null,\"has_pending_payment\":false,\"last_payment\":null,\"pending_bitpay\":null,\"plan\":null}"
+}
+
+test "a situation gives a plan in active, cancelled and expired forms" {
+    let active = billing_test_plan(r#"{"account":{"plan":{"type":"subscription"}}}"#)
+    assert json_text(active, "code") == "shelf-monthly"
+    assert json_text(active, "group_code") == "shelf"
+    assert json_raw(active, "storage_space") == "70"
+    assert json_raw(active, "period_days") == "30"
+    assert json_text(active, "type") == "subscription"
+    let sub = json_raw(active, "subscription")
+    assert json_raw(sub, "id") == "1"
+    assert json_text(sub, "status") == "ACTIVE"
+
+    let cancelled = billing_test_plan(r#"{"account":{"plan":{"subscription":{"status":"CANCELED"}}}}"#)
+    assert json_text(json_raw(cancelled, "subscription"), "status") == "CANCELED"
+
+    let w = billing_test_situation(r#"{"account":{"plan":{"type":"onetime"},"expiration_date":"2026-01-01"}}"#)
+    let info = billing_test_text(account_reply(mut w, billing_test_call("account.plan")))
+    assert json_text(info, "expiration_date") == "2026-01-01T00:00:00"
+    let expired = json_raw(info, "plan")
+    assert json_text(expired, "code") == "shelf-once"
+    assert json_text(expired, "type") == "onetime"
+    assert json_raw(expired, "subscription") == ""
+}
+
+test "payment info answers every plan field from the situation" {
+    let raw = r#"{
+        "account": {
+            "plan": {
+                "code": "attic-yearly",
+                "group_code": "attic",
+                "period_days": 365,
+                "storage_space": 500,
+                "type": "subscription",
+                "subscription": {
+                    "id": 7,
+                    "need_payment_information_update": true,
+                    "next_billing_date": "2027-02-01",
+                    "next_retry_date": "2027-01-10",
+                    "status": "PAST_DUE",
+                    "update_url": "https://example.com/update"
+                }
+            },
+            "expiration_date": "2027-03-01",
+            "extend_30": "shelf_once",
+            "extend_365": "shelf_yearly",
+            "has_pending_payment": true,
+            "last_payment": {"method": "card", "provider": "Paddle"},
+            "pending_bitpay": "bitpay-1"
+        }
+    }"#
+    let w = billing_test_situation(raw)
+    let info = billing_test_text(account_reply(mut w, billing_test_call("account.plan")))
+    assert json_text(info, "expiration_date") == "2027-03-01T00:00:00"
+    assert json_text(info, "extend_30") == "shelf_once"
+    assert json_text(info, "extend_365") == "shelf_yearly"
+    assert json_raw(info, "has_pending_payment") == "true"
+    assert json_text(json_raw(info, "last_payment"), "provider") == "Paddle"
+    assert json_text(info, "pending_bitpay") == "bitpay-1"
+    let plan = json_raw(info, "plan")
+    assert json_text(plan, "code") == "attic-yearly"
+    assert json_text(plan, "group_code") == "attic"
+    assert json_raw(plan, "period_days") == "365"
+    assert json_raw(plan, "storage_space") == "500"
+    let sub = json_raw(plan, "subscription")
+    assert json_raw(sub, "id") == "7"
+    assert json_raw(sub, "need_payment_information_update") == "true"
+    assert json_text(sub, "next_billing_date") == "2027-02-01T00:00:00"
+    assert json_text(sub, "next_retry_date") == "2027-01-10T00:00:00"
+    assert json_text(sub, "status") == "PAST_DUE"
+    assert json_text(sub, "update_url") == "https://example.com/update"
+}
+
+test "a plan gets a default expiration date and leaves out a missing last payment" {
+    let w = billing_test_situation(r#"{"account":{"plan":{"type":"subscription"}}}"#)
+    let info = billing_test_text(account_reply(mut w, billing_test_call("account.plan")))
+    assert json_text(info, "expiration_date") == time_text(BILLING_TEST_NOON + 30 * 86400)
+    assert !info.contains("\"last_payment\"")
+    let weekly = billing_test_situation(r#"{"account":{"plan":{"type":"onetime","period_days":7}}}"#)
+    let seven = billing_test_text(account_reply(mut weekly, billing_test_call("account.plan")))
+    assert json_text(seven, "expiration_date") == time_text(BILLING_TEST_NOON + 7 * 86400)
+    let with_payment = billing_test_situation(
+        r#"{"account":{"plan":{"type":"subscription"},"last_payment":{"method":"card","provider":"Paddle"}}}"#,
+    )
+    let paid = billing_test_text(account_reply(mut with_payment, billing_test_call("account.plan")))
+    assert json_text(json_raw(paid, "last_payment"), "method") == "card"
+}
+
+test "the plans are made-up groups with every field that a client reads" {
+    let w = billing_test_world()
+    let r = billing_test_send(mut w, "billing.plans")
+    assert r.status == 200
+    let text = billing_test_text(r)
+    assert text.starts_with("{\"status\":\"OK\",\"plans\":[")
+    let body = std.json.Value.parse(text) ?? std.json.Value.Null
+    let .Some(plans) = body.get_view("plans") else { assert false; return }
+    assert plans.len() == 2
+    let .Some(first_item) = plans.at_view(0) else { assert false; return }
+    let first = std.json.encode(first_item)
+    assert json_text(first, "plan_group_code") == "shelf"
+    let common = json_raw(first, "common_properties")
+    assert json_raw(common, "family_invites") == "3"
+    assert json_raw(common, "seed_ratio") == "1"
+    assert json_raw(common, "seed_time") == "17"
+    assert json_raw(common, "storage_space") == "70"
+    assert json_raw(common, "torrent_slot") == "7"
+    let .Some(subs) = first_item.get_view("sub_plans") else { assert false; return }
+    assert subs.len() == 3
+    let .Some(monthly_item) = subs.at_view(0) else { assert false; return }
+    let monthly = std.json.encode(monthly_item)
+    assert json_text(monthly, "code") == "shelf-monthly"
+    assert json_text(monthly, "daily_price") == "0.50"
+    assert json_text(monthly, "fastspring_url") == "shelf_monthly"
+    assert json_raw(monthly, "is_trial_subscription") == "false"
+    assert json_raw(monthly, "period_days") == "30"
+    assert json_text(monthly, "price") == "15.00"
+    assert json_raw(monthly, "subscription_trial_period") == "null"
+    assert json_text(monthly, "type") == "subscription"
+    let .Some(second_item) = plans.at_view(1) else { assert false; return }
+    let second = std.json.encode(second_item)
+    assert json_text(second, "plan_group_code") == "attic"
+    let second_common = json_raw(second, "common_properties")
+    assert json_raw(second_common, "family_invites") == "7"
+    assert json_raw(second_common, "storage_space") == "300"
+    assert json_raw(second_common, "torrent_slot") == "13"
+}
+
+test "payment history answers situation entries with defaults and explicit fields" {
+    let raw = r#"{"payments":[
+        {"amount":"15.00","date":"2027-01-02","plan":{"name":"Shelf"}},
+        {"id":7,"amount":"30.00","amount_actual":"28.00","amount_currency":"EUR",
+         "actual_currency_code":"USD","coupon_code":"MADEUP","date":"2027-01-03",
+         "invoice":"https://example.com/i/7","plan":{"name":"Attic","period_days":365,"price":"300.00","type":"subscription"},
+         "refunded":true,"refunds":[{"amount_actual":"2.00"}],"return_status":"refunded",
+         "type":"PaddleBilling"}
+    ]}"#
+    let w = billing_test_situation(raw)
+    let r = billing_test_send(mut w, "billing.history")
+    assert r.status == 200
+    let text = billing_test_text(r)
+    assert text.starts_with("{\"status\":\"OK\",\"payments\":[")
+    let body = std.json.Value.parse(text) ?? std.json.Value.Null
+    let .Some(payments) = body.get_view("payments") else { assert false; return }
+    assert payments.len() == 2
+    let .Some(first_item) = payments.at_view(0) else { assert false; return }
+    let first = std.json.encode(first_item)
+    assert json_raw(first, "id") == "1"
+    assert json_text(first, "amount") == "15.00"
+    assert json_text(first, "amount_currency") == "USD"
+    assert json_raw(first, "coupon_code") == "null"
+    assert json_text(first, "date") == "2027-01-02T00:00:00"
+    assert json_raw(first, "invoice") == "null"
+    assert json_raw(first, "refunded") == "false"
+    assert json_raw(first, "refunds") == "[]"
+    assert json_text(first, "return_status") == "accepted"
+    assert json_text(first, "type") == "subscription"
+    let plan = json_raw(first, "plan")
+    assert json_text(plan, "name") == "Shelf"
+    assert json_raw(plan, "period_days") == "30"
+    assert json_text(plan, "price") == "15.00"
+    assert json_text(plan, "type") == "subscription"
+
+    let .Some(second_item) = payments.at_view(1) else { assert false; return }
+    let second = std.json.encode(second_item)
+    assert json_raw(second, "id") == "7"
+    assert json_text(second, "amount_actual") == "28.00"
+    assert json_text(second, "actual_currency_code") == "USD"
+    assert json_text(second, "coupon_code") == "MADEUP"
+    assert json_text(second, "invoice") == "https://example.com/i/7"
+    assert json_raw(second, "refunded") == "true"
+    assert json_text(second, "return_status") == "refunded"
+    assert json_text(second, "type") == "PaddleBilling"
+    let second_plan = json_raw(second, "plan")
+    assert json_text(second_plan, "name") == "Attic"
+    assert json_raw(second_plan, "period_days") == "365"
+    let .Some(refunds) = second_item.get_view("refunds") else { assert false; return }
+    assert std.json.encode(refunds).contains("\"amount_actual\":\"2.00\"")
+
+    let third = billing_test_situation(r#"{"payments":[{"amount":"10.00"},{"amount":"20.00"}]}"#)
+    let listed = billing_test_text(billing_test_send(mut third, "billing.history"))
+    let parsed = std.json.Value.parse(listed) ?? std.json.Value.Null
+    let .Some(again) = parsed.get_view("payments") else { assert false; return }
+    assert again.len() == 2
+    let .Some(again_first) = again.at_view(0) else { assert false; return }
+    let .Some(again_second) = again.at_view(1) else { assert false; return }
+    assert json_raw(std.json.encode(again_first), "id") == "1"
+    assert json_raw(std.json.encode(again_second), "id") == "2"
+    assert json_text(std.json.encode(again_first), "date") == SITUATION_DATE
+}
+
+test "plans and history are only for the account, options need no token and invites are empty" {
+    let ops = operations()
+    let .Some(options_at) = resolve(ops, "GET", "/v2/payment/options") else { assert false; return }
+    assert ops[options_at].access == .Public
+    assert ops[options_at].evidence == .Documented
+    let .Some(plans_at) = resolve(ops, "GET", "/v2/payment/plans") else { assert false; return }
+    assert ops[plans_at].access == .Public
+    assert ops[plans_at].evidence == .Documented
+
+    let w = billing_test_world()
+    let options = billing_test_send(mut w, "billing.options")
+    assert options.status == 200
+    let text = billing_test_text(options)
+    assert text.contains("\"options\":[{\"discount_percent\":0,\"name\":\"credit-card\",\"suitable_plan_types\":[\"onetime\",\"subscription\"]}")
+    assert text.contains("{\"discount_percent\":7,\"name\":\"cryptocurrency\",\"suitable_plan_types\":[\"onetime\",\"subscription\"]}")
+    assert billing_test_text(billing_test_send(mut w, "billing.invites")) == "{\"status\":\"OK\",\"vouchers\":[]}"
+}
+
+test "change plan preview answers a known made-up plan and refuses unknown ones" {
+    let raw = r#"{"account":{"plan":{"code":"shelf-monthly","group_code":"shelf","type":"subscription"}}}"#
+    let w = billing_test_situation(raw)
+    let c = billing_test_call("billing.change-plan")
+    c.key = "attic_monthly"
+    let r = billing_reply(mut w, c)
+    assert r.status == 200
+    let text = billing_test_text(r)
+    assert text.starts_with("{\"status\":\"OK\",")
+    assert json_text(text, "currency") == "USD"
+    assert json_text(text, "amount") == "30.00"
+    assert json_raw(text, "charge_amount") == "true"
+    assert json_raw(text, "credit") == "null"
+    assert json_raw(text, "is_product_change") == "true"
+    assert json_raw(text, "new_remaining_days") == "null"
+    assert json_text(text, "prorated") == "30.00"
+    let current = json_raw(text, "current_plan")
+    assert json_text(current, "plan_type") == "subscription"
+    assert json_text(current, "subscription_payment_provider") == "Paddle"
+    let target = json_raw(text, "target_plan")
+    assert json_raw(target, "hd_avail") == "300"
+    assert json_raw(target, "is_trial_subscription") == "false"
+    assert json_text(target, "new_code") == "attic-monthly"
+    assert json_raw(target, "period_days") == "30"
+    assert json_text(target, "plan_code") == "attic-monthly"
+    assert json_text(target, "plan_name") == "Attic"
+    assert json_text(target, "plan_type") == "subscription"
+    assert json_text(target, "price") == "30.00"
+    assert json_raw(target, "simulated_expiration") == "null"
+    assert json_text(json_raw(text, "Fastspring"), "charge_amount") == "30.00"
+    let next_date = time_text(BILLING_TEST_NOON + 30 * 86400)
+    assert json_text(json_raw(text, "Paddle"), "next_billing_date") == next_date
+    assert json_text(json_raw(text, "PaddleBilling"), "next_billing_date") == next_date
+
+    let plain = billing_test_world()
+    let c2 = billing_test_call("billing.change-plan")
+    c2.key = "shelf_once"
+    let second = billing_reply(mut plain, c2)
+    assert second.status == 200
+    let second_text = billing_test_text(second)
+    let second_current = json_raw(second_text, "current_plan")
+    assert json_raw(second_current, "plan_type") == "null"
+    assert json_raw(second_current, "subscription_payment_provider") == "null"
+    assert json_raw(second_text, "is_product_change") == "false"
+    assert json_raw(json_raw(second_text, "Paddle"), "next_billing_date") == "null"
+    assert json_raw(json_raw(second_text, "PaddleBilling"), "next_billing_date") == "null"
+
+    let same = billing_test_call("billing.change-plan")
+    same.key = "shelf_yearly"
+    let within = billing_reply(mut w, same)
+    assert within.status == 200
+    let within_text = billing_test_text(within)
+    assert json_raw(within_text, "is_product_change") == "false"
+    assert json_raw(within_text, "new_remaining_days") == "null"
+
+    let missing = billing_test_call("billing.change-plan")
+    missing.key = "nothing"
+    let refused = billing_reply(mut w, missing)
+    assert refused.status == 404 && billing_test_error(refused) == "PAYMENT_PLAN_NOT_FOUND"
+    let coupon = billing_test_call("billing.change-plan")
+    coupon.key = "shelf_once"
+    coupon.query.insert("coupon_code", "SAVE")
+    let no_coupon = billing_reply(mut w, coupon)
+    assert no_coupon.status == 404 && billing_test_error(no_coupon) == "PAYMENT_COUPON_CODE_NOT_FOUND"
+}
+
+test "the invoice answer is only a link for a payment of the history" {
+    let w = billing_test_situation(r#"{"payments":[{"id":7,"amount":"10.00","type":"PaddleBilling"}]}"#)
+    let c = billing_test_call("billing.invoice")
+    c.id = 7
+    let r = billing_reply(mut w, c)
+    assert r.status == 200
+    assert billing_test_text(r) == "{\"status\":\"OK\",\"url\":\"https://example.com/invoice/7\"}"
+    let missing = billing_test_call("billing.invoice")
+    missing.id = 8
+    let refused = billing_reply(mut w, missing)
+    assert refused.status == 404 && billing_test_error(refused) == "PADDLE_BILLING_PAYMENT_NOT_FOUND"
+}
+
+test "checkout, plan changes, vouchers and providers stay unknown requests" {
+    let ops = operations()
+    for pair in [
+        ("POST", "/v2/payment/change_plan/shelf_monthly"),
+        ("GET", "/v2/payment/redeem_voucher/WALK"),
+        ("POST", "/v2/payment/redeem_voucher/WALK"),
+        ("POST", "/v2/payment/stop_subscription"),
+        ("POST", "/v2/payment/paddle_waiting_payment"),
+        ("POST", "/v2/payment/methods/opennode/charge"),
+        ("GET", "/v2/payment/methods/paddle_billing/update_payment_method/1"),
+        ("POST", "/v2/payment/report"),
+        ("POST", "/v2/payment/methods/nano/request"),
+        ("GET", "/v2/payment/fs-confirm/ref"),
+    ] {
+        assert resolve(ops, pair.0, pair.1) is .None
+    }
+    assert resolve(ops, "GET", "/v2/payment/plans") is .Some(_)
+    assert resolve(ops, "GET", "/v2/payment/change_plan/shelf_monthly") is .Some(_)
+}
+
+test "a situation refuses wrong billing fields with a clear message" {
+    let cases: Vec<(str, str)> = [
+        (r#"{"account":{"plan":{"type":"weekly"}}}"#, "unknown plan type `weekly`"),
+        (r#"{"account":{"plan":{"extra":1}}}"#, "unknown field `extra`"),
+        (r#"{"account":{"plan":{"period_days":0}}}"#, "is at least 1"),
+        (r#"{"account":{"plan":{"subscription":{"status":"DONE"}}}}"#, "unknown subscription status `DONE`"),
+        (r#"{"account":{"plan":{"subscription":{"id":0}}}}"#, "a whole number from 1"),
+        (r#"{"account":{"plan":{"subscription":{"id":4503599627370497}}}}"#, "is at most"),
+        (r#"{"payments":[{"id":4503599627370497,"amount":"10.00"}]}"#, "is at most"),
+        (r#"{"account":{"expiration_date":"today"}}"#, "expiration_date has a wrong date: today"),
+        (r#"{"account":{"last_payment":{"bank":"x"}}}"#, "unknown field `bank`"),
+        (r#"{"payments":[{"date":"2027-01-01"}]}"#, "missing field `amount`"),
+        (r#"{"payments":[{"id":1,"amount":"10.00"},{"id":1,"amount":"20.00"}]}"#, "two payments have the ID 1"),
+        (r#"{"payments":[{"amount":"10.00","plan":{"type":"weekly"}}]}"#, "unknown plan type `weekly`"),
+        (r#"{"payments":[{"amount":"10.00","refunds":[{}]}]}"#, "missing field `amount_actual`"),
+        (r#"{"payments":[{"amount":"10.00","extra":1}]}"#, "unknown field `extra`"),
+    ]
+    for one in cases {
+        let w = billing_test_world()
+        let error = apply_situation(mut w, one.0)
+        assert !error.is_empty() && error.contains(one.1)
+    }
+}
+
+test "a family member cannot preview a plan change" {
+    let w = billing_test_situation(r#"{"account":{"is_sub_account":true,"family_owner":"kim"}}"#)
+    let c = billing_test_call("billing.change-plan")
+    c.key = "shelf_monthly"
+    let refused = billing_reply(mut w, c)
+    assert refused.status == 403 && billing_test_error(refused) == "PAYMENT_SUB_ACCOUNT_NOT_ALLOWED"
+}
+
+test "the billing area answers through dispatch and plans need no token" {
+    let w = billing_test_world()
+    let r = billing_test_dispatch(mut w, "GET", "/v2/payment/plans", "")
+    assert r.status == 200 && billing_test_text(r).contains("\"plan_group_code\":\"shelf\"")
+}
+
+test "billing options match the SDK choices" {
+    let ops = operations()
+    let .Some(history_at) = resolve(ops, "GET", "/v2/payment/history") else { assert false; return }
+    assert ops[history_at].query.is_empty()
+    let .Some(change_at) = resolve(ops, "GET", "/v2/payment/change_plan/shelf_monthly") else {
+        assert false
+        return
+    }
+    let found = false
+    for option in ops[change_at].query {
+        if option.name == "payment_type" {
+            match option.kind {
+                .OneOf(values) => assert values == ["credit-card", "cryptocurrency"],
+                _ => assert false,
+            }
+            found = true
+        }
+        assert option.name != "unreported_only"
+    }
+    assert found && ops[change_at].query.len() == 2
+}
+
+test "a payment with its own ID after a made-up one keeps both" {
+    let w = billing_test_situation(r#"{"payments":[{"amount":"20.00"},{"id":1,"amount":"10.00"}]}"#)
+    let listed = billing_test_text(billing_test_send(mut w, "billing.history"))
+    let parsed = std.json.Value.parse(listed) ?? std.json.Value.Null
+    let .Some(payments) = parsed.get_view("payments") else { assert false; return }
+    let .Some(first) = payments.at_view(0) else { assert false; return }
+    let .Some(second) = payments.at_view(1) else { assert false; return }
+    assert json_raw(std.json.encode(first), "id") == "2"
+    assert json_raw(std.json.encode(second), "id") == "1"
+}
+
+test "a reset restores the plan and history of its situation" {
+    provide { std.sys.Random.Fixed } {
+        let w = billing_test_world()
+        let options = r#"{"situation":{"account":{"plan":{"code":"shelf-monthly"}},"payments":[{"id":3,"amount":"15.00"}]}}"#
+        assert setup_world(mut w, options, 1) == ""
+        assert w.billing.plan is .Some(_)
+        assert w.billing.payments.len() == 1
+        w.billing.plan = .None
+        w.billing.payments.clear()
+        assert control(mut w, "POST", "reset", "", BILLING_TEST_NOON).status == 200
+        assert w.billing.plan is .Some(_)
+        assert w.billing.payments.len() == 1 && w.billing.payments[0].id == 3
+    }
+}
