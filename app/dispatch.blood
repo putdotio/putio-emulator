@@ -29,6 +29,7 @@ priv fn dispatch(mut w: World, mut c: Call, op: Operation, mut upload: UploadReq
     settle_transfers(mut w, c.now, c.micros)
     settle_conversions(mut w, c.now, c.micros)
     settle_clones(mut w, c.now, c.micros)
+    settle_downloads(mut w, c.now, c.micros)
     let r = match op.area {
         .Account => account_reply(mut w, c),
         .Auth => auth_reply(mut w, c),
@@ -40,6 +41,7 @@ priv fn dispatch(mut w: World, mut c: Call, op: Operation, mut upload: UploadReq
         .Sharing => sharing_reply(mut w, c),
         .Rss => rss_reply(mut w, c),
         .Apps => apps_reply(mut w, c),
+        .Downloads => downloads_reply(mut w, c),
         .Uploads => upload_end(mut w, mut upload, mut c),
     }
     if r.status == 200 && r.ranged {

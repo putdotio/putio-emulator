@@ -36,9 +36,9 @@ pub fn files_ids(c: Call, field: str) -> Vec<u64> fails { Refusal } {
 }
 
 /// Files by their IDs, or everything that a cursor lists except some.
-pub fn files_selected(w: World, c: Call) -> Vec<u64> fails { Refusal } {
+pub fn files_selected(w: World, c: Call, field: str) -> Vec<u64> fails { Refusal } {
     let cursor = c.form.get("cursor") ?? ""
-    if cursor.is_empty() { return files_ids(c, "file_ids")? }
+    if cursor.is_empty() { return files_ids(c, field)? }
     let .Some(listed) = listing_ids(w, cursor) else {
         fail Refusal { reply: not_understood(400, "BadRequest") }
     }
@@ -139,7 +139,7 @@ priv fn organize_move(mut w: World, c: Call) -> Reply fails { Refusal } {
     let target = organize_number(c, "parent_id")?
     let _ = files_folder_at(w.files, target)?
     let errors: Vec<str> = []
-    for id in files_selected(w, c)? {
+    for id in files_selected(w, c, "file_ids")? {
         let found = file_index(w.files, id)
         if organize_move_problem(w.files, id, target) is .Some(problem) {
             let name = if found is .Some(at) { quote(w.files.items[at].name) } else { "null" }
@@ -153,7 +153,7 @@ priv fn organize_move(mut w: World, c: Call) -> Reply fails { Refusal } {
 
 priv fn organize_delete(mut w: World, c: Call) -> Reply fails { Refusal } {
     let cursor = c.form.get("cursor") ?? ""
-    let ids = files_selected(w, c)?
+    let ids = files_selected(w, c, "file_ids")?
     ids.sort()
     let chosen: Vec<u64> = []
     for id in ids {
@@ -207,7 +207,7 @@ priv fn organize_watch_status(mut w: World, c: Call) -> Reply fails { Refusal } 
     // In a form every text turns it on, also `0` and `false`.
     let sent = json_raw(c.json, "watched")
     let watched = if sent.is_empty() { !text.is_empty() } else { sent == "true" }
-    for id in files_selected(w, c)? {
+    for id in files_selected(w, c, "file_ids")? {
         let .Some(at) = file_index(w.files, id) else { continue }
         if w.files.items[at].kind != "VIDEO" { continue }
         if !watched {

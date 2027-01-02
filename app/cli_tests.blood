@@ -296,8 +296,8 @@ test "a reader that left is no failure, and a full disk is one" {
 test "shows a request with what went wrong" {
     assert cli_test_line(r#"{"status":200,"method":"GET","operation":"files.list","path":"/v2/files/list","file":0,"unknown":false,"fault":null}"#)?
         == "200 GET  files.list 0\n"
-    assert cli_test_line(r#"{"status":501,"method":"GET","operation":null,"path":"/v2/zips/list","unknown":true,"unknown_options":[],"fault":null}"#)?
-        == "501 GET  /v2/zips/list  <- putilator does not know this request\n"
+    assert cli_test_line(r#"{"status":501,"method":"GET","operation":null,"path":"/v2/putilator-unknown","unknown":true,"unknown_options":[],"fault":null}"#)?
+        == "501 GET  /v2/putilator-unknown  <- putilator does not know this request\n"
     assert cli_test_line(r#"{"status":200,"method":"GET","operation":"files.list","unknown":true,"unknown_options":["a","b"]}"#)?
         == "200 GET  files.list  <- putilator ignored a, b\n"
     assert cli_test_line(r#"{"status":501,"method":"PUT","operation":"config.set","unknown":true,"unknown_options":[]}"#)?

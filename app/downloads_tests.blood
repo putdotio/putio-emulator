@@ -1,0 +1,748 @@
+namespace putilator
+
+/// 2030-01-01T12:00:00Z
+priv const DL_NOON: i64 = 1_893_499_200
+
+priv fn dl_world() -> World {
+    let w = World {}
+    w.files = sample_files()
+    w
+}
+
+priv fn dl_call(operation: str, id: u64, now: i64) -> Call {
+    Call {
+        operation: operation.clone(),
+        id,
+        base: "http://putilator",
+        token: "putilator-token",
+        scope: "account",
+        session: 1,
+        now,
+    }
+}
+
+priv fn dl_text(r: Reply) -> str { std.text.from_utf8_lossy(r.body) }
+
+priv fn dl_error(r: Reply) -> str { json_text(dl_text(r), "error_type") }
+
+priv fn dl_send(mut w: World, operation: str, id: u64, now: i64, fields: Vec<(str, str)>) -> Reply {
+    let c = dl_call(operation, id, now)
+    for pair in fields { c.form.insert(pair.0.clone(), pair.1.clone()) }
+    settle_downloads(mut w, now)
+    downloads_reply(mut w, c)
+}
+
+priv fn dl_query(mut w: World, operation: str, id: u64, now: i64, query: Vec<(str, str)>) -> Reply {
+    let c = dl_call(operation, id, now)
+    for pair in query { c.query.insert(pair.0.clone(), pair.1.clone()) }
+    settle_downloads(mut w, now)
+    downloads_reply(mut w, c)
+}
+
+priv fn dl_zip_create(mut w: World, now: i64, ids: str) -> u64 {
+    let fields: Vec<(str, str)> = [("file_ids", ids.clone())]
+    let r = dl_send(mut w, "zips.create", 0, now, fields)
+    assert r.status == 200
+    std.num.parse_u64(json_raw(dl_text(r), "zip_id")) ?? 0
+}
+
+priv fn dl_zip_get(mut w: World, id: u64, now: i64) -> Reply {
+    dl_send(mut w, "zips.get", id, now, [])
+}
+
+priv fn dl_links_create(mut w: World, now: i64, ids: str) -> u64 {
+    let fields: Vec<(str, str)> = [("file_ids", ids.clone())]
+    let r = dl_send(mut w, "download-links.create", 0, now, fields)
+    assert r.status == 200
+    std.num.parse_u64(json_raw(dl_text(r), "id")) ?? 0
+}
+
+priv fn dl_links_get(mut w: World, id: u64, now: i64) -> Reply {
+    dl_send(mut w, "download-links.get", id, now, [])
+}
+
+/// Opens an address as a client with a token does.
+priv fn dl_open_key(mut w: World, area: Area, operation: str, id: u64, key: str, token: str, now: i64) -> Reply {
+    let op = Operation {
+        area,
+        name: operation.clone(),
+        method: "GET",
+        path: "/address/{id}",
+        access: .Media,
+        evidence: .Assumed,
+        query: [],
+        form: [],
+    }
+    let c = Call {
+        operation: operation.clone(),
+        method: "GET",
+        id,
+        key: key.clone(),
+        base: "http://putilator",
+        token: token.clone(),
+        now,
+    }
+    let upload = UploadRequest {}
+    dispatch(mut w, mut c, op, mut upload)
+}
+
+priv fn dl_open(mut w: World, area: Area, operation: str, id: u64, token: str, now: i64) -> Reply {
+    dl_open_key(mut w, area, operation, id, "", token, now)
+}
+
+priv fn dl_feed(mut w: World, id: u64, type: str, token: str, now: i64) -> Reply {
+    dl_open_key(mut w, .Downloads, "podcast.feed", id, "${type}.xml", token, now)
+}
+
+priv fn dl_add_archive(mut w: World, name: str, parent: u64, now: i64) -> u64 {
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("made-up archive bytes")
+    let file = uploaded_file(name, parent, now, move bytes)
+    add_file(mut w.files, move file)
+}
+
+priv struct DlZipPart {
+    name: str = ""
+    method: u64 = 0
+    crc: u64 = 0
+    size: u64 = 0
+    data: std.bytes.Bytes = std.bytes.Bytes.new()
+    flags: u64 = 0
+    local_flags: u64 = 0
+    offset: u64 = 0
+}
+
+priv fn dl_le16(b: std.bytes.Bytes, at: u64) -> u64 {
+    b.byte(at).to_u64() + b.byte(at + 1).to_u64() * 256
+}
+
+priv fn dl_le32(b: std.bytes.Bytes, at: u64) -> u64 {
+    b.byte(at).to_u64() + b.byte(at + 1).to_u64() * 256 + b.byte(at + 2).to_u64() * 65536
+        + b.byte(at + 3).to_u64() * 16_777_216
+}
+
+priv fn dl_zip_parts(body: std.bytes.Bytes) -> Vec<DlZipPart> {
+    let parts: Vec<DlZipPart> = []
+    assert body.len() >= 22
+    let end = body.len() - 22
+    assert dl_le32(body, end) == 0x06054b50
+    let on_disk = dl_le16(body, end + 8)
+    let count = dl_le16(body, end + 10)
+    let central_size = dl_le32(body, end + 12)
+    let central_start = dl_le32(body, end + 16)
+    assert on_disk == count
+    assert dl_le16(body, end + 20) == 0
+    assert central_start + central_size == end
+    let at = central_start
+    let seen: u64 = 0
+    while seen < count {
+        assert at + 46 <= end
+        assert dl_le32(body, at) == 0x02014b50
+        let flags = dl_le16(body, at + 8)
+        let method = dl_le16(body, at + 10)
+        let crc = dl_le32(body, at + 16)
+        let size = dl_le32(body, at + 24)
+        let name_len = dl_le16(body, at + 28)
+        let extra_len = dl_le16(body, at + 30)
+        let comment_len = dl_le16(body, at + 32)
+        let local_at = dl_le32(body, at + 42)
+        assert at + 46 + name_len <= end
+        let name = std.text.from_utf8_slice(body.view_range(at + 46, at + 46 + name_len)) ?? ""
+        assert local_at + 30 <= body.len()
+        assert dl_le32(body, local_at) == 0x04034b50
+        let local_flags = dl_le16(body, local_at + 6)
+        let local_method = dl_le16(body, local_at + 8)
+        let local_crc = dl_le32(body, local_at + 14)
+        let local_size = dl_le32(body, local_at + 22)
+        let local_name_len = dl_le16(body, local_at + 26)
+        let local_extra_len = dl_le16(body, local_at + 28)
+        assert local_at + 30 + local_name_len <= body.len()
+        let local_name = std.text.from_utf8_slice(body.view_range(local_at + 30, local_at + 30 + local_name_len)) ?? ""
+        assert method == local_method && crc == local_crc && size == local_size
+        assert name == local_name
+        let start = local_at + 30 + local_name_len + local_extra_len
+        assert start + size <= end
+        let data = std.bytes.Bytes.new()
+        data.push_bytes(body.view_range(start, start + size))
+        parts.push(DlZipPart { name, method, crc, size, data, flags, local_flags, offset: local_at })
+        at = at + 46 + name_len + extra_len + comment_len
+        seen += 1
+    }
+    assert at == end
+    parts
+}
+
+priv fn dl_zip_named(parts: Vec<DlZipPart>, name: str) -> Option<DlZipPart> {
+    for part in parts {
+        if part.name == name { return .Some(part.clone()) }
+    }
+    .None
+}
+
+priv fn dl_links_list(body: str, name: str) -> Vec<str> {
+    let value = std.json.Value.parse(body) ?? { return [] }
+    let .Some(links) = value.get_view("links") else { return [] }
+    let .Some(list) = links.get_view(name) else { return [] }
+    let out: Vec<str> = []
+    for i in 0..list.len() {
+        let .Some(item) = list.at_view(i) else { continue }
+        if item.as_str() is .Some(text) { out.push(text.clone()) }
+    }
+    out
+}
+
+priv fn dl_extraction_json(list: str, index: u64) -> str {
+    let value = std.json.Value.parse(list) ?? { return "" }
+    let .Some(items) = value.get_view("extractions") else { return "" }
+    let .Some(item) = items.at_view(index) else { return "" }
+    std.json.encode(item)
+}
+
+test "a new world has no zips, extractions or download links" {
+    let w = dl_world()
+    let zips = dl_text(downloads_reply(mut w, dl_call("zips.list", 0, DL_NOON)))
+    assert zips == "{\"status\":\"OK\",\"zips\":[]}"
+    let extractions = dl_text(downloads_reply(mut w, dl_call("files.extract.list", 0, DL_NOON)))
+    assert extractions == "{\"status\":\"OK\",\"extractions\":[]}"
+    assert downloads_reply(mut w, dl_call("zips.get", 7, DL_NOON)).status == 410
+    assert downloads_reply(mut w, dl_call("zips.cancel", 7, DL_NOON)).status == 410
+    assert downloads_reply(mut w, dl_call("download-links.get", 7, DL_NOON)).status == 404
+    assert dl_error(downloads_reply(mut w, dl_call("download-links.get", 7, DL_NOON))) == "LINKS_NOT_FOUND"
+}
+
+test "a zip waits on the world clock, settles once and stays done" {
+    let w = dl_world()
+    let id = dl_zip_create(mut w, DL_NOON, "1001")
+    assert id == 1
+    let list = dl_text(dl_send(mut w, "zips.list", 0, DL_NOON, []))
+    assert list == "{\"status\":\"OK\",\"zips\":[{\"created_at\":\"2030-01-01T12:00:00\",\"id\":1}]}"
+    let early = dl_zip_get(mut w, id, DL_NOON)
+    assert dl_text(early) == "{\"status\":\"OK\",\"url\":null,\"zip_status\":\"NEW\"}"
+    assert dl_open(mut w, .Downloads, "zips.download", id, "putilator-download-token", DL_NOON).status == 409
+    let working = dl_zip_get(mut w, id, DL_NOON + 1)
+    assert dl_text(working) == "{\"status\":\"OK\",\"url\":null,\"zip_status\":\"PROCESSING\"}"
+    let done = dl_zip_get(mut w, id, DL_NOON + 3)
+    let body = dl_text(done)
+    assert json_text(body, "zip_status") == "DONE"
+    assert !body.contains("\"id\"")
+    assert dl_text(dl_send(mut w, "zips.list", 0, DL_NOON + 3, [])) == "{\"status\":\"OK\",\"zips\":[]}"
+    assert json_raw(body, "missing_files") == "[]"
+    assert json_text(body, "url") == "http://putilator/zip/1?oauth_token=putilator-download-token"
+    // The time stays done when a test turns the clock back.
+    assert json_text(dl_text(dl_zip_get(mut w, id, DL_NOON + 1)), "zip_status") == "DONE"
+    assert json_raw(dl_text(dl_zip_get(mut w, id, DL_NOON + 3)), "size") == "526092"
+}
+
+test "the zip address answers a stored ZIP of the chosen file" {
+    let w = dl_world()
+    let id = dl_zip_create(mut w, DL_NOON, "1001")
+    let body = dl_text(dl_zip_get(mut w, id, DL_NOON + 3))
+    let size = std.num.parse_u64(json_raw(body, "size")) ?? 0
+    let archive = dl_open(mut w, .Downloads, "zips.download", id, "putilator-download-token", DL_NOON + 3)
+    assert archive.status == 200
+    assert archive.content_type == "application/zip"
+    assert archive.body.len() == size
+    let parts = dl_zip_parts(archive.body)
+    assert parts.len() == 1
+    let .Some(part) = dl_zip_named(parts, "Northbound (2019).mp4") else {
+        assert false
+        return
+    }
+    assert part.method == 0
+    assert part.size == asset_bytes("counter.mp4").len()
+    assert part.crc == VIDEO_CRC.to_u64()
+    assert part.flags & 0x0800 != 0 && part.local_flags & 0x0800 != 0
+    assert part.offset == 0
+    assert std.bytes.eq(part.data.view_of(), asset_bytes("counter.mp4").view_of())
+}
+
+test "a zip of a folder keeps the folder and everything below it" {
+    let w = dl_world()
+    let id = dl_zip_create(mut w, DL_NOON, "101")
+    let archive = dl_open(mut w, .Downloads, "zips.download", id, "putilator-download-token", DL_NOON + 3)
+    assert archive.status == 200
+    let parts = dl_zip_parts(archive.body)
+    assert parts.len() == 3
+    let .Some(folder) = dl_zip_named(parts, "Films/") else {
+        assert false
+        return
+    }
+    assert folder.method == 0 && folder.size == 0
+    assert folder.offset == 0
+    assert folder.flags & 0x0800 != 0 && folder.local_flags & 0x0800 != 0
+    let .Some(subtitle) = dl_zip_named(parts, "Films/Northbound (2019).en.srt") else {
+        assert false
+        return
+    }
+    assert subtitle.method == 0
+    assert subtitle.offset > folder.offset
+    assert std.bytes.eq(subtitle.data.view_of(), asset_bytes("counter.srt").view_of())
+    let .Some(video) = dl_zip_named(parts, "Films/Northbound (2019).mp4") else {
+        assert false
+        return
+    }
+    assert video.offset > subtitle.offset
+    assert std.bytes.eq(video.data.view_of(), asset_bytes("counter.mp4").view_of())
+}
+
+test "a zip lists missing files and keeps the name of a file that left" {
+    let w = dl_world()
+    let id = dl_zip_create(mut w, DL_NOON, "1001,999999")
+    let body = dl_text(dl_zip_get(mut w, id, DL_NOON + 3))
+    assert json_raw(body, "missing_files") == "[{\"id\":999999,\"missing\":true,\"name\":\"\"}]"
+    let parts = dl_zip_parts(dl_open(mut w, .Downloads, "zips.download", id, "putilator-download-token", DL_NOON + 3).body)
+    assert parts.len() == 1
+    let second = dl_zip_create(mut w, DL_NOON + 3, "1001")
+    let _ = files_take_tree(mut w.files, 1001)
+    let gone = dl_text(dl_zip_get(mut w, second, DL_NOON + 6))
+    assert json_raw(gone, "missing_files") == "[{\"id\":1001,\"missing\":true,\"name\":\"Northbound (2019).mp4\"}]"
+    assert json_text(gone, "zip_status") == "DONE"
+    let empty = dl_zip_parts(dl_open(mut w, .Downloads, "zips.download", second, "putilator-download-token", DL_NOON + 6).body)
+    assert empty.is_empty()
+    let no_selection = dl_send(mut w, "zips.create", 0, DL_NOON, [])
+    assert no_selection.status == 400 && dl_error(no_selection) == "BadRequest"
+}
+
+priv fn dl_zip_create_reply(mut w: World, now: i64, ids: str) -> Reply {
+    let fields: Vec<(str, str)> = [("file_ids", ids.clone())]
+    dl_send(mut w, "zips.create", 0, now, fields)
+}
+
+priv fn dl_zip_create_fields(mut w: World, now: i64, fields: Vec<(str, str)>) -> Reply {
+    dl_send(mut w, "zips.create", 0, now, fields)
+}
+
+priv fn dl_add_clips(mut w: World, parent: u64, count: u64) -> u64 {
+    let first: u64 = 0
+    for i in 0..count {
+        let file = uploaded_file("Clip $i.mp4", parent, DL_NOON, std.bytes.Bytes.new())
+        file.asset = "counter.mp4"
+        let id = add_file(mut w.files, move file)
+        if i == 0 { first = id }
+    }
+    first
+}
+
+test "a zip of two sample episodes works" {
+    let w = dl_world()
+    let id = dl_zip_create(mut w, DL_NOON, "1003,1004")
+    let archive = dl_open(mut w, .Downloads, "zips.download", id, "putilator-download-token", DL_NOON + 3)
+    assert archive.status == 200
+    let parts = dl_zip_parts(archive.body)
+    assert parts.len() == 2
+    let .Some(first) = dl_zip_named(parts, "Low Tide – Episode 1.mp4") else {
+        assert false
+        return
+    }
+    let .Some(second) = dl_zip_named(parts, "Low Tide – Episode 2.mp4") else {
+        assert false
+        return
+    }
+    assert first.size == asset_bytes("counter.mp4").len() && second.size == first.size
+}
+
+test "a zip counts planned files once and checks the limit again before building" {
+    let w = dl_world()
+    let many = files_add_folder(mut w.files, 101, "Many", "NAME_ASC", DL_NOON)
+    let first = dl_add_clips(mut w, many, 127)
+    let once = dl_zip_create_reply(mut w, DL_NOON, "${many},${first}")
+    assert once.status == 200
+    let huge = files_add_folder(mut w.files, 102, "Huge", "NAME_ASC", DL_NOON)
+    let _ = dl_add_clips(mut w, huge, 129)
+    let refused = dl_zip_create_reply(mut w, DL_NOON, "$huge")
+    assert refused.status == 403 && dl_error(refused) == "ZIP_TOTAL_SIZE_EXCEEDED"
+    let id = dl_zip_create(mut w, DL_NOON, "$many")
+    let _ = dl_add_clips(mut w, many, 2)
+    let late = dl_open(mut w, .Downloads, "zips.download", id, "putilator-download-token", DL_NOON + 3)
+    assert late.status == 403 && dl_error(late) == "ZIP_TOTAL_SIZE_EXCEEDED"
+}
+
+test "a zip of too many files is refused" {
+    let w = dl_world()
+    let many = files_add_folder(mut w.files, 101, "Many", "NAME_ASC", DL_NOON)
+    for i in 0..ZIP_ENTRY_LIMIT {
+        let _ = add_file(mut w.files, uploaded_file("$i.txt", many, DL_NOON, std.bytes.Bytes.new()))
+    }
+    let refused = dl_zip_create_reply(mut w, DL_NOON, "$many")
+    assert refused.status == 403 && dl_error(refused) == "ZIP_TOTAL_SIZE_EXCEEDED"
+}
+
+test "a lost file makes the zip an error" {
+    let w = dl_world()
+    w.lost_files.push(1001)
+    let id = dl_zip_create(mut w, DL_NOON, "1001")
+    let body = dl_text(dl_zip_get(mut w, id, DL_NOON + 3))
+    assert json_text(body, "zip_status") == "ERROR"
+    assert body.contains("\"url\":null")
+    assert json_text(body, "error_msg") == "The content of this file is lost"
+    assert !body.contains("\"id\"") && !body.contains("\"size\"")
+    let folder = dl_zip_create(mut w, DL_NOON, "101")
+    let from_folder = dl_text(dl_zip_get(mut w, folder, DL_NOON + 3))
+    assert json_text(from_folder, "zip_status") == "ERROR"
+    assert dl_open(mut w, .Downloads, "zips.download", id, "putilator-download-token", DL_NOON + 3).status == 410
+}
+
+test "two chosen files with the same name get different names in the zip" {
+    let w = dl_world()
+    let one = std.bytes.Bytes.new()
+    one.push_str("one")
+    let first = add_file(mut w.files, move uploaded_file("Same.txt", 101, DL_NOON, move one))
+    let two = std.bytes.Bytes.new()
+    two.push_str("two")
+    let second = add_file(mut w.files, move uploaded_file("Same.txt", 102, DL_NOON, move two))
+    let id = dl_zip_create(mut w, DL_NOON, "${first},${second}")
+    let archive = dl_open(mut w, .Downloads, "zips.download", id, "putilator-download-token", DL_NOON + 3)
+    assert archive.status == 200
+    let parts = dl_zip_parts(archive.body)
+    assert parts.len() == 2
+    assert dl_zip_named(parts, "Same.txt") is .Some(_)
+    let coded = files_coded_name("Same.txt", false, second)
+    assert dl_zip_named(parts, coded) is .Some(_)
+}
+
+test "names in a zip and an extraction folder stay inside" {
+    let w = dl_world()
+    let folder = files_add_folder(mut w.files, 101, "..", "NAME_ASC", DL_NOON)
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("text")
+    let _ = add_file(mut w.files, move uploaded_file("a\\b.txt", folder, DL_NOON, move bytes))
+    let other = std.bytes.Bytes.new()
+    other.push_str("other")
+    let _ = add_file(mut w.files, move uploaded_file("a_b.txt", folder, DL_NOON, move other))
+    let id = dl_zip_create(mut w, DL_NOON, "$folder")
+    let archive = dl_open(mut w, .Downloads, "zips.download", id, "putilator-download-token", DL_NOON + 3)
+    assert archive.status == 200
+    let parts = dl_zip_parts(archive.body)
+    assert parts.len() == 3
+    let names: Set<str> = Set.new()
+    for part in parts { assert names.insert(part.name.clone()) }
+    assert dl_zip_named(parts, "_/") is .Some(_)
+    assert dl_zip_named(parts, "_/a_b.txt") is .Some(_)
+    let dots = dl_add_archive(mut w, "...zip", 101, DL_NOON)
+    let dot = dl_add_archive(mut w, ".zip", 102, DL_NOON)
+    let fields: Vec<(str, str)> = [("user_file_ids", "$dots,$dot")]
+    assert dl_send(mut w, "files.extract", 0, DL_NOON, fields).status == 200
+    assert dl_send(mut w, "files.extract.list", 0, DL_NOON + 3, []).status == 200
+    let first: u64 = 0
+    let second: u64 = 0
+    for f in w.files.items {
+        if f.kind == "FOLDER" && f.name == "_" && f.parent == 101 { first = f.id }
+        if f.kind == "FOLDER" && f.name == "_" && f.parent == 102 { second = f.id }
+    }
+    assert first > 0 && second > 0
+}
+
+test "an archive of a friend cannot be extracted next to it" {
+    let w = dl_world()
+    let archive = dl_add_archive(mut w, "Photos.zip", 101, DL_NOON)
+    let .Some(at) = file_index(w.files, 101) else { fail NotFound {} }
+    w.files.items[at].shared_by = "kim"
+    let refused = dl_send(mut w, "files.extract", 0, DL_NOON, [("user_file_ids", "$archive")])
+    assert refused.status == 400 && dl_text(refused).contains("NOT_OWNER")
+}
+
+test "exclude_ids selects the files not excluded" {
+    let w = dl_world()
+    let cursor = "putilator:0:777:NAME_ASC:::folder:101"
+    let fields: Vec<(str, str)> = [("cursor", cursor), ("exclude_ids", "1001")]
+    let made = dl_zip_create_fields(mut w, DL_NOON, fields)
+    assert made.status == 200
+    let id = std.num.parse_u64(json_raw(dl_text(made), "zip_id")) ?? 0
+    let archive = dl_open(mut w, .Downloads, "zips.download", id, "putilator-download-token", DL_NOON + 3)
+    assert archive.status == 200
+    let parts = dl_zip_parts(archive.body)
+    assert parts.len() == 1
+    assert dl_zip_named(parts, "Northbound (2019).en.srt") is .Some(_)
+}
+
+test "a canceled zip goes away and its id does not come back" {
+    let w = dl_world()
+    let first = dl_zip_create(mut w, DL_NOON, "1001")
+    let canceled = dl_send(mut w, "zips.cancel", first, DL_NOON + 3, [])
+    assert canceled.status == 200 && dl_text(canceled) == "{\"status\":\"OK\"}"
+    assert dl_zip_get(mut w, first, DL_NOON + 3).status == 410
+    assert dl_open(mut w, .Downloads, "zips.download", first, "putilator-download-token", DL_NOON + 3).status == 404
+    assert dl_text(dl_send(mut w, "zips.list", 0, DL_NOON + 3, [])) == "{\"status\":\"OK\",\"zips\":[]}"
+    assert dl_zip_create(mut w, DL_NOON + 3, "1001") == 2
+}
+
+test "zip and download links use the current download token" {
+    let w = dl_world()
+    let zip = dl_zip_create(mut w, DL_NOON, "1001")
+    let links = dl_links_create(mut w, DL_NOON, "1001")
+    let zip_body = dl_text(dl_zip_get(mut w, zip, DL_NOON + 3))
+    let old_url = json_text(zip_body, "url")
+    assert old_url.ends_with("oauth_token=putilator-download-token")
+    let old_links = dl_links_get(mut w, links, DL_NOON + 3)
+    assert dl_links_list(dl_text(old_links), "download_links")[0].ends_with("oauth_token=putilator-download-token")
+    expire_links(mut w)
+    assert dl_open(mut w, .Downloads, "zips.download", zip, "putilator-download-token", DL_NOON + 3).status == 401
+    assert dl_open(mut w, .Playback, "media.download", 1001, "putilator-download-token", DL_NOON + 3).status == 401
+    let new_zip = dl_text(dl_zip_get(mut w, zip, DL_NOON + 3))
+    assert json_text(new_zip, "url") == "http://putilator/zip/1?oauth_token=putilator-download-token-2"
+    let new_links = dl_text(dl_links_get(mut w, links, DL_NOON + 3))
+    assert dl_links_list(new_links, "download_links")[0].ends_with("oauth_token=putilator-download-token-2")
+    let opened = dl_open(mut w, .Playback, "media.download", 1001, "putilator-download-token-2", DL_NOON + 3)
+    assert opened.status == 200 && opened.body.len() == asset_bytes("counter.mp4").len()
+}
+
+test "an archive is extracted into a folder with one made-up text file" {
+    let w = dl_world()
+    let archive = dl_add_archive(mut w, "Photos.zip", 101, DL_NOON)
+    let fields: Vec<(str, str)> = [("user_file_ids", "$archive"), ("password", "secret")]
+    let made = dl_send(mut w, "files.extract", 0, DL_NOON, fields)
+    assert made.status == 200
+    let extractions = json_raw(dl_text(made), "extractions")
+    assert extractions.contains("\"files\":[${archive}]")
+    assert extractions.contains("\"id\":1,\"message\":null,\"name\":\"Photos.zip\",\"num_parts\":1,\"status\":\"NEW\"")
+    let listed = dl_text(dl_send(mut w, "files.extract.list", 0, DL_NOON, []))
+    assert json_raw(listed, "extractions").contains("\"status\":\"NEW\"")
+    assert dl_send(mut w, "files.extract.list", 0, DL_NOON + 1, []).status == 200
+    assert dl_text(dl_send(mut w, "files.extract.list", 0, DL_NOON + 1, [])).contains("\"status\":\"EXTRACTING\"")
+    let done = dl_text(dl_send(mut w, "files.extract.list", 0, DL_NOON + 3, []))
+    assert done.contains("\"status\":\"EXTRACTED\"")
+    let found_folder: u64 = 0
+    for f in w.files.items {
+        if f.name == "Photos" && f.parent == 101 && f.kind == "FOLDER" { found_folder = f.id }
+    }
+    assert found_folder > 0
+    let found_text = false
+    for f in w.files.items {
+        if f.parent == found_folder {
+            assert f.name == "readme.txt"
+            assert f.kind == "TEXT" && f.mime == "text/plain"
+            assert std.bytes.eq(f.bytes.view_of(), std.bytes.of_str(EXTRACT_TEXT).view_of())
+            found_text = true
+        }
+    }
+    assert found_text
+    // A finished extraction leaves the list after a little more time.
+    assert dl_text(dl_send(mut w, "files.extract.list", 0, DL_NOON + 20, [])) == "{\"status\":\"OK\",\"extractions\":[]}"
+}
+
+test "extraction refuses other files and missing files, and delete stops one" {
+    let w = dl_world()
+    let not_archive: Vec<(str, str)> = [("user_file_ids", "1001")]
+    let refused = dl_send(mut w, "files.extract", 0, DL_NOON, not_archive)
+    assert refused.status == 400 && dl_error(refused) == "BadRequest"
+    let missing: Vec<(str, str)> = [("user_file_ids", "999999")]
+    let gone = dl_send(mut w, "files.extract", 0, DL_NOON, missing)
+    assert gone.status == 404 && dl_error(gone) == "FileNotFound"
+    let archive = dl_add_archive(mut w, "Music.rar", 102, DL_NOON)
+    let fields: Vec<(str, str)> = [("user_file_ids", "$archive")]
+    let made = dl_send(mut w, "files.extract", 0, DL_NOON, fields)
+    assert made.status == 200
+    let deleted = dl_send(mut w, "files.extract.delete", 1, DL_NOON, [])
+    assert deleted.status == 200 && dl_text(deleted) == "{\"status\":\"OK\"}"
+    assert dl_send(mut w, "files.extract.delete", 1, DL_NOON, []).status == 404
+    assert dl_text(dl_send(mut w, "files.extract.list", 0, DL_NOON + 3, [])) == "{\"status\":\"OK\",\"extractions\":[]}"
+    for f in w.files.items {
+        assert !(f.parent == 102 && f.name == "Music")
+    }
+}
+
+test "a locked archive asks for a password and a retry replaces its extraction" {
+    let w = dl_world()
+    let archive = dl_add_archive(mut w, "locked-song.zip", 101, DL_NOON)
+    let no_password: Vec<(str, str)> = [("user_file_ids", "$archive")]
+    let first = dl_send(mut w, "files.extract", 0, DL_NOON, no_password)
+    assert first.status == 200
+    assert dl_text(first).contains("\"id\":1") && dl_text(first).contains("\"status\":\"PASSWORD\"")
+    let waiting = dl_text(dl_send(mut w, "files.extract.list", 0, DL_NOON + 3, []))
+    assert waiting.contains("\"status\":\"PASSWORD\"")
+    let wrong: Vec<(str, str)> = [("user_file_ids", "$archive"), ("password", "nope")]
+    let second = dl_send(mut w, "files.extract", 0, DL_NOON, wrong)
+    assert second.status == 200 && dl_text(second).contains("\"id\":1") && dl_text(second).contains("\"status\":\"PASSWORD\"")
+    let still = dl_text(dl_send(mut w, "files.extract.list", 0, DL_NOON + 3, []))
+    assert still.contains("\"id\":1,\"message\":null,\"name\":\"locked-song.zip\",\"num_parts\":1,\"status\":\"PASSWORD\"")
+    let good: Vec<(str, str)> = [("user_file_ids", "$archive"), ("password", "open-sesame")]
+    let third = dl_send(mut w, "files.extract", 0, DL_NOON + 3, good)
+    assert third.status == 200 && dl_text(third).contains("\"id\":1") && dl_text(third).contains("\"status\":\"NEW\"")
+    assert w.downloads.extractions.len() == 1
+    let done = dl_text(dl_send(mut w, "files.extract.list", 0, DL_NOON + 6, []))
+    assert done.contains("\"id\":1") && done.contains("\"status\":\"EXTRACTED\"")
+    let folder_name = "locked-song"
+    let found: u64 = 0
+    for f in w.files.items {
+        if f.kind == "FOLDER" && f.parent == 101 && f.name == folder_name { found = f.id }
+    }
+    assert found > 0
+}
+
+test "an extraction that settles after a clock jump still shows its result" {
+    let w = dl_world()
+    let good = dl_add_archive(mut w, "Photos.zip", 101, DL_NOON)
+    let gone = dl_add_archive(mut w, "Music.rar", 102, DL_NOON)
+    let wrong = dl_add_archive(mut w, "Film.zip", 101, DL_NOON)
+    let fields: Vec<(str, str)> = [("user_file_ids", "$good,$gone,$wrong")]
+    assert dl_send(mut w, "files.extract", 0, DL_NOON, fields).status == 200
+    let _ = files_take_tree(mut w.files, gone)
+    let .Some(at) = file_index(w.files, wrong) else {
+        assert false
+        return
+    }
+    w.files.items[at].name = "Film.txt"
+    let list = dl_text(dl_send(mut w, "files.extract.list", 0, DL_NOON + 20, []))
+    assert list.contains("\"message\":null,\"name\":\"Photos.zip\",\"num_parts\":1,\"status\":\"EXTRACTED\"")
+    assert list.contains("\"message\":\"File not found\",\"name\":\"Music.rar\",\"num_parts\":1,\"status\":\"ERROR\"")
+    assert list.contains("\"message\":\"Not an archive\",\"name\":\"Film.zip\",\"num_parts\":1,\"status\":\"ERROR\"")
+    let found: u64 = 0
+    for f in w.files.items {
+        if f.kind == "FOLDER" && f.parent == 101 && f.name == "Photos" { found = f.id }
+    }
+    assert found > 0
+    assert dl_text(dl_send(mut w, "files.extract.list", 0, DL_NOON + 24, [])) == "{\"status\":\"OK\",\"extractions\":[]}"
+}
+
+test "download links wait on the clock and hold working links for the chosen files" {
+    let w = dl_world()
+    let id = dl_links_create(mut w, DL_NOON, "101")
+    assert id == 1
+    let early = dl_text(dl_links_get(mut w, id, DL_NOON))
+    assert early == "{\"status\":\"OK\",\"links\":null,\"links_status\":\"NEW\"}"
+    let working = dl_text(dl_links_get(mut w, id, DL_NOON + 1))
+    assert working == "{\"status\":\"OK\",\"links\":null,\"links_status\":\"PROCESSING\"}"
+    let body = dl_text(dl_links_get(mut w, id, DL_NOON + 3))
+    assert json_text(body, "links_status") == "DONE"
+    let downloads = dl_links_list(body, "download_links")
+    let media = dl_links_list(body, "media_links")
+    let mp4s = dl_links_list(body, "mp4_links")
+    assert downloads.len() == 2
+    assert downloads[0] == "http://putilator/download/1002?u=file-1002&oauth_token=putilator-download-token"
+    assert downloads[1] == "http://putilator/download/1001?u=file-1001&oauth_token=putilator-download-token"
+    assert media.len() == 1
+    assert media[0] == "http://putilator/stream/1001?u=file-1001&stream=1&oauth_token=putilator-download-token"
+    assert mp4s.len() == 1
+    assert mp4s[0] == "http://putilator/download/1001?u=file-1001&oauth_token=putilator-download-token"
+    let download = dl_open(mut w, .Playback, "media.download", 1001, "putilator-download-token", DL_NOON + 3)
+    assert download.status == 200 && download.body.len() == asset_bytes("counter.mp4").len()
+    let stream = dl_open(mut w, .Playback, "media.content", 1001, "putilator-download-token", DL_NOON + 3)
+    assert stream.status == 200 && stream.body.len() == asset_bytes("counter.mp4").len()
+}
+
+test "podcast links of a folder answer an RSS feed with working enclosures" {
+    let w = dl_world()
+    let links = dl_query(mut w, "podcast.links", 0, DL_NOON, [("parent_id", "101"), ("type", "video")])
+    assert links.status == 200
+    let body = dl_text(links)
+    assert json_raw(body, "status") == "\"OK\""
+    assert json_text(body, "token") == "putilator-download-token"
+    assert json_raw(body, "links") == "{\"video\":\"http://putilator/podcast/101/video.xml\"}"
+    let feed = dl_feed(mut w, 101, "video", "putilator-download-token", DL_NOON)
+    assert feed.status == 200
+    assert feed.content_type == "application/rss+xml; charset=utf-8"
+    let xml = dl_text(feed)
+    assert xml.starts_with("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rss version=\"2.0\">")
+    assert xml.contains("<title>Films</title>")
+    assert xml.contains("<item><title>Northbound (2019).mp4</title>")
+    assert xml.contains("<enclosure url=\"http://putilator/download/1001?u=file-1001&amp;oauth_token=putilator-download-token\" length=\"525952\" type=\"video/mp4\"/>")
+    assert !xml.contains("Northbound (2019).en.srt")
+    assert dl_feed(mut w, 101, "video", "wrong", DL_NOON).status == 401
+    assert dl_feed(mut w, 101, "video", "putilator-token", DL_NOON).status == 200
+    let all = dl_query(mut w, "podcast.links", 0, DL_NOON, [("parent_id", "101"), ("type", "all")])
+    assert json_raw(dl_text(all), "links") == "{\"all\":\"http://putilator/podcast/101/all.xml\"}"
+    let all_feed = dl_feed(mut w, 101, "all", "putilator-download-token", DL_NOON)
+    assert dl_text(all_feed).contains("Northbound (2019).en.srt")
+    let audio = dl_query(mut w, "podcast.links", 0, DL_NOON, [("parent_id", "101"), ("type", "audio")])
+    assert json_raw(dl_text(audio), "links") == "{\"audio\":\"http://putilator/podcast/101/audio.xml\"}"
+    let mp4 = dl_query(mut w, "podcast.links", 0, DL_NOON, [("parent_id", "101"), ("type", "mp4")])
+    assert json_raw(dl_text(mp4), "links") == "{\"mp4\":\"http://putilator/podcast/101/mp4.xml\"}"
+    let bad_type = dl_query(mut w, "podcast.links", 0, DL_NOON, [("parent_id", "101"), ("type", "nope")])
+    assert bad_type.status == 400 && dl_error(bad_type) == "BadRequest"
+    assert dl_query(mut w, "podcast.links", 0, DL_NOON, [("parent_id", "999999")]).status == 404
+    let not_folder = dl_query(mut w, "podcast.links", 0, DL_NOON, [("parent_id", "1001")])
+    assert not_folder.status == 400 && dl_error(not_folder) == "NotFolder"
+    assert dl_query(mut w, "podcast.links", 0, DL_NOON, []).status == 400
+}
+
+test "audio and mp4 podcast feeds keep only their files" {
+    let w = dl_world()
+    let folder = files_add_folder(mut w.files, 101, "Podcast", "NAME_ASC", DL_NOON)
+    let audio_bytes = std.bytes.Bytes.new()
+    audio_bytes.push_str("audio")
+    let audio = add_file(mut w.files, move uploaded_file("Song.mp3", folder, DL_NOON, move audio_bytes))
+    let converted_bytes = std.bytes.Bytes.new()
+    converted_bytes.push_str("converted")
+    let converted = add_file(mut w.files, move uploaded_file("Converted.mkv", folder, DL_NOON, move converted_bytes))
+    w.conversions.items.push(Conversion { id: converted, begins_at_us: 0, fails: false, end: .Completed })
+    let plain_bytes = std.bytes.Bytes.new()
+    plain_bytes.push_str("plain")
+    let _ = add_file(mut w.files, move uploaded_file("Plain.mkv", folder, DL_NOON, move plain_bytes))
+    let native_bytes = std.bytes.Bytes.new()
+    native_bytes.push_str("native")
+    let native = add_file(mut w.files, move uploaded_file("Native.mp4", folder, DL_NOON, move native_bytes))
+    let audio_xml = dl_text(dl_feed(mut w, folder, "audio", "putilator-download-token", DL_NOON))
+    assert audio_xml.contains("<title>Song.mp3</title>")
+    assert audio_xml.contains("http://putilator/download/${audio}?u=file-${audio}&amp;oauth_token=putilator-download-token")
+    assert !audio_xml.contains("Converted.mkv") && !audio_xml.contains("Native.mp4")
+    let mp4_xml = dl_text(dl_feed(mut w, folder, "mp4", "putilator-download-token", DL_NOON))
+    assert mp4_xml.contains("<title>Converted.mkv</title>")
+    assert mp4_xml.contains("http://putilator/v2/files/${converted}/mp4/download?oauth_token=putilator-download-token\" length=\"$FILES_VIDEO_SIZE\" type=\"video/mp4\"")
+    assert mp4_xml.contains("<title>Native.mp4</title>")
+    assert mp4_xml.contains("http://putilator/download/${native}?u=file-${native}&amp;oauth_token=putilator-download-token")
+    assert !mp4_xml.contains("Song.mp3") && !mp4_xml.contains("Plain.mkv")
+}
+
+test "a podcast feed escapes the names of folders and files" {
+    let w = dl_world()
+    let folder = files_add_folder(mut w.files, 101, "Rock & Roll", "NAME_ASC", DL_NOON)
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str("song")
+    let file = uploaded_file("A & B.mp3", folder, DL_NOON, move bytes)
+    let file_id = add_file(mut w.files, move file)
+    let feed = dl_feed(mut w, folder, "all", "putilator-download-token", DL_NOON)
+    assert feed.status == 200
+    let xml = dl_text(feed)
+    assert xml.contains("<title>Rock &amp; Roll</title>")
+    assert xml.contains("<title>A &amp; B.mp3</title>")
+    assert xml.contains("<enclosure url=\"http://putilator/download/${file_id}?u=file-${file_id}&amp;oauth_token=putilator-download-token\"")
+}
+
+test "download links of a folder include the files below it and converted MP4 links" {
+    let w = dl_world()
+    let .Some(at) = file_index(w.files, 1001) else {
+        assert false
+        return
+    }
+    w.files.items[at].mime = "video/x-matroska"
+    w.files.items[at].kind = "VIDEO"
+    // A completed conversion makes an MP4 copy for this file.
+    w.conversions.items.push(Conversion {
+        id: 1001,
+        begins_at_us: 0,
+        fails: false,
+        end: .Completed,
+    })
+    let links = dl_links_create(mut w, DL_NOON, "101")
+    let body = dl_text(dl_links_get(mut w, links, DL_NOON + 3))
+    let mp4s = dl_links_list(body, "mp4_links")
+    assert mp4s.len() == 1
+    assert mp4s[0] == "http://putilator/v2/files/1001/mp4/download?oauth_token=putilator-download-token"
+    let opened = dl_open(mut w, .Playback, "files.mp4.download", 1001, "putilator-download-token", DL_NOON + 3)
+    assert opened.status == 200 && opened.body.len() == asset_bytes("counter.mp4").len()
+}
+
+test "a fault for a new operation and a reset both work" {
+    let w = dl_world()
+    w.faults = faults_from_json("[{\"operation\":\"zips.create\",\"effect\":{\"status\":503}}]")?
+    let chosen = fault_choose(mut w, "zips.create", FaultTarget {})
+    assert fault_before(mut w, mut chosen)
+    let .Some(reply) = fault_reply_now(chosen, "zips.create") else {
+        assert false
+        return
+    }
+    assert reply.status == 503
+
+    provide { std.sys.Random.Fixed } {
+        let w = dl_world()
+        assert setup_world(mut w, "{}", 1) == ""
+        let _ = dl_zip_create(mut w, DL_NOON, "1001")
+        let _ = dl_links_create(mut w, DL_NOON, "101")
+        let archive = dl_add_archive(mut w, "Photos.zip", 101, DL_NOON)
+        let fields: Vec<(str, str)> = [("user_file_ids", "$archive")]
+        assert dl_send(mut w, "files.extract", 0, DL_NOON, fields).status == 200
+        assert control(mut w, "POST", "reset", "", DL_NOON).status == 200
+        assert w.downloads.zips.is_empty() && w.downloads.links.is_empty() && w.downloads.extractions.is_empty()
+        assert w.downloads.next_zip_id == 1 && w.downloads.next_link_id == 1
+    }
+}

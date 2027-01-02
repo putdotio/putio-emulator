@@ -202,6 +202,23 @@ Rename the file and start again to get a copy.
   `GET /v2/public_share`, `GET /v2/public_share/files/list` and
   `GET /v2/public_share/files/{id}/url`.
 
+### Zips, extraction, download links and podcast feeds
+
+- A zip takes 2 seconds on the clock. Its address answers a stored ZIP of the chosen files
+  and folders, with the download token of now. The archive is built when the address is
+  asked for.
+- A zip holds at most 64 MB and 2000 files and folders, both made up. Each planned file counts
+  once, and putilator checks the size again before it builds the archive. A chosen file
+  whose content is lost makes the zip `ERROR`.
+- Extracting a `.zip`, `.rar` or similar file makes a folder named after it with one
+  `readme.txt` file. Other files are refused. A finished extraction leaves
+  `GET /v2/files/extract` after 3 seconds more.
+- An archive whose name starts with `locked` answers `PASSWORD` until the same request
+  carries `password=open-sesame`; another password keeps `PASSWORD`. A retry for the same
+  file replaces its earlier extraction.
+- Download links are ready after 2 seconds and hold the current download token. Podcast
+  feeds filter by `all`, `audio`, `video` or `mp4` and their enclosures use the same token.
+
 ### Live updates
 
 The web app hears of changes to files, transfers and conversions over SockJS at

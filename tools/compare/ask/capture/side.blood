@@ -33,6 +33,8 @@ priv struct CapSide {
     pub guest_token: str = ""
     /// The feeds that this run made, from the create replies.
     pub own_feeds: Vec<u64> = []
+    /// The zips that this run made, from the create replies.
+    pub own_zips: Vec<u64> = []
     /// The setting before the first change.
     pub old_setting: Option<bool> = .None
     /// Whether this run changed anything outside its folder.

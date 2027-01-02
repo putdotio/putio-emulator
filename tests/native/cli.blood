@@ -1385,16 +1385,16 @@ pub fn cli_test_reports_what_it_does_not_know() -> Result<(), Failed> needs { st
         let extra: Vec<str> = []
         let emu = cli_start_emu(binary.path, folder.path(), extra)?
         defer cli_stop_emu_quiet(move emu)
-        let error = cli_ask(emu.world, "/v2/zips/list?${CLI_TOKEN}")?
+        let error = cli_ask(emu.world, "/v2/putilator-unknown?${CLI_TOKEN}")?
         cli_check(error.status == 501, "an unknown request returned ${error.status}")?
         let body = reply_text(error)
         cli_check(cli_json_field_str(body, "error_type")? == "PUTILATOR_UNKNOWN_REQUEST", "the error type is wrong")?
-        cli_check(cli_json_field_str(body, "error_message")?.contains("GET /v2/zips/list"), "the error does not name the request")?
+        cli_check(cli_json_field_str(body, "error_message")?.contains("GET /v2/putilator-unknown"), "the error does not name the request")?
         cli_check((cli_ask(emu.world, "/v2/files/list?${CLI_TOKEN}")?).status == 200, "listing files failed")?
         cli_check((cli_ask(emu.world, "/v2/files/list?${CLI_TOKEN}&invisible=1")?).status == 200, "listing files with an unknown option failed")?
         let unknown = cli_log_lines(binary.path, emu.world, true)?
         cli_check(unknown.len() == 2, "the unknown log has ${unknown.len()} entries")?
-        cli_check(cli_json_field_str(unknown[0], "path")? == "/v2/zips/list", "the first unknown path is wrong")?
+        cli_check(cli_json_field_str(unknown[0], "path")? == "/v2/putilator-unknown", "the first unknown path is wrong")?
         cli_check(same_json(cli_json_field_raw(unknown[1], "unknown_options")?, "[\"invisible\"]"), "the unknown option is wrong")?
         let all = cli_log_lines(binary.path, emu.world, false)?
         cli_check(all.len() == 3, "the whole log has ${all.len()} entries")?
