@@ -152,7 +152,7 @@ priv fn answers_not_compared() -> Vec<Excuse> {
         excuse("download-links.create", "a folder", ZIP_SMALL),
         excuse("download-links.get", "links that are not ready or not there", ZIP_SMALL),
         excuse("history.list", "a finished transfer", "the test account has none, and the comparison starts none"),
-        excuse("rss.get", "when a new feed was fetched", "put.io does that when it likes"),
+        excuse("rss.get", "when a new feed was fetched and with what error", "put.io does that when it likes"),
         excuse("files.search", "the order of equal matches", "put.io orders them in another way than putilator"),
         excuse("account.plan", "a plan", "the comparison never changes what the test account pays for or its family"),
         excuse("account.info", "an account in a family", "the comparison never changes what the test account pays for or its family"),

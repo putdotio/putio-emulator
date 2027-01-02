@@ -343,7 +343,7 @@ priv fn rss_feed_part(body: Node) -> Node {
 }
 
 priv fn without_last_fetch(body: Node) -> Node {
-    body.with("feed", body.field("feed").with("last_fetch", .Null))
+    body.with("feed", body.field("feed").with("last_fetch", .Null).with("last_error", .Null))
 }
 
 /// The account can have other feeds. This keeps only the one of the run, without its id.
@@ -353,7 +353,7 @@ priv fn rss_own_feeds(body: Node) -> Node {
     for item in items {
         let is_own = match item.field("title") { .Text(text) => text == OWN_FEED, _ => false }
         if is_own {
-            own.push(item.with("id", item.field("id").types()).with("last_fetch", .Null))
+            own.push(item.with("id", item.field("id").types()).with("last_fetch", .Null).with("last_error", .Null))
         }
     }
     body.with("feeds", .List(move own))
