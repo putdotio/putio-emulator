@@ -83,9 +83,9 @@ pub struct Downloads {
 pub fn op_area_downloads() -> Vec<Operation> {
     [
         op_entry("zips.list", "GET", "/v2/zips/list", .Account, .Documented, [], []),
-        op_entry("zips.create", "POST", "/v2/zips/create", .Account, .Documented, [], op_selection()),
-        op_entry("zips.get", "GET", "/v2/zips/{id}", .Account, .Documented, [], []),
-        op_entry("zips.cancel", "GET", "/v2/zips/{id}/cancel", .Account, .Documented, [], []),
+        op_entry("zips.create", "POST", "/v2/zips/create", .Account, .Live, [], op_selection()),
+        op_entry("zips.get", "GET", "/v2/zips/{id}", .Account, .Live, [], []),
+        op_entry("zips.cancel", "GET", "/v2/zips/{id}/cancel", .Account, .Live, [], []),
         op_entry("zips.download", "GET", "/zip/{id}", .Media, .Assumed, [], []),
         op_entry("files.extract.list", "GET", "/v2/files/extract", .Account, .Documented, [], []),
         op_entry(
@@ -99,9 +99,9 @@ pub fn op_area_downloads() -> Vec<Operation> {
             ],
         ),
         op_entry("files.extract.delete", "DELETE", "/v2/files/extract/{id}", .Account, .Documented, [], []),
-        op_entry("download-links.create", "POST", "/v2/download_links/create", .Account, .Documented, [], op_selection()),
-        op_entry("download-links.get", "GET", "/v2/download_links/{id}", .Account, .Documented, [], []),
-        op_entry("podcast.links", "GET", "/v2/podcast/links", .Account, .Documented, [
+        op_entry("download-links.create", "POST", "/v2/download_links/create", .Account, .Live, [], op_selection()),
+        op_entry("download-links.get", "GET", "/v2/download_links/{id}", .Account, .Live, [], []),
+        op_entry("podcast.links", "GET", "/v2/podcast/links", .Account, .Live, [
             op_option("parent_id", .Number),
             op_option("type", .Text),
         ], []),
@@ -142,7 +142,7 @@ pub fn downloads_reply(mut w: World, c: Call) -> Reply {
 
 priv fn downloads_answer(mut w: World, c: Call) -> Reply fails { Refusal } {
     match c.operation {
-        "zips.list" => downloads_zip_list(w),
+        "zips.list" => downloads_zip_list(w, c),
         "zips.create" => downloads_zips_create(mut w, c)?,
         "zips.get" => downloads_zips_get(w, c)?,
         "zips.cancel" => downloads_zips_cancel(mut w, c),
@@ -174,9 +174,11 @@ priv fn downloads_zip_status(z: Zip, now_us: i64) -> str {
     if now_us - z.begins_at_us >= ZIP_PROCESSING_US { "PROCESSING" } else { "NEW" }
 }
 
-priv fn downloads_zip_list(w: World) -> Reply {
+/// A finished zip is not in the list.
+priv fn downloads_zip_list(w: World, c: Call) -> Reply {
     let entries: Vec<str> = []
     for zip in w.downloads.zips {
+        if downloads_zip_status(zip, downloads_time(c)) == "DONE" { continue }
         entries.push("{\"created_at\":${quote(time_text(zip.created_at))},\"id\":${zip.id}}")
     }
     ok("\"zips\":[${std.text.join(entries, ",")}]")
@@ -370,8 +372,11 @@ priv fn downloads_zips_create(mut w: World, c: Call) -> Reply fails { Refusal } 
     ok("\"zip_id\":${id}")
 }
 
+/// put.io does not say whether a zip was canceled or never there.
+priv fn downloads_zip_expired() -> Reply { api_error(410, "LINK_EXPIRED", "Zip link has expired.") }
+
 priv fn downloads_zips_get(w: World, c: Call) -> Reply fails { Refusal } {
-    let .Some(at) = downloads_zip_index(w, c.id) else { fail Refusal { reply: not_found() } }
+    let .Some(at) = downloads_zip_index(w, c.id) else { return downloads_zip_expired() }
     let zip = w.downloads.zips[at]
     let status = downloads_zip_status(zip, downloads_time(c))
     if status != "DONE" {
@@ -387,11 +392,11 @@ priv fn downloads_zips_get(w: World, c: Call) -> Reply fails { Refusal } {
         missing.push("{\"id\":${choice.id},\"missing\":true,\"name\":${quote(choice.name)}}")
     }
     let url = signed_url(w, c.base, "/zip/${zip.id}")
-    ok("\"id\":${zip.id},\"missing_files\":[${std.text.join(missing, ",")}],\"size\":${size},\"url\":${quote(url)},\"zip_status\":\"DONE\"")
+    ok("\"missing_files\":[${std.text.join(missing, ",")}],\"size\":${size},\"url\":${quote(url)},\"zip_status\":\"DONE\"")
 }
 
 priv fn downloads_zips_cancel(mut w: World, c: Call) -> Reply {
-    let .Some(at) = downloads_zip_index(w, c.id) else { return not_found() }
+    let .Some(at) = downloads_zip_index(w, c.id) else { return downloads_zip_expired() }
     let _ = w.downloads.zips.try_remove(at)
     ok("")
 }
@@ -617,7 +622,7 @@ priv fn downloads_podcast_links(w: World, c: Call) -> Reply fails { Refusal } {
     let .Some(id) = whole_number((c.query.get("parent_id") ?? "").trim()) else {
         return invalid_value("parent_id")
     }
-    let .Some(at) = file_index(w.files, id) else { return not_found() }
+    let .Some(at) = file_index(w.files, id) else { fail files_missing(id) }
     if w.files.items[at].kind != "FOLDER" {
         return api_error(400, "NotFolder", "The ID does not belong to a folder.")
     }

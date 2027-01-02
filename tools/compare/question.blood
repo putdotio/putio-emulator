@@ -171,7 +171,7 @@ priv fn compared_part(question: Question, plain: Node) -> Node {
                 .Text(_) => Node.Text("an address"),
                 other => other,
             }
-            body.with("id", body.field("id").types()).with("size", body.field("size").types()).with("url", move url)
+            types_if_there(body, ["id", "size"]).with("url", move url)
         }
         .ZipList => body.with("zips", body.field("zips").types())
         .DownloadLinks => download_links_part(body)

@@ -14,6 +14,8 @@ const MESSAGE: str = "body error_message"
 const ACCOUNT_KEPT: str = "the comparison makes no app and never changes who the test account is"
 const FRIEND_FILES: str = "the comparison changes nothing that belongs to a friend"
 const FRIEND_NONE: str = "the sample account has no friend who shares files or asks for something"
+const ZIP_SMALL: str = "the comparison packs one small sample file and waits until it is ready"
+const ZIP_OWN: str = "the comparison cancels only the zip that it made"
 const OWN_WORDS: str = "putilator says it in its own words, because this program never prints live text"
 const EXPOSED: str = "headers access-control-expose-headers"
 const EXPOSED_REASON: str = "put.io names other headers there, and no web page sends this form"
@@ -109,6 +111,10 @@ priv fn options_not_sent() -> Vec<Excuse> {
         excuse("files.next", "file_type=PDF", NEXT),
         excuse("files.next", "file_type=TEXT", NEXT),
         excuse("files.next", "file_type=SWF", NEXT),
+        excuse("zips.create", "cursor", ZIP_SMALL),
+        excuse("zips.create", "exclude_ids", ZIP_SMALL),
+        excuse("download-links.create", "cursor", ZIP_SMALL),
+        excuse("download-links.create", "exclude_ids", ZIP_SMALL),
     ]
 }
 
@@ -140,6 +146,11 @@ priv fn answers_not_compared() -> Vec<Excuse> {
         excuse("files.upload", "a file or folder of a friend", FRIEND_FILES),
         excuse("sharing.links.create", "a file or folder of a friend", FRIEND_FILES),
         excuse("uploads.create", "a file or folder of a friend", FRIEND_FILES),
+        excuse("zips.create", "files that are too large for a zip", ZIP_SMALL),
+        excuse("zips.get", "a zip that is not ready, failed or misses a file", ZIP_SMALL),
+        excuse("zips.cancel", "a zip that is not there", ZIP_OWN),
+        excuse("download-links.create", "a folder", ZIP_SMALL),
+        excuse("download-links.get", "links that are not ready or not there", ZIP_SMALL),
         excuse("history.list", "a finished transfer", "the test account has none, and the comparison starts none"),
         excuse("rss.get", "when a new feed was fetched", "put.io does that when it likes"),
         excuse("files.search", "the order of equal matches", "put.io orders them in another way than putilator"),

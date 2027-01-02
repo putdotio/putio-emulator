@@ -68,8 +68,8 @@ priv fn op_test_access(access: Access) -> u64 {
 
 test "operations keep the evidence of every answer" {
     assert operations().len() == 170
-    assert op_test_evidence(.Live) == 87
-    assert op_test_evidence(.Documented) == 58
+    assert op_test_evidence(.Live) == 93
+    assert op_test_evidence(.Documented) == 52
     assert op_test_evidence(.Assumed) == 25
 }
 

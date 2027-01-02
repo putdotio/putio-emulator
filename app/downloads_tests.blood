@@ -204,8 +204,8 @@ test "a new world has no zips, extractions or download links" {
     assert zips == "{\"status\":\"OK\",\"zips\":[]}"
     let extractions = dl_text(downloads_reply(mut w, dl_call("files.extract.list", 0, DL_NOON)))
     assert extractions == "{\"status\":\"OK\",\"extractions\":[]}"
-    assert downloads_reply(mut w, dl_call("zips.get", 7, DL_NOON)).status == 404
-    assert downloads_reply(mut w, dl_call("zips.cancel", 7, DL_NOON)).status == 404
+    assert downloads_reply(mut w, dl_call("zips.get", 7, DL_NOON)).status == 410
+    assert downloads_reply(mut w, dl_call("zips.cancel", 7, DL_NOON)).status == 410
     assert downloads_reply(mut w, dl_call("download-links.get", 7, DL_NOON)).status == 404
     assert dl_error(downloads_reply(mut w, dl_call("download-links.get", 7, DL_NOON))) == "LINKS_NOT_FOUND"
 }
@@ -224,7 +224,8 @@ test "a zip waits on the world clock, settles once and stays done" {
     let done = dl_zip_get(mut w, id, DL_NOON + 3)
     let body = dl_text(done)
     assert json_text(body, "zip_status") == "DONE"
-    assert json_raw(body, "id") == "1"
+    assert !body.contains("\"id\"")
+    assert dl_text(dl_send(mut w, "zips.list", 0, DL_NOON + 3, [])) == "{\"status\":\"OK\",\"zips\":[]}"
     assert json_raw(body, "missing_files") == "[]"
     assert json_text(body, "url") == "http://putilator/zip/1?oauth_token=putilator-download-token"
     // The time stays done when a test turns the clock back.
@@ -449,7 +450,7 @@ test "a canceled zip goes away and its id does not come back" {
     let first = dl_zip_create(mut w, DL_NOON, "1001")
     let canceled = dl_send(mut w, "zips.cancel", first, DL_NOON + 3, [])
     assert canceled.status == 200 && dl_text(canceled) == "{\"status\":\"OK\"}"
-    assert dl_zip_get(mut w, first, DL_NOON + 3).status == 404
+    assert dl_zip_get(mut w, first, DL_NOON + 3).status == 410
     assert dl_open(mut w, .Downloads, "zips.download", first, "putilator-download-token", DL_NOON + 3).status == 404
     assert dl_text(dl_send(mut w, "zips.list", 0, DL_NOON + 3, [])) == "{\"status\":\"OK\",\"zips\":[]}"
     assert dl_zip_create(mut w, DL_NOON + 3, "1001") == 2
