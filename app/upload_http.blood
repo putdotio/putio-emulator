@@ -301,11 +301,12 @@ priv fn upload_keep(
     .File(id)
 }
 
-/// Removes the file that has this name in the folder, if there is one. A folder stays.
+/// Removes the file that has this name in the folder, if there is one. A folder or a friend's file stays.
 priv fn upload_replace(mut files: Files, parent: u64, name: str) {
     let wanted = files_lower(name)
     for i in 0..files.items.len() {
         if !files_is_child(files.items[i], parent) || files.items[i].kind == "FOLDER" { continue }
+        if friends_incoming(files, i) { continue }
         if files_lower(files.items[i].name) == wanted {
             let _ = files.items.try_remove(i)
             return
