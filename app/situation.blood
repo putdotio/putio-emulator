@@ -805,12 +805,16 @@ priv fn situation_read_family_members(
     mut members_out: Vec<FamilyMember>,
 ) fails { std.json.Bad, SituationRefused } {
     let taken: Set<u64> = Set.new()
+    let names: Set<str> = Set.new()
     let items_out: Vec<FamilyMember> = []
     let items = c
     while items.next_elem()? is .Some(item) {
         let member = situation_read_family_member(item)?
         if member.id != 0 && !taken.insert(member.id) {
             fail SituationRefused { message: "two family members have the ID ${member.id}" }
+        }
+        if !names.insert(member.name.clone()) {
+            fail SituationRefused { message: "two family members have the name ${member.name}" }
         }
         items_out.push(member)
     }
@@ -1029,6 +1033,9 @@ priv fn situation_apply(
     w.account.can_create_sub_account = situation.can_create_sub_account
     w.account.is_sub_account = situation.is_sub_account
     let has_family_owner = situation.has_family && situation.family.owner is .Some(_)
+    if situation.family_owner == .Some("") || situation.family.owner == .Some("") {
+        fail SituationRefused { message: "the family owner is empty" }
+    }
     if situation.family_owner is .Some(_) && !situation.is_sub_account {
         fail SituationRefused { message: "`family_owner` needs `is_sub_account`" }
     }
