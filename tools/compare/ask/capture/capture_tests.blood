@@ -207,6 +207,9 @@ test "refuses every request that is not in the list" {
         ("GET", "/v2/files/1/stream"),
         ("POST", "/v2/files/upload"),
         ("GET", "/v2/config"),
+        ("GET", "/v2/oauth/apps"),
+        ("GET", "/v2/oauth/apps/8993"),
+        ("GET", "/v2/app_specific_password/list"),
     ] {
         assert cap_test_accepts(base, pair.0, "${base}${pair.1}")
     }
@@ -218,6 +221,17 @@ test "refuses every request that is not in the list" {
         ("POST", "/v2/account/clear"),
         ("POST", "/v2/oauth/grants/1/delete"),
         ("POST", "/v2/oauth/clients/delete-all"),
+        ("POST", "/v2/oauth/apps/register"),
+        ("POST", "/v2/oauth/apps/8993"),
+        ("POST", "/v2/oauth/apps/8993/delete"),
+        ("POST", "/v2/oauth/apps/8993/regenerate_token"),
+        ("GET", "/v2/oauth/apps/8993/edit"),
+        ("POST", "/v2/oauth2/authorize"),
+        ("POST", "/v2/oauth2/access_token"),
+        ("POST", "/v2/app_specific_password/create"),
+        ("POST", "/v2/app_specific_password/1/delete"),
+        ("POST", "/v2/app_specific_password/delete_all"),
+        ("POST", "/v2/account/destroy"),
         ("DELETE", "/v2/files/list"),
         ("POST", "/v2/files/1/stream"),
         ("GET", "/v2/files/1/stream/more"),
@@ -847,20 +861,20 @@ test "native capture: two emulators answer every question with no value of the r
         let unchanged = std.sys.Fs.read_text(std.path.join(folder_path, "live.json")) ?? ""
         std.r#test.TempDir.close_quiet(move folder)
 
-        assert count == 708
+        assert count == 712
         assert refused && unchanged == live_text
         assert (live_mode & 0o777) == 0o600
         assert (putilator_mode & 0o777) == 0o600
         let live = std.json.Value.parse(live_text) ?? std.json.Value.Null
         let ours = std.json.Value.parse(putilator_text) ?? std.json.Value.Null
-        assert cap_test_count(live, "questions") == 708
-        assert cap_test_count(ours, "questions") == 708
-        assert cap_test_count(ours, "operations") == 130
-        assert cap_test_count(ours, "log") == 1005
+        assert cap_test_count(live, "questions") == 712
+        assert cap_test_count(ours, "questions") == 712
+        assert cap_test_count(ours, "operations") == 145
+        assert cap_test_count(ours, "log") == 1009
         assert live.get_view("operations") is .None
         assert live.get_view("log") is .None
         assert cap_test_question(ours, 0) == "validate"
-        assert cap_test_question(ours, 707) == "remove the public link of a video"
+        assert cap_test_question(ours, 711) == "remove the public link of a video"
         assert cap_test_question_form(ours, "create a folder") == "name=Scratch&parent_id=0"
         assert cap_test_question_form(ours, "set the position") == "time=42"
         let page = cap_test_question_form(ours, "second page of a search")

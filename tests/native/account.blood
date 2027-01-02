@@ -704,11 +704,12 @@ priv fn account_case_clears_only_what_the_client_names(mut world: World, view: A
 
 priv fn account_case_refuses_a_setting_that_it_would_drop(mut world: World, view: AccountView) -> Result<(), Failed> needs { std.sys.Net, std.sys.Clock } {
     try {
-        for name in ["username", "mail", "password", "current_password", "nope"] {
+        // The first three are known, but this value of them is refused. Nothing else of the request is saved.
+        for (name, status) in [("username", 400u64), ("mail", 400), ("password", 400), ("nope", 501)] {
             let reply = account_post(mut world, view, ACCOUNT_SETTINGS_PATH, .Some("{\"$name\":\"x\",\"dark_theme\":true}"), .Some(ACCOUNT_TOKEN))?
-            if reply.status != 501 { fail Failed { message: "setting $name returned ${reply.status}" } }
+            if reply.status != status { fail Failed { message: "setting $name returned ${reply.status}" } }
             let message = account_string(account_field(account_reply_value(reply)?, "error_message")?)?
-            if !message.contains(name) { fail Failed { message: "the error message does not name $name" } }
+            if status == 501 && !message.contains(name) { fail Failed { message: "the error message does not name $name" } }
             if account_theme(mut world, view)? { fail Failed { message: "a dropped setting changed dark_theme" } }
         }
         for pair in [(0u64, 200u64), (100, 200), (101, 400)] {

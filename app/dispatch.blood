@@ -37,6 +37,7 @@ priv fn dispatch(mut w: World, mut c: Call, op: Operation, mut upload: UploadReq
         .Playback => playback_reply(mut w, c),
         .Sharing => sharing_reply(mut w, c),
         .Rss => rss_reply(mut w, c),
+        .Apps => apps_reply(mut w, c),
         .Uploads => upload_end(mut w, mut upload, mut c),
     }
     if r.status == 200 && r.ranged {

@@ -25,6 +25,7 @@ pub fn clear_friends(mut s: Sharing) { s.friends.clear() }
 
 /// The link that a token opens, unless it ended or its file is gone.
 pub fn guest_session(w: World, token: str, now: i64) -> Option<u64> {
+    if w.account.destroyed { return .None }
     for link in w.sharing.links {
         if sharing_token(w, link) == token {
             if file_index(w.files, link.file) is .None { return .None }

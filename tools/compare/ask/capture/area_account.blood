@@ -20,6 +20,7 @@ priv fn cap_area_account(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, Pu
     let _ = cap_ask_get(mut ask, "a config value", "/v2/config/autoplay_next_video")?
     let _ = cap_ask_get(mut ask, "a missing config value", "/v2/config/putilator-missing")?
     let _ = cap_ask_get(mut ask, "settings", "/v2/account/settings")?
+    let _ = cap_ask_get(mut ask, "app-specific passwords", "/v2/app_specific_password/list")?
     let _ = cap_ask_get(mut ask, "config", "/v2/config")?
     let _ = cap_ask_get(mut ask, "plan", CAP_PLAN)?
     let _ = cap_ask_get(mut ask, "IFTTT", "/v2/ifttt-client/status")?

@@ -66,6 +66,7 @@ priv fn auth_first_logins() -> Vec<AuthLogin> {
 /// The scope and the login id of a token, or `("", 0)` for a stranger.
 /// Tokens of shared links are not logins, so this does not know them.
 pub fn auth_session(w: World, token: str) -> (str, u64) {
+    if w.account.destroyed { return ("", 0) }
     if token == w.download_token { return ("download", 0) }
     for i in 0..w.auth.logins.len() {
         let is_own = if i == 0 { token == w.token } else { token == w.auth.logins[i].token }
@@ -76,6 +77,10 @@ pub fn auth_session(w: World, token: str) -> (str, u64) {
                 .SignedOut => ("", 0),
             }
         }
+    }
+    // The token that an app of the account shows to its owner. It is not a login.
+    for app in w.apps.oauth {
+        if token == app.token { return ("account", 0) }
     }
     ("", 0)
 }
@@ -90,6 +95,7 @@ pub fn auth_mark_used(mut w: World, scope: str, session: u64, now: i64) {
 
 /// Does what the link page does. Returns false for a code that is unknown, old or used.
 pub fn approve(mut w: World, code: str, now: i64) -> bool {
+    if w.account.destroyed { return false }
     let .Some(index) = auth_waiting(w, code, now) else { return false }
     if w.auth.codes[index].token.is_none() {
         let app_id = w.auth.codes[index].app_id
@@ -124,8 +130,8 @@ pub fn auth_reply(mut w: World, c: Call) -> Reply {
         "auth.logout" => auth_logout(mut w, c),
         "auth.apps" | "auth.apps.short-path" => auth_apps(w),
         "auth.apps.revoke" => auth_revoke_app(mut w, c),
-        "auth.apps.icon" => picture("image/png", "icon.png", 2_592_000),
-        "auth.apps.popular" => auth_popular_apps(),
+        "auth.apps.icon" => if apps_has_icon(w, c.id) { picture("image/png", "icon.png", 2_592_000) } else { not_found() },
+        "auth.apps.popular" => auth_popular_apps(w),
         "auth.sessions" | "auth.sessions.short-path" => auth_sessions(w, c),
         "auth.sessions.revoke" => auth_revoke_session(mut w, c),
         "auth.sessions.revoke-all" => auth_revoke_others(mut w, c),
@@ -218,9 +224,9 @@ priv fn auth_check_code(mut w: World, c: Call) -> Reply {
 priv fn auth_link_device(mut w: World, c: Call) -> Reply {
     let code = std.text.ascii_upper_str(auth_field(c, "code"))
     let .Some(index) = auth_waiting(w, code, c.now) else { return not_found() }
-    let app = "\"callback\":\"https://example.com\",${auth_app_json(w.auth.codes[index].app_id, w.auth.codes[index].client_name)}"
+    let app = apps_named(w, w.auth.codes[index].app_id, w.auth.codes[index].client_name)
     let _ = approve(mut w, code, c.now)
-    ok("\"app\":{$app}")
+    ok("\"app\":{\"callback\":${quote(app.callback)},${apps_public_json(app)}}")
 }
 
 /// This answer has no `status`.
@@ -238,6 +244,7 @@ priv fn auth_validate(c: Call) -> Reply {
 
 /// Knows one user, by name or mail address.
 priv fn auth_login(mut w: World, c: Call) -> Reply {
+    if w.account.destroyed { return unauthorized() }
     let header = c.headers.get("authorization") ?? ""
     let .Some(given) = auth_basic(header) else { return unauthorized() }
     let is_user = given.0 == w.account.username || given.0 == w.account.mail
@@ -312,7 +319,7 @@ priv fn auth_recovery_json(w: World) -> str {
 priv fn auth_generate_codes(mut w: World, c: Call) -> Reply {
     auth_replace_codes(mut w, c.now)
     let codes = auth_recovery_json(w)
-    ok("${codes},\"secret\":\"PUTILATE\",\"uri\":\"otpauth://totp/putilator:robin?secret=PUTILATE&issuer=putilator\"")
+    ok("${codes},\"secret\":\"PUTILATE\",\"uri\":\"otpauth://totp/putilator:${url_encode(w.account.username)}?secret=PUTILATE&issuer=putilator\"")
 }
 
 priv fn auth_recovery_codes(w: World) -> Reply { ok(auth_recovery_json(w)) }
@@ -324,24 +331,22 @@ priv fn auth_refresh_codes(mut w: World, c: Call) -> Reply {
 
 /// The key of the link is always the same. Other logins stay.
 priv fn auth_reset_password(mut w: World, c: Call) -> Reply {
-    if auth_field(c, "key") != AUTH_RESET_KEY {
+    if w.account.destroyed || auth_field(c, "key") != AUTH_RESET_KEY {
         return api_error(400, "INVALID_PASSWORD_RESET_KEY", "The key is not valid")
     }
     let password = auth_field(c, "password")
     if password.is_empty() { return invalid_value("password") }
     w.auth.password = move password
+    w.account.password_last_changed_at = .Some(time_text(c.now))
+    w.account.confirmations.retain { waiting => waiting.subject != "password_change" }
     let token = auth_sign_in(mut w, c.now, 1, "putilator", .Active)
     ok("\"access_token\":${quote(token)}")
 }
 
 priv fn auth_logout(mut w: World, c: Call) -> Reply {
+    if c.scope == "account" && c.session == 0 { return unknown("putilator cannot sign out the token of an app yet") }
     auth_sign_out(mut w, auth_own_login(c))
     ok("")
-}
-
-/// The members of an app, without the braces.
-priv fn auth_app_json(id: u64, name: str) -> str {
-    "\"description\":\"A made-up app\",\"has_icon\":true,\"id\":${id},\"name\":${quote(name)},\"website\":\"https://example.com\""
 }
 
 /// Every app once, with the name of its first active login.
@@ -351,15 +356,15 @@ priv fn auth_apps(w: World) -> Reply {
     for login in w.auth.logins {
         if login.state == .Active && !seen.contains(login.app_id) {
             seen.push(login.app_id)
-            apps.push("{${auth_app_json(login.app_id, login.client_name)}}")
+            apps.push("{${apps_public_json(apps_named(w, login.app_id, login.client_name))}}")
         }
     }
     let list = std.text.join(apps, ",")
     ok("\"apps\":[$list]")
 }
 
-priv fn auth_popular_apps() -> Reply {
-    let app = auth_app_json(2, "Made-up player")
+priv fn auth_popular_apps(w: World) -> Reply {
+    let app = apps_public_json(apps_named(w, APPS_PUBLIC_PLAYER, ""))
     ok("\"apps\":[{${app},\"maker\":\"putilator\"}]")
 }
 

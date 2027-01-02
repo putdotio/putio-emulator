@@ -82,7 +82,7 @@ priv fn cap_empty_values(value: std.json.Value) -> std.json.Value {
 }
 
 /// The names of a secret in a reply. `download_token` of the account has its own place in the file.
-const CAP_SECRETS: [str; 5] = ["access_token", "code", "oauth_token", "push_token", "token"]
+const CAP_SECRETS: [str; 6] = ["access_token", "code", "oauth_token", "push_token", "secret", "token"]
 /// The same in every emulator, so it is no secret.
 const CAP_PUSH_TOKEN: str = "putilator-push-token"
 const CAP_CODE_LENGTH: u64 = 4

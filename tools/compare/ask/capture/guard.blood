@@ -90,7 +90,8 @@ priv fn cap_rules() -> Vec<CapRule> {
     let rules: Vec<CapRule> = []
     for shape in [
         "/v2/oauth2/validate", "/v2/oauth/grants/", "/v2/oauth/grants", "/v2/oauth/clients/", "/v2/oauth/clients",
-        "/v2/oauth/apps/popular",
+        "/v2/oauth/apps", "/v2/oauth/apps/{}", "/v2/oauth/apps/popular",
+        "/v2/app_specific_password/list",
         "/v2/account/info", "/v2/account/settings", "/v2/account/confirmation/list", "/v2/tunnel/routes",
         "/v2/rss/list", "/v2/rss/{}", "/v2/rss/{}/items", "/v2/config", "/v2/config/{}",
         "/v2/files/list", "/v2/files/list/items-shared-with-you", "/v2/files/{}/next-file", "/v2/files/{}",

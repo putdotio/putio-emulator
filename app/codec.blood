@@ -84,7 +84,10 @@ priv fn too_large() -> Reply { json_reply(413, "{\"status\":\"ERROR\"}") }
 priv fn read_fields(mut c: Call, body: [u8], record: bool = false) -> Option<Reply> {
     if body.len == 0 { return .None }
     let content = c.headers.get("content-type") ?? ""
-    let mime = content[0..(content.find(";") ?? content.len())]
+    let mime = std.text.ascii_lower_str(content[0..(content.find(";") ?? content.len())].trim())
+    if mime == "multipart/form-data" {
+        return read_multipart(mut c, body)
+    }
     let text = std.text.from_utf8_slice(body) ?? { return .Some(not_understood(400, "BadRequest")) }
     if mime == "application/x-www-form-urlencoded" {
         c.form = pairs(text, record)
@@ -131,6 +134,50 @@ priv fn accepts(kind: OptionKind, value: str) -> bool {
             _ => false,
         },
     }
+}
+
+/// Reads the fields of a multipart form. A file goes in as its name. A browser sends
+/// a file field that the user left empty as a part without a name and without content.
+priv fn read_multipart(mut c: Call, body: [u8]) -> Option<Reply> {
+    let content = c.headers.get_cloned("content-type") ?? ""
+    let .Some(boundary) = upload_boundary(content) else {
+        return .Some(not_understood(400, "BadRequest"))
+    }
+    let marker = "--${boundary}"
+    let length = body.len()
+    let first = std.bytes.find(body, 0, length, marker)
+    if first == length { return .Some(not_understood(400, "BadRequest")) }
+    let pos = first + marker.len()
+    while true {
+        if pos + 2 > length { return .Some(not_understood(400, "BadRequest")) }
+        if body[pos] == '-' && body[pos + 1] == '-' { break }
+        if body[pos] != '\r' || body[pos + 1] != '\n' {
+            return .Some(not_understood(400, "BadRequest"))
+        }
+        let start_head = pos + 2
+        let head_end = std.bytes.find(body, start_head, length, "\r\n\r\n")
+        if head_end == length { return .Some(not_understood(400, "BadRequest")) }
+        let head = body[start_head..head_end]
+        let .Some(span) = upload_disposition(head) else { return .Some(not_understood(400, "BadRequest")) }
+        let header = head[span.from..span.to]
+        let name = upload_attribute(header, "name=")
+        if name.is_empty() { return .Some(not_understood(400, "BadRequest")) }
+        let start_value = head_end + 4
+        let end_marker = "\r\n${marker}"
+        let found = std.bytes.find(body, start_value, length, end_marker)
+        if found == length { return .Some(not_understood(400, "BadRequest")) }
+        let filename = upload_attribute(header, "filename=")
+        if !filename.is_empty() {
+            c.form.insert(move name, move filename)
+        } else if std.bytes.find(header, 0, header.len(), "filename=") == header.len() {
+            c.form.insert(move name, std.text.from_utf8_lossy(body[start_value..found]))
+        } else if found > start_value {
+            c.form.insert(move name, "file")
+        }
+        if c.form.len() > 200 { return .Some(too_large()) }
+        pos = found + 2 + marker.len()
+    }
+    .None
 }
 
 priv fn unknown_fields(opts: Vec<OperationOption>, fields: Map<str, str>, query: bool) -> Vec<str> {

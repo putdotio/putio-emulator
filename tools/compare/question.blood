@@ -42,7 +42,7 @@ const OWN_FEED: str = "putilator-fixture"
 
 priv fn part_of(label: str) -> Part {
     match label {
-        "account" | "account + platform" | "confirmations" | "confirmations + type" | "routes" | "RSS feeds" | "a config value" | "settings" | "IFTTT" => .Types
+        "account" | "account + platform" | "confirmations" | "confirmations + type" | "routes" | "RSS feeds" | "a config value" | "settings" | "IFTTT" | "app-specific passwords" => .Types
         "plan" => .Plan
         "validate" | "details of the root" | "number of transfers" | "friends" | "friend requests" | "number of friend requests" | "shared files" | "public links" => .Types
         "config" => .Config
