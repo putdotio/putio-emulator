@@ -1,4 +1,10 @@
-# @putdotio/emulator
+<div align="center">
+  <p>
+    <img src="assets/icon.png" width="72" alt="put.io Boncuk logo">
+  </p>
+
+  <h1>@putdotio/emulator</h1>
+</div>
 
 putilator runs the put.io API offline for client tests.
 

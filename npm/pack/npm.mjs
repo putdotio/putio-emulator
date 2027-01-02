@@ -133,6 +133,8 @@ function writeMain(root, version, folder) {
     copyFileSync(file, join(folder, 'dist', name))
   }
   copyFileSync(join(source, 'README.md'), join(folder, 'README.md'))
+  mkdirSync(join(folder, 'assets'), { recursive: true })
+  copyFileSync(join(source, 'assets/icon.png'), join(folder, 'assets/icon.png'))
   copyFileSync(join(root, LICENSE), join(folder, LICENSE))
   writeFileSync(join(folder, BUNDLED), bundled(source))
   writePackage(folder, { ...content, version })

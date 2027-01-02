@@ -18,6 +18,17 @@ const SYSTEMS = [
   { name: 'linux-x64', npm: 'linux-x64' },
 ]
 const PROGRAM = 'putilator'
+const README = `<div align="center">
+  <p>
+    <img src="assets/icon.png" width="72" alt="put.io Boncuk logo">
+  </p>
+
+  <h1>@putdotio/emulator</h1>
+</div>
+
+putilator runs the put.io API offline for client tests.
+`
+const IMAGE = Buffer.from('89504e470d0a1a0a', 'hex')
 
 // It stands in for the build of npm/, so the test needs no other package.
 const BIN = `#!/usr/bin/env node
@@ -78,10 +89,11 @@ function release(t, { bin = { putilator: 'dist/bin.js' }, index = INDEX } = {}) 
     name: '@putdotio/emulator', version: '0.0.0', license: 'MIT', type: 'module', bin,
     homepage: 'https://example.com', bugs: {}, author: 'Robin', repository: {},
     publishConfig: { access: 'public' }, exports: { '.': './dist/index.js' },
-    files: ['dist/*.js', 'programs', 'BUNDLED-LICENSES.txt'],
+    files: ['assets', 'dist/*.js', 'programs', 'BUNDLED-LICENSES.txt'],
     scripts: { prepack: 'exit 1' }, devDependencies: { effect: '1' },
   })
-  write(root, 'npm/README.md', 'Read me')
+  write(root, 'npm/README.md', README)
+  write(root, 'npm/assets/icon.png', IMAGE)
   write(root, 'npm/dist/bin.js', BIN)
   write(root, 'npm/dist/index.js', index)
   json('npm/dist/meta.json', { inputs: { 'node_modules/@a/b/c.js': {}, 'src/index.ts': {} } })
@@ -131,6 +143,8 @@ test('one package has the program of every archive and installs the command', t 
     assert.equal(content[key], undefined, key)
   }
   assert.ok(readFileSync(join(open, 'BUNDLED-LICENSES.txt'), 'utf8').endsWith('- @a/b\n\nText of b\n'))
+  assert.equal(readFileSync(join(open, 'README.md'), 'utf8'), README)
+  assert.ok(readFileSync(join(open, 'assets/icon.png')).equals(IMAGE))
   const native = `${process.platform}-${process.arch}`
   assert.equal(checkPackage(VERSION, folder).npm, native)
   assert.throws(() => checkPackage('1.2.4', folder), /the installed putilator is putilator 1\.2\.3/)
