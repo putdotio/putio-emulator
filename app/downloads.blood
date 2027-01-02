@@ -2,6 +2,7 @@ namespace putilator
 
 /// Made-up limits and waits for the account, not those of put.io.
 priv const ZIP_TOTAL_SIZE_LIMIT: u64 = 67_108_864
+priv const ZIP_ENTRY_LIMIT: u64 = 2000
 priv const ZIP_PROCESSING_US: i64 = 500_000
 priv const ZIP_DONE_US: i64 = 2_000_000
 priv const LINK_PROCESSING_US: i64 = 500_000
@@ -272,6 +273,10 @@ priv fn downloads_zip_data_size(w: World, entries: Vec<ZipEntry>) -> u64 {
     total
 }
 
+priv fn downloads_zip_is_too_large(w: World, entries: Vec<ZipEntry>) -> bool {
+    entries.len() > ZIP_ENTRY_LIMIT || downloads_zip_data_size(w, entries) > ZIP_TOTAL_SIZE_LIMIT
+}
+
 priv fn downloads_zip_lost(w: World, entries: Vec<ZipEntry>) -> bool {
     for e in entries {
         if !e.is_dir && w.lost_files.contains(e.file) { return true }
@@ -358,7 +363,7 @@ priv fn downloads_zips_create(mut w: World, c: Call) -> Reply fails { Refusal } 
         choices.push(ZipChoice { id, name })
     }
     let planned = downloads_zip_plan(w, Zip { choices: choices.clone() })
-    if downloads_zip_data_size(w, planned.entries) > ZIP_TOTAL_SIZE_LIMIT {
+    if downloads_zip_is_too_large(w, planned.entries) {
         return api_error(403, "ZIP_TOTAL_SIZE_EXCEEDED", "The selected files are too large for one zip")
     }
     let id = w.downloads.next_zip_id
@@ -411,7 +416,7 @@ priv fn downloads_zips_download(w: World, c: Call) -> Reply fails { Refusal } {
     if downloads_zip_lost(w, plan.entries) {
         fail Refusal { reply: api_error(410, "FILE_LOST", "The content of this file is lost") }
     }
-    if downloads_zip_data_size(w, plan.entries) > ZIP_TOTAL_SIZE_LIMIT {
+    if downloads_zip_is_too_large(w, plan.entries) {
         return api_error(403, "ZIP_TOTAL_SIZE_EXCEEDED", "The selected files are too large for one zip")
     }
     media_content("application/zip", downloads_zip_archive(w, plan), "files.zip")
@@ -670,12 +675,12 @@ priv fn downloads_podcast_feed(w: World, c: Call) -> Reply fails { Refusal } {
     for place in files_children(w.files, c.id) {
         let file = w.files.items[place]
         if file.kind == "FOLDER" || !downloads_podcast_matches(w, file, type) { continue }
-        let url = if type == "mp4" && conversion_completed(w, file.id) {
-            signed_url(w, c.base, "/v2/files/${file.id}/mp4/download")
+        let (url, size, mime) = if type == "mp4" && conversion_completed(w, file.id) {
+            (signed_url(w, c.base, "/v2/files/${file.id}/mp4/download"), FILES_VIDEO_SIZE, "video/mp4")
         } else {
-            download_url(c.base, file.id, w.download_token)
+            (download_url(c.base, file.id, w.download_token), file_size(file), file.mime.clone())
         }
-        xml.push("<item><title>${downloads_xml(file.name)}</title><guid isPermaLink=\"false\">putilator-file-${file.id}</guid><enclosure url=\"${downloads_xml(url)}\" length=\"${file_size(file)}\" type=\"${downloads_xml(file.mime)}\"/></item>")
+        xml.push("<item><title>${downloads_xml(file.name)}</title><guid isPermaLink=\"false\">putilator-file-${file.id}</guid><enclosure url=\"${downloads_xml(url)}\" length=\"$size\" type=\"${downloads_xml(mime)}\"/></item>")
     }
     xml.push("</channel></rss>\n")
     let r = Reply { content_type: "application/rss+xml; charset=utf-8" }

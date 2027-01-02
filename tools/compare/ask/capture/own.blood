@@ -137,7 +137,11 @@ priv fn cap_remove_own(mut side: CapSide) needs { std.sys.Net, std.sys.Clock, Pu
     if config.get_view("value") is .Some(value) && !value.is_null() { cap_side_change(mut side, "DELETE", key)? }
     for id in cap_own_links(mut side)? { cap_side_change(mut side, "DELETE", "/v2/public_share/$id")? }
     for id in cap_own_logins(mut side)? { cap_side_change(mut side, "POST", "/v2/oauth/clients/$id/delete")? }
-    for zip in side.own_zips.clone() { cap_side_change(mut side, "GET", "/v2/zips/$zip/cancel")? }
+    for zip in side.own_zips.clone() {
+        // The zip can be gone already, if only the reply of an earlier cancel was lost.
+        let reply = cap_side_send(mut side, "GET", "/v2/zips/$zip/cancel", .Account, [], .None)?
+        if reply.status != 410 { let _ = cap_answer_json(reply)? }
+    }
     side.own_zips.clear()
 }
 

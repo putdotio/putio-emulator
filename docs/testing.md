@@ -207,7 +207,7 @@ Rename the file and start again to get a copy.
 - A zip takes 2 seconds on the clock. Its address answers a stored ZIP of the chosen files
   and folders, with the download token of now. The archive is built when the address is
   asked for.
-- A zip holds at most 64 MB of planned files, a made-up limit. Each planned file counts
+- A zip holds at most 64 MB and 2000 files and folders, both made up. Each planned file counts
   once, and putilator checks the size again before it builds the archive. A chosen file
   whose content is lost makes the zip `ERROR`.
 - Extracting a `.zip`, `.rar` or similar file makes a folder named after it with one

@@ -476,6 +476,11 @@ test "a failed zip cancel leaves the rest cleaned, and a later cleanup removes t
                 live_expect(reason == "status 503", reason)?
                 live_expect(side.own_zips.len() == 1, "the zip was forgotten after a failed cancel")?
             }
+            provide { PutIo.Fake(account, .Answers { path: "/v2/zips/", status: 410, body: "{}" }) } {
+                let again = CapSide { live: true, base: PUT_IO, port: 443, token: FAKE_TOKEN, own_zips: side.own_zips.clone(), is_outside: true }
+                cap_clean_up(mut again)?
+                live_expect(again.own_zips.is_empty(), "a zip that is gone is still remembered")?
+            }
             let left = own_account(account)?
             live_expect(!left.contains(CAP_OWN_NAME), "the rest is still there")?
             live_expect(left.contains("\"zips\":["), "the zip is gone after a failed cancel")?

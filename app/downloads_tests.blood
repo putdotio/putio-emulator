@@ -357,6 +357,16 @@ test "a zip counts planned files once and checks the limit again before building
     assert late.status == 403 && dl_error(late) == "ZIP_TOTAL_SIZE_EXCEEDED"
 }
 
+test "a zip of too many files is refused" {
+    let w = dl_world()
+    let many = files_add_folder(mut w.files, 101, "Many", "NAME_ASC", DL_NOON)
+    for i in 0..ZIP_ENTRY_LIMIT {
+        let _ = add_file(mut w.files, uploaded_file("$i.txt", many, DL_NOON, std.bytes.Bytes.new()))
+    }
+    let refused = dl_zip_create_reply(mut w, DL_NOON, "$many")
+    assert refused.status == 403 && dl_error(refused) == "ZIP_TOTAL_SIZE_EXCEEDED"
+}
+
 test "a lost file makes the zip an error" {
     let w = dl_world()
     w.lost_files.push(1001)
@@ -667,7 +677,7 @@ test "audio and mp4 podcast feeds keep only their files" {
     assert !audio_xml.contains("Converted.mkv") && !audio_xml.contains("Native.mp4")
     let mp4_xml = dl_text(dl_feed(mut w, folder, "mp4", "putilator-download-token", DL_NOON))
     assert mp4_xml.contains("<title>Converted.mkv</title>")
-    assert mp4_xml.contains("http://putilator/v2/files/${converted}/mp4/download?oauth_token=putilator-download-token")
+    assert mp4_xml.contains("http://putilator/v2/files/${converted}/mp4/download?oauth_token=putilator-download-token\" length=\"$FILES_VIDEO_SIZE\" type=\"video/mp4\"")
     assert mp4_xml.contains("<title>Native.mp4</title>")
     assert mp4_xml.contains("http://putilator/download/${native}?u=file-${native}&amp;oauth_token=putilator-download-token")
     assert !mp4_xml.contains("Song.mp3") && !mp4_xml.contains("Plain.mkv")
