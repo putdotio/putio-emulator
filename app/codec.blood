@@ -53,12 +53,14 @@ pub fn json_pairs(json: str) -> Map<str, str> {
     fields
 }
 
-/// The text of a JSON field as a form value. A list of texts or numbers is a comma-separated field.
-priv fn json_form_text(raw: str) -> str {
+/// The IDs of a JSON field as a form value. A list of texts or numbers is a comma-separated field. An empty list
+/// stays as it is, so that no operation reads it as "everything".
+priv fn json_ids_text(raw: str) -> str {
     let .Some(value) = (try std.json.Value.parse(raw)).ok() else { return raw.clone() }
     match value {
         .Str { value } => value,
         .List { items } => {
+            if items.len() == 0 { return raw.clone() }
             let parts: Vec<str> = []
             for i in 0..items.len() {
                 match items.get(i) {
@@ -119,7 +121,10 @@ priv fn read_fields(mut c: Call, body: [u8], record: bool = false) -> Option<Rep
             let value = raw.get(key) ?? ""
             // The web app sends this next to the files that somebody chose. Any other null is for the operation to read.
             if key == "cursor" && value.trim() == "null" { continue }
-            c.form.insert(key.clone(), json_form_text(value))
+            let text_value = if key.ends_with("_ids") {
+                json_ids_text(value)
+            } else { std.json.Cursor.new(value).as_str() ?? value.clone() }
+            c.form.insert(key.clone(), move text_value)
         }
         c.json = move text
     } else if mime == "text/plain" && c.operation == "updates.send" {

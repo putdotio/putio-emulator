@@ -141,6 +141,13 @@ test "JSON keeps the type of a setting and a form reads it as text" {
     assert !account_is_on(w.account, "dark_theme")
 }
 
+test "a JSON list is no text for a setting" {
+    let w = World {}
+    assert account_test_wire(mut w, r#"{"username":["robin2"]}"#).status == 400
+    assert account_test_wire(mut w, r#"{"sort_by":["SIZE_DESC"]}"#).status == 400
+    assert w.account.username == "robin"
+}
+
 test "a JSON null arrives for settings to reset or refuse" {
     let w = World {}
     assert account_test_wire(mut w, r#"{"locale":"tr"}"#).status == 200
