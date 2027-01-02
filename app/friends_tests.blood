@@ -270,6 +270,22 @@ test "a file shared with everyone lists, reads and unshares" {
     assert gone.status == 404
 }
 
+test "a JSON null field counts as not sent, and settings still read it" {
+    let w = friends_test_world()
+    let c = friends_test_call("sharing.share", 0, FRIENDS_TEST_NOON)
+    c.method = "POST"
+    c.headers.insert("content-type", "application/json")
+    let body = r#"{"cursor":null,"file_ids":"101,102","friends":"everyone"}"#
+    let bytes = std.bytes.of_str(body)
+    assert read_fields(mut c, bytes.view_of()) is .None
+    assert !c.form.contains("cursor") && c.form.contains("file_ids") && c.form.contains("friends")
+    assert json_raw(c.json, "cursor") == "null"
+    let shared = friends_reply(mut w, c)
+    assert shared.status == 200 && friends_test_text(shared) == "{\"status\":\"OK\"}"
+    let listed = friends_test_text(friends_test_get(mut w, "sharing.files", 0))
+    assert listed.contains("\"id\":101") && listed.contains("\"id\":102")
+}
+
 test "sharing with friends adds and removes one share at a time" {
     let w = friends_test_world()
     let share = friends_test_post(mut w, "sharing.share", 0, [("file_ids", "102"), ("friends", "kim")])

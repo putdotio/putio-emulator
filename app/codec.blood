@@ -97,6 +97,7 @@ priv fn read_fields(mut c: Call, body: [u8], record: bool = false) -> Option<Rep
         }
         for key in raw.keys_view() {
             let value = raw.get(key) ?? ""
+            if value.trim() == "null" { continue }
             c.form.insert(key.clone(), std.json.Cursor.new(value).as_str() ?? value.clone())
         }
         c.json = move text
