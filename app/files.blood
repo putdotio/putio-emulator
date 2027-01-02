@@ -362,7 +362,7 @@ pub fn files_free_name(mut files: Files, id: u64, updated_at: str) {
     }
 }
 
-priv fn files_coded_name(name: str, is_folder: bool, number: u64) -> str {
+pub fn files_coded_name(name: str, is_folder: bool, number: u64) -> str {
     let bytes = std.bytes.Bytes.new()
     bytes.push_u64_le(number)
     let code = std.text.fmt_hex_u64(std.hash.crc32(bytes).to_u64(), 8)

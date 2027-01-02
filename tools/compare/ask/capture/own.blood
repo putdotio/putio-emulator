@@ -86,9 +86,23 @@ priv fn cap_remember_made(mut side: CapSide, rule: CapRule, url: str, answer: Ca
     let is_code = rule.shape == "$CAP_CODE/{}"
     let is_feed_create = rule.method == "POST" && rule.shape == CAP_RSS_CREATE
     let is_feed_delete = rule.method == "POST" && rule.shape == CAP_RSS_DELETE
-    if !is_link && !is_new_code && !is_code && !is_feed_create && !is_feed_delete { return }
+    let is_zip_create = rule.method == "POST" && rule.shape == "/v2/zips/create"
+    let is_zip_cancel = rule.method == "GET" && rule.shape == "/v2/zips/{}/cancel"
+    if !is_link && !is_new_code && !is_code && !is_feed_create && !is_feed_delete && !is_zip_create && !is_zip_cancel {
+        return
+    }
     let value = cap_answer_json(answer)?
     let (_, path, query) = cap_split_url(url)?
+    if is_zip_create {
+        if cap_value_u64(value, "zip_id") is .Some(id) { side.own_zips.push(id) }
+    }
+    if is_zip_cancel {
+        let parts = path.split("/")
+        if parts.len() >= 5 {
+            let id = std.num.parse_u64(parts[3]) ?? 0
+            side.own_zips.retain { own => own != id }
+        }
+    }
     if is_link && value.get_view("public_share") is .Some(link) {
         side.guest_token = cap_value_str(link, "token") ?? ""
     }
@@ -114,7 +128,7 @@ priv fn cap_remember_made(mut side: CapSide, rule: CapRule, url: str, answer: Ca
     }
 }
 
-/// Removes the feeds, config key, links and logins of this program. A run also starts with it.
+/// Removes the feeds, zips, config key, links and logins of this program. A run also starts with it.
 priv fn cap_remove_own(mut side: CapSide) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     for feed in side.own_feeds.clone() { cap_side_change(mut side, "POST", "/v2/rss/$feed/delete")? }
     side.own_feeds.clear()
@@ -123,6 +137,8 @@ priv fn cap_remove_own(mut side: CapSide) needs { std.sys.Net, std.sys.Clock, Pu
     if config.get_view("value") is .Some(value) && !value.is_null() { cap_side_change(mut side, "DELETE", key)? }
     for id in cap_own_links(mut side)? { cap_side_change(mut side, "DELETE", "/v2/public_share/$id")? }
     for id in cap_own_logins(mut side)? { cap_side_change(mut side, "POST", "/v2/oauth/clients/$id/delete")? }
+    for zip in side.own_zips.clone() { cap_side_change(mut side, "GET", "/v2/zips/$zip/cancel")? }
+    side.own_zips.clear()
 }
 
 priv fn cap_side_change(mut side: CapSide, method: str, path: str) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {

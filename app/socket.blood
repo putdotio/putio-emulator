@@ -40,6 +40,7 @@ priv fn next_output(mut w: World, mut q: Request, ms: u64) -> bool {
         settle_transfers(mut w, q.call.now, q.call.micros)
         settle_conversions(mut w, q.call.now, q.call.micros)
         settle_clones(mut w, q.call.now, q.call.micros)
+        settle_downloads(mut w, q.call.now, q.call.micros)
         let chunk = updates_drain(mut w, mut connection, q.call.now, ms, q.call.micros)
         q.reply.updates = .Some(move connection)
         q.stream_done = chunk.close

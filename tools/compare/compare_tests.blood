@@ -250,6 +250,13 @@ test "a list that is missing is not a list" {
     assert !compare_one("transfers", r#"{"transfers": [{"id": 1}]}"#, "{\"status\": \"OK\"}")?.is_clean
 }
 
+test "an older zip makes no difference" {
+    let one = r#"{"zips": [{"created_at": "2020-01-02T03:04:05", "id": 1}]}"#
+    let two = r#"{"zips": [{"created_at": "2020-01-02T03:04:05", "id": 1}, {"created_at": "2019-01-02T03:04:05", "id": 2}]}"#
+    assert compare_one("list zips with the new one", one, two)?.is_clean
+    assert !compare_one("list zips with the new one", one, r#"{"zips": []}"#)?.is_clean
+}
+
 test "a public link differs in more than its number, and only the links of the samples count" {
     let link = r#"{"id": 7, "token": "made-up-t", "push_token": "made-up-p", "user_file": {"id": 11, "name": "Films"}}"#
     let same = link.replace("\"id\": 7", "\"id\": 1").replace("11", "1001")

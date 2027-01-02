@@ -20,7 +20,7 @@ priv fn own_login(account: FakeAccount, name: str) needs { std.sys.Net, std.sys.
 /// Everything in the account that a change outside the folder can touch. The time of the last use changes with every request.
 priv fn own_account(account: FakeAccount) -> str needs { std.sys.Net, std.sys.Clock } fails { Failed } {
     let out = ""
-    for path in ["/v2/config", "/v2/public_share/list", "/v2/rss/list", CAP_SETTINGS] {
+    for path in ["/v2/config", "/v2/public_share/list", "/v2/rss/list", "/v2/zips/list", CAP_SETTINGS] {
         out.push("${std.json.encode(own_direct(account, "GET", path)?)}\n")
     }
     // The uploads of a run stay in the history.
@@ -451,6 +451,38 @@ test "the next run removes what an interrupted one left, and nothing else" {
             let compare = fake_compare(folder, "exit 0")?
             let seen = live_operate(account, .Plain, folder, [LIVE_SWITCH.clone(), binary.clone(), compare], [])?
             live_expect(seen.code == 0, live_seen_text(seen))?
+            live_expect(own_account(account)? == before, "the account is not as it was")?
+        })?
+    }
+}
+
+test "a failed zip cancel leaves the rest cleaned, and a later cleanup removes the zip" {
+    provide { LiveHost } {
+        live_with_fake(|account, binary, _| {
+            let before = own_account(account)?
+            let source_world = cap_test_start(binary)?
+            defer cap_stop(move source_world)
+            let side = CapSide { live: true, base: PUT_IO, port: 443, token: FAKE_TOKEN }
+            provide { PutIo.Fake(account, .Plain) } {
+                let source = cap_side_open(source_world)?
+                cap_side_enter(mut side)?
+                cap_copy(mut source, mut side)?
+                own_make_all(mut side, cap_side_id(side, "Films")?)?
+                let _ = own_send(mut side, "POST", "/v2/zips/create", .Account, .Form("file_ids=${cap_side_id(side, "Films")?}"))?
+                live_expect(side.own_zips.len() == 1, "the zip was not remembered")?
+            }
+            provide { PutIo.Fake(account, .Answers { path: "/v2/zips/", status: 503, body: "{}" }) } {
+                let reason = try { cap_clean_up(mut side)?; "cleaned" } catch { Failed { message } => message.clone() }
+                live_expect(reason == "status 503", reason)?
+                live_expect(side.own_zips.len() == 1, "the zip was forgotten after a failed cancel")?
+            }
+            let left = own_account(account)?
+            live_expect(!left.contains(CAP_OWN_NAME), "the rest is still there")?
+            live_expect(left.contains("\"zips\":["), "the zip is gone after a failed cancel")?
+            provide { PutIo.Fake(account, .Plain) } {
+                cap_clean_up(mut side)?
+                live_expect(side.own_zips.is_empty(), "the zip is still remembered")?
+            }
             live_expect(own_account(account)? == before, "the account is not as it was")?
         })?
     }

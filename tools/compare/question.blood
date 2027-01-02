@@ -33,6 +33,11 @@ pub enum Part {
     NewRssFeed
     RssFeed
     RssFeeds
+    ZipDone
+    ZipList
+    DownloadLinks
+    PodcastLinks
+    ExtractList
 }
 
 /// The `client_name` of every login that the questions make.
@@ -71,6 +76,12 @@ priv fn part_of(label: str) -> Part {
         "create a feed" => .NewRssFeed
         "get the new feed" | "items of the new feed" | "get the paused feed" | "get the updated feed" | "get the feed after that" => .RssFeed
         "RSS feeds with the new one" => .RssFeeds
+        "create a zip of a sample file" | "cancel the new zip" | "create download links for a sample file" => .Types
+        "get the new zip" => .ZipDone
+        "list zips before" | "list zips with the new one" | "list zips after that" => .ZipList
+        "get the download links" => .DownloadLinks
+        "podcast links of an own folder" => .PodcastLinks
+        "extract list" => .ExtractList
         _ => {
             if label.starts_with("account + ") || label.starts_with("oauth ") {
                 .Types
@@ -155,6 +166,19 @@ priv fn compared_part(question: Question, plain: Node) -> Node {
         }
         .Login => types_if_there(body, ["token_id", "user_id"])
         .OwnLogins => own_logins(body)
+        .ZipDone => {
+            let url = match body.field("url") {
+                .Text(_) => Node.Text("an address"),
+                other => other,
+            }
+            body.with("id", body.field("id").types()).with("size", body.field("size").types()).with("url", move url)
+        }
+        .ZipList => body.with("zips", body.field("zips").types())
+        .DownloadLinks => download_links_part(body)
+        .PodcastLinks => podcast_links_part(body)
+        .ExtractList => {
+            body.with("extractions", body.field("extractions").types()).with("status", .Text("OK or nothing"))
+        }
     }
     let part = plain.with("body", move left)
     if part_of(question.label) != Part.TusPart { return part }
@@ -257,6 +281,55 @@ priv fn in_name_order(body: Node) -> Node {
 }
 
 priv fn name_text(file: Node) -> str { match file.field("name") { .Text(text) => text.clone(), _ => "" } }
+
+/// Replaces every address in a list with its kind, keeping how many there are.
+priv fn address_list_part(node: Node) -> Node {
+    let .List(items) = node else { return node.clone() }
+    let out: Vec<Node> = []
+    for item in items {
+        match item.clone() {
+            .Text(_) => out.push(Node.Text("an address")),
+            other => out.push(move other),
+        }
+    }
+    Node.List(move out)
+}
+
+priv fn download_links_part(body: Node) -> Node {
+    let links = match body.field("links") {
+        .Object(members) => {
+            let found: Vec<Member> = []
+            for one in members {
+                let value = match one.value.clone() {
+                    .List(items) => address_list_part(Node.List(move items)),
+                    other => other,
+                }
+                found.push(member(one.name, move value))
+            }
+            Node.Object(found)
+        }
+        other => other,
+    }
+    body.with("links", move links).with("error_msg", .Text("text or null"))
+}
+
+priv fn podcast_links_part(body: Node) -> Node {
+    let links = match body.field("links") {
+        .Object(members) => {
+            let found: Vec<Member> = []
+            for one in members {
+                let value = match one.value.clone() {
+                    .Text(_) => Node.Text("an address"),
+                    other => other,
+                }
+                found.push(member(one.name, move value))
+            }
+            Node.Object(found)
+        }
+        other => other,
+    }
+    body.with("links", move links)
+}
 
 /// The number of a link is its own in every account.
 priv fn without_link_id(link: Node) -> Node { link.with("id", link.field("id").types()) }

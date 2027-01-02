@@ -69,6 +69,7 @@ pub enum Area {
     Sharing
     Rss
     Apps
+    Downloads
 }
 
 /// One request that putilator answers.
@@ -104,6 +105,7 @@ pub fn operations() -> Vec<Operation> {
     op_register(mut ops, .Sharing, op_area_sharing())
     op_register(mut ops, .Rss, op_area_rss())
     op_register(mut ops, .Apps, op_area_apps())
+    op_register(mut ops, .Downloads, op_area_downloads())
     ops
 }
 

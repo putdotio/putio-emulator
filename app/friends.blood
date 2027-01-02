@@ -532,7 +532,7 @@ priv fn friends_share(mut w: World, c: Call) -> Reply fails { Refusal } {
             }
         }
     }
-    let ids = files_selected(w, c)?
+    let ids = files_selected(w, c, "file_ids")?
     if ids.is_empty() { return ok("") }
     for id in ids.clone() {
         if friends_share_plan_ok(w, id, everyone, names.clone()) is .Some(refusal) {
@@ -744,7 +744,7 @@ priv fn friends_clone_create(mut w: World, c: Call) -> Reply fails { Refusal } {
         id
     } else { 0 }
     let _ = files_folder_at(w.files, parent)?
-    let sources = files_selected(w, c)?
+    let sources = files_selected(w, c, "file_ids")?
     if sources.is_empty() {
         return api_error(400, "BadRequest", "No files were selected")
     }

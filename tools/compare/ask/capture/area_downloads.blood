@@ -1,0 +1,68 @@
+namespace capture
+
+/// An ID that no zip of the test account has.
+priv const CAP_MISSING_ZIP: u64 = 2_147_483_647
+
+priv fn cap_wait_zip(mut ask: CapAsk, id: u64) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    for attempt in 0..80 {
+        if attempt == 0 { std.sys.Clock.sleep(std.time.millis(2100)) }
+        else { std.sys.Clock.sleep(std.time.millis(500)) }
+        let reply = cap_side_send(mut ask.side, "GET", "/v2/zips/$id", .Account, [], .None)?
+        if reply.status == 200 {
+            let value = cap_answer_json(reply)?
+            let status = cap_value_str(value, "zip_status") ?? ""
+            if status == "DONE" || status == "ERROR" { return }
+        }
+    }
+    fail Failed { message: "a zip did not finish" }
+}
+
+priv fn cap_wait_links(mut ask: CapAsk, id: u64) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    for attempt in 0..80 {
+        if attempt == 0 { std.sys.Clock.sleep(std.time.millis(2100)) }
+        else { std.sys.Clock.sleep(std.time.millis(500)) }
+        let reply = cap_side_send(mut ask.side, "GET", "/v2/download_links/$id", .Account, [], .None)?
+        if reply.status == 200 {
+            let value = cap_answer_json(reply)?
+            let status = cap_value_str(value, "links_status") ?? ""
+            if status == "DONE" || status == "ERROR" { return }
+        }
+    }
+    fail Failed { message: "download links did not finish" }
+}
+
+priv fn cap_area_downloads(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
+    let films = cap_side_id(ask.side, "Films")?
+    let video = cap_side_id(ask.side, "Films/Northbound (2019).mp4")?
+    let missing = cap_side_id(ask.side, CAP_MISSING)?
+
+    let _ = cap_ask_get(mut ask, "list zips before", "/v2/zips/list")?
+    let made = cap_ask_post(mut ask, "create a zip of a sample file", "/v2/zips/create", "file_ids=$video")?
+    if made.status == 200 {
+        let value = cap_answer_json(made)?
+        let .Some(zip_id) = cap_value_u64(value, "zip_id") else {
+            fail Failed { message: "the new zip has no id" }
+        }
+        cap_wait_zip(mut ask, zip_id)?
+        let _ = cap_ask_get(mut ask, "get the new zip", "/v2/zips/$zip_id")?
+        let _ = cap_ask_get(mut ask, "list zips with the new one", "/v2/zips/list")?
+        let _ = cap_ask_get(mut ask, "cancel the new zip", "/v2/zips/$zip_id/cancel")?
+        let _ = cap_ask_get(mut ask, "list zips after that", "/v2/zips/list")?
+        let _ = cap_ask_get(mut ask, "get a canceled zip", "/v2/zips/$zip_id")?
+    }
+    let _ = cap_ask_get(mut ask, "get a missing zip", "/v2/zips/$CAP_MISSING_ZIP")?
+
+    let links_made = cap_ask_post(mut ask, "create download links for a sample file", "/v2/download_links/create", "file_ids=$video")?
+    if links_made.status == 200 {
+        let value = cap_answer_json(links_made)?
+        let .Some(link_id) = cap_value_u64(value, "id") else {
+            fail Failed { message: "the new download links have no id" }
+        }
+        cap_wait_links(mut ask, link_id)?
+        let _ = cap_ask_get(mut ask, "get the download links", "/v2/download_links/$link_id")?
+    }
+
+    let _ = cap_ask_get(mut ask, "podcast links of an own folder", "/v2/podcast/links?parent_id=$films&type=video")?
+    let _ = cap_ask_get(mut ask, "podcast links of a missing folder", "/v2/podcast/links?parent_id=$missing&type=video")?
+    let _ = cap_ask_get(mut ask, "extract list", "/v2/files/extract")?
+}

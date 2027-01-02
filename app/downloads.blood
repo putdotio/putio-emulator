@@ -1,0 +1,680 @@
+namespace putilator
+
+/// Made-up limits and waits for the account, not those of put.io.
+priv const ZIP_TOTAL_SIZE_LIMIT: u64 = 67_108_864
+priv const ZIP_PROCESSING_US: i64 = 500_000
+priv const ZIP_DONE_US: i64 = 2_000_000
+priv const LINK_PROCESSING_US: i64 = 500_000
+priv const LINK_DONE_US: i64 = 2_000_000
+priv const EXTRACT_WAIT_US: i64 = 500_000
+priv const EXTRACT_DONE_US: i64 = 2_000_000
+priv const EXTRACT_KEEP_US: i64 = 3_000_000
+priv const EXTRACT_TEXT_NAME: str = "readme.txt"
+priv const EXTRACT_TEXT: str = "This is a made-up file from putilator.\n"
+priv const EXTRACT_PASSWORD: str = "open-sesame"
+priv const PODCAST_TYPES: [str; 4] = ["all", "audio", "video", "mp4"]
+
+pub struct ZipChoice {
+    pub id: u64 = 0
+    pub name: str = ""
+}
+
+pub struct Zip {
+    pub id: u64 = 0
+    pub created_at: i64 = 0
+    pub begins_at_us: i64 = 0
+    pub done: bool = false
+    pub choices: Vec<ZipChoice> = []
+}
+
+pub struct ZipEntry {
+    pub name: str = ""
+    pub is_dir: bool = false
+    pub file: u64 = 0
+}
+
+priv struct ZipMade {
+    name: str = ""
+    crc: u32 = 0
+    size: u64 = 0
+    offset: u64 = 0
+}
+
+priv struct ZipPlan {
+    entries: Vec<ZipEntry> = []
+    missing: Vec<ZipChoice> = []
+}
+
+@derive(Copy, Eq)
+pub enum ExtractionStatus {
+    New
+    Password
+    Extracted
+    Error
+}
+
+pub struct Extraction {
+    pub id: u64 = 0
+    pub file_id: u64 = 0
+    pub name: str = ""
+    pub begins_at_us: i64 = 0
+    pub status: ExtractionStatus = .New
+    pub message: str = ""
+    pub done_at_us: i64 = 0
+}
+
+pub struct LinkSet {
+    pub id: u64 = 0
+    pub begins_at_us: i64 = 0
+    pub done: bool = false
+    pub files: Vec<u64> = []
+}
+
+/// The zips, extractions and download links of a world. Nothing is built before it is asked for.
+pub struct Downloads {
+    pub zips: Vec<Zip> = []
+    pub next_zip_id: u64 = 1
+    pub extractions: Vec<Extraction> = []
+    pub next_extraction_id: u64 = 1
+    pub links: Vec<LinkSet> = []
+    pub next_link_id: u64 = 1
+}
+
+pub fn op_area_downloads() -> Vec<Operation> {
+    [
+        op_entry("zips.list", "GET", "/v2/zips/list", .Account, .Documented, [], []),
+        op_entry("zips.create", "POST", "/v2/zips/create", .Account, .Documented, [], op_selection()),
+        op_entry("zips.get", "GET", "/v2/zips/{id}", .Account, .Documented, [], []),
+        op_entry("zips.cancel", "GET", "/v2/zips/{id}/cancel", .Account, .Documented, [], []),
+        op_entry("zips.download", "GET", "/zip/{id}", .Media, .Assumed, [], []),
+        op_entry("files.extract.list", "GET", "/v2/files/extract", .Account, .Documented, [], []),
+        op_entry(
+            "files.extract", "POST", "/v2/files/extract", .Account, .Documented,
+            [],
+            [
+                op_option("cursor", .Text),
+                op_option("exclude_ids", .Text),
+                op_option("password", .Text),
+                op_option("user_file_ids", .Text),
+            ],
+        ),
+        op_entry("files.extract.delete", "DELETE", "/v2/files/extract/{id}", .Account, .Documented, [], []),
+        op_entry("download-links.create", "POST", "/v2/download_links/create", .Account, .Documented, [], op_selection()),
+        op_entry("download-links.get", "GET", "/v2/download_links/{id}", .Account, .Documented, [], []),
+        op_entry("podcast.links", "GET", "/v2/podcast/links", .Account, .Documented, [
+            op_option("parent_id", .Number),
+            op_option("type", .Text),
+        ], []),
+        op_entry("podcast.feed", "GET", "/podcast/{id}/{key}", .Media, .Assumed, [], []),
+    ]
+}
+
+pub fn settle_downloads(mut w: World, now: i64, micros: i64 = 0) {
+    let now_us = now * 1_000_000 + micros
+    for i in 0..w.downloads.zips.len() {
+        let zip = w.downloads.zips[i]
+        if !zip.done && now_us - zip.begins_at_us >= ZIP_DONE_US {
+            w.downloads.zips[i].done = true
+        }
+    }
+    for i in 0..w.downloads.links.len() {
+        let links = w.downloads.links[i]
+        if !links.done && now_us - links.begins_at_us >= LINK_DONE_US {
+            w.downloads.links[i].done = true
+        }
+    }
+    let i = 0
+    while i < w.downloads.extractions.len() {
+        let x = w.downloads.extractions[i]
+        if x.status is .New && now_us - x.begins_at_us >= EXTRACT_DONE_US {
+            extraction_complete(mut w, i, now, micros, now_us)
+        }
+        i += 1
+    }
+    w.downloads.extractions.retain { x =>
+        x.status is .New || x.status is .Password || now_us < x.done_at_us + EXTRACT_KEEP_US
+    }
+}
+
+pub fn downloads_reply(mut w: World, c: Call) -> Reply {
+    downloads_answer(mut w, c) catch { Refusal { reply } => reply }
+}
+
+priv fn downloads_answer(mut w: World, c: Call) -> Reply fails { Refusal } {
+    match c.operation {
+        "zips.list" => downloads_zip_list(w),
+        "zips.create" => downloads_zips_create(mut w, c)?,
+        "zips.get" => downloads_zips_get(w, c)?,
+        "zips.cancel" => downloads_zips_cancel(mut w, c),
+        "zips.download" => downloads_zips_download(w, c)?,
+        "files.extract.list" => downloads_extraction_list(w, c),
+        "files.extract" => downloads_extraction_create(mut w, c)?,
+        "files.extract.delete" => downloads_extraction_delete(mut w, c),
+        "download-links.create" => downloads_links_create(mut w, c)?,
+        "download-links.get" => downloads_links_get(w, c)?,
+        "podcast.links" => downloads_podcast_links(w, c)?,
+        "podcast.feed" => downloads_podcast_feed(w, c)?,
+        _ => unknown("putilator does not know ${c.operation} yet"),
+    }
+}
+
+priv fn downloads_time(c: Call) -> i64 { c.now * 1_000_000 + c.micros }
+
+// Zips
+
+priv fn downloads_zip_index(w: World, id: u64) -> Option<u64> {
+    for i in 0..w.downloads.zips.len() {
+        if w.downloads.zips[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn downloads_zip_status(z: Zip, now_us: i64) -> str {
+    if z.done || now_us - z.begins_at_us >= ZIP_DONE_US { return "DONE" }
+    if now_us - z.begins_at_us >= ZIP_PROCESSING_US { "PROCESSING" } else { "NEW" }
+}
+
+priv fn downloads_zip_list(w: World) -> Reply {
+    let entries: Vec<str> = []
+    for zip in w.downloads.zips {
+        entries.push("{\"created_at\":${quote(time_text(zip.created_at))},\"id\":${zip.id}}")
+    }
+    ok("\"zips\":[${std.text.join(entries, ",")}]")
+}
+
+priv fn downloads_safe_name(name: str) -> str {
+    let clean = name.replace("\\", "_").replace("/", "_")
+    if clean.is_empty() { return "_" }
+    let only_dots = for ch in clean.chars() {
+        if ch != 0x2e { break false }
+    } else { true }
+    if only_dots { return "_" }
+    clean
+}
+
+priv fn downloads_zip_free_name(name: str, is_dir: bool, mut taken: Set<str>, seed: u64) -> str {
+    let candidate = name.clone()
+    let number = seed
+    while taken.contains(files_lower(candidate)) {
+        candidate = files_coded_name(name, is_dir, number)
+        number += 1
+    }
+    let _ = taken.insert(files_lower(candidate))
+    candidate
+}
+
+priv fn downloads_zip_add(
+    w: World,
+    place: u64,
+    prefix: str,
+    mut taken: Set<str>,
+    mut plan: ZipPlan,
+    mut seen: Set<u64>,
+) {
+    let file = w.files.items[place]
+    if !seen.insert(file.id) { return }
+    let free = downloads_zip_free_name(downloads_safe_name(file.name), file.kind == "FOLDER", mut taken, file.id)
+    let name = "${prefix}${free}"
+    if file.kind == "FOLDER" {
+        plan.entries.push(ZipEntry { name: "${name}/", is_dir: true, file: 0 })
+        let inside: Set<str> = Set.new()
+        for child in files_children(w.files, file.id) {
+            downloads_zip_add(w, child, "${name}/", mut inside, mut plan, mut seen)
+        }
+    } else {
+        plan.entries.push(ZipEntry { name, is_dir: false, file: file.id })
+    }
+}
+
+priv fn downloads_zip_plan(w: World, zip: Zip) -> ZipPlan {
+    let plan = ZipPlan {}
+    let seen: Set<u64> = Set.new()
+    let taken: Set<str> = Set.new()
+    for choice in zip.choices.clone() {
+        let .Some(at) = file_index(w.files, choice.id) else {
+            if seen.insert(choice.id) {
+                plan.missing.push(ZipChoice { id: choice.id, name: choice.name.clone() })
+            }
+            continue
+        }
+        downloads_zip_add(w, at, "", mut taken, mut plan, mut seen)
+    }
+    plan
+}
+
+priv fn downloads_zip_entry_size(w: World, e: ZipEntry) -> u64 {
+    let data: u64 = if e.is_dir { 0 } else {
+        match file_index(w.files, e.file) {
+            .Some(at) => file_size(w.files.items[at]),
+            .None => 0,
+        }
+    }
+    // Local header 30 bytes, central entry 46 bytes, the name twice, and the stored data.
+    76 + e.name.len() * 2 + data
+}
+
+priv fn downloads_zip_size(w: World, entries: Vec<ZipEntry>) -> u64 {
+    let total: u64 = 22
+    for e in entries { total += downloads_zip_entry_size(w, e) }
+    total
+}
+
+priv fn downloads_zip_data_size(w: World, entries: Vec<ZipEntry>) -> u64 {
+    let total: u64 = 0
+    for e in entries {
+        if e.is_dir { continue }
+        if file_index(w.files, e.file) is .Some(at) {
+            total += file_size(w.files.items[at])
+        }
+    }
+    total
+}
+
+priv fn downloads_zip_lost(w: World, entries: Vec<ZipEntry>) -> bool {
+    for e in entries {
+        if !e.is_dir && w.lost_files.contains(e.file) { return true }
+    }
+    false
+}
+
+priv fn downloads_zip_entry_bytes(w: World, e: ZipEntry) -> std.bytes.Bytes {
+    if e.is_dir { return std.bytes.Bytes.new() }
+    let .Some(at) = file_index(w.files, e.file) else { return std.bytes.Bytes.new() }
+    file_bytes(w.files.items[at])
+}
+
+priv fn downloads_zip_archive(w: World, plan: ZipPlan) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.with_capacity(downloads_zip_size(w, plan.entries))
+    let made: Vec<ZipMade> = []
+    let count: u64 = 0
+    for e in plan.entries {
+        let data = downloads_zip_entry_bytes(w, e)
+        let crc: u32 = if e.is_dir { 0 } else { std.hash.crc32(data.view_of()) }
+        let size = data.len()
+        let offset = out.len()
+        let name_len = e.name.len().to_u16()
+        out.push_u32_le(0x04034b50)
+        out.push_u16_le(20)
+        out.push_u16_le(0x0800)
+        out.push_u16_le(0)
+        out.push_u16_le(0)
+        out.push_u16_le(0x0021)
+        out.push_u32_le(crc)
+        out.push_u32_le(size.to_u32())
+        out.push_u32_le(size.to_u32())
+        out.push_u16_le(name_len)
+        out.push_u16_le(0)
+        out.push_str(e.name)
+        out.push_bytes(data.view_of())
+        made.push(ZipMade { name: e.name.clone(), crc, size, offset })
+        count += 1
+    }
+    let central_start = out.len()
+    for m in made {
+        let name_len = m.name.len().to_u16()
+        out.push_u32_le(0x02014b50)
+        out.push_u16_le(20)
+        out.push_u16_le(20)
+        out.push_u16_le(0x0800)
+        out.push_u16_le(0)
+        out.push_u16_le(0)
+        out.push_u16_le(0x0021)
+        out.push_u32_le(m.crc)
+        out.push_u32_le(m.size.to_u32())
+        out.push_u32_le(m.size.to_u32())
+        out.push_u16_le(name_len)
+        out.push_u16_le(0)
+        out.push_u16_le(0)
+        out.push_u16_le(0)
+        out.push_u16_le(0)
+        out.push_u32_le(0)
+        out.push_u32_le(m.offset.to_u32())
+        out.push_str(m.name)
+    }
+    let central_size = out.len() - central_start
+    out.push_u32_le(0x06054b50)
+    out.push_u16_le(0)
+    out.push_u16_le(0)
+    out.push_u16_le(count.to_u16())
+    out.push_u16_le(count.to_u16())
+    out.push_u32_le(central_size.to_u32())
+    out.push_u32_le(central_start.to_u32())
+    out.push_u16_le(0)
+    out
+}
+
+priv fn downloads_zips_create(mut w: World, c: Call) -> Reply fails { Refusal } {
+    let cursor = c.form.get("cursor") ?? ""
+    let ids = files_selected(w, c, "file_ids")?
+    if cursor.is_empty() && ids.is_empty() { fail Refusal { reply: invalid_value("file_ids") } }
+    let choices: Vec<ZipChoice> = []
+    for id in ids {
+        let name = match file_index(w.files, id) {
+            .Some(at) => w.files.items[at].name.clone(),
+            .None => "",
+        }
+        choices.push(ZipChoice { id, name })
+    }
+    let planned = downloads_zip_plan(w, Zip { choices: choices.clone() })
+    if downloads_zip_data_size(w, planned.entries) > ZIP_TOTAL_SIZE_LIMIT {
+        return api_error(403, "ZIP_TOTAL_SIZE_EXCEEDED", "The selected files are too large for one zip")
+    }
+    let id = w.downloads.next_zip_id
+    w.downloads.next_zip_id += 1
+    w.downloads.zips.push(Zip {
+        id,
+        created_at: c.now,
+        begins_at_us: downloads_time(c),
+        choices,
+    })
+    ok("\"zip_id\":${id}")
+}
+
+priv fn downloads_zips_get(w: World, c: Call) -> Reply fails { Refusal } {
+    let .Some(at) = downloads_zip_index(w, c.id) else { fail Refusal { reply: not_found() } }
+    let zip = w.downloads.zips[at]
+    let status = downloads_zip_status(zip, downloads_time(c))
+    if status != "DONE" {
+        return ok("\"url\":null,\"zip_status\":${quote(status)}")
+    }
+    let plan = downloads_zip_plan(w, zip)
+    if downloads_zip_lost(w, plan.entries) {
+        return ok("\"error_msg\":\"The content of this file is lost\",\"url\":null,\"zip_status\":\"ERROR\"")
+    }
+    let size = downloads_zip_size(w, plan.entries)
+    let missing: Vec<str> = []
+    for choice in plan.missing {
+        missing.push("{\"id\":${choice.id},\"missing\":true,\"name\":${quote(choice.name)}}")
+    }
+    let url = signed_url(w, c.base, "/zip/${zip.id}")
+    ok("\"id\":${zip.id},\"missing_files\":[${std.text.join(missing, ",")}],\"size\":${size},\"url\":${quote(url)},\"zip_status\":\"DONE\"")
+}
+
+priv fn downloads_zips_cancel(mut w: World, c: Call) -> Reply {
+    let .Some(at) = downloads_zip_index(w, c.id) else { return not_found() }
+    let _ = w.downloads.zips.try_remove(at)
+    ok("")
+}
+
+priv fn downloads_zips_download(w: World, c: Call) -> Reply fails { Refusal } {
+    let .Some(at) = downloads_zip_index(w, c.id) else { fail Refusal { reply: not_found() } }
+    let zip = w.downloads.zips[at]
+    if !zip.done {
+        return api_error(409, "ZIP_NOT_READY", "The zip is not ready")
+    }
+    let plan = downloads_zip_plan(w, zip)
+    if downloads_zip_lost(w, plan.entries) {
+        fail Refusal { reply: api_error(410, "FILE_LOST", "The content of this file is lost") }
+    }
+    if downloads_zip_data_size(w, plan.entries) > ZIP_TOTAL_SIZE_LIMIT {
+        return api_error(403, "ZIP_TOTAL_SIZE_EXCEEDED", "The selected files are too large for one zip")
+    }
+    media_content("application/zip", downloads_zip_archive(w, plan), "files.zip")
+}
+
+// Extra file operations
+
+priv fn downloads_is_archive(name: str) -> bool {
+    let lower = std.text.ascii_lower_str(name)
+    for ext in ["zip", "rar", "7z", "tar", "gz", "bz2", "xz", "tgz"] {
+        if lower.ends_with(".$ext") { return true }
+    }
+    false
+}
+
+priv fn extraction_complete(mut w: World, i: u64, now: i64, micros: i64, now_us: i64) {
+    let x = w.downloads.extractions[i]
+    let .Some(at) = file_index(w.files, x.file_id) else {
+        w.downloads.extractions[i].status = .Error
+        w.downloads.extractions[i].message = "File not found"
+        w.downloads.extractions[i].done_at_us = now_us
+        return
+    }
+    let file = w.files.items[at]
+    if file.kind == "FOLDER" || !downloads_is_archive(file.name) {
+        w.downloads.extractions[i].status = .Error
+        w.downloads.extractions[i].message = "Not an archive"
+        w.downloads.extractions[i].done_at_us = now_us
+        return
+    }
+    let folder_name = downloads_safe_name(media_stem(file.name))
+    let sort_by = files_account_sort(w)
+    let folder = files_add_folder(mut w.files, file.parent, folder_name, sort_by, now, micros)
+    files_free_name(mut w.files, folder, exact_time(now, micros))
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_str(EXTRACT_TEXT)
+    let text = uploaded_file(EXTRACT_TEXT_NAME, folder, now, move bytes, micros)
+    let _ = add_file(mut w.files, move text)
+    w.downloads.extractions[i].status = .Extracted
+    w.downloads.extractions[i].message = ""
+    w.downloads.extractions[i].done_at_us = now_us
+}
+
+priv fn downloads_extraction_status(x: Extraction, now_us: i64) -> str {
+    match x.status {
+        .New => if now_us - x.begins_at_us >= EXTRACT_WAIT_US { "EXTRACTING" } else { "NEW" },
+        .Password => "PASSWORD",
+        .Extracted => "EXTRACTED",
+        .Error => "ERROR",
+    }
+}
+
+priv fn downloads_extraction_json(x: Extraction, now_us: i64) -> str {
+    let status = downloads_extraction_status(x, now_us)
+    let message = if x.status is .Error { quote(x.message) } else { "null" }
+    "{\"files\":[${x.file_id}],\"id\":${x.id},\"message\":${message},\"name\":${quote(x.name)},\"num_parts\":1,\"status\":${quote(status)}}"
+}
+
+priv fn downloads_extraction_list(w: World, c: Call) -> Reply {
+    let now_us = downloads_time(c)
+    let entries: Vec<str> = []
+    for x in w.downloads.extractions {
+        entries.push(downloads_extraction_json(x, now_us))
+    }
+    ok("\"extractions\":[${std.text.join(entries, ",")}]")
+}
+
+priv fn downloads_extraction_create(mut w: World, c: Call) -> Reply fails { Refusal } {
+    let cursor = c.form.get("cursor") ?? ""
+    let ids = files_selected(w, c, "user_file_ids")?
+    if cursor.is_empty() && ids.is_empty() { fail Refusal { reply: invalid_value("user_file_ids") } }
+    for id in ids.clone() {
+        let .Some(at) = file_index(w.files, id) else { fail files_missing(id) }
+        let file = w.files.items[at]
+        // The files of an archive go next to it.
+        friends_require_own(w.files, id)?
+        if file.kind == "FOLDER" || !downloads_is_archive(file.name) {
+            return api_error(400, "BadRequest", "Only archive files can be extracted")
+        }
+    }
+    let password = c.form.get("password") ?? ""
+    let created: Vec<str> = []
+    for id in ids {
+        let .Some(at) = file_index(w.files, id) else { continue }
+        let name = w.files.items[at].name.clone()
+        let locked = files_lower(name).starts_with("locked")
+        let status: ExtractionStatus = if locked && password != EXTRACT_PASSWORD { .Password } else { .New }
+        // Another try for the same archive keeps its ID and its place.
+        let place = w.downloads.extractions.len()
+        for i in 0..w.downloads.extractions.len() {
+            if w.downloads.extractions[i].file_id == id { place = i }
+        }
+        let is_new = place == w.downloads.extractions.len()
+        let extraction_id = if is_new { w.downloads.next_extraction_id } else { w.downloads.extractions[place].id }
+        let x = Extraction {
+            id: extraction_id,
+            file_id: id,
+            name,
+            begins_at_us: downloads_time(c),
+            status,
+        }
+        created.push(downloads_extraction_json(x, downloads_time(c)))
+        if is_new {
+            w.downloads.next_extraction_id += 1
+            w.downloads.extractions.push(move x)
+        } else {
+            w.downloads.extractions[place] = move x
+        }
+    }
+    ok("\"extractions\":[${std.text.join(created, ",")}]")
+}
+
+priv fn downloads_extraction_delete(mut w: World, c: Call) -> Reply {
+    let found = false
+    for i in 0..w.downloads.extractions.len() {
+        if w.downloads.extractions[i].id == c.id {
+            let _ = w.downloads.extractions.try_remove(i)
+            found = true
+            break
+        }
+    }
+    if !found { return not_found() }
+    ok("")
+}
+
+// Download links
+
+priv fn downloads_link_files(w: World, place: u64, mut out: Vec<u64>, mut seen: Set<u64>) {
+    let file = w.files.items[place]
+    if !seen.insert(file.id) { return }
+    if file.kind == "FOLDER" {
+        for child in files_children(w.files, file.id) {
+            downloads_link_files(w, child, mut out, mut seen)
+        }
+    } else {
+        out.push(file.id)
+    }
+}
+
+priv fn downloads_links_create(mut w: World, c: Call) -> Reply fails { Refusal } {
+    let cursor = c.form.get("cursor") ?? ""
+    let ids = files_selected(w, c, "file_ids")?
+    if cursor.is_empty() && ids.is_empty() { fail Refusal { reply: invalid_value("file_ids") } }
+    let files: Vec<u64> = []
+    let seen: Set<u64> = Set.new()
+    for id in ids {
+        if file_index(w.files, id) is .Some(at) {
+            downloads_link_files(w, at, mut files, mut seen)
+        }
+    }
+    let id = w.downloads.next_link_id
+    w.downloads.next_link_id += 1
+    w.downloads.links.push(LinkSet {
+        id,
+        begins_at_us: downloads_time(c),
+        files,
+    })
+    ok("\"id\":${id}")
+}
+
+priv fn downloads_links_index(w: World, id: u64) -> Option<u64> {
+    for i in 0..w.downloads.links.len() {
+        if w.downloads.links[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn downloads_links_get(w: World, c: Call) -> Reply fails { Refusal } {
+    let .Some(at) = downloads_links_index(w, c.id) else {
+        return api_error(404, "LINKS_NOT_FOUND", "Download links not found")
+    }
+    let set = w.downloads.links[at]
+    let now_us = downloads_time(c)
+    if !set.done {
+        let status = if now_us - set.begins_at_us >= LINK_PROCESSING_US { "PROCESSING" } else { "NEW" }
+        return ok("\"links\":null,\"links_status\":${quote(status)}")
+    }
+    let downloads: Vec<str> = []
+    let media: Vec<str> = []
+    let mp4s: Vec<str> = []
+    for id in set.files {
+        let .Some(file_at) = file_index(w.files, id) else { continue }
+        let file = w.files.items[file_at]
+        downloads.push(quote(download_url(c.base, id, w.download_token)))
+        if file.kind == "VIDEO" || file.kind == "AUDIO" {
+            media.push(quote(content_url(c.base, id, w.download_token)))
+        }
+        if conversion_completed(w, id) {
+            mp4s.push(quote(signed_url(w, c.base, "/v2/files/${id}/mp4/download")))
+        } else if file.kind == "VIDEO" && file.mime == "video/mp4" {
+            mp4s.push(quote(download_url(c.base, id, w.download_token)))
+        }
+    }
+    let links = "{\"download_links\":[${std.text.join(downloads, ",")}],\"media_links\":[${std.text.join(media, ",")}],\"mp4_links\":[${std.text.join(mp4s, ",")}]}"
+    ok("\"links\":${links},\"links_status\":\"DONE\"")
+}
+
+// Podcast links
+
+priv fn downloads_podcast_type(type: str) -> bool {
+    for one in PODCAST_TYPES {
+        if one == type { return true }
+    }
+    false
+}
+
+priv fn downloads_podcast_links(w: World, c: Call) -> Reply fails { Refusal } {
+    let .Some(id) = whole_number((c.query.get("parent_id") ?? "").trim()) else {
+        return invalid_value("parent_id")
+    }
+    let .Some(at) = file_index(w.files, id) else { return not_found() }
+    if w.files.items[at].kind != "FOLDER" {
+        return api_error(400, "NotFolder", "The ID does not belong to a folder.")
+    }
+    let type_text = c.query.get("type") ?? ""
+    let wanted: Vec<str> = []
+    if type_text.is_empty() {
+        for one in PODCAST_TYPES { wanted.push(one.clone()) }
+    } else {
+        for one in type_text.split(",") {
+            if !downloads_podcast_type(one) { return invalid_value("type") }
+            if !wanted.contains(one) { wanted.push(one.clone()) }
+        }
+    }
+    let entries: Vec<str> = []
+    for one in PODCAST_TYPES {
+        if !wanted.contains(one) { continue }
+        let url = "${c.base}/podcast/${id}/${one}.xml"
+        entries.push("${quote(one)}:${quote(url)}")
+    }
+    ok("\"links\":{${std.text.join(entries, ",")}},\"token\":${quote(w.download_token)}")
+}
+
+priv fn downloads_xml(text: str) -> str {
+    text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        .replace("\"", "&quot;").replace("'", "&apos;")
+}
+
+priv fn downloads_podcast_matches(w: World, file: File, type: str) -> bool {
+    match type {
+        "all" => true,
+        "audio" => file.kind == "AUDIO",
+        "video" => file.kind == "VIDEO",
+        "mp4" => file.kind == "VIDEO" && (file.mime == "video/mp4" || conversion_completed(w, file.id)),
+        _ => false,
+    }
+}
+
+priv fn downloads_podcast_feed(w: World, c: Call) -> Reply fails { Refusal } {
+    let type = std.text.strip_suffix(c.key, ".xml") ?? ""
+    if !downloads_podcast_type(type) { fail Refusal { reply: not_found() } }
+    let .Some(at) = file_index(w.files, c.id) else { return not_found() }
+    if w.files.items[at].kind != "FOLDER" { return not_found() }
+    let folder_name = downloads_xml(w.files.items[at].name)
+    let xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rss version=\"2.0\"><channel><title>${folder_name}</title><link>${downloads_xml(c.base)}/</link><description>Files in ${folder_name}</description>"
+    for place in files_children(w.files, c.id) {
+        let file = w.files.items[place]
+        if file.kind == "FOLDER" || !downloads_podcast_matches(w, file, type) { continue }
+        let url = if type == "mp4" && conversion_completed(w, file.id) {
+            signed_url(w, c.base, "/v2/files/${file.id}/mp4/download")
+        } else {
+            download_url(c.base, file.id, w.download_token)
+        }
+        xml.push("<item><title>${downloads_xml(file.name)}</title><guid isPermaLink=\"false\">putilator-file-${file.id}</guid><enclosure url=\"${downloads_xml(url)}\" length=\"${file_size(file)}\" type=\"${downloads_xml(file.mime)}\"/></item>")
+    }
+    xml.push("</channel></rss>\n")
+    let r = Reply { content_type: "application/rss+xml; charset=utf-8" }
+    r.headers.insert("cache-control", "no-cache")
+    r.body.push_str(xml)
+    move r
+}

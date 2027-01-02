@@ -168,6 +168,59 @@ test "updates::hears_how_the_clock_moves_a_transfer" {
     }
 }
 
+fn updates_upload_archive(world: AccountView) -> Result<u64, Failed>
+    needs { std.sys.Net, std.sys.Clock } {
+    let outcome: Result<u64, Failed> = try {
+        let site = UplSite {
+            folder: "",
+            url: world.url.clone(),
+            port: world.port,
+            token: world.token.clone(),
+            secret: world.secret.clone(),
+            video: world.video.clone(),
+        }
+        let reply = upl_upload(site, "Archive.zip", std.bytes.of_str("archive").view_of())?
+        if reply.status != 200u64 {
+            fail Failed { message: "uploading the archive returned ${reply.status}" }
+        }
+        let .Some(file) = reply.json.get_view("file") else {
+            fail Failed { message: "the upload has no file" }
+        }
+        .Ok(upl_vu(file, "id")?)
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    outcome
+}
+
+fn updates_test_clock_extracts_file() -> Result<(), Failed> needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net } {
+    updates_run_case({ world, mut clients => {
+        updates_at(world, "10:00:00")?
+        let archive = updates_upload_archive(world)?
+        let headers: Vec<(str, str)> = [
+            ("authorization", "Bearer ${world.token}"),
+            ("content-type", "application/x-www-form-urlencoded"),
+        ]
+        let body = std.bytes.of_str("user_file_ids=$archive")
+        let extracted = tear_request(world, "POST", "/v2/files/extract", headers, body.view_of())?
+        updates_expect(extracted.status == 200u64, "extract returned ${extracted.status}")?
+        let client = updates_signed_in_added(world, mut clients, "one")?
+        updates_at(world, "10:00:03")?
+        let file = updates_wait_for_at(mut clients, client, "file_create")?
+        let name = tear_json_str(file, "name")?
+        updates_expect(name == "Archive", "file_create was $name")
+    } })
+}
+
+test "updates::hears_the_files_of_an_extraction" {
+    provide {
+        std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemStdio, std.sys.SystemProcess,
+        std.sys.Clock.Live, std.sys.Net.Live, std.os.Libc,
+    } {
+        assert tear_ok("updates failure", updates_test_clock_extracts_file())
+    }
+}
+
 fn updates_test_other_clients_files() -> Result<(), Failed> needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Net } {
     updates_run_case({ world, mut clients => {
         let client = updates_signed_in_added(world, mut clients, "one")?

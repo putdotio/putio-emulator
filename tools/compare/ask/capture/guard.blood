@@ -37,7 +37,7 @@ const CAP_HARMLESS: [str; 10] = [
 @derive(Copy) priv enum CapEffect { Reads, Changes, Continues, SignsOut }
 
 /// What a field names. `Into`, `Below` and `Trashed` are files. own.blood has the rest.
-@derive(Copy) priv enum CapPlaceKind { Into, Below, Trashed, Key, Link, Event, Code, Login, Setting, Feed, FeedItem }
+@derive(Copy) priv enum CapPlaceKind { Into, Below, Trashed, Key, Link, Event, Code, Login, Setting, Feed, FeedItem, Zip }
 
 priv struct CapPlace {
     kind: CapPlaceKind
@@ -94,6 +94,7 @@ priv fn cap_rules() -> Vec<CapRule> {
         "/v2/app_specific_password/list",
         "/v2/account/info", "/v2/account/settings", "/v2/account/confirmation/list", "/v2/tunnel/routes",
         "/v2/rss/list", "/v2/rss/{}", "/v2/rss/{}/items", "/v2/config", "/v2/config/{}",
+        "/v2/zips/list", "/v2/zips/{}", "/v2/download_links/{}", "/v2/files/extract", "/v2/podcast/links",
         "/v2/files/list", "/v2/files/list/items-shared-with-you", "/v2/files/{}/next-file", "/v2/files/{}",
         "/v2/files/search",
         "/v2/files/{}/subtitles", "/v2/files/{}/subtitles/{}", "/v2/files/{}/start-from", "/v2/files/{}/url",
@@ -135,6 +136,9 @@ priv fn cap_rules() -> Vec<CapRule> {
     rules.push(cap_change("DELETE", "/v2/config/{}", [cap_place(.Key, "{}")]))
     rules.push(cap_change("POST", CAP_LINK, [cap_place(.Below, "{}")]))
     rules.push(cap_change("DELETE", CAP_LINK, [cap_place(.Link, "{}")]))
+    rules.push(cap_change("POST", "/v2/zips/create", [cap_place(.Below, "file_ids")]))
+    rules.push(cap_change("GET", "/v2/zips/{}/cancel", [cap_place(.Zip, "{}")]))
+    rules.push(cap_change("POST", "/v2/download_links/create", [cap_place(.Below, "file_ids")]))
     rules.push(cap_change("POST", CAP_RSS_CREATE, []))
     rules.push(cap_change("POST", CAP_RSS_UPDATE, [cap_place(.Feed, "{}")]))
     rules.push(cap_change("POST", "/v2/rss/{}/pause", [cap_place(.Feed, "{}")]))
@@ -259,6 +263,7 @@ priv fn cap_is_file(kind: CapPlaceKind) -> bool { kind is .Into || kind is .Belo
 
 priv fn cap_has_number(kind: CapPlaceKind) -> bool {
     cap_is_file(kind) || kind is .Link || kind is .Event || kind is .Login || kind is .Feed || kind is .FeedItem
+        || kind is .Zip
 }
 
 priv fn cap_number(text: str, problem: str) -> u64 fails { Failed } {
@@ -410,6 +415,9 @@ priv fn cap_guard(
     if rule.shape == CAP_CREATE_FOLDER && side.root is .None && form == "name=${CAP_FOLDER}&parent_id=0" {
         return []
     }
+    if rule.shape == "/v2/zips/create" || rule.shape == "/v2/download_links/create" {
+        side.is_outside = true
+    }
     let changed: Vec<u64> = []
     for one in named {
         if !cap_is_own(mut side, one)? {
@@ -436,6 +444,7 @@ priv fn cap_is_own(mut side: CapSide, one: CapNamed) -> bool needs { std.sys.Net
         .Setting => cap_can_change_setting(mut side, one.text)?,
         .Feed => cap_contains_u64(side.own_feeds, one.id),
         .FeedItem => !side.own_feeds.is_empty(),
+        .Zip => cap_contains_u64(side.own_zips, one.id),
     }
 }
 

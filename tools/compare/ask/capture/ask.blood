@@ -3,9 +3,9 @@ namespace capture
 
 const CAP_FLAG_VALUES: [str; 7] = ["1", "true", "True", "yes", "0", "false", ""]
 
-const CAP_AREAS: [str; 11] = [
+const CAP_AREAS: [str; 12] = [
     "auth", "account", "files", "playback", "organize", "uploads", "transfers", "trash", "history", "rss",
-    "sharing",
+    "downloads", "sharing",
 ]
 
 priv struct CapAsked {
@@ -166,6 +166,7 @@ priv fn cap_ask_areas(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutIo
             "history" => cap_area_history(mut ask)?,
             "sharing" => cap_area_sharing(mut ask)?,
             "rss" => cap_area_rss(mut ask)?,
+            "downloads" => cap_area_downloads(mut ask)?,
             _ => fail Failed { message: "an area is not known" },
         }
     }

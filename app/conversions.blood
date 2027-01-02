@@ -199,7 +199,7 @@ pub fn conversion_answer(mut w: World, c: Call) -> Reply fails { MediaRefusal } 
 
 /// Takes the chosen videos and the ones in chosen folders, if they need a copy.
 priv fn conv_start_many(mut w: World, c: Call) -> Reply fails { MediaRefusal } {
-    let next = files_selected(w, c) catch { Refusal { reply } => fail .Files { reply } }
+    let next = files_selected(w, c, "file_ids") catch { Refusal { reply } => fail .Files { reply } }
     let seen: Set<u64> = Set.new()
     let count: u64 = 0
     let done: u64 = 0

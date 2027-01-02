@@ -49,6 +49,8 @@ a file that it did not make. Outside the folder its rules allow only these chang
 | --- | --- |
 | A config key | `putilator-compare` |
 | An RSS feed | Titled `putilator-fixture`. A run stops if one is already there |
+| A zip | Of files below the folder. The run cancels the one it made; a stopped run leaves it |
+| A download link | Of files below the folder. put.io has no way to delete one |
 | A public link or an event | Of a file below the folder |
 | A missing event | The ID 2147483647, when every event of the account has a lower one |
 | A login | With the client name `putilator-compare`, and never the login of the account token |
@@ -83,7 +85,8 @@ this command. Keep the value out of shell history and build environments.
 Ctrl-C ends it: put.io gets no other request. A run that stopped early leaves its files in the folder,
 and the next run goes on with them. It first removes the config key, the links and the logins that the
 stopped run left. `theater_mode` can stay changed: put it back by hand. After you change or remove a sample
-file, move the old one out of the folder by hand.
+file, move the old one out of the folder by hand. A zip or a download link that a stopped run left stays in
+the account until put.io drops it.
 
 ## Result
 
