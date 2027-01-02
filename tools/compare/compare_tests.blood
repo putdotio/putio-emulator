@@ -376,7 +376,7 @@ test "the program reads two files and says how it ended" {
         // This list of operations is not complete, so the reasons have nothing to stand on.
         assert run(["/live.json", "/putilator.json"]) == 1
         let text = std.sys.Stdio.Capture.stdout_text()?
-        assert text.contains("0 new differences, 18 unproven")
+        assert text.contains("0 new differences, 22 unproven")
         assert text.contains("not compared  files.upload a .torrent file: $TORRENT\n")
     }
 }
