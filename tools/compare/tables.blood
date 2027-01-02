@@ -117,6 +117,7 @@ priv fn answers_not_compared() -> Vec<Excuse> {
         excuse("uploads.append", "a .torrent file", TORRENT),
         excuse("sharing.public.files", "the address of an MP4 copy", "no sample video needs a copy"),
         excuse("account.confirmations", "a change that waits", ACCOUNT_KEPT),
+        excuse("auth.token.validate", "the token of an app", ACCOUNT_KEPT),
         excuse("auth.apps", "an app that the account made", ACCOUNT_KEPT),
         excuse("auth.code.link", "an app that the account made", ACCOUNT_KEPT),
         excuse("auth.apps.icon", "an app without a picture", ACCOUNT_KEPT),
