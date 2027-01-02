@@ -179,6 +179,38 @@
           "done": true
         }
       }
+    },
+    {
+      "question": "zip a folder",
+      "method": "POST",
+      "path": "/v2/zips/create",
+      "form": "file_ids=1005",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "json": {
+          "status": "OK",
+          "done": true
+        }
+      }
+    },
+    {
+      "question": "links of a folder",
+      "method": "POST",
+      "path": "/v2/download_links/create",
+      "form": "file_ids=1005",
+      "status": 200,
+      "headers": {
+        "content-type": "application/json"
+      },
+      "body": {
+        "json": {
+          "status": "OK",
+          "done": true
+        }
+      }
     }
   ],
   "operations": [
@@ -275,6 +307,30 @@
       }
     },
     {
+      "name": "zips.create",
+      "method": "POST",
+      "path": "/v2/zips/create",
+      "evidence": "live",
+      "query": {},
+      "form": {
+        "file_ids": "text",
+        "cursor": "text",
+        "exclude_ids": "text"
+      }
+    },
+    {
+      "name": "download-links.create",
+      "method": "POST",
+      "path": "/v2/download_links/create",
+      "evidence": "live",
+      "query": {},
+      "form": {
+        "file_ids": "text",
+        "cursor": "text",
+        "exclude_ids": "text"
+      }
+    },
+    {
       "name": "transfers.add",
       "method": "POST",
       "path": "/v2/transfers/add",
@@ -339,6 +395,18 @@
     {
       "method": "POST",
       "path": "/v2/trash/delete",
+      "unknown": false,
+      "unknown_options": []
+    },
+    {
+      "method": "POST",
+      "path": "/v2/zips/create",
+      "unknown": false,
+      "unknown_options": []
+    },
+    {
+      "method": "POST",
+      "path": "/v2/download_links/create",
       "unknown": false,
       "unknown_options": []
     }
