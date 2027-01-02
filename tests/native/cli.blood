@@ -412,10 +412,9 @@ pub fn cli_start_emu(binary: str, folder: str, extra: Vec<str>) -> Result<CliEmu
     cmd.env = .Some(["HOME=$folder", "XDG_CACHE_HOME=$folder/cache", "TMPDIR=$folder"])
     std.sys.timeout(mut cmd, CLI_CHILD_NS)
     let options = std.sys.SpawnOptions.piped()
-    options.stdin = .Null
     options.stdout = .File { path: stdout_path.clone(), append: false }
     options.stderr = .Capture
-    let child = try { std.sys.spawn_io(cmd, options)? } catch {
+    let child = try { guard_spawn(cmd, mut options)? } catch {
         std.sys.IoError { kind, .. } => return .Err(Failed { message: "cannot start $binary: $kind" }),
     }
     let outcome = cli_read_world_start(mut child, stdout_path, folder)
@@ -1593,10 +1592,9 @@ pub fn cli_test_start_answers_and_ends_when_its_reader_leaves() -> Result<(), Fa
         cmd.env = .Some(["HOME=${folder.path()}", "XDG_CACHE_HOME=${folder.path()}/cache", "TMPDIR=${folder.path()}"])
         std.sys.timeout(mut cmd, CLI_CHILD_NS)
         let options = std.sys.SpawnOptions.piped()
-        options.stdin = .Null
         options.stdout = .File { path: path.clone(), append: false }
         options.stderr = .Capture
-        let child = try { std.sys.spawn_io(cmd, options)? } catch {
+        let child = try { guard_spawn(cmd, mut options)? } catch {
             std.sys.IoError { kind, .. } => {
                 std.sys.Fs.close_quiet(move reader)
                 let _ = cli_fs_remove(path)
@@ -1638,10 +1636,9 @@ pub fn cli_test_answers_when_nobody_reads_its_output() -> Result<(), Failed> nee
         cmd.env = .Some(["HOME=${folder.path()}", "XDG_CACHE_HOME=${folder.path()}/cache", "TMPDIR=${folder.path()}"])
         std.sys.timeout(mut cmd, CLI_CHILD_NS)
         let options = std.sys.SpawnOptions.piped()
-        options.stdin = .Null
         options.stdout = .File { path: path.clone(), append: false }
         options.stderr = .Capture
-        let child = try { std.sys.spawn_io(cmd, options)? } catch {
+        let child = try { guard_spawn(cmd, mut options)? } catch {
             std.sys.IoError { kind, .. } => {
                 let _ = cli_fs_remove(path)
                 fail Failed { message: "cannot start ${binary.path}: $kind" }

@@ -99,11 +99,10 @@ priv fn cap_start(program: str, root: str) -> CapWorld
     std.sys.in_dir(mut cmd, folder)
     cmd.env = .Some(["HOME=$folder", "XDG_CACHE_HOME=$folder/cache", "TMPDIR=$folder"])
     let options = std.sys.SpawnOptions.piped()
-    options.stdin = .Null
     options.stdout = .File { path: log_path.clone(), append: false }
     options.stderr = .Null
     let child = try {
-        std.sys.spawn_io(cmd, options)?
+        guard_spawn(cmd, mut options)?
     } catch {
         std.sys.IoError { kind, .. } => {
             std.r#test.TempDir.close_quiet(move temp)

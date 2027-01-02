@@ -83,8 +83,7 @@ pub fn start_with_args(binary: str, folder: str, args: Vec<str>) -> World
     cmd.env = .Some(["HOME=$folder", "XDG_CACHE_HOME=$folder/cache", "TMPDIR=$folder"])
     std.sys.timeout(mut cmd, CHILD_NS)
     let options = std.sys.SpawnOptions.piped()
-    options.stdin = .Null
-    let child = try { std.sys.spawn_io(cmd, options)? } catch {
+    let child = try { guard_spawn(cmd, mut options)? } catch {
         std.sys.IoError { kind, .. } => fail Failed { message: "cannot start $binary: $kind" },
     }
     let out = std.bytes.Bytes.new()

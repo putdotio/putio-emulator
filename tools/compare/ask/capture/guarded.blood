@@ -1,0 +1,29 @@
+/// A failed `assert` skips `defer` (https://github.com/anomalyco/blood/issues/15195), so started
+/// programs need a guard that ends when the test process closes its pipe. The guard kills its own
+/// process group, so descendants end too and a reused PID is never targeted.
+namespace capture
+
+const GUARD_SCRIPT: str = r#"
+exec 3<&0
+( while read -r _ <&3; do :; done; kill -9 0 ) </dev/null >/dev/null 2>&1 &
+exec 3<&-
+exec "$@" </dev/null
+"#
+
+/// Starts a command in its own process group, guarded by the test's stdin pipe.
+pub fn guard_spawn(cmd: std.sys.Command, mut options: std.sys.SpawnOptions) -> std.sys.IoChild
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let wrapped = std.sys.command("/bin/sh")
+    std.sys.arg(mut wrapped, "-c")
+    std.sys.arg(mut wrapped, GUARD_SCRIPT)
+    std.sys.arg(mut wrapped, "sh")
+    std.sys.arg(mut wrapped, cmd.program)
+    for arg in cmd.args.clone() { std.sys.arg(mut wrapped, arg) }
+    std.sys.in_dir(mut wrapped, cmd.cwd)
+    wrapped.env = cmd.env.clone()
+    std.sys.timeout(mut wrapped, cmd.timeout_ns)
+    options.stdin = .Pipe
+    options.own_group = true
+    let child = std.sys.spawn_io(wrapped, options)?
+    child
+}
