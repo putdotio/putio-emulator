@@ -146,6 +146,8 @@ priv fn answers_not_compared() -> Vec<Excuse> {
         excuse("files.upload", "a file or folder of a friend", FRIEND_FILES),
         excuse("sharing.links.create", "a file or folder of a friend", FRIEND_FILES),
         excuse("uploads.create", "a file or folder of a friend", FRIEND_FILES),
+        excuse("uploads.create", "overwrite", "the comparison begins no upload that replaces a file"),
+        excuse("uploads.create", "no-torrent", "the comparison begins no .torrent upload"),
         excuse("zips.create", "files that are too large for a zip", ZIP_SMALL),
         excuse("zips.get", "a zip that is not ready, failed or misses a file", ZIP_SMALL),
         excuse("zips.cancel", "a zip that is not there", ZIP_OWN),
