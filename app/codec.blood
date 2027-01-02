@@ -53,6 +53,26 @@ pub fn json_pairs(json: str) -> Map<str, str> {
     fields
 }
 
+/// The text of a JSON field as a form value. A list of texts or numbers is a comma-separated field.
+priv fn json_form_text(raw: str) -> str {
+    let .Some(value) = (try std.json.Value.parse(raw)).ok() else { return raw.clone() }
+    match value {
+        .Str { value } => value,
+        .List { items } => {
+            let parts: Vec<str> = []
+            for i in 0..items.len() {
+                match items.get(i) {
+                    .Str { value } => parts.push(value.clone()),
+                    .Number { value } => parts.push(value.text.clone()),
+                    _ => return raw.clone(),
+                }
+            }
+            std.text.join(parts, ",")
+        },
+        _ => raw.clone(),
+    }
+}
+
 priv fn form_decode(s: str) -> str {
     let decoded = ""
     std.enc.push_percent_decode_form_lossy(mut decoded, s)
@@ -98,7 +118,7 @@ priv fn read_fields(mut c: Call, body: [u8], record: bool = false) -> Option<Rep
         for key in raw.keys_view() {
             let value = raw.get(key) ?? ""
             if value.trim() == "null" { continue }
-            c.form.insert(key.clone(), std.json.Cursor.new(value).as_str() ?? value.clone())
+            c.form.insert(key.clone(), json_form_text(value))
         }
         c.json = move text
     } else if mime == "text/plain" && c.operation == "updates.send" {
