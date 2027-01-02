@@ -46,6 +46,7 @@ priv fn dl_json(mut w: World, operation: str, id: u64, now: i64, body: str) -> R
     let bytes = std.bytes.of_str(body)
     assert read_fields(mut c, bytes.view_of()) is .None
     settle_downloads(mut w, now)
+    if operation == "files.convert-mp4" { return playback_reply(mut w, c) }
     downloads_reply(mut w, c)
 }
 
@@ -584,7 +585,7 @@ test "JSON arrays of file IDs count like comma-separated values" {
     assert strange.status == 400 && dl_error(strange) == "BadRequest"
 }
 
-test "a JSON null cursor is not sent to zip, link and extraction requests" {
+test "a JSON null cursor is not sent to zip, link, extraction and conversion requests" {
     let w = dl_world()
     let archive = dl_add_archive(mut w, "Photos.zip", 101, DL_NOON)
     let zipped = dl_json(mut w, "zips.create", 0, DL_NOON, r#"{"cursor":null,"file_ids":"1001"}"#)
@@ -595,6 +596,8 @@ test "a JSON null cursor is not sent to zip, link and extraction requests" {
     let made = dl_json(mut w, "files.extract", 0, DL_NOON, body)
     assert made.status == 200
     assert dl_text(made).contains("\"id\":1") && dl_text(made).contains("\"status\":\"NEW\"")
+    let converted = dl_json(mut w, "files.convert-mp4", 0, DL_NOON, r#"{"cursor":null,"file_ids":"101"}"#)
+    assert converted.status == 200 && dl_text(converted) == "{\"status\":\"OK\",\"count\":0}"
 }
 
 test "a locked archive asks for a password and a retry replaces its extraction" {
