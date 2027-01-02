@@ -294,7 +294,7 @@ priv fn upload_keep(
     if handoff.is_torrent {
         return .Transfer(add_torrent(mut w, handoff.name, parent, c.now, move bytes, c.micros))
     }
-    if handoff.overwrite { upload_replace(mut w.files, parent, handoff.name) }
+    if handoff.overwrite && parent == handoff.parent { upload_replace(mut w.files, parent, handoff.name) }
     let file = uploaded_file(handoff.name, parent, c.now, move bytes, c.micros)
     let id = add_file(mut w.files, move file)
     history_add_upload(mut w, id, c.now)
