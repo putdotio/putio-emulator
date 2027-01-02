@@ -57,6 +57,12 @@ if runs units; then
         "$BLOOD" build compare.main --release --offline --frozen -o "$work/compare"
         "$work/compare" examples/live.json examples/putilator.json
     )
+    (
+        cd tools/compare/ask
+        # Nothing here starts the two programs.
+        "$BLOOD" build local.main --release --offline --frozen -o "$work/ask-local"
+        "$BLOOD" build live.main --release --offline --frozen -o "$work/ask-live"
+    )
     node --test npm/pack/verify.mjs
 fi
 if runs programs; then
@@ -83,8 +89,5 @@ if runs programs; then
     (
         cd tools/compare/ask
         "$BLOOD" test --release --offline --frozen
-        # Nothing here starts the two programs.
-        "$BLOOD" build local.main --release --offline --frozen -o "$work/ask-local"
-        "$BLOOD" build live.main --release --offline --frozen -o "$work/ask-live"
     )
 fi
