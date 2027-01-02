@@ -469,7 +469,10 @@ priv fn friends_share_index(w: World, file: u64) -> Option<u64> {
 priv fn friends_share_blocks(w: World, file: u64, everyone: bool, names: Vec<str>) -> bool {
     for share in w.sharing.shares {
         if share.file != file { continue }
-        if share.everyone { return true }
+        if share.everyone {
+            if everyone { return true }
+            continue
+        }
         if everyone { continue }
         for i in 0..names.len() {
             let name = names[i].clone()
@@ -477,6 +480,20 @@ priv fn friends_share_blocks(w: World, file: u64, everyone: bool, names: Vec<str
                 if one.name == name { return true }
             }
         }
+    }
+    false
+}
+
+/// Whether a folder above a file is shared with everyone.
+priv fn friends_ancestor_everyone(w: World, id: u64) -> bool {
+    let .Some(at) = file_index(w.files, id) else { return false }
+    let parent = w.files.items[at].parent
+    while parent != 0 {
+        for share in w.sharing.shares {
+            if share.file == parent && share.everyone { return true }
+        }
+        let .Some(above) = file_index(w.files, parent) else { break }
+        parent = w.files.items[above].parent
     }
     false
 }
@@ -547,11 +564,13 @@ priv fn friends_share(mut w: World, c: Call) -> Reply fails { Refusal } {
                 w.sharing.shares.push(FileShare { file: id, everyone: true, shares: [] })
             }
         } else {
+            if friends_ancestor_everyone(w, id) { continue }
             let at = friends_share_index(w, id)
             if at is .None {
                 w.sharing.shares.push(FileShare { file: id, everyone: false, shares: [] })
             }
             let .Some(index) = friends_share_index(w, id) else { continue }
+            if w.sharing.shares[index].everyone { continue }
             for name in names.clone() {
                 let already = false
                 for one in w.sharing.shares[index].shares {
@@ -695,7 +714,7 @@ priv fn friends_clone_copy(mut files: Files, source: u64, target: u64, at: str, 
     let copied_lost: Vec<u64> = []
     if lost_files.contains(source) { copied_lost.push(id) }
     for child in children {
-        if friends_clone_copy(mut files, child, id, at, lost_files.clone()) is .Some(copy) {
+        if friends_clone_copy(mut files, child, id, at, lost_files) is .Some(copy) {
             for one in copy.lost { copied_lost.push(one) }
         }
     }
@@ -728,7 +747,7 @@ priv fn friends_clone_apply(
     }
     let copied_lost: Vec<u64> = []
     for id in sources {
-        if friends_clone_copy(mut files, id, parent, at.clone(), lost_files.clone()) is .Some(copy) {
+        if friends_clone_copy(mut files, id, parent, at, lost_files) is .Some(copy) {
             for one in copy.lost { copied_lost.push(one) }
         }
     }

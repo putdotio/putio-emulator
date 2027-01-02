@@ -234,8 +234,8 @@ priv fn account_username_error(w: World, username: str) -> Option<Reply> {
     if !account_username_ok(username) {
         return .Some(api_error(400, "INVALID_USERNAME", "The username is not valid"))
     }
-    for friend in w.sharing.friends {
-        if friend == username {
+    for person in w.sharing.people {
+        if person == username {
             return .Some(api_error(400, "USERNAME_EXISTS", "The username is already in use"))
         }
     }
@@ -273,8 +273,8 @@ priv fn account_mail_error(w: World, mail: str) -> Option<Reply> {
     if !account_mail_ok(mail) {
         return .Some(api_error(400, "INVALID_MAIL", "The mail is not valid"))
     }
-    for friend in w.sharing.friends {
-        if lower == "${std.text.ascii_lower_str(friend)}@example.com" {
+    for person in w.sharing.people {
+        if lower == "${std.text.ascii_lower_str(person)}@example.com" {
             return .Some(api_error(409, "EXISTING_MAIL", "The mail belongs to another account"))
         }
     }
@@ -460,8 +460,12 @@ priv fn account_clear_positions(mut files: Files) {
 /// Clears only what the client names.
 priv fn account_clear(mut w: World, c: Call) -> Reply {
     if account_form_flag(c, "files") {
-        // The root stays. Everything else is below it.
-        w.files.items.retain { file => file.id == 0 }
+        // The root and what friends shared stay. Everything else is below it.
+        let keep: Set<u64> = Set.new()
+        for file in w.files.items {
+            if file.id == 0 || friends_incoming_id(w.files, file.id) { let _ = keep.insert(file.id) }
+        }
+        w.files.items.retain { file => keep.contains(file.id) }
     }
     if account_form_flag(c, "trash") { w.files.trash.clear() }
     if account_form_flag(c, "history") { clear_history(mut w.transfers) }

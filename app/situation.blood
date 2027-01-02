@@ -557,6 +557,9 @@ priv fn situation_replace_feeds(
         if files.items[folder_at].kind != "FOLDER" {
             fail SituationRefused { message: "file $folder is not a folder" }
         }
+        if friends_incoming(files, folder_at) {
+            fail SituationRefused { message: "folder $folder belongs to a friend" }
+        }
         let items: Vec<RssItem> = []
         for described_item in described.items {
             let item_title = described_item.title.clone() ?? ""

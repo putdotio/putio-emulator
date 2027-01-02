@@ -124,8 +124,10 @@ priv fn organize_rename(mut w: World, c: Call) -> Reply fails { Refusal } {
 }
 
 /// Why a file cannot move: the status and the type of the error.
-priv fn organize_move_problem(files: Files, id: u64, target: u64) -> Option<(u16, str)> fails { Refusal } {
-    let .Some(at) = organize_own_file(files, id)? else { return .Some((404, "FileNotFound")) }
+priv fn organize_move_problem(files: Files, id: u64, target: u64) -> Option<(u16, str)> {
+    let .Some(at) = file_index(files, id) else { return .Some((404, "FileNotFound")) }
+    if id == 0 { return .Some((404, "FileNotFound")) }
+    if friends_incoming(files, at) { return .Some((400, "NOT_OWNER")) }
     let .Some(folder) = file_index(files, target) else { return .Some((404, "FileNotFound")) }
     // A folder never moves into itself.
     if at == folder || files_ancestors(files, folder).contains(at) { return .Some((400, "BadRequest")) }
@@ -139,7 +141,7 @@ priv fn organize_move(mut w: World, c: Call) -> Reply fails { Refusal } {
     let errors: Vec<str> = []
     for id in files_selected(w, c)? {
         let found = file_index(w.files, id)
-        if organize_move_problem(w.files, id, target)? is .Some(problem) {
+        if organize_move_problem(w.files, id, target) is .Some(problem) {
             let name = if found is .Some(at) { quote(w.files.items[at].name) } else { "null" }
             errors.push("{\"error_type\":${quote(problem.1)},\"id\":$id,\"name\":$name,\"status_code\":${problem.0}}")
         } else if found is .Some(at) {
@@ -150,17 +152,29 @@ priv fn organize_move(mut w: World, c: Call) -> Reply fails { Refusal } {
 }
 
 priv fn organize_delete(mut w: World, c: Call) -> Reply fails { Refusal } {
+    let cursor = c.form.get("cursor") ?? ""
     let ids = files_selected(w, c)?
     ids.sort()
+    let chosen: Vec<u64> = []
+    for id in ids {
+        if id == 0 { continue }
+        let .Some(at) = file_index(w.files, id) else { continue }
+        if friends_incoming(w.files, at) {
+            // A cursor can include what friends shared. Explicit IDs refuse before anything goes.
+            if cursor.is_empty() { fail friends_not_owner() }
+            continue
+        }
+        if !chosen.contains(id) { chosen.push(id) }
+    }
     let skip = c.query.get("skip_trash") ?? ""
     let skips_trash = match skip {
         "1" | "true" | "True" | "yes" => true,
         _ => false,
     }
     let use_trash = account_is_on(w.account, "trash_enabled") && !skips_trash
-    for id in ids {
-        // Missing files are no error, and a folder can take a later one with it.
-        if organize_own_file(w.files, id)? is .None { continue }
+    for id in chosen {
+        // A folder can take a later one with it.
+        if file_index(w.files, id) is .None { continue }
         let files = files_take_tree(mut w.files, id)
         if use_trash { w.files.trash.push(Trashed { files: move files, deleted_at: c.now }) }
     }

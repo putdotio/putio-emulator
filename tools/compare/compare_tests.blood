@@ -416,3 +416,15 @@ test "the program reads both sides from standard input" {
         assert std.sys.Stdio.Capture.stdout_text()? == ""
     }
 }
+
+test "the friend list reason names the sample account" {
+    let tables = small_tables()
+    let found = false
+    for one in tables.not_compared {
+        if one.operation == "friends.list" {
+            assert one.reason == "the sample account has no friend who shares files"
+            found = true
+        }
+    }
+    assert found
+}

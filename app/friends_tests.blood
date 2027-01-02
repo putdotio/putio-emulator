@@ -447,7 +447,9 @@ test "a friend's files and folders refuse changes, uploads, transfers and public
     let rename = friends_test_dispatch(mut w, "POST", "/v2/files/rename", [], [("file_id", "11"), ("name", "Taken")])
     assert rename.status == 400 && friends_test_error(rename) == "NOT_OWNER"
     let move_file = friends_test_dispatch(mut w, "POST", "/v2/files/move", [], [("file_ids", "11"), ("parent_id", "30")])
-    assert move_file.status == 400 && friends_test_error(move_file) == "NOT_OWNER"
+    assert move_file.status == 200
+    assert friends_test_text(move_file).contains("\"error_type\":\"NOT_OWNER\",\"id\":11,\"name\":\"Tide.mp4\",\"status_code\":400")
+    assert friends_test_file(w, 11)?.parent == 10
     let move_into = friends_test_dispatch(mut w, "POST", "/v2/files/move", [], [("file_ids", "20"), ("parent_id", "10")])
     assert move_into.status == 400 && friends_test_error(move_into) == "NOT_OWNER"
     let delete = friends_test_dispatch(mut w, "POST", "/v2/files/delete", [], [("file_ids", "11")])
@@ -529,6 +531,9 @@ test "two sharing friends work through dispatch with a page, an encoded name, a 
     let by_name_text = friends_test_text(by_name)
     assert by_name_text.contains("\"id\":$kim_folder") && by_name_text.contains("\"name\":\"kim+lee\"")
     assert json_raw(by_name_text, "file").contains("\"size\":${FILES_VIDEO_SIZE * 2}")
+    let encoded = friends_test_dispatch(mut w, "GET", "/v2/friends/kim%2Blee/files", [], [])
+    assert encoded.status == 200
+    assert friends_test_text(encoded).contains("\"id\":$kim_folder") && friends_test_text(encoded).contains("\"name\":\"kim+lee\"")
 
     let page = friends_test_dispatch(mut w, "GET", "/v2/files/list", [("parent_id", "$kim_folder"), ("per_page", "1")], [])
     assert page.status == 200
@@ -577,6 +582,110 @@ test "a copy of a lost shared video is lost too" {
     let children = files_children(w.files, 30)
     assert children.len() == 1
     let copy_id = w.files.items[children[0]].id
+    assert w.lost_files.contains(copy_id)
+    let c = Call { operation: "media.content", id: copy_id, base: "http://putilator", now: FRIENDS_TEST_NOON + 5 }
+    let played = playback_reply(mut w, c)
+    assert played.status == 410 && friends_test_text(played).contains("\"error_type\":\"FILE_LOST\"")
+}
+
+test "moving several files reports NOT_OWNER for a friend's file and moves the rest" {
+    let w = friends_test_situation_world()
+    let moved = friends_test_dispatch(mut w, "POST", "/v2/files/move", [], [("file_ids", "20,11"), ("parent_id", "30")])
+    assert moved.status == 200
+    assert friends_test_text(moved).contains("\"error_type\":\"NOT_OWNER\",\"id\":11,\"name\":\"Tide.mp4\",\"status_code\":400")
+    assert friends_test_file(w, 20)?.parent == 30
+    assert friends_test_file(w, 11)?.parent == 10
+}
+
+test "deleting several files refuses before removing anything, and a cursor leaves friend files out" {
+    let w = friends_test_world()
+    let raw = r#"{"files":[
+        {"id":30,"name":"Mine","files":[]},
+        {"id":10,"name":"Shared","shared_by":"kim","files":[{"id":11,"name":"Both.mp4"}]},
+        {"id":20,"name":"Both.mp4"}
+    ],"friends":[{"name":"kim","state":"friend"}]}"#
+    assert apply_situation(mut w, raw) == ""
+    let explicit = friends_test_dispatch(mut w, "POST", "/v2/files/delete", [], [("file_ids", "20,11")])
+    assert explicit.status == 400 && friends_test_error(explicit) == "NOT_OWNER"
+    assert file_index(w.files, 20) is .Some(_) && file_index(w.files, 11) is .Some(_)
+    let found = friends_test_dispatch(mut w, "GET", "/v2/files/search", [("query", "both"), ("per_page", "1")], [])
+    assert found.status == 200
+    let cursor = json_text(friends_test_text(found), "cursor")
+    assert !cursor.is_empty()
+    let removed = friends_test_dispatch(mut w, "POST", "/v2/files/delete", [], [("cursor", cursor)])
+    assert removed.status == 200
+    assert file_index(w.files, 20) is .None
+    assert file_index(w.files, 10) is .Some(_) && file_index(w.files, 11) is .Some(_)
+    assert w.files.trash.len() == 1 && w.files.trash[0].files[0].id == 20
+}
+
+test "the MP4 copy of a friend's video goes to the root and stays after unfriending" {
+    let w = friends_test_world()
+    let raw = r#"{"files":[
+        {"id":30,"name":"Mine","files":[]},
+        {"id":10,"name":"Shared","shared_by":"kim","files":[{"id":11,"name":"Tide.mkv"}]}
+    ],"friends":[{"name":"kim","state":"friend"}]}"#
+    assert apply_situation(mut w, raw) == ""
+    let started = friends_test_dispatch(mut w, "POST", "/v2/files/11/mp4", [], [])
+    assert started.status == 200
+    let state = friends_test_dispatch_at(mut w, "GET", "/v2/files/11/mp4", [], [], FRIENDS_TEST_NOON + 12)
+    assert state.status == 200 && friends_test_text(state).contains("\"status\":\"COMPLETED\"")
+    let saved = friends_test_dispatch_at(mut w, "GET", "/v2/files/11/put-mp4-to-my-folders", [], [], FRIENDS_TEST_NOON + 12)
+    assert saved.status == 200
+    let copy_id = 0u64
+    for file in w.files.items {
+        if file.name == "Tide.mp4" { copy_id = file.id }
+    }
+    assert copy_id != 0 && friends_test_file(w, copy_id)?.parent == 0
+    assert friends_test_dispatch(mut w, "POST", "/v2/friends/kim/unfriend", [], []).status == 200
+    assert file_index(w.files, 10) is .None && file_index(w.files, 11) is .None
+    assert file_index(w.files, copy_id) is .Some(_) && friends_test_file(w, copy_id)?.parent == 0
+}
+
+test "clearing files keeps what friends shared" {
+    let w = friends_test_world()
+    let raw = r#"{"files":[
+        {"id":30,"name":"Mine","files":[{"id":31,"name":"Own.mp4"}]},
+        {"id":10,"name":"Shared","shared_by":"kim","files":[{"id":11,"name":"Kim.mp4"}]},
+        {"id":20,"name":"Else.mp4"}
+    ],"friends":[{"name":"kim","state":"friend"}]}"#
+    assert apply_situation(mut w, raw) == ""
+    let cleared = friends_test_dispatch(mut w, "POST", "/v2/account/clear", [], [("files", "1")])
+    assert cleared.status == 200
+    assert file_index(w.files, 0) is .Some(_)
+    assert file_index(w.files, 10) is .Some(_) && file_index(w.files, 11) is .Some(_)
+    assert file_index(w.files, 30) is .None && file_index(w.files, 31) is .None && file_index(w.files, 20) is .None
+}
+
+test "sharing with a friend when everyone has the file keeps the everyone share" {
+    let w = friends_test_world()
+    assert friends_test_post(mut w, "sharing.share", 0, [("file_ids", "102"), ("friends", "everyone")]).status == 200
+    let direct = friends_test_post(mut w, "sharing.share", 0, [("file_ids", "102"), ("friends", "kim")])
+    assert direct.status == 200 && friends_test_text(direct) == "{\"status\":\"OK\"}"
+    assert w.sharing.shares.len() == 1 && w.sharing.shares[0].everyone && w.sharing.shares[0].shares.is_empty()
+    let child = friends_test_post(mut w, "sharing.share", 0, [("file_ids", "1003"), ("friends", "kim")])
+    assert child.status == 200 && friends_test_text(child) == "{\"status\":\"OK\"}"
+    assert w.sharing.shares.len() == 1 && w.sharing.shares[0].file == 102
+    assert friends_test_text(friends_test_get(mut w, "sharing.shared-with-v2", 102)) == "{\"status\":\"OK\",\"share_type\":\"everyone\"}"
+}
+
+test "a copy of a shared folder keeps a lost video lost" {
+    let w = friends_test_world()
+    let raw = r#"{"files":[
+        {"id":30,"name":"Mine","files":[]},
+        {"id":10,"name":"Shared","shared_by":"kim","files":[{"id":11,"name":"Lost.mp4"}]}
+    ],"lost_files":[11],"friends":[{"name":"kim","state":"friend"}]}"#
+    assert apply_situation(mut w, raw) == ""
+    let made = friends_test_post(mut w, "sharing.clone", 0, [("file_ids", "10"), ("parent_id", "30")])
+    assert made.status == 200
+    let done = friends_test_post_at(mut w, "sharing.clone.info", 1, FRIENDS_TEST_NOON + 4, [])
+    assert friends_test_text(done) == "{\"status\":\"OK\",\"shared_file_clone_status\":\"DONE\"}"
+    let top = files_children(w.files, 30)
+    assert top.len() == 1
+    let copied_folder = w.files.items[top[0]].clone()
+    let below = files_children(w.files, copied_folder.id)
+    assert below.len() == 1
+    let copy_id = w.files.items[below[0]].id
     assert w.lost_files.contains(copy_id)
     let c = Call { operation: "media.content", id: copy_id, base: "http://putilator", now: FRIENDS_TEST_NOON + 5 }
     let played = playback_reply(mut w, c)
