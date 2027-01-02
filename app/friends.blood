@@ -469,10 +469,7 @@ priv fn friends_share_index(w: World, file: u64) -> Option<u64> {
 priv fn friends_share_blocks(w: World, file: u64, everyone: bool, names: Vec<str>) -> bool {
     for share in w.sharing.shares {
         if share.file != file { continue }
-        if share.everyone {
-            if everyone { return true }
-            continue
-        }
+        if share.everyone { return true }
         if everyone { continue }
         for i in 0..names.len() {
             let name = names[i].clone()
@@ -480,20 +477,6 @@ priv fn friends_share_blocks(w: World, file: u64, everyone: bool, names: Vec<str
                 if one.name == name { return true }
             }
         }
-    }
-    false
-}
-
-/// Whether a folder above a file is shared with everyone.
-priv fn friends_ancestor_everyone(w: World, id: u64) -> bool {
-    let .Some(at) = file_index(w.files, id) else { return false }
-    let parent = w.files.items[at].parent
-    while parent != 0 {
-        for share in w.sharing.shares {
-            if share.file == parent && share.everyone { return true }
-        }
-        let .Some(above) = file_index(w.files, parent) else { break }
-        parent = w.files.items[above].parent
     }
     false
 }
@@ -509,8 +492,7 @@ priv fn friends_ancestor_blocks(w: World, id: u64, everyone: bool, names: Vec<st
     false
 }
 
-priv fn friends_direct_blocks(w: World, file: u64, everyone: bool) -> bool {
-    if !everyone { return false }
+priv fn friends_direct_blocks(w: World, file: u64) -> bool {
     for share in w.sharing.shares {
         if share.file == file && share.everyone { return true }
     }
@@ -524,7 +506,7 @@ priv fn friends_share_plan_ok(w: World, id: u64, everyone: bool, names: Vec<str>
     if id == 0 { return .Some(Refusal { reply: api_error(400, "BadRequest", "The root folder cannot be shared") }) }
     if friends_incoming(w.files, at) { return .Some(friends_not_owner()) }
     // A child of a shared folder is already shared. A direct share to a named friend is skipped later.
-    if friends_ancestor_blocks(w, id, everyone, names) || friends_direct_blocks(w, id, everyone) {
+    if friends_ancestor_blocks(w, id, everyone, names) || friends_direct_blocks(w, id) {
         return .Some(Refusal { reply: api_error(400, "ALREADY_SHARED", "The file is already shared") })
     }
     .None
@@ -564,13 +546,11 @@ priv fn friends_share(mut w: World, c: Call) -> Reply fails { Refusal } {
                 w.sharing.shares.push(FileShare { file: id, everyone: true, shares: [] })
             }
         } else {
-            if friends_ancestor_everyone(w, id) { continue }
             let at = friends_share_index(w, id)
             if at is .None {
                 w.sharing.shares.push(FileShare { file: id, everyone: false, shares: [] })
             }
             let .Some(index) = friends_share_index(w, id) else { continue }
-            if w.sharing.shares[index].everyone { continue }
             for name in names.clone() {
                 let already = false
                 for one in w.sharing.shares[index].shares {

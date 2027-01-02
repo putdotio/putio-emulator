@@ -657,16 +657,14 @@ test "clearing files keeps what friends shared" {
     assert file_index(w.files, 30) is .None && file_index(w.files, 31) is .None && file_index(w.files, 20) is .None
 }
 
-test "sharing with a friend when everyone has the file keeps the everyone share" {
+test "a file or a folder that everyone has cannot be shared with one friend" {
     let w = friends_test_world()
-    assert friends_test_post(mut w, "sharing.share", 0, [("file_ids", "102"), ("friends", "everyone")]).status == 200
-    let direct = friends_test_post(mut w, "sharing.share", 0, [("file_ids", "102"), ("friends", "kim")])
-    assert direct.status == 200 && friends_test_text(direct) == "{\"status\":\"OK\"}"
-    assert w.sharing.shares.len() == 1 && w.sharing.shares[0].everyone && w.sharing.shares[0].shares.is_empty()
-    let child = friends_test_post(mut w, "sharing.share", 0, [("file_ids", "1003"), ("friends", "kim")])
-    assert child.status == 200 && friends_test_text(child) == "{\"status\":\"OK\"}"
-    assert w.sharing.shares.len() == 1 && w.sharing.shares[0].file == 102
-    assert friends_test_text(friends_test_get(mut w, "sharing.shared-with-v2", 102)) == "{\"status\":\"OK\",\"share_type\":\"everyone\"}"
+    assert friends_test_post(mut w, "sharing.share", 0, [("file_ids", "101"), ("friends", "everyone")]).status == 200
+    for id in ["101", "1001"] {
+        let again = friends_test_post(mut w, "sharing.share", 0, [("file_ids", id.clone()), ("friends", "kim")])
+        assert again.status == 400 && friends_test_error(again) == "ALREADY_SHARED"
+    }
+    assert w.sharing.shares.len() == 1 && w.sharing.shares[0].everyone
 }
 
 test "a copy of a shared folder keeps a lost video lost" {
