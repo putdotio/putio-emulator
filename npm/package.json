@@ -29,6 +29,7 @@
     "putilator": "dist/bin.js"
   },
   "files": [
+    "assets",
     "dist/*.js",
     "dist/error.d.ts",
     "dist/index.d.ts",
