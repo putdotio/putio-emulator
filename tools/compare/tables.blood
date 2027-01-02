@@ -11,6 +11,7 @@ pub struct Excuse { pub operation: str, pub option: str, pub reason: str }
 pub struct Tables { pub known: Vec<Known>, pub not_sent: Vec<Excuse>, pub not_compared: Vec<Excuse> }
 
 const MESSAGE: str = "body error_message"
+const ACCOUNT_KEPT: str = "the comparison makes no app and never changes who the test account is"
 const OWN_WORDS: str = "putilator says it in its own words, because this program never prints live text"
 const EXPOSED: str = "headers access-control-expose-headers"
 const EXPOSED_REASON: str = "put.io names other headers there, and no web page sends this form"
@@ -115,6 +116,10 @@ priv fn answers_not_compared() -> Vec<Excuse> {
         excuse("files.upload", "a .torrent file", TORRENT),
         excuse("uploads.append", "a .torrent file", TORRENT),
         excuse("sharing.public.files", "the address of an MP4 copy", "no sample video needs a copy"),
+        excuse("account.confirmations", "a change that waits", ACCOUNT_KEPT),
+        excuse("auth.apps", "an app that the account made", ACCOUNT_KEPT),
+        excuse("auth.code.link", "an app that the account made", ACCOUNT_KEPT),
+        excuse("auth.apps.icon", "an app without a picture", ACCOUNT_KEPT),
         excuse("history.list", "a finished transfer", "the test account has none, and the comparison starts none"),
         excuse("rss.get", "when a new feed was fetched", "put.io does that when it likes"),
         excuse("files.search", "the order of equal matches", "put.io orders them in another way than putilator"),
