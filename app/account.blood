@@ -68,6 +68,7 @@ pub struct Account {
     pub confirmations: Vec<AccountConfirmation> = [],
     /// After the account is destroyed, every token of the world is refused.
     pub destroyed: bool = false,
+    pub friend_invite_eligible: bool = false,
     /// The other settings that a client changed, as JSON. `account_setting` reads all of them.
     pub changed: Map<str, str> = Map.new(),
     /// What clients keep for themselves, as JSON.
@@ -467,7 +468,10 @@ priv fn account_clear(mut w: World, c: Call) -> Reply {
     let active = account_form_flag(c, "active_transfers")
     let finished = account_form_flag(c, "finished_transfers")
     if active || finished { clear_transfers(mut w.transfers, active, finished) }
-    if account_form_flag(c, "friends") { clear_friends(mut w.sharing) }
+    if account_form_flag(c, "friends") {
+        clear_friends(mut w.sharing)
+        friends_clear_shared_files(mut w.files)
+    }
     if account_form_flag(c, "rss_feeds") { clear_rss_feeds(mut w.rss) }
     if account_form_flag(c, "rss_logs") { clear_rss_logs(mut w.rss) }
     ok("")
@@ -548,11 +552,12 @@ priv fn account_info(w: World, c: Call) -> Reply {
     info.push(",\"avatar_url\":${quote(avatar)},\"can_create_sub_account\":false")
     info.push(",\"disk\":{\"avail\":$avail,\"size\":${a.disk_size},\"used\":$used}")
     info.push(",\"family_owner\":${quote(a.username)},\"files_will_be_deleted_at\":$deleted_at")
-    info.push(",\"is_eligible_for_friend_invitation\":false,\"is_sub_account\":false")
     let last_changed = match a.password_last_changed_at {
         .Some(value) => quote(value),
         .None => "null",
     }
+    let invite_eligible = a.friend_invite_eligible
+    info.push(",\"is_eligible_for_friend_invitation\":$invite_eligible,\"is_sub_account\":false")
     info.push(",\"mail\":${quote(a.mail)},\"monthly_bandwidth_usage\":0")
     info.push(",\"password_last_changed_at\":$last_changed,\"private_download_host_ip\":null")
     info.push(",\"settings\":${account_settings_json(a)},\"trash_size\":${account_trash_size(w.files)}")

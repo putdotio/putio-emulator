@@ -65,44 +65,6 @@ priv fn sharing_test_names(reply: Reply) -> str {
     std.text.join(names, "|")
 }
 
-test "a new world has one friend until the account clears them" {
-    let w = sharing_test_world()
-    let before = sharing_test_text(sharing_reply(mut w, sharing_test_owner("friends.list", 0)))
-    assert before.contains("\"total\":1")
-    assert before.contains("\"id\":2,\"name\":\"kim\"")
-    assert before.contains("http://putilator/avatars/kim.png")
-    clear_friends(mut w.sharing)
-    let after = sharing_test_text(sharing_reply(mut w, sharing_test_owner("friends.list", 0)))
-    assert after.contains("\"total\":0,\"friends\":[]")
-}
-
-test "nobody asks for a friendship and nothing is shared" {
-    let w = sharing_test_world()
-    let requests = sharing_test_text(sharing_reply(mut w, sharing_test_owner("friends.requests", 0)))
-    assert requests == "{\"status\":\"OK\",\"friends\":[]}"
-    let count = sharing_test_text(sharing_reply(mut w, sharing_test_owner("friends.requests.count", 0)))
-    assert count == "{\"status\":\"OK\",\"count\":0}"
-    let shared = sharing_test_text(sharing_reply(mut w, sharing_test_owner("sharing.files", 0)))
-    assert shared == "{\"status\":\"OK\",\"shared\":[]}"
-}
-
-test "shared-with answers only for owned folders below the root" {
-    let w = sharing_test_world()
-    let owned = sharing_reply(mut w, sharing_test_owner("sharing.shared-with-v2", 103))
-    assert owned.status == 200
-    assert sharing_test_text(owned).contains("\"share_type\":\"friends\",\"shares\":[]")
-    assert sharing_reply(mut w, sharing_test_owner("sharing.shared-with-v2", 0)).status == 501
-    assert sharing_reply(mut w, sharing_test_owner("sharing.shared-with-v2", 1001)).status == 501
-    let missing = sharing_reply(mut w, sharing_test_owner("sharing.shared-with-v2", 999_999))
-    assert missing.status == 404
-    assert sharing_test_text(missing).contains("\"error_type\":\"NotFound\"")
-
-    let .Some(shows) = file_index(w.files, 102) else { fail NotFound {} }
-    w.files.items[shows].shared_by = "kim"
-    assert sharing_reply(mut w, sharing_test_owner("sharing.shared-with-v2", 102)).status == 501
-    assert sharing_reply(mut w, sharing_test_owner("sharing.shared-with-v2", 103)).status == 501
-}
-
 test "a link describes its file and lasts two days" {
     let w = sharing_test_world()
     let c = Call { micros: 42, ..sharing_test_owner("sharing.links.create", 1001) }

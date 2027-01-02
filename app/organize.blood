@@ -51,13 +51,17 @@ pub fn files_selected(w: World, c: Call) -> Vec<u64> fails { Refusal } {
 }
 
 /// The place of a file that a client may change, which the root folder is not.
-priv fn organize_own_file(files: Files, id: u64) -> Option<u64> {
-    if id == 0 { .None } else { file_index(files, id) }
+priv fn organize_own_file(files: Files, id: u64) -> Option<u64> fails { Refusal } {
+    if id == 0 { return .None }
+    let .Some(at) = file_index(files, id) else { return .None }
+    friends_require_own(files, id)?
+    .Some(at)
 }
 
-/// The place of a folder.
+/// The place of a folder that the account owns.
 pub fn files_folder_at(files: Files, id: u64) -> u64 fails { Refusal } {
     let .Some(at) = file_index(files, id) else { fail files_missing(id) }
+    friends_require_own(files, id)?
     if files.items[at].kind != "FOLDER" {
         fail files_error(400, "NotFolder", "The ID does not belong to a folder.", id)
     }
@@ -109,7 +113,7 @@ priv fn organize_create_folder(mut w: World, c: Call) -> Reply fails { Refusal }
 priv fn organize_rename(mut w: World, c: Call) -> Reply fails { Refusal } {
     let id = organize_number(c, "file_id")?
     // Only this operation says nothing about the file in its error.
-    let .Some(at) = organize_own_file(w.files, id) else {
+    let .Some(at) = organize_own_file(w.files, id)? else {
         fail Refusal { reply: api_error(404, "FileNotFound", "File not found.") }
     }
     let name = organize_name(c)?
@@ -120,8 +124,8 @@ priv fn organize_rename(mut w: World, c: Call) -> Reply fails { Refusal } {
 }
 
 /// Why a file cannot move: the status and the type of the error.
-priv fn organize_move_problem(files: Files, id: u64, target: u64) -> Option<(u16, str)> {
-    let .Some(at) = organize_own_file(files, id) else { return .Some((404, "FileNotFound")) }
+priv fn organize_move_problem(files: Files, id: u64, target: u64) -> Option<(u16, str)> fails { Refusal } {
+    let .Some(at) = organize_own_file(files, id)? else { return .Some((404, "FileNotFound")) }
     let .Some(folder) = file_index(files, target) else { return .Some((404, "FileNotFound")) }
     // A folder never moves into itself.
     if at == folder || files_ancestors(files, folder).contains(at) { return .Some((400, "BadRequest")) }
@@ -135,7 +139,7 @@ priv fn organize_move(mut w: World, c: Call) -> Reply fails { Refusal } {
     let errors: Vec<str> = []
     for id in files_selected(w, c)? {
         let found = file_index(w.files, id)
-        if organize_move_problem(w.files, id, target) is .Some(problem) {
+        if organize_move_problem(w.files, id, target)? is .Some(problem) {
             let name = if found is .Some(at) { quote(w.files.items[at].name) } else { "null" }
             errors.push("{\"error_type\":${quote(problem.1)},\"id\":$id,\"name\":$name,\"status_code\":${problem.0}}")
         } else if found is .Some(at) {
@@ -156,7 +160,7 @@ priv fn organize_delete(mut w: World, c: Call) -> Reply fails { Refusal } {
     let use_trash = account_is_on(w.account, "trash_enabled") && !skips_trash
     for id in ids {
         // Missing files are no error, and a folder can take a later one with it.
-        if organize_own_file(w.files, id) is .None { continue }
+        if organize_own_file(w.files, id)? is .None { continue }
         let files = files_take_tree(mut w.files, id)
         if use_trash { w.files.trash.push(Trashed { files: move files, deleted_at: c.now }) }
     }

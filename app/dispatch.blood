@@ -28,6 +28,7 @@ priv fn dispatch(mut w: World, mut c: Call, op: Operation, mut upload: UploadReq
     auth_mark_used(mut w, c.scope, c.session, c.now)
     settle_transfers(mut w, c.now, c.micros)
     settle_conversions(mut w, c.now, c.micros)
+    settle_clones(mut w, c.now, c.micros)
     let r = match op.area {
         .Account => account_reply(mut w, c),
         .Auth => auth_reply(mut w, c),
@@ -35,6 +36,7 @@ priv fn dispatch(mut w: World, mut c: Call, op: Operation, mut upload: UploadReq
         .Transfers => transfers_reply(mut w, c),
         .Updates => updates_reply(mut w, c),
         .Playback => playback_reply(mut w, c),
+        .Friends => friends_reply(mut w, c),
         .Sharing => sharing_reply(mut w, c),
         .Rss => rss_reply(mut w, c),
         .Apps => apps_reply(mut w, c),

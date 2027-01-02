@@ -38,9 +38,13 @@ priv fn cap_guest_stream_url(reply: CapReply) -> Option<str> {
 
 priv fn cap_area_sharing(mut ask: CapAsk) needs { std.sys.Net, std.sys.Clock, PutIo } fails { Failed } {
     let _ = cap_ask_get(mut ask, "friends", "/v2/friends/list")?
+    let _ = cap_ask_get(mut ask, "search for a friend that cannot exist", "/v2/friends/user-search/putilator-nobody")?
     let _ = cap_ask_get(mut ask, "friend requests", "/v2/friends/waiting-requests")?
     let _ = cap_ask_get(mut ask, "number of friend requests", "/v2/friends/waiting-requests-count")?
+    let _ = cap_ask_get(mut ask, "sent friend requests", "/v2/friends/sent-requests")?
     let _ = cap_ask_get(mut ask, "shared files", "/v2/files/shared")?
+    let video = cap_side_id(ask.side, "Films/Northbound (2019).mp4")?
+    let _ = cap_ask_get(mut ask, "who a sample video is shared with", cap_file(video, "shared-with-v2"))?
     let _ = cap_ask_get(mut ask, "public links", "/v2/public_share/list")?
     cap_ask_link(mut ask)?
     // Without the first link there is no second one, so both sides have the same questions.

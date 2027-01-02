@@ -895,12 +895,15 @@ pub fn own_files_scenario_shared_with_owned_folders_only(mut world: World) -> Re
     try {
         let options = "{\"situation\":{\"files\":[{\"id\":1,\"name\":\"Notes.txt\"},{\"id\":2,\"name\":\"Albums\",\"shared_by\":\"kim\",\"files\":[{\"id\":3,\"name\":\"Summer\",\"files\":[]}]}]}}"
         fw_next(mut world, options)?
-        for id in [0u64, 1, 2, 3] {
+        let owned = fw_read(world, "/v2/files/1/shared-with-v2")?
+        fw_check(owned.status == 200, "an owned file returned ${owned.status}")?
+        fw_expect_shared_with_empty(reply_text(owned))?
+        for id in [0u64, 2, 3] {
             let reply = fw_read(world, "/v2/files/$id/shared-with-v2")?
-            fw_check(reply.status == 501, "folder $id returned ${reply.status}")?
+            fw_check(reply.status == 501, "file $id returned ${reply.status}")?
             let text = reply_text(reply)
             let root = std.json.Cursor.new(text)
-            fw_check(fw_get_str(root, "error_type")? == "PUTILATOR_UNKNOWN_REQUEST", "folder $id: $text")?
+            fw_check(fw_get_str(root, "error_type")? == "PUTILATOR_UNKNOWN_REQUEST", "file $id: $text")?
         }
         .Ok(())
     } catch {

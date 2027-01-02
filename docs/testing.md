@@ -77,6 +77,30 @@ Its `files` replace the sample files:
 
 putilator never fetches a feed. A new one has an empty log.
 
+A situation can also describe friends and requests, and set the account flag that
+opens the friend invitation screen:
+
+```json
+{
+  "account": { "is_eligible_for_friend_invitation": true },
+  "friends": [
+    { "name": "dana", "state": "waiting" },
+    { "name": "erin", "state": "asked" },
+    { "name": "kim", "state": "friend" }
+  ]
+}
+```
+
+- `state` is `friend`, `waiting` or `asked`. It defaults to `friend`.
+- `friends` replaces the sample friends and requests. A file that a friend shares
+  names the friend in its `shared_by`. With `friends`, a `shared_by` that is no
+  friend is refused. Without `friends`, each sharer becomes a friend too.
+
+The sample world has `kim` as a friend and `alex` as a person that search finds.
+`alex-accepts` is there too. Requests to `alex` or to a name ending in `-accepts`
+become friendships at once; other requests stay in the sent list. The sample has
+no waiting requests and no shared files.
+
 ## Break replies
 
 `putilator fault --help` lists the effects. Some examples:
@@ -143,6 +167,17 @@ the result:
 | Anything else | Ready after 12 seconds |
 
 Rename the file and start again to get a copy.
+
+### Friends and sharing
+
+- A file can be shared with everyone or with friends. `shared-with-v2` shows who
+  has it, and unsharing without `shares` removes the whole share.
+- A friend's files appear in `GET /v2/friends/{name}/files` and in the folder of
+  that friend. A copy of shared files finishes after 4 seconds.
+- An account can make 5 friend invitations while `is_eligible_for_friend_invitation`
+  is on. Without the flag, creating one answers 403.
+- Unfriending or clearing friends also removes the files that they shared with you
+  and your shares with them.
 
 ### Transfers and history
 

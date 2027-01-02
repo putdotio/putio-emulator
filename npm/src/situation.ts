@@ -55,11 +55,23 @@ export type Fault = {
 
 export type SituationName = "expired-account" | "lost-file" | "multi-audio" | "one-503";
 
+export type SituationFriend = {
+  name: string;
+  /** Defaults to "friend". */
+  state?: "friend" | "waiting" | "asked";
+};
+
 export type Situation = {
-  account?: { status?: "active" | "inactive" | "stranger"; days_until_files_are_deleted?: number };
+  account?: {
+    status?: "active" | "inactive" | "stranger";
+    days_until_files_are_deleted?: number;
+    is_eligible_for_friend_invitation?: boolean;
+  };
   /** They replace the sample files. */
   files?: ReadonlyArray<OwnFile>;
   feeds?: ReadonlyArray<OwnFeed>;
+  /** They replace the sample friends and requests. */
+  friends?: ReadonlyArray<SituationFriend>;
   /** These videos show in lists, but do not play. */
   lost_files?: ReadonlyArray<number>;
   /** Offer two HLS audio tracks with different test tones. */

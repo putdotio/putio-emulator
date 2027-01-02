@@ -65,6 +65,7 @@ pub enum Area {
     Uploads
     Transfers
     Updates
+    Friends
     Sharing
     Rss
     Apps
@@ -99,6 +100,7 @@ pub fn operations() -> Vec<Operation> {
     op_register(mut ops, .Updates, op_area_updates())
     op_register(mut ops, .Files, op_area_trash())
     op_register(mut ops, .Transfers, op_area_history())
+    op_register(mut ops, .Friends, op_area_friends())
     op_register(mut ops, .Sharing, op_area_sharing())
     op_register(mut ops, .Rss, op_area_rss())
     op_register(mut ops, .Apps, op_area_apps())
@@ -743,11 +745,6 @@ priv fn op_area_history() -> Vec<Operation> {
 
 priv fn op_area_sharing() -> Vec<Operation> {
     [
-        op_entry("friends.list", "GET", "/v2/friends/list", .Account, .Live, [], []),
-        op_entry("friends.requests", "GET", "/v2/friends/waiting-requests", .Account, .Live, [], []),
-        op_entry("friends.requests.count", "GET", "/v2/friends/waiting-requests-count", .Account, .Live, [], []),
-        op_entry("sharing.files", "GET", "/v2/files/shared", .Account, .Documented, [], []),
-        op_entry("sharing.shared-with-v2", "GET", "/v2/files/{id}/shared-with-v2", .Account, .Live, [], []),
         op_entry("sharing.links", "GET", "/v2/public_share/list", .Account, .Live, [], []),
         op_entry("sharing.links.create", "POST", "/v2/public_share/{id}", .Account, .Live, [], []),
         op_entry("sharing.links.revoke", "DELETE", "/v2/public_share/{id}", .Account, .Live, [], []),
