@@ -657,6 +657,19 @@ test "clearing files keeps what friends shared" {
     assert file_index(w.files, 30) is .None && file_index(w.files, 31) is .None && file_index(w.files, 20) is .None
 }
 
+test "clearing files keeps a friend's folder that lay in an own one" {
+    let w = friends_test_world()
+    assert apply_situation(mut w, r#"{"files":[{"id":30,"name":"Mine","files":[{"id":10,"name":"Shared","shared_by":"kim","files":[{"id":11,"name":"Tide.mp4"}]}]}]}"#) == ""
+    let c = friends_test_call("account.clear", 0, FRIENDS_TEST_NOON)
+    c.method = "POST"
+    c.form.insert("files", "1")
+    assert account_reply(mut w, c).status == 200
+    assert file_index(w.files, 30) is .None
+    let .Some(folder) = file_index(w.files, 10) else { fail NotFound {} }
+    let .Some(video) = file_index(w.files, 11) else { fail NotFound {} }
+    assert w.files.items[folder].parent == 0 && w.files.items[video].parent == 10
+}
+
 test "a file or a folder that everyone has cannot be shared with one friend" {
     let w = friends_test_world()
     assert friends_test_post(mut w, "sharing.share", 0, [("file_ids", "101"), ("friends", "everyone")]).status == 200

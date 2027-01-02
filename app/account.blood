@@ -466,6 +466,10 @@ priv fn account_clear(mut w: World, c: Call) -> Reply {
             if file.id == 0 || friends_incoming_id(w.files, file.id) { let _ = keep.insert(file.id) }
         }
         w.files.items.retain { file => keep.contains(file.id) }
+        // Its folder can be gone.
+        for i in 0..w.files.items.len() {
+            if !keep.contains(w.files.items[i].parent) { w.files.items[i].parent = 0 }
+        }
     }
     if account_form_flag(c, "trash") { w.files.trash.clear() }
     if account_form_flag(c, "history") { clear_history(mut w.transfers) }

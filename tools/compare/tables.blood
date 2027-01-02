@@ -13,6 +13,7 @@ pub struct Tables { pub known: Vec<Known>, pub not_sent: Vec<Excuse>, pub not_co
 const MESSAGE: str = "body error_message"
 const ACCOUNT_KEPT: str = "the comparison makes no app and never changes who the test account is"
 const FRIEND_FILES: str = "the comparison changes nothing that belongs to a friend"
+const FRIEND_NONE: str = "the sample account has no friend who shares files or asks for something"
 const OWN_WORDS: str = "putilator says it in its own words, because this program never prints live text"
 const EXPOSED: str = "headers access-control-expose-headers"
 const EXPOSED_REASON: str = "put.io names other headers there, and no web page sends this form"
@@ -123,7 +124,10 @@ priv fn answers_not_compared() -> Vec<Excuse> {
         excuse("auth.code.link", "an app that the account made", ACCOUNT_KEPT),
         excuse("auth.apps.icon", "an app without a picture", ACCOUNT_KEPT),
         excuse("sharing.shared-with-v2", "a file that is shared", "the comparison shares nothing with real friends"),
-        excuse("friends.list", "a friend who shares or received files", "the sample account has no friend who shares files"),
+        excuse("files.list", "the folder of a friend", FRIEND_NONE),
+        excuse("friends.requests", "a request that waits", FRIEND_NONE),
+        excuse("friends.requests.count", "a request that waits", FRIEND_NONE),
+        excuse("friends.list", "a friend who shares or received files", FRIEND_NONE),
         excuse("files.create-folder", "a file or folder of a friend", FRIEND_FILES),
         excuse("files.delete", "a file or folder of a friend", FRIEND_FILES),
         excuse("files.move", "a file or folder of a friend", FRIEND_FILES),
