@@ -1,7 +1,10 @@
 namespace putilator
 
-/// A made-up limit for the account, not a limit of put.io.
+/// These limits are made up.
 priv const APPS_PASSWORD_LIMIT: u64 = 20
+priv const APPS_NAME_LEAST: u64 = 4
+priv const APPS_DESCRIPTION_LEAST: u64 = 8
+priv const APPS_TEXT_MOST: u64 = 200
 /// The first ID of an app that the account makes. The sample apps have small IDs.
 priv const APPS_FIRST_ID: u64 = 1001
 priv const APPS_PUBLIC_PLAYER: u64 = 2
@@ -170,13 +173,13 @@ priv fn apps_edit(w: World, c: Call) -> Reply {
 }
 
 priv fn apps_refused(description: str, website: str, callback: str) -> Option<Reply> {
-    if description.len() < 10 {
+    if description.len() < APPS_DESCRIPTION_LEAST {
         return .Some(api_error(400, "DESCRIPTION_TOO_SHORT", "The description is too short"))
     }
-    if website.len() > 255 {
+    if website.len() > APPS_TEXT_MOST {
         return .Some(api_error(400, "WEBSITE_TOO_LONG", "The website address is too long"))
     }
-    if callback.len() > 255 {
+    if callback.len() > APPS_TEXT_MOST {
         return .Some(api_error(400, "CALLBACK_TOO_LONG", "The callback address is too long"))
     }
     if website.trim().is_empty() { return .Some(invalid_value("website")) }
@@ -189,7 +192,7 @@ priv fn apps_register(mut w: World, c: Call) -> Reply {
     let description = c.form.get_cloned("description") ?? ""
     let website = c.form.get_cloned("website") ?? ""
     let callback = c.form.get_cloned("callback") ?? ""
-    if name.len() < 5 {
+    if name.len() < APPS_NAME_LEAST {
         return api_error(400, "NAME_TOO_SHORT", "The name is too short")
     }
     if apps_refused(description, website, callback) is .Some(error) { return move error }
@@ -351,8 +354,8 @@ priv fn apps_passwords_create(mut w: World, c: Call) -> Reply {
     if note.is_empty() {
         return api_error(400, "NOTE_REQUIRED", "A note is required")
     }
-    if note.len() > 255 {
-        return api_error_extra(400, "NOTE_TOO_LONG", "The note is too long", "{\"limit\":255}")
+    if note.len() > APPS_TEXT_MOST {
+        return api_error_extra(400, "NOTE_TOO_LONG", "The note is too long", "{\"limit\":$APPS_TEXT_MOST}")
     }
     if w.apps.passwords.len() >= APPS_PASSWORD_LIMIT {
         return api_error_extra(

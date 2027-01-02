@@ -242,7 +242,7 @@ priv fn account_username_error(w: World, username: str) -> Option<Reply> {
 }
 
 priv fn account_mail_ok(mail: str) -> bool {
-    if mail.is_empty() || mail.len() > 254 { return false }
+    if mail.is_empty() || mail.len() > 200 { return false }
     let at: Option<u64> = .None
     let count: u64 = 0
     for i in 0..mail.len() {

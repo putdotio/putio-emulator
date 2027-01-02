@@ -235,7 +235,7 @@ test "creating and updating an app refuses bad fields" {
     assert duplicate.status == 400 && apps_test_error(duplicate) == "NAME_EXISTS"
 
     let short_name: Vec<(str, str)> = [
-        ("name", "tool"),
+        ("name", "abc"),
         ("description", "A made-up app for tests"),
         ("website", "https://example.com"),
         ("callback", "https://example.com/callback"),
@@ -253,7 +253,7 @@ test "creating and updating an app refuses bad fields" {
     assert second.status == 400 && apps_test_error(second) == "DESCRIPTION_TOO_SHORT"
 
     let long_text = ""
-    for _ in 0..256 { long_text.push("x") }
+    for _ in 0..201 { long_text.push("x") }
     let long_website: Vec<(str, str)> = [
         ("name", "Other tool"),
         ("description", "A made-up app for tests"),
@@ -381,7 +381,7 @@ test "an app-specific password is made once, listed and removed" {
     for _ in 0..256 { long_note.push("x") }
     let long = apps_test_send(mut w, "app-passwords.create", 0, APPS_TEST_NOW, [("note", long_note)])
     assert long.status == 400 && apps_test_error(long) == "NOTE_TOO_LONG"
-    assert json_raw(apps_test_text(long), "extra") == "{\"limit\":255}"
+    assert json_raw(apps_test_text(long), "extra") == "{\"limit\":200}"
 
     for i in 1..APPS_PASSWORD_LIMIT {
         let r = apps_test_send(mut w, "app-passwords.create", 0, APPS_TEST_NOW, [("note", "Password $i")])
