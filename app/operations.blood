@@ -630,6 +630,7 @@ priv fn op_area_uploads() -> Vec<Operation> {
         op_entry("uploads.create", "POST", "/files/", .Account, .Live, [], []),
         op_entry("uploads.offset", "HEAD", "/files/{upload}", .Account, .Live, [], []),
         op_entry("uploads.append", "PATCH", "/files/{upload}", .Account, .Live, [], [op_option("body", .File)]),
+        op_entry("uploads.cancel", "DELETE", "/files/{upload}", .Account, .Documented, [], []),
     ]
 }
 

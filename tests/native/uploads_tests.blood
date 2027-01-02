@@ -889,6 +889,64 @@ priv fn uploads_case_one_fault(site: UplSite)
     upl_check(left[0].acted == 1 && left[1].acted == 0, "the faults acted in the wrong order")?
 }
 
+priv fn uploads_case_cancel_while_sending(site: UplSite)
+    needs { std.sys.Net, std.sys.Clock } fails { Failed } {
+    let content = upl_pattern(512 * 1024)
+    let address = upl_begin(site, content.len())?
+    let sent: u64 = 64 * 1024
+    let raw = upl_patch_some(site, address, content.view_of(), sent)?
+    std.sys.Clock.sleep(std.time.nanos(100_000_000))
+    let before: Result<(), Failed> = try {
+        let cancel = upl_tus(site, "DELETE", address, [], [])?
+        upl_check(cancel.status == 204, "cancel returned ${cancel.status}")?
+        let gone = upl_head(site, address)?
+        upl_check(gone.status == 404, "a canceled upload answered ${gone.status}")?
+        upl_is_stored(site, 0)?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    match before {
+        .Err(Failed { message }) => {
+            upl_raw_close(move raw)
+            fail Failed { message }
+        },
+        .Ok(_) => {},
+    }
+    let wrote: Result<(), Failed> = try {
+        upl_raw_write(mut raw, content.view_range(sent, content.len()))?
+        .Ok(())
+    } catch {
+        Failed { message } => .Err(Failed { message }),
+    }
+    match wrote {
+        .Err(Failed { message }) => {
+            upl_raw_close(move raw)
+            fail Failed { message }
+        },
+        .Ok(_) => {},
+    }
+    let reply = upl_raw_rest_text(move raw)?
+    upl_check(!reply.contains("204") && !reply.contains("putio-file-id"), "a canceled upload replied to the open connection: $reply")?
+    upl_check(reply == "" || reply.starts_with("HTTP/1.1 404"), "the open connection replied: $reply")?
+    let after = upl_head(site, address)?
+    upl_check(after.status == 404, "the open connection brought the upload back")?
+    upl_is_stored(site, 0)?
+    let names = upl_names(site, UPL_FILMS)?
+    upl_check(!upl_has_name(names, "Tide.bin"), "a canceled upload made Tide.bin")?
+    let missing = upl_tus(site, "DELETE", "${site.url}/files/99", [], [])?
+    upl_check(missing.status == 404, "an unknown cancel returned ${missing.status}")?
+
+    let done_address = upl_begin(site, 3)?
+    let abc = std.bytes.of_str("abc")
+    let done = upl_patch(site, done_address, 0, abc.view_of())?
+    upl_check(done.status == 204, "the finished upload returned ${done.status}")?
+    let done_cancel = upl_tus(site, "DELETE", done_address, [], [])?
+    upl_check(done_cancel.status == 204, "canceling a finished upload returned ${done_cancel.status}")?
+    upl_check(upl_head(site, done_address)?.status == 404, "the finished upload still answers")?
+    upl_has_content(site, reply_header(done, "putio-file-id"), abc.view_of())?
+}
+
 // Tests
 
 test "uploads::a_guest_can_choose_the_original_upload_or_its_mp4_copy" {
@@ -1001,4 +1059,8 @@ test "tus::a_short_part_does_not_use_up_the_fault" {
 
 test "tus::one_request_uses_one_fault" {
     provide { ContractHost } { upl_case_args<Failed>([], { site => uploads_case_one_fault(site)? })? }
+}
+
+test "tus::cancel stops an upload and refuses a connection that still sends" {
+    provide { ContractHost } { upl_case_args<Failed>([], { site => uploads_case_cancel_while_sending(site)? })? }
 }

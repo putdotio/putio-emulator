@@ -280,3 +280,42 @@ test "only complete bytes can get an owner" {
     assert (try u.made(id, .File(7))) is .Err(.NotReady)
     assert (try u.made(99, .File(7))) is .Err(.NotFound)
 }
+
+test "cancel drops an upload and its bytes, and leaves a finished owner" {
+    let u = Uploads.with_limit(UPLOAD_TEST_LIFE, 100)
+    let created = u.create("Tide.bin", 101, 5)?
+    let address = u.address(created.id)
+    let turn = u.resume(address, .Some(0))?
+    u.store(turn, "ab")?
+    assert u.stored() == 2
+    u.cancel(address)?
+    assert u.stored() == 0
+    assert (try u.probe(address)) is .Err(.NotFound)
+    assert (try u.resume(address, .Some(0))) is .Err(.NotFound)
+    assert (try u.store(turn, "cd")) is .Err(.NotFound)
+    assert (try u.finish_turn(turn)) is .Err(.NotFound)
+    assert (try u.cancel(address)) is .Err(.NotFound)
+
+    let full = u.create("Full.bin", 101, 3)?
+    let full_address = u.address(full.id)
+    let full_turn = u.resume(full_address, .Some(0))?
+    u.store(full_turn, "abc")?
+    let ready = u.finish_turn(full_turn)?
+    assert ready.state is .Ready(_)
+    assert u.stored() == 3
+    u.cancel(full_address)?
+    assert u.stored() == 0
+    assert (try u.probe(full_address)) is .Err(.NotFound)
+
+    let done = u.create("Done.bin", 101, 1)?
+    let done_address = u.address(done.id)
+    let done_turn = u.resume(done_address, .Some(0))?
+    u.store(done_turn, "x")?
+    let handoff = upload_test_handoff(u.finish_turn(done_turn)?)?
+    let made = u.made(done.id, .File(7))?
+    assert made.state is .Made(.File(7))
+    let _ = u.take(handoff.blob)
+    assert u.stored() == 0
+    u.cancel(done_address)?
+    assert (try u.probe(done_address)) is .Err(.NotFound)
+}

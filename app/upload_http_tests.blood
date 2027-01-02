@@ -562,3 +562,62 @@ test "overwrite replaces the same-name file only when the upload is complete" {
     let films = file_index(w.files, 101) ?? { fail NotFound {} }
     assert w.files.items[films].kind == "FOLDER" && w.files.items[films].name == "Films"
 }
+
+test "cancel removes an upload and refuses a connection that still sends" {
+    let w = uphttp_world()
+    let key = uphttp_key(uphttp_create(mut w, "4", UPHTTP_TIDE))
+    let old = uphttp_patch_call(key, "0")
+    let state = UploadRequest {}
+    assert upload_begin(mut w, mut state, old.clone()) is .None
+    assert upload_piece(mut w, mut state, "ab") is .None
+    assert uploads_usage(w.uploads) == 2
+    let cancelled = uphttp_send(mut w, uphttp_call("uploads.cancel", key, []), "", 1)
+    assert cancelled.status == 204
+    assert uploads_usage(w.uploads) == 0
+    assert uphttp_head(mut w, key).status == 404
+    let stopped = upload_piece(mut w, mut state, "cd")
+    assert stopped is .Some(_)
+    if stopped is .Some(reply) { assert reply.status == 404 }
+    let call = old.clone()
+    assert upload_end(mut w, mut state, mut call).status == 404
+    assert uphttp_head(mut w, key).status == 404
+    let found = false
+    for file in w.files.items { if file.name == "Tide.bin" { found = true } }
+    assert !found
+    assert uphttp_head(mut w, "00000000000000ff-99").status == 404
+    assert uphttp_send(mut w, uphttp_call("uploads.cancel", key, []), "", 1).status == 404
+}
+
+test "cancel leaves a finished file and the old file of a replace" {
+    let w = uphttp_world()
+    let first = uphttp_upload(mut w, uphttp_form("Tide.bin", "101", "old"), 4)
+    assert first.status == 200
+    let old = std.num.parse_u64(json_raw(json_raw(first.body.to_str()?, "file"), "id"))?
+    let created = uphttp_create(mut w, "3", "name VGlkZS5iaW4=,parent_id MTAx,overwrite dHJ1ZQ==")
+    let key = uphttp_key(created)
+    let done = uphttp_patch(mut w, key, "0", "new")
+    let fresh = std.num.parse_u64(uphttp_header(done, "putio-file-id"))?
+    assert file_index(w.files, old) is .None && file_index(w.files, fresh) is .Some(_)
+    assert uphttp_send(mut w, uphttp_call("uploads.cancel", key, []), "", 1).status == 204
+    assert file_index(w.files, fresh) is .Some(_) && uphttp_head(mut w, key).status == 404
+
+    let next = uphttp_create(mut w, "3", "name VGlkZS5iaW4=,parent_id MTAx,overwrite dHJ1ZQ==")
+    let next_key = uphttp_key(next)
+    assert uphttp_patch(mut w, next_key, "0", "a").status == 204
+    assert file_index(w.files, fresh) is .Some(_)
+    assert uphttp_send(mut w, uphttp_call("uploads.cancel", next_key, []), "", 1).status == 204
+    assert uploads_usage(w.uploads) == 0 && file_index(w.files, fresh) is .Some(_)
+    let at = file_index(w.files, fresh) ?? { fail NotFound {} }
+    assert w.files.items[at].name == "Tide.bin" && std.bytes.eq(file_bytes(w.files.items[at]), b"new")
+
+    let broken = uphttp_create(mut w, "2", "name VGlkZS5iaW4=,parent_id MTAx,overwrite dHJ1ZQ==")
+    let broken_key = uphttp_key(broken)
+    let c = uphttp_patch_call(broken_key, "0")
+    let state = UploadRequest {}
+    assert upload_begin(mut w, mut state, c) is .None
+    assert upload_piece(mut w, mut state, "x") is .None
+    upload_leave(mut w, mut state)
+    assert file_index(w.files, fresh) is .Some(_)
+    assert uphttp_send(mut w, uphttp_call("uploads.cancel", broken_key, []), "", 1).status == 204
+    assert uploads_usage(w.uploads) == 0 && file_index(w.files, fresh) is .Some(_)
+}

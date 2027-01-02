@@ -67,14 +67,14 @@ priv fn op_test_access(access: Access) -> u64 {
 }
 
 test "operations keep the evidence of every answer" {
-    assert operations().len() == 182
+    assert operations().len() == 183
     assert op_test_evidence(.Live) == 93
-    assert op_test_evidence(.Documented) == 64
+    assert op_test_evidence(.Documented) == 65
     assert op_test_evidence(.Assumed) == 25
 }
 
 test "operations keep who may use them" {
-    assert op_test_access(.Account) == 141
+    assert op_test_access(.Account) == 142
     assert op_test_access(.Media) == 18
     assert op_test_access(.Public) == 18
     assert op_test_access(.Guest) == 3
@@ -250,6 +250,7 @@ test "resolve keeps both spellings of apps and sessions" {
 test "resolve answers HEAD like GET unless it has its own operation" {
     assert op_test_name("HEAD", "/v2/files/list") == "files.list"
     assert op_test_name("HEAD", "/files/upload-1") == "uploads.offset"
+    assert op_test_name("DELETE", "/files/upload-1") == "uploads.cancel"
     assert op_test_name("GET", "/files/upload-1") == ""
     assert op_test_name("HEAD", "/v2/files/rename") == ""
     assert op_test_name("TRACE", "/v2/files/list") == ""

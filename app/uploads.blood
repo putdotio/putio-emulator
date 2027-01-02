@@ -249,6 +249,23 @@ pub fn Uploads.finish_turn(mut u: Uploads, turn: Uploads.Turn) -> Uploads.Progre
     u.progress(i)
 }
 
+/// Removes an upload and the bytes that wait for an owner. A file that it made stays.
+pub fn Uploads.cancel(mut u: Uploads, address: str) -> () fails { Uploads.Error } {
+    let i = u.session_of(address)?
+    let stage = u.sessions[i].stage
+    match stage {
+        .Receiving => u.used -= u.sessions[i].bytes.len(),
+        .Ready(blob) => {
+            if u.blob_at(blob) is .Some(b) {
+                u.used -= u.blobs[b].bytes.len()
+                let _ = try u.blobs.swap_remove(b)
+            }
+        }
+        .Made(_) => {}
+    }
+    let _ = try u.sessions.swap_remove(i)
+}
+
 /// Records what a `Ready` upload became. This works once for each upload. Until then, every
 /// `Ready` names the same `blob`.
 pub fn Uploads.made(mut u: Uploads, id: u64, owner: Uploads.Owner) -> Uploads.Progress fails { Uploads.Error } {
