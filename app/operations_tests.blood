@@ -338,3 +338,47 @@ test "every operation has a handler" {
     }
     assert std.text.join(missing, " ") == ""
 }
+
+/// What a JSON value of a form field becomes: its text, `unsent`, or `refused`.
+priv fn op_test_json_field(operation: str, name: str, value: str) -> str {
+    let c = Call { operation: operation.clone(), method: "POST" }
+    c.headers.insert("content-type", "application/json")
+    let body = std.bytes.of_str("{\"$name\":$value}")
+    if read_fields(mut c, body.view_of()) is .Some(reply) {
+        assert reply.status == 400 && json_text(op_test_body(reply), "error_message").contains(name)
+        return "refused"
+    }
+    c.form.get_cloned(name) ?? "unsent"
+}
+
+test "every form field says what a JSON list, an empty list and null mean" {
+    let lists: u64 = 0
+    for op in operations() {
+        for option in op.form {
+            let name = option.name
+            let is_share = (op.name == "sharing.share" && name == "friends") || op.name == "sharing.unshare"
+            let sent = op_test_json_field(op.name, name, r#"[1,"2"]"#)
+            let empty = op_test_json_field(op.name, name, "[]")
+            let absent = op_test_json_field(op.name, name, "null")
+            if name.ends_with("_ids") || is_share {
+                lists += 1
+                // An empty text means everything to these two.
+                let needs_one = op.name == "transfers.clean" || op.name == "sharing.unshare"
+                assert sent == "1,2" && absent == "refused"
+                assert empty == (if needs_one { "refused" } else { "" })
+                assert op_test_json_field(op.name, name, r#"[""]"#) == "refused"
+                assert op_test_json_field(op.name, name, r#"[{"id":1}]"#) == "refused"
+                assert op_test_json_field(op.name, name, r#""1,2""#) == "1,2"
+                assert op_test_json_field(op.name, name, "1") == "1"
+                continue
+            }
+            match option.kind {
+                .Cursor => { assert absent == "unsent" && sent == "refused" && empty == "refused" },
+                .Text => { assert absent == "refused" && sent == "refused" && empty == "refused" },
+                // The operation reads these itself or refuses them by their kind.
+                _ => { assert absent == "null" && empty == "[]" },
+            }
+        }
+    }
+    assert lists == 26
+}

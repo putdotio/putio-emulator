@@ -93,10 +93,10 @@ pub fn op_area_downloads() -> Vec<Operation> {
             "files.extract", "POST", "/v2/files/extract", .Account, .Documented,
             [],
             [
-                op_option("cursor", .Text),
-                op_option("exclude_ids", .Text),
+                op_option("cursor", .Cursor),
+                op_option("exclude_ids", .List),
                 op_option("password", .Text),
-                op_option("user_file_ids", .Text),
+                op_option("user_file_ids", .List),
             ],
         ),
         op_entry("files.extract.delete", "DELETE", "/v2/files/extract/{id}", .Account, .Documented, [], []),

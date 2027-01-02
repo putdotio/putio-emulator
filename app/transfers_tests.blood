@@ -332,7 +332,7 @@ priv fn transfer_test_wire(mut w: World, operation: str, now: i64, body: str) ->
     c.method = "POST"
     c.headers.insert("content-type", "application/json")
     let bytes = std.bytes.of_str(body)
-    assert read_fields(mut c, bytes.view_of()) is .None
+    if read_fields(mut c, bytes.view_of()) is .Some(refused) { return refused }
     settle_transfers(mut w, now)
     transfers_reply(mut w, c)
 }
