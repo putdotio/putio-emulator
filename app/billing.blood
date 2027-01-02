@@ -150,7 +150,9 @@ priv fn billing_plan_specs() -> Vec<BillingPlanSpec> {
 pub fn op_area_billing() -> Vec<Operation> {
     [
         op_entry("billing.plans", "GET", "/v2/payment/plans", .Public, .Documented, [], []),
-        op_entry("billing.history", "GET", "/v2/payment/history", .Account, .Documented, [], []),
+        op_entry("billing.history", "GET", "/v2/payment/history", .Account, .Documented, [
+            op_option("unreported_only", .OneOf(["false"])),
+        ], []),
         op_entry("billing.options", "GET", "/v2/payment/options", .Public, .Documented, [], []),
         op_entry("billing.invites", "GET", "/v2/payment/invites", .Account, .Documented, [], []),
         op_entry(

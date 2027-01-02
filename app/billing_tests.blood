@@ -399,7 +399,19 @@ test "the billing area answers through dispatch and plans need no token" {
 test "billing options match the SDK choices" {
     let ops = operations()
     let .Some(history_at) = resolve(ops, "GET", "/v2/payment/history") else { assert false; return }
-    assert ops[history_at].query.is_empty()
+    assert ops[history_at].query.len() == 1
+    let unreported = ops[history_at].query[0]
+    assert unreported.name == "unreported_only"
+    match unreported.kind {
+        .OneOf(values) => assert values == ["false"],
+        _ => assert false,
+    }
+    let false_query: Map<str, str> = Map.new()
+    false_query.insert("unreported_only", "false")
+    assert unknown_fields(ops[history_at].query, false_query, true).is_empty()
+    let true_query: Map<str, str> = Map.new()
+    true_query.insert("unreported_only", "true")
+    assert unknown_fields(ops[history_at].query, true_query, true) == ["unreported_only"]
     let .Some(change_at) = resolve(ops, "GET", "/v2/payment/change_plan/shelf_monthly") else {
         assert false
         return

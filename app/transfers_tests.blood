@@ -325,3 +325,25 @@ test "reads the name in a link" {
     assert transfers_name("ftp://example.com/a.mp4") is .None
     assert transfers_name("nope") is .None
 }
+
+/// Sends JSON the way a request comes in, through `read_fields`.
+priv fn transfer_test_wire(mut w: World, operation: str, now: i64, body: str) -> Reply {
+    let c = transfer_test_call(operation, now)
+    c.method = "POST"
+    c.headers.insert("content-type", "application/json")
+    let bytes = std.bytes.of_str(body)
+    if read_fields(mut c, bytes.view_of()) is .Some(refused) { return refused }
+    settle_transfers(mut w, now)
+    transfers_reply(mut w, c)
+}
+
+test "an empty JSON list never means every transfer, and a list of addresses stays a list" {
+    let w = transfer_test_world()
+    let t: i64 = 1_800_000_000
+    let id = transfer_test_add(mut w, "https://example.com/Tide.mp4", t)
+    assert transfer_test_wire(mut w, "transfers.clean", t + 90, r#"{"transfer_ids":[]}"#).status == 400
+    assert w.transfers.items.len() == 1
+    assert transfer_test_wire(mut w, "transfers.add-multi", t + 90, r#"{"urls":[]}"#).status == 200
+    let cleaned = transfer_test_wire(mut w, "transfers.clean", t + 90, "{\"transfer_ids\":[$id]}")
+    assert cleaned.status == 200 && w.transfers.items.is_empty()
+}

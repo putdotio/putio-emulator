@@ -875,7 +875,7 @@ test "native capture: two emulators answer every question with no value of the r
         let ours = std.json.Value.parse(putilator_text) ?? std.json.Value.Null
         assert cap_test_count(live, "questions") == 728
         assert cap_test_count(ours, "questions") == 728
-        assert cap_test_count(ours, "operations") == 182
+        assert cap_test_count(ours, "operations") == 183
         assert cap_test_count(ours, "log") == 1031
         assert live.get_view("operations") is .None
         assert live.get_view("log") is .None
@@ -886,8 +886,8 @@ test "native capture: two emulators answer every question with no value of the r
         let page = cap_test_question_form(ours, "second page of a search")
         assert page.starts_with("cursor=putilator%3A")
         assert cap_test_operation(ours, 0) == "auth.code.create"
-        assert cap_test_operation(ours, 131) == "sharing.public.url"
-        assert cap_test_operation(ours, 142) == "rss.retry-all"
+        assert cap_test_operation(ours, 132) == "sharing.public.url"
+        assert cap_test_operation(ours, 143) == "rss.retry-all"
         assert cap_test_account_names(live) == 56
         assert cap_test_account_names(ours) == 56
         assert live_text.contains("\"side\":\"live\"") && live_text.contains("\"side\":\"live\"")

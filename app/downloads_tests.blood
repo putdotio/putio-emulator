@@ -39,6 +39,17 @@ priv fn dl_query(mut w: World, operation: str, id: u64, now: i64, query: Vec<(st
     downloads_reply(mut w, c)
 }
 
+priv fn dl_json(mut w: World, operation: str, id: u64, now: i64, body: str) -> Reply {
+    let c = dl_call(operation, id, now)
+    c.method = "POST"
+    c.headers.insert("content-type", "application/json")
+    let bytes = std.bytes.of_str(body)
+    if read_fields(mut c, bytes.view_of()) is .Some(refused) { return refused }
+    settle_downloads(mut w, now)
+    if operation == "files.convert-mp4" { return playback_reply(mut w, c) }
+    downloads_reply(mut w, c)
+}
+
 priv fn dl_zip_create(mut w: World, now: i64, ids: str) -> u64 {
     let fields: Vec<(str, str)> = [("file_ids", ids.clone())]
     let r = dl_send(mut w, "zips.create", 0, now, fields)
@@ -541,6 +552,54 @@ test "extraction refuses other files and missing files, and delete stops one" {
     }
 }
 
+test "JSON arrays of file IDs count like comma-separated values" {
+    let w = dl_world()
+    let archive = dl_add_archive(mut w, "locked-song.zip", 101, DL_NOON)
+    let c = dl_call("files.extract", 0, DL_NOON)
+    c.method = "POST"
+    c.headers.insert("content-type", "application/json")
+    let body = "{\"password\":\"open-sesame\",\"user_file_ids\":[\"${archive}\"]}"
+    let bytes = std.bytes.of_str(body)
+    assert read_fields(mut c, bytes.view_of()) is .None
+    assert (c.form.get_cloned("user_file_ids") ?? "") == "${archive}"
+    settle_downloads(mut w, DL_NOON)
+    let made = downloads_reply(mut w, c)
+    assert made.status == 200
+    assert dl_text(made).contains("\"id\":1") && dl_text(made).contains("\"status\":\"NEW\"")
+    assert dl_text(made).contains("\"message\":null")
+
+    let zips = dl_call("zips.create", 0, DL_NOON)
+    zips.method = "POST"
+    zips.headers.insert("content-type", "application/json")
+    let zip_body = std.bytes.of_str(r#"{"file_ids":["101",1001]}"#)
+    assert read_fields(mut zips, zip_body.view_of()) is .None
+    assert (zips.form.get_cloned("file_ids") ?? "") == "101,1001"
+    let zipped = downloads_reply(mut w, zips)
+    assert zipped.status == 200 && dl_text(zipped) == "{\"status\":\"OK\",\"zip_id\":1}"
+
+    let bad_text = "{\"user_file_ids\":[\"${archive}\",\"nope\"]}"
+    let refused = dl_json(mut w, "files.extract", 0, DL_NOON, bad_text)
+    assert refused.status == 400 && dl_error(refused) == "BadRequest"
+    let bad_value = "{\"user_file_ids\":[{\"id\":${archive}}]}"
+    let strange = dl_json(mut w, "files.extract", 0, DL_NOON, bad_value)
+    assert strange.status == 400 && dl_error(strange) == "BadRequest"
+}
+
+test "a JSON null cursor is not sent to zip, link, extraction and conversion requests" {
+    let w = dl_world()
+    let archive = dl_add_archive(mut w, "Photos.zip", 101, DL_NOON)
+    let zipped = dl_json(mut w, "zips.create", 0, DL_NOON, r#"{"cursor":null,"file_ids":"1001"}"#)
+    assert zipped.status == 200 && json_raw(dl_text(zipped), "zip_id") == "1"
+    let links = dl_json(mut w, "download-links.create", 0, DL_NOON, r#"{"cursor":null,"file_ids":"101"}"#)
+    assert links.status == 200 && json_raw(dl_text(links), "id") == "1"
+    let body = "{\"cursor\":null,\"user_file_ids\":\"${archive}\"}"
+    let made = dl_json(mut w, "files.extract", 0, DL_NOON, body)
+    assert made.status == 200
+    assert dl_text(made).contains("\"id\":1") && dl_text(made).contains("\"status\":\"NEW\"")
+    let converted = dl_json(mut w, "files.convert-mp4", 0, DL_NOON, r#"{"cursor":null,"file_ids":"101"}"#)
+    assert converted.status == 200 && dl_text(converted) == "{\"status\":\"OK\",\"count\":0}"
+}
+
 test "a locked archive asks for a password and a retry replaces its extraction" {
     let w = dl_world()
     let archive = dl_add_archive(mut w, "locked-song.zip", 101, DL_NOON)
@@ -548,19 +607,22 @@ test "a locked archive asks for a password and a retry replaces its extraction" 
     let first = dl_send(mut w, "files.extract", 0, DL_NOON, no_password)
     assert first.status == 200
     assert dl_text(first).contains("\"id\":1") && dl_text(first).contains("\"status\":\"PASSWORD\"")
+    assert dl_text(first).contains("\"message\":\"Password required\"")
     let waiting = dl_text(dl_send(mut w, "files.extract.list", 0, DL_NOON + 3, []))
-    assert waiting.contains("\"status\":\"PASSWORD\"")
+    assert waiting.contains("\"id\":1,\"message\":\"Password required\",\"name\":\"locked-song.zip\",\"num_parts\":1,\"status\":\"PASSWORD\"")
     let wrong: Vec<(str, str)> = [("user_file_ids", "$archive"), ("password", "nope")]
     let second = dl_send(mut w, "files.extract", 0, DL_NOON, wrong)
     assert second.status == 200 && dl_text(second).contains("\"id\":1") && dl_text(second).contains("\"status\":\"PASSWORD\"")
+    assert dl_text(second).contains("\"message\":\"Password incorrect\"")
     let still = dl_text(dl_send(mut w, "files.extract.list", 0, DL_NOON + 3, []))
-    assert still.contains("\"id\":1,\"message\":null,\"name\":\"locked-song.zip\",\"num_parts\":1,\"status\":\"PASSWORD\"")
+    assert still.contains("\"id\":1,\"message\":\"Password incorrect\",\"name\":\"locked-song.zip\",\"num_parts\":1,\"status\":\"PASSWORD\"")
     let good: Vec<(str, str)> = [("user_file_ids", "$archive"), ("password", "open-sesame")]
     let third = dl_send(mut w, "files.extract", 0, DL_NOON + 3, good)
     assert third.status == 200 && dl_text(third).contains("\"id\":1") && dl_text(third).contains("\"status\":\"NEW\"")
+    assert dl_text(third).contains("\"message\":null")
     assert w.downloads.extractions.len() == 1
     let done = dl_text(dl_send(mut w, "files.extract.list", 0, DL_NOON + 6, []))
-    assert done.contains("\"id\":1") && done.contains("\"status\":\"EXTRACTED\"")
+    assert done.contains("\"id\":1") && done.contains("\"message\":null") && done.contains("\"status\":\"EXTRACTED\"")
     let folder_name = "locked-song"
     let found: u64 = 0
     for f in w.files.items {

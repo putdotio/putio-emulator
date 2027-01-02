@@ -484,3 +484,196 @@ test "metadata can come without padding" {
     assert upload_metadata("name VGlk=ZS5i") is .None
     assert upload_metadata("name  VGlk") is .None
 }
+
+test "upload metadata flags accept only true or false" {
+    let w = uphttp_world()
+    let cases: Vec<(str, str)> = [
+        ("name VGlkZS5iaW4=,parent_id MTAx,no-torrent eWVz", "no-torrent"),
+        ("name VGlkZS5iaW4=,parent_id MTAx,overwrite MQ==", "overwrite"),
+    ]
+    for case in cases {
+        let reply = uphttp_create(mut w, "1", case.0)
+        assert reply.status == 400
+        assert uphttp_message(reply) == "Invalid value for key: '${case.1}'"
+    }
+}
+
+test "no-torrent keeps a torrent file and false starts a transfer" {
+    let w = uphttp_world()
+    let kept = uphttp_create(mut w, "3", "name VGlkZS50b3JyZW50,parent_id MTAx,no-torrent dHJ1ZQ==")
+    let key = uphttp_key(kept)
+    let done = uphttp_patch(mut w, key, "0", "abc")
+    assert done.status == 204
+    assert uphttp_header(done, "putio-transfer-id") == ""
+    let id = std.num.parse_u64(uphttp_header(done, "putio-file-id"))?
+    let at = file_index(w.files, id) ?? { fail NotFound {} }
+    assert w.files.items[at].name == "Tide.torrent" && w.files.items[at].parent == 101
+    assert std.bytes.eq(file_bytes(w.files.items[at]), b"abc")
+    assert w.transfers.items.len() == 0 && uploads_usage(w.uploads) == 0
+
+    let sent = uphttp_create(mut w, "3", "name VGlkZS50b3JyZW50,parent_id MTAx,no-torrent ZmFsc2U=")
+    let done = uphttp_patch(mut w, uphttp_key(sent), "0", "xyz")
+    assert done.status == 204
+    assert uphttp_header(done, "putio-file-id") == ""
+    let transfer = std.num.parse_u64(uphttp_header(done, "putio-transfer-id"))?
+    assert json_text(transfer_json(w, transfer, 1_700_000_000), "name") == "Tide.torrent"
+    assert w.transfers.items.len() == 1
+}
+
+test "overwrite replaces the same-name file only when the upload is complete" {
+    let w = uphttp_world()
+    let first = uphttp_upload(mut w, uphttp_form("Tide.bin", "101", "old"), 4)
+    assert first.status == 200
+    let old = std.num.parse_u64(json_raw(json_raw(first.body.to_str()?, "file"), "id"))?
+    let kept = uphttp_upload(mut w, uphttp_form("Tide.bin", "101", "both"), 4)
+    assert kept.status == 200
+    let second = std.num.parse_u64(json_raw(json_raw(kept.body.to_str()?, "file"), "id"))?
+    assert second != old && json_text(json_raw(kept.body.to_str()?, "file"), "name") != "Tide.bin"
+    let _ = w.files.items.try_remove(file_index(w.files, second) ?? { fail NotFound {} })
+
+    let created = uphttp_create(mut w, "3", "name VGlkZS5iaW4=,parent_id MTAx,overwrite dHJ1ZQ==")
+    let key = uphttp_key(created)
+    let count = w.files.items.len()
+    assert file_index(w.files, old) is .Some(_)
+    assert uphttp_patch(mut w, key, "0", "ne").status == 204
+    assert file_index(w.files, old) is .Some(_) && w.files.items.len() == count
+    let done = uphttp_patch(mut w, key, "2", "w")
+    assert done.status == 204
+    let fresh = std.num.parse_u64(uphttp_header(done, "putio-file-id"))?
+    assert fresh != old && file_index(w.files, old) is .None && w.files.trash.len() == 0
+    let at = file_index(w.files, fresh) ?? { fail NotFound {} }
+    assert w.files.items[at].name == "Tide.bin" && w.files.items[at].parent == 101
+    assert std.bytes.eq(file_bytes(w.files.items[at]), b"new")
+
+    // Names compare like `files_free_name`, and the new file keeps the name that it was given.
+    let upper = uphttp_create(mut w, "5", "name VElERS5CSU4=,parent_id MTAx,overwrite dHJ1ZQ==")
+    let done = uphttp_patch(mut w, uphttp_key(upper), "0", "upper")
+    let renamed = std.num.parse_u64(uphttp_header(done, "putio-file-id"))?
+    assert renamed != fresh && file_index(w.files, fresh) is .None
+    let at = file_index(w.files, renamed) ?? { fail NotFound {} }
+    assert w.files.items[at].name == "TIDE.BIN"
+
+    // A folder with that name stays.
+    let folder = uphttp_create(mut w, "2", "name RmlsbXM=,parent_id MA==,overwrite dHJ1ZQ==")
+    let done = uphttp_patch(mut w, uphttp_key(folder), "0", "hi")
+    let added = std.num.parse_u64(uphttp_header(done, "putio-file-id"))?
+    let at = file_index(w.files, added) ?? { fail NotFound {} }
+    assert w.files.items[at].name != "Films" && w.files.items[at].parent == 0
+    let films = file_index(w.files, 101) ?? { fail NotFound {} }
+    assert w.files.items[films].kind == "FOLDER" && w.files.items[films].name == "Films"
+}
+
+test "overwrite leaves a file that a friend shared" {
+    let w = uphttp_world()
+    let old_reply = uphttp_upload(mut w, uphttp_form("Tide.bin", "0", "old"), 4)
+    let old = std.num.parse_u64(json_raw(json_raw(old_reply.body.to_str()?, "file"), "id"))?
+    let shared_at = file_index(w.files, old) ?? { fail NotFound {} }
+    w.files.items[shared_at].shared_by = "kim"
+    let created = uphttp_create(mut w, "3", "name VGlkZS5iaW4=,overwrite dHJ1ZQ==")
+    let done = uphttp_patch(mut w, uphttp_key(created), "0", "new")
+    let fresh = std.num.parse_u64(uphttp_header(done, "putio-file-id"))?
+    assert fresh != old && file_index(w.files, old) is .Some(_)
+    let kept_at = file_index(w.files, old) ?? { fail NotFound {} }
+    assert w.files.items[kept_at].shared_by == "kim" && w.files.items[kept_at].name == "Tide.bin"
+    assert std.bytes.eq(file_bytes(w.files.items[kept_at]), b"old")
+    let made_at = file_index(w.files, fresh) ?? { fail NotFound {} }
+    assert w.files.items[made_at].name != "Tide.bin" && w.files.items[made_at].parent == 0
+    assert std.bytes.eq(file_bytes(w.files.items[made_at]), b"new")
+}
+
+test "overwrite in one folder leaves a same-name file in another" {
+    let w = uphttp_world()
+    let other_reply = uphttp_upload(mut w, uphttp_form("Tide.bin", "102", "other"), 4)
+    let other = std.num.parse_u64(json_raw(json_raw(other_reply.body.to_str()?, "file"), "id"))?
+    let old_reply = uphttp_upload(mut w, uphttp_form("Tide.bin", "101", "old"), 4)
+    let old = std.num.parse_u64(json_raw(json_raw(old_reply.body.to_str()?, "file"), "id"))?
+    let created = uphttp_create(mut w, "3", "name VGlkZS5iaW4=,parent_id MTAx,overwrite dHJ1ZQ==")
+    let done = uphttp_patch(mut w, uphttp_key(created), "0", "new")
+    let fresh = std.num.parse_u64(uphttp_header(done, "putio-file-id"))?
+    assert fresh != old && file_index(w.files, old) is .None
+    let made_at = file_index(w.files, fresh) ?? { fail NotFound {} }
+    assert w.files.items[made_at].name == "Tide.bin" && w.files.items[made_at].parent == 101
+    assert std.bytes.eq(file_bytes(w.files.items[made_at]), b"new")
+    let other_at = file_index(w.files, other) ?? { fail NotFound {} }
+    assert w.files.items[other_at].name == "Tide.bin" && w.files.items[other_at].parent == 102
+    assert std.bytes.eq(file_bytes(w.files.items[other_at]), b"other")
+}
+
+test "overwrite with a missing folder keeps a same-name root file" {
+    let w = uphttp_world()
+    let root_reply = uphttp_upload(mut w, uphttp_form("Tide.bin", "0", "old"), 4)
+    let root_file = std.num.parse_u64(json_raw(json_raw(root_reply.body.to_str()?, "file"), "id"))?
+    let created = uphttp_create(mut w, "3", "name VGlkZS5iaW4=,parent_id MTAx,overwrite dHJ1ZQ==")
+    let key = uphttp_key(created)
+    assert uphttp_patch(mut w, key, "0", "ne").status == 204
+    let _ = files_take_tree(mut w.files, 101)
+    let done = uphttp_patch(mut w, key, "2", "w")
+    assert done.status == 204
+    let fresh = std.num.parse_u64(uphttp_header(done, "putio-file-id"))?
+    assert fresh != root_file && file_index(w.files, root_file) is .Some(_)
+    let kept_at = file_index(w.files, root_file) ?? { fail NotFound {} }
+    assert w.files.items[kept_at].name == "Tide.bin" && w.files.items[kept_at].parent == 0
+    assert std.bytes.eq(file_bytes(w.files.items[kept_at]), b"old")
+    let made_at = file_index(w.files, fresh) ?? { fail NotFound {} }
+    assert w.files.items[made_at].name != "Tide.bin" && w.files.items[made_at].parent == 0
+    assert std.bytes.eq(file_bytes(w.files.items[made_at]), b"new")
+}
+
+test "cancel removes an upload and refuses a connection that still sends" {
+    let w = uphttp_world()
+    let key = uphttp_key(uphttp_create(mut w, "4", UPHTTP_TIDE))
+    let old = uphttp_patch_call(key, "0")
+    let state = UploadRequest {}
+    assert upload_begin(mut w, mut state, old.clone()) is .None
+    assert upload_piece(mut w, mut state, "ab") is .None
+    assert uploads_usage(w.uploads) == 2
+    let cancelled = uphttp_send(mut w, uphttp_call("uploads.cancel", key, []), "", 1)
+    assert cancelled.status == 204
+    assert uploads_usage(w.uploads) == 0
+    assert uphttp_head(mut w, key).status == 404
+    let stopped = upload_piece(mut w, mut state, "cd")
+    assert stopped is .Some(_)
+    if stopped is .Some(reply) { assert reply.status == 404 }
+    let call = old.clone()
+    assert upload_end(mut w, mut state, mut call).status == 404
+    assert uphttp_head(mut w, key).status == 404
+    let found = false
+    for file in w.files.items { if file.name == "Tide.bin" { found = true } }
+    assert !found
+    assert uphttp_head(mut w, "00000000000000ff-99").status == 404
+    assert uphttp_send(mut w, uphttp_call("uploads.cancel", key, []), "", 1).status == 404
+}
+
+test "cancel leaves a finished file and the old file of a replace" {
+    let w = uphttp_world()
+    let first = uphttp_upload(mut w, uphttp_form("Tide.bin", "101", "old"), 4)
+    assert first.status == 200
+    let old = std.num.parse_u64(json_raw(json_raw(first.body.to_str()?, "file"), "id"))?
+    let created = uphttp_create(mut w, "3", "name VGlkZS5iaW4=,parent_id MTAx,overwrite dHJ1ZQ==")
+    let key = uphttp_key(created)
+    let done = uphttp_patch(mut w, key, "0", "new")
+    let fresh = std.num.parse_u64(uphttp_header(done, "putio-file-id"))?
+    assert file_index(w.files, old) is .None && file_index(w.files, fresh) is .Some(_)
+    assert uphttp_send(mut w, uphttp_call("uploads.cancel", key, []), "", 1).status == 204
+    assert file_index(w.files, fresh) is .Some(_) && uphttp_head(mut w, key).status == 404
+
+    let next = uphttp_create(mut w, "3", "name VGlkZS5iaW4=,parent_id MTAx,overwrite dHJ1ZQ==")
+    let next_key = uphttp_key(next)
+    assert uphttp_patch(mut w, next_key, "0", "a").status == 204
+    assert file_index(w.files, fresh) is .Some(_)
+    assert uphttp_send(mut w, uphttp_call("uploads.cancel", next_key, []), "", 1).status == 204
+    assert uploads_usage(w.uploads) == 0 && file_index(w.files, fresh) is .Some(_)
+    let at = file_index(w.files, fresh) ?? { fail NotFound {} }
+    assert w.files.items[at].name == "Tide.bin" && std.bytes.eq(file_bytes(w.files.items[at]), b"new")
+
+    let broken = uphttp_create(mut w, "2", "name VGlkZS5iaW4=,parent_id MTAx,overwrite dHJ1ZQ==")
+    let broken_key = uphttp_key(broken)
+    let c = uphttp_patch_call(broken_key, "0")
+    let state = UploadRequest {}
+    assert upload_begin(mut w, mut state, c) is .None
+    assert upload_piece(mut w, mut state, "x") is .None
+    upload_leave(mut w, mut state)
+    assert file_index(w.files, fresh) is .Some(_)
+    assert uphttp_send(mut w, uphttp_call("uploads.cancel", broken_key, []), "", 1).status == 204
+    assert uploads_usage(w.uploads) == 0 && file_index(w.files, fresh) is .Some(_)
+}

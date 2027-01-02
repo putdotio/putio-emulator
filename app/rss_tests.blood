@@ -582,3 +582,20 @@ test "a reset restores the feeds of its situation" {
         assert w.rss.feeds.len() == 1 && w.rss.feeds[0].id == 71
     }
 }
+
+test "a null title or folder of a feed is refused" {
+    let w = rss_test_world()
+    let made = rss_test_send(mut w, "rss.create", 0, RSS_TEST_NOON, [("title", "Feed"), ("rss_source_url", "https://example.com/a.xml")])
+    assert made.status == 200
+    let id = w.rss.feeds[w.rss.feeds.len() - 1].id
+    for (body, error) in [(r#"{"title":null}"#, "TITLE_REQUIRED"), (r#"{"parent_dir_id":null}"#, "")] {
+        let c = rss_test_call("rss.update", id, RSS_TEST_NOON)
+        c.method = "POST"
+        c.headers.insert("content-type", "application/json")
+        let bytes = std.bytes.of_str(body)
+        assert read_fields(mut c, bytes.view_of()) is .None
+        let refused = rss_reply(mut w, c)
+        assert refused.status == 400
+        assert error.is_empty() || rss_test_error(refused) == error
+    }
+}

@@ -397,6 +397,36 @@ test "a watched file keeps its position" {
     assert refused.status == 400 && files_test_text(refused).contains("FEATURE_DISABLED")
 }
 
+test "a move takes an empty list of exceptions, and a rename no null" {
+    let w = files_test_world()
+    let page = files_test_get(mut w, "files.list", 0, [("parent_id", "101"), ("per_page", "1")])
+    let cursor = files_test_cursor(page)
+    let move_all = Call { operation: "files.move", method: "POST" }
+    move_all.headers.insert("content-type", "application/json")
+    let body = std.bytes.of_str("{\"cursor\":\"$cursor\",\"exclude_ids\":[],\"parent_id\":102}")
+    assert read_fields(mut move_all, body.view_of()) is .None
+    assert files_reply(mut w, move_all).status == 200
+    assert files_test_folder(mut w, 101) == ""
+
+    let rename = Call { operation: "files.rename", method: "POST" }
+    rename.headers.insert("content-type", "application/json")
+    let no_name = std.bytes.of_str(r#"{"file_id":1001,"name":null}"#)
+    let .Some(refused) = read_fields(mut rename, no_name.view_of()) else { fail NotFound {} }
+    assert refused.status == 400 && files_test_text(refused).contains("'name'")
+}
+
+test "a null watched clears the position" {
+    let w = files_test_world()
+    let .Some(at) = file_index(w.files, 1003) else { fail NotFound {} }
+    w.files.items[at].start_from = 40
+    let c = Call { operation: "files.watch-status", method: "POST" }
+    c.headers.insert("content-type", "application/json")
+    let body = std.bytes.of_str(r#"{"file_ids":"1003","watched":null}"#)
+    assert read_fields(mut c, body.view_of()) is .None
+    assert files_reply(mut w, c).status == 200
+    assert w.files.items[at].start_from == 0
+}
+
 test "a shared file is in the shared list" {
     let w = files_test_world()
     let shared: Vec<(str, str)> = [("parent_id", "-2")]
@@ -454,4 +484,20 @@ test "shared files come from a friend and show the friend as sender" {
     assert found_friend.split("\"is_shared\":true").len() == 4
     let found_own = files_test_text(files_test_get(mut w, "files.search", 0, [("query", "northbound")]))
     assert found_own.contains("\"sender_name\":\"robin\"") && found_own.contains("\"is_shared\":false")
+}
+
+test "a move refuses unknown fields and an empty selection" {
+    let w = files_test_world()
+    for field in ["file_id", "name"] {
+        let name = field.clone()
+        let refused = files_test_post(mut w, "files.move", [(name, "x"), ("parent_id", "102")])
+        assert refused.status == 501 && refused.unknown
+        let body = files_test_text(refused)
+        assert body.contains("PUTILATOR_UNKNOWN_REQUEST") && body.contains(field)
+    }
+    let empty = files_test_post(mut w, "files.move", [("parent_id", "102")])
+    assert empty.status == 400 && files_test_text(empty).contains("Invalid value for key: 'file_ids'")
+    let no_ids = files_test_post(mut w, "files.move", [("parent_id", "102"), ("file_ids", "")])
+    assert no_ids.status == 400
+    assert files_test_folder(mut w, 0) == "Films|Shows"
 }

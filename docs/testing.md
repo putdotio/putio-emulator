@@ -185,6 +185,7 @@ The JSON body uses the same names, with `retry_after_seconds`, `file`, `segment`
 - A request without a status got no reply: its client left first, or
   `stop_upload_after` ended the connection.
 - A request that `putilator` does not know gets 501 and the name of the missing part.
+- An unknown option is left out of the answer and named as `ignored` in the log. `files.move` refuses an unknown form field with 501 instead.
 - Records hide real tokens in `oauth_token`, `access_token` and the `Authorization`
   header. They show every other field as sent, including passwords.
 
@@ -196,6 +197,10 @@ The times below follow the clock, so a test can move it instead of waiting.
 
 - A web app uploads with `tus` to `/files/`. After a lost connection it asks how many
   bytes arrived and goes on from there.
+- `Upload-Metadata` takes `no-torrent` and `overwrite`, each `true` or `false`: `no-torrent=true`
+  keeps a `.torrent` upload a file, and `overwrite=true` replaces the same-name file in the folder
+  when the upload finishes. `DELETE /files/{upload}` cancels an upload with 204; its address then
+  answers 404, its bytes count no more, and a finished upload keeps its file.
 - Uploads stay in memory, up to 64 MB for each put.io.
 - Only the sample video has an HLS stream, including a copy that you upload.
 

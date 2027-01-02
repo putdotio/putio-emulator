@@ -10,7 +10,16 @@ pub enum OptionKind {
     /// A whole number that can be below 0.
     Integer
     Seconds
+    /// A text. JSON cannot send null, a list or an object for it.
     Text
+    /// A text that JSON can send as null, which counts as not sent.
+    Cursor
+    /// Values with commas between them. JSON can send a list, and an empty one means none.
+    List
+    /// A list that refuses to be empty in JSON, because the operation reads an empty text as everything.
+    FullList
+    /// Any JSON value. The operation reads it itself, also null.
+    Json
     OneOf { values: Vec<str> }
     /// The bytes of an upload.
     File
@@ -179,7 +188,8 @@ priv fn op_kind_json(kind: OptionKind) -> str {
         .Number => "\"number\""
         .Integer => "\"integer\""
         .Seconds => "\"seconds\""
-        .Text => "\"text\""
+        // A form sends all of these as a text.
+        .Text | .Cursor | .List | .FullList | .Json => "\"text\""
         .OneOf(values) => "{\"one_of\":${std.json.encode(values)}}"
         .File => "\"file\""
     }
@@ -264,6 +274,14 @@ priv fn op_is_id(path: str, from: u64, to: u64) -> bool {
     true
 }
 
+/// The form options of an operation by its name.
+pub fn op_form_of(name: str) -> Vec<OperationOption> {
+    for op in operations() {
+        if op.name == name { return op.form.clone() }
+    }
+    []
+}
+
 pub fn op_option(move name: str, move kind: OptionKind) -> OperationOption {
     OperationOption { name, kind }
 }
@@ -341,9 +359,9 @@ priv fn op_list_options() -> Vec<OperationOption> {
 
 priv fn op_selection() -> Vec<OperationOption> {
     [
-        op_option("file_ids", .Text),
-        op_option("cursor", .Text),
-        op_option("exclude_ids", .Text),
+        op_option("file_ids", .List),
+        op_option("cursor", .Cursor),
+        op_option("exclude_ids", .List),
     ]
 }
 
@@ -377,10 +395,10 @@ priv fn op_cleared() -> Vec<OperationOption> {
 /// The settings that a client can change, each with the kind that the log checks.
 priv fn op_settings() -> Vec<OperationOption> {
     let options: Vec<OperationOption> = [
-        op_option("current_password", .Text),
-        op_option("mail", .Text),
-        op_option("password", .Text),
-        op_option("username", .Text),
+        op_option("current_password", .Json),
+        op_option("mail", .Json),
+        op_option("password", .Json),
+        op_option("username", .Json),
     ]
     for (name, kind, _) in ACCOUNT_SETTINGS {
         options.push(op_option(name.clone(), match kind {
@@ -388,7 +406,7 @@ priv fn op_settings() -> Vec<OperationOption> {
             .Number => .Number,
             .Sort => .OneOf(op_sorts()),
             .Theme => .OneOf(op_themes()),
-            .Text | .TwoFactor => .Text,
+            .Text | .TwoFactor => .Json,
         }))
     }
     options
@@ -470,9 +488,9 @@ priv fn op_area_account() -> Vec<Operation> {
         op_entry("account.ifttt", "GET", "/v2/ifttt-client/status", .Account, .Live, [], []),
         op_entry("account.clear", "POST", "/v2/account/clear", .Account, .Assumed, [], op_cleared()),
         op_entry("config", "GET", "/v2/config", .Account, .Live, [], []),
-        op_entry("config.save", "PUT", "/v2/config", .Account, .Documented, [], [op_option("config", .Text)]),
+        op_entry("config.save", "PUT", "/v2/config", .Account, .Documented, [], [op_option("config", .Json)]),
         op_entry("config.get", "GET", "/v2/config/{key}", .Account, .Live, [], []),
-        op_entry("config.set", "PUT", "/v2/config/{key}", .Account, .Live, [], [op_option("value", .Text)]),
+        op_entry("config.set", "PUT", "/v2/config/{key}", .Account, .Live, [], [op_option("value", .Json)]),
         op_entry("config.delete", "DELETE", "/v2/config/{key}", .Account, .Live, [], []),
         op_entry("media.avatar", "GET", "/avatars/{key}", .Public, .Live, [], []),
     ]
@@ -591,9 +609,9 @@ priv fn op_area_organize() -> Vec<Operation> {
             op_option("name", .Text),
         ]),
         op_entry("files.move", "POST", "/v2/files/move", .Account, .Live, [], [
-            op_option("file_ids", .Text),
-            op_option("cursor", .Text),
-            op_option("exclude_ids", .Text),
+            op_option("file_ids", .List),
+            op_option("cursor", .Cursor),
+            op_option("exclude_ids", .List),
             op_option("parent_id", .Number),
         ]),
         op_entry("files.delete", "POST", "/v2/files/delete", .Account, .Live, [
@@ -612,10 +630,10 @@ priv fn op_area_organize() -> Vec<Operation> {
             [],
         ),
         op_entry("files.watch-status", "POST", "/v2/files/watch-status", .Account, .Live, [], [
-            op_option("file_ids", .Text),
-            op_option("cursor", .Text),
-            op_option("exclude_ids", .Text),
-            op_option("watched", .Text),
+            op_option("file_ids", .List),
+            op_option("cursor", .Cursor),
+            op_option("exclude_ids", .List),
+            op_option("watched", .Json),
         ]),
     ]
 }
@@ -630,6 +648,7 @@ priv fn op_area_uploads() -> Vec<Operation> {
         op_entry("uploads.create", "POST", "/files/", .Account, .Live, [], []),
         op_entry("uploads.offset", "HEAD", "/files/{upload}", .Account, .Live, [], []),
         op_entry("uploads.append", "PATCH", "/files/{upload}", .Account, .Live, [], [op_option("body", .File)]),
+        op_entry("uploads.cancel", "DELETE", "/files/{upload}", .Account, .Assumed, [], []),
     ]
 }
 
@@ -658,17 +677,17 @@ priv fn op_area_transfers() -> Vec<Operation> {
         op_entry(
             "transfers.add-multi", "POST", "/v2/transfers/add-multi", .Account, .Documented,
             [],
-            [op_option("urls", .Text)],
+            [op_option("urls", .Json)],
         ),
         op_entry(
             "transfers.cancel", "POST", "/v2/transfers/cancel", .Account, .Documented,
             [],
-            [op_option("transfer_ids", .Text)],
+            [op_option("transfer_ids", .List)],
         ),
         op_entry(
             "transfers.clean", "POST", "/v2/transfers/clean", .Account, .Documented,
             [],
-            [op_option("transfer_ids", .Text)],
+            [op_option("transfer_ids", .FullList)],
         ),
         op_entry(
             "transfers.retry", "POST", "/v2/transfers/retry", .Account, .Documented,
@@ -689,9 +708,9 @@ priv fn op_area_conversions() -> Vec<Operation> {
         op_entry("files.mp4.start", "POST", "/v2/files/{id}/mp4", .Account, .Documented, [], []),
         op_entry("files.mp4.delete", "DELETE", "/v2/files/{id}/mp4", .Account, .Documented, [], []),
         op_entry("files.convert-mp4", "POST", "/v2/files/convert_mp4", .Account, .Documented, [], [
-            op_option("file_ids", .Text),
-            op_option("cursor", .Text),
-            op_option("exclude_ids", .Text),
+            op_option("file_ids", .List),
+            op_option("cursor", .Cursor),
+            op_option("exclude_ids", .List),
         ]),
         op_entry("mp4.queue", "GET", "/v2/mp4/queue", .Account, .Documented, [], []),
         op_entry(
@@ -766,13 +785,13 @@ priv fn op_area_sharing() -> Vec<Operation> {
 
 priv fn op_rss_params() -> Vec<OperationOption> {
     [
-        op_option("delete_old_files", .Text),
-        op_option("dont_process_whole_feed", .Text),
-        op_option("keyword", .Text),
-        op_option("parent_dir_id", .Text),
-        op_option("rss_source_url", .Text),
-        op_option("title", .Text),
-        op_option("unwanted_keywords", .Text),
+        op_option("delete_old_files", .Json),
+        op_option("dont_process_whole_feed", .Json),
+        op_option("keyword", .Json),
+        op_option("parent_dir_id", .Json),
+        op_option("rss_source_url", .Json),
+        op_option("title", .Json),
+        op_option("unwanted_keywords", .Json),
     ]
 }
 

@@ -119,7 +119,7 @@ priv fn upload_start(mut w: World, mut state: UploadRequest, c: Call) fails { Re
             state.turn = .Some(turn)
             state.kind = .Rest
         }
-        "uploads.create" | "uploads.offset" => { state.kind = .Small }
+        "uploads.create" | "uploads.offset" | "uploads.cancel" => { state.kind = .Small }
         _ => fail Refusal { reply: unknown("putilator does not know ${c.operation} of an upload yet") },
     }
 }
@@ -158,7 +158,13 @@ priv fn upload_answer(mut w: World, mut state: UploadRequest, mut c: Call) -> Re
         .Small => {
             let refused = read_fields(mut c, state.waiting)
             if refused is .Some(reply) { fail Refusal { reply: reply.clone() } }
-            if c.operation == "uploads.create" { upload_create(mut w, c)? } else { upload_offset(mut w, c)? }
+            if c.operation == "uploads.create" {
+                upload_create(mut w, c)?
+            } else if c.operation == "uploads.offset" {
+                upload_offset(mut w, c)?
+            } else {
+                upload_cancel(mut w, c)?
+            }
         }
         .Idle | .Ended => fail Refusal { reply: not_found() },
     }
@@ -192,15 +198,20 @@ priv fn upload_create(mut w: World, c: Call) -> Reply fails { Refusal } {
     // The web app sends a type too. The file gets its type from its name.
     let unknown_names: Vec<str> = []
     for name in fields.keys_view() {
-        if name != "name" && name != "parent_id" && name != "type" { unknown_names.push(name.clone()) }
+        let known = name == "name" || name == "parent_id" || name == "type" || name == "no-torrent" || name == "overwrite"
+        if !known { unknown_names.push(name.clone()) }
     }
     unknown_names.sort()
     if !unknown_names.is_empty() {
         fail Refusal { reply: unknown("putilator does not know ${unknown_names[0]} of an upload yet") }
     }
     let parent = upload_parent(w, fields)?
+    let no_torrent = upload_flag(fields, "no-torrent")?
+    let overwrite = upload_flag(fields, "overwrite")?
     upload_set_limit(mut w)
-    let progress = w.uploads.create(fields.get("name") ?? "", parent, length) catch { e => fail upload_refusal(e) }
+    let progress = w.uploads.create(fields.get("name") ?? "", parent, length, no_torrent, overwrite) catch {
+        e => fail upload_refusal(e),
+    }
     let address = w.uploads.address(progress.id)
     let done = upload_settle(mut w, move progress, c)?
     let reply = upload_reply(201, done)
@@ -220,6 +231,12 @@ priv fn upload_offset(mut w: World, c: Call) -> Reply fails { Refusal } {
     reply
 }
 
+/// Stops an upload. Its address answers 404 from now on.
+priv fn upload_cancel(mut w: World, c: Call) -> Reply fails { Refusal } {
+    w.uploads.cancel(c.key) catch { e => fail upload_refusal(e) }
+    Reply { status: 204, content_type: "" }
+}
+
 /// Everything that this reply says is in its headers.
 priv fn upload_reply(status: u16, progress: Uploads.Progress) -> Reply {
     let reply = Reply { status, content_type: "" }
@@ -230,6 +247,13 @@ priv fn upload_reply(status: u16, progress: Uploads.Progress) -> Reply {
         }
     }
     reply
+}
+
+priv fn upload_flag(fields: Map<str, str>, name: str) -> bool fails { Refusal } {
+    let .Some(value) = fields.lookup(name) else { return false }
+    if value == "true" { return true }
+    if value == "false" { return false }
+    fail Refusal { reply: invalid_value(name) }
 }
 
 /// The folder that `parent_id` names, or the root folder.
@@ -270,10 +294,24 @@ priv fn upload_keep(
     if handoff.is_torrent {
         return .Transfer(add_torrent(mut w, handoff.name, parent, c.now, move bytes, c.micros))
     }
+    if handoff.overwrite && parent == handoff.parent { upload_replace(mut w.files, parent, handoff.name) }
     let file = uploaded_file(handoff.name, parent, c.now, move bytes, c.micros)
     let id = add_file(mut w.files, move file)
     history_add_upload(mut w, id, c.now)
     .File(id)
+}
+
+/// Removes the file that has this name in the folder, if there is one. A folder or a friend's file stays.
+priv fn upload_replace(mut files: Files, parent: u64, name: str) {
+    let wanted = files_lower(name)
+    for i in 0..files.items.len() {
+        if !files_is_child(files.items[i], parent) || files.items[i].kind == "FOLDER" { continue }
+        if friends_incoming(files, i) { continue }
+        if files_lower(files.items[i].name) == wanted {
+            let _ = files.items.try_remove(i)
+            return
+        }
+    }
 }
 
 /// Gives complete bytes their owner. The folder can be gone since the upload began.

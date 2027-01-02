@@ -53,6 +53,46 @@ pub fn json_pairs(json: str) -> Map<str, str> {
     fields
 }
 
+/// A JSON value as the text of an option. None means that the option does not take it.
+priv fn json_option_text(kind: OptionKind, raw: str) -> Option<str> {
+    match kind {
+        .List => json_list_text(raw, true),
+        .FullList => json_list_text(raw, false),
+        .Text | .Cursor => if raw == "null" || raw.starts_with("[") || raw.starts_with("{") {
+            .None
+        } else { .Some(json_plain_text(raw)) },
+        _ => .Some(json_plain_text(raw)),
+    }
+}
+
+priv fn json_plain_text(raw: str) -> str { std.json.Cursor.new(raw).as_str() ?? raw.clone() }
+
+/// The texts and numbers of a list with commas between them.
+priv fn json_list_text(raw: str, can_be_empty: bool) -> Option<str> {
+    if raw == "null" { return .None }
+    let .Some(value) = (try std.json.Value.parse(raw)).ok() else { return .None }
+    match value {
+        .Str { value } => .Some(value),
+        .Number { value } => .Some(value.text.clone()),
+        .List { items } => {
+            if items.len() == 0 && !can_be_empty { return .None }
+            let parts: Vec<str> = []
+            for i in 0..items.len() {
+                match items.get(i) {
+                    .Str { value } => {
+                        if value.trim().is_empty() { return .None }
+                        parts.push(value.clone())
+                    },
+                    .Number { value } => parts.push(value.text.clone()),
+                    _ => return .None,
+                }
+            }
+            .Some(std.text.join(parts, ","))
+        },
+        _ => .None,
+    }
+}
+
 priv fn form_decode(s: str) -> str {
     let decoded = ""
     std.enc.push_percent_decode_form_lossy(mut decoded, s)
@@ -95,9 +135,16 @@ priv fn read_fields(mut c: Call, body: [u8], record: bool = false) -> Option<Rep
         let .Some(raw) = object_fields(text) else {
             return .Some(api_error(400, "BadRequest", "The body is not a JSON object"))
         }
+        let options = op_form_of(c.operation)
         for key in raw.keys_view() {
-            let value = raw.get(key) ?? ""
-            c.form.insert(key.clone(), std.json.Cursor.new(value).as_str() ?? value.clone())
+            let value = (raw.get(key) ?? "").trim()
+            // A field that the operation does not know goes in as it is, and the log names it.
+            let kind: OptionKind = for option in options {
+                if option.name == key { break option.kind.clone() }
+            } else { .Json }
+            if kind is .Cursor && value == "null" { continue }
+            let .Some(field) = json_option_text(kind, value) else { return .Some(invalid_value(key)) }
+            c.form.insert(key.clone(), move field)
         }
         c.json = move text
     } else if mime == "text/plain" && c.operation == "updates.send" {
@@ -121,7 +168,7 @@ priv fn request_token(c: Call) -> str {
 
 priv fn accepts(kind: OptionKind, value: str) -> bool {
     match kind {
-        .Text | .File => true,
+        .Text | .Cursor | .List | .FullList | .Json | .File => true,
         .Number => { let n: Option<u64> = try std.num.parse_u64(value); n is .Some(_) },
         .Integer => { let n: Option<i64> = try std.num.parse_i64(value); n is .Some(_) },
         .Seconds => {
