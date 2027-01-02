@@ -471,7 +471,7 @@ priv fn downloads_extraction_status(x: Extraction, now_us: i64) -> str {
 
 priv fn downloads_extraction_json(x: Extraction, now_us: i64) -> str {
     let status = downloads_extraction_status(x, now_us)
-    let message = if x.status is .Error { quote(x.message) } else { "null" }
+    let message = if x.message.is_empty() { "null" } else { quote(x.message) }
     "{\"files\":[${x.file_id}],\"id\":${x.id},\"message\":${message},\"name\":${quote(x.name)},\"num_parts\":1,\"status\":${quote(status)}}"
 }
 
@@ -503,7 +503,12 @@ priv fn downloads_extraction_create(mut w: World, c: Call) -> Reply fails { Refu
         let .Some(at) = file_index(w.files, id) else { continue }
         let name = w.files.items[at].name.clone()
         let locked = files_lower(name).starts_with("locked")
-        let status: ExtractionStatus = if locked && password != EXTRACT_PASSWORD { .Password } else { .New }
+        let status: ExtractionStatus = .New
+        let message = ""
+        if locked && password != EXTRACT_PASSWORD {
+            status = .Password
+            message = if password.is_empty() { "Password required" } else { "Password incorrect" }
+        }
         // Another try for the same archive keeps its ID and its place.
         let place = w.downloads.extractions.len()
         for i in 0..w.downloads.extractions.len() {
@@ -517,6 +522,7 @@ priv fn downloads_extraction_create(mut w: World, c: Call) -> Reply fails { Refu
             name,
             begins_at_us: downloads_time(c),
             status,
+            message,
         }
         created.push(downloads_extraction_json(x, downloads_time(c)))
         if is_new {

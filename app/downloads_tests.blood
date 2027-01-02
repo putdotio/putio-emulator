@@ -604,19 +604,22 @@ test "a locked archive asks for a password and a retry replaces its extraction" 
     let first = dl_send(mut w, "files.extract", 0, DL_NOON, no_password)
     assert first.status == 200
     assert dl_text(first).contains("\"id\":1") && dl_text(first).contains("\"status\":\"PASSWORD\"")
+    assert dl_text(first).contains("\"message\":\"Password required\"")
     let waiting = dl_text(dl_send(mut w, "files.extract.list", 0, DL_NOON + 3, []))
-    assert waiting.contains("\"status\":\"PASSWORD\"")
+    assert waiting.contains("\"id\":1,\"message\":\"Password required\",\"name\":\"locked-song.zip\",\"num_parts\":1,\"status\":\"PASSWORD\"")
     let wrong: Vec<(str, str)> = [("user_file_ids", "$archive"), ("password", "nope")]
     let second = dl_send(mut w, "files.extract", 0, DL_NOON, wrong)
     assert second.status == 200 && dl_text(second).contains("\"id\":1") && dl_text(second).contains("\"status\":\"PASSWORD\"")
+    assert dl_text(second).contains("\"message\":\"Password incorrect\"")
     let still = dl_text(dl_send(mut w, "files.extract.list", 0, DL_NOON + 3, []))
-    assert still.contains("\"id\":1,\"message\":null,\"name\":\"locked-song.zip\",\"num_parts\":1,\"status\":\"PASSWORD\"")
+    assert still.contains("\"id\":1,\"message\":\"Password incorrect\",\"name\":\"locked-song.zip\",\"num_parts\":1,\"status\":\"PASSWORD\"")
     let good: Vec<(str, str)> = [("user_file_ids", "$archive"), ("password", "open-sesame")]
     let third = dl_send(mut w, "files.extract", 0, DL_NOON + 3, good)
     assert third.status == 200 && dl_text(third).contains("\"id\":1") && dl_text(third).contains("\"status\":\"NEW\"")
+    assert dl_text(third).contains("\"message\":null")
     assert w.downloads.extractions.len() == 1
     let done = dl_text(dl_send(mut w, "files.extract.list", 0, DL_NOON + 6, []))
-    assert done.contains("\"id\":1") && done.contains("\"status\":\"EXTRACTED\"")
+    assert done.contains("\"id\":1") && done.contains("\"message\":null") && done.contains("\"status\":\"EXTRACTED\"")
     let folder_name = "locked-song"
     let found: u64 = 0
     for f in w.files.items {
