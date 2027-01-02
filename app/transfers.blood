@@ -493,6 +493,13 @@ priv fn transfers_start(
                 extra: "{\"file_id\":$parent}",
             }
         }
+        let _ = friends_require_own(w.files, parent) catch {
+            Refusal { .. } => fail TransferRefused {
+                status: 400,
+                kind: "NOT_OWNER",
+                message: "The file does not belong to you",
+            },
+        }
     }
     let callback_url: Option<str> = .None
     if callback is .Some(text) {

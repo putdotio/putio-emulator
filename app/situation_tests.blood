@@ -230,3 +230,13 @@ test "a date can be short but not wrong" {
     ]
     for time in wrong { assert situation_test_date(time).contains("a.mp4 has a wrong date") }
 }
+
+test "a situation makes sharers friends or refuses a sharer who is not a friend" {
+    let w = situation_test_world()
+    assert apply_situation(mut w, r#"{"files":[{"id":1,"name":"a.mp4","shared_by":"sam"}]}"#) == ""
+    assert w.sharing.friends.contains("sam") && w.sharing.people.contains("sam")
+    let refused = situation_test_error(r#"{"files":[{"id":1,"name":"a.mp4","shared_by":"sam"}],"friends":[{"name":"kim"}]}"#)
+    assert refused.contains("not a friend")
+    let waiting = situation_test_error(r#"{"files":[{"id":1,"name":"a.mp4","shared_by":"dana"}],"friends":[{"name":"dana","state":"waiting"}]}"#)
+    assert waiting.contains("not a friend")
+}

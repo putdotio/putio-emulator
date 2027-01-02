@@ -424,6 +424,7 @@ test "a situation refuses bad feeds with a clear message" {
         (r#"{"feeds":[{"title":"A","url":"https://example.com/a.xml","folder":-1}]}"#, "folder is a whole number"),
         (r#"{"feeds":[{"title":"A","url":"https://example.com/a.xml","folder":999}]}"#, "folder 999 is not in the world"),
         (r#"{"feeds":[{"title":"A","url":"https://example.com/a.xml","folder":1001}]}"#, "file 1001 is not a folder"),
+        (r#"{"files":[{"id":10,"name":"Shared","shared_by":"kim","files":[]}],"friends":[{"name":"kim"}],"feeds":[{"title":"A","url":"https://example.com/a.xml","folder":10}]}"#, "folder 10 belongs to a friend"),
         (r#"{"feeds":[{"id":71,"title":"A","url":"https://example.com/a.xml"},{"id":71,"title":"B","url":"https://example.com/b.xml"}]}"#, "two feeds have the ID 71"),
         (r#"{"feeds":[{"title":"A","url":"https://example.com/a.xml","items":[{"id":1,"title":"One"}]},{"title":"B","url":"https://example.com/b.xml","items":[{"id":1,"title":"Two"}]}]}"#, "two items have the ID 1"),
         (r#"{"feeds":[{"title":"A","url":"https://example.com/a.xml","items":[{"title":"One"}]}]}"#, ""),

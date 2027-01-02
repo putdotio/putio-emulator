@@ -68,6 +68,7 @@ pub struct Account {
     pub confirmations: Vec<AccountConfirmation> = [],
     /// After the account is destroyed, every token of the world is refused.
     pub destroyed: bool = false,
+    pub friend_invite_eligible: bool = false,
     /// The other settings that a client changed, as JSON. `account_setting` reads all of them.
     pub changed: Map<str, str> = Map.new(),
     /// What clients keep for themselves, as JSON.
@@ -233,8 +234,8 @@ priv fn account_username_error(w: World, username: str) -> Option<Reply> {
     if !account_username_ok(username) {
         return .Some(api_error(400, "INVALID_USERNAME", "The username is not valid"))
     }
-    for friend in w.sharing.friends {
-        if friend == username {
+    for person in w.sharing.people {
+        if person == username {
             return .Some(api_error(400, "USERNAME_EXISTS", "The username is already in use"))
         }
     }
@@ -272,8 +273,8 @@ priv fn account_mail_error(w: World, mail: str) -> Option<Reply> {
     if !account_mail_ok(mail) {
         return .Some(api_error(400, "INVALID_MAIL", "The mail is not valid"))
     }
-    for friend in w.sharing.friends {
-        if lower == "${std.text.ascii_lower_str(friend)}@example.com" {
+    for person in w.sharing.people {
+        if lower == "${std.text.ascii_lower_str(person)}@example.com" {
             return .Some(api_error(409, "EXISTING_MAIL", "The mail belongs to another account"))
         }
     }
@@ -459,15 +460,26 @@ priv fn account_clear_positions(mut files: Files) {
 /// Clears only what the client names.
 priv fn account_clear(mut w: World, c: Call) -> Reply {
     if account_form_flag(c, "files") {
-        // The root stays. Everything else is below it.
-        w.files.items.retain { file => file.id == 0 }
+        // The root and what friends shared stay. Everything else is below it.
+        let keep: Set<u64> = Set.new()
+        for file in w.files.items {
+            if file.id == 0 || friends_incoming_id(w.files, file.id) { let _ = keep.insert(file.id) }
+        }
+        w.files.items.retain { file => keep.contains(file.id) }
+        // Its folder can be gone.
+        for i in 0..w.files.items.len() {
+            if !keep.contains(w.files.items[i].parent) { w.files.items[i].parent = 0 }
+        }
     }
     if account_form_flag(c, "trash") { w.files.trash.clear() }
     if account_form_flag(c, "history") { clear_history(mut w.transfers) }
     let active = account_form_flag(c, "active_transfers")
     let finished = account_form_flag(c, "finished_transfers")
     if active || finished { clear_transfers(mut w.transfers, active, finished) }
-    if account_form_flag(c, "friends") { clear_friends(mut w.sharing) }
+    if account_form_flag(c, "friends") {
+        clear_friends(mut w.sharing)
+        friends_clear_shared_files(mut w.files)
+    }
     if account_form_flag(c, "rss_feeds") { clear_rss_feeds(mut w.rss) }
     if account_form_flag(c, "rss_logs") { clear_rss_logs(mut w.rss) }
     ok("")
@@ -548,11 +560,12 @@ priv fn account_info(w: World, c: Call) -> Reply {
     info.push(",\"avatar_url\":${quote(avatar)},\"can_create_sub_account\":false")
     info.push(",\"disk\":{\"avail\":$avail,\"size\":${a.disk_size},\"used\":$used}")
     info.push(",\"family_owner\":${quote(a.username)},\"files_will_be_deleted_at\":$deleted_at")
-    info.push(",\"is_eligible_for_friend_invitation\":false,\"is_sub_account\":false")
     let last_changed = match a.password_last_changed_at {
         .Some(value) => quote(value),
         .None => "null",
     }
+    let invite_eligible = a.friend_invite_eligible
+    info.push(",\"is_eligible_for_friend_invitation\":$invite_eligible,\"is_sub_account\":false")
     info.push(",\"mail\":${quote(a.mail)},\"monthly_bandwidth_usage\":0")
     info.push(",\"password_last_changed_at\":$last_changed,\"private_download_host_ip\":null")
     info.push(",\"settings\":${account_settings_json(a)},\"trash_size\":${account_trash_size(w.files)}")

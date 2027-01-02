@@ -6,6 +6,17 @@ priv const SHARING_LINK_SECONDS: i64 = 172_800
 /// A new world has one friend and shares nothing.
 pub struct Sharing {
     pub friends: Vec<str> = [],
+    /// Friend requests from other people.
+    pub waiting: Vec<str> = [],
+    /// Friend requests to other people.
+    pub sent: Vec<str> = [],
+    /// People that a search can find.
+    pub people: Vec<str> = [],
+    pub shares: Vec<FileShare> = [],
+    pub shares_made: u64 = 0,
+    pub clones: Vec<CloneTask> = [],
+    pub clones_made: u64 = 0,
+    pub invites: Vec<FriendInvite> = [],
     pub links: Vec<ShareLink> = [],
     /// How many links there were, so that no later one repeats a revoked one.
     pub links_made: u64 = 0,
@@ -19,9 +30,16 @@ pub struct ShareLink {
     pub made_at: i64 = 0,
 }
 
-pub fn sample_sharing() -> Sharing { Sharing { friends: ["kim"] } }
+pub fn sample_sharing() -> Sharing {
+    Sharing { friends: ["kim"], people: ["kim", "alex", "alex-accepts"] }
+}
 
-pub fn clear_friends(mut s: Sharing) { s.friends.clear() }
+pub fn clear_friends(mut s: Sharing) {
+    s.friends.clear()
+    s.waiting.clear()
+    s.sent.clear()
+    s.shares.clear()
+}
 
 /// The link that a token opens, unless it ended or its file is gone.
 pub fn guest_session(w: World, token: str, now: i64) -> Option<u64> {
@@ -42,11 +60,6 @@ pub fn sharing_reply(mut w: World, c: Call) -> Reply {
 
 priv fn sharing_answer(mut w: World, c: Call) -> Reply fails { Refusal } {
     match c.operation {
-        "friends.list" => sharing_friends(w, c),
-        "friends.requests" => ok("\"friends\":[]"),
-        "friends.requests.count" => ok("\"count\":0"),
-        "sharing.files" => ok("\"shared\":[]"),
-        "sharing.shared-with-v2" => sharing_shared_with(w, c)?,
         "sharing.links" => sharing_links(w),
         "sharing.links.create" => sharing_create_link(mut w, c)?,
         "sharing.links.revoke" => sharing_revoke_link(mut w, c)?,
@@ -55,41 +68,6 @@ priv fn sharing_answer(mut w: World, c: Call) -> Reply fails { Refusal } {
         "sharing.public.url" => sharing_guest_url(w, c)?,
         _ => unknown("putilator does not know ${c.operation} yet"),
     }
-}
-
-priv fn sharing_friends(w: World, c: Call) -> Reply {
-    let friends: Vec<str> = []
-    for i in 0..w.sharing.friends.len() {
-        let name = w.sharing.friends[i].clone()
-        let avatar = quote("${c.base}/avatars/$name.png")
-        friends.push("{\"avatar_url\":$avatar,\"has_received_files\":false,\"has_shared_files\":false,\"id\":${i + 2},\"name\":${quote(name)}}")
-    }
-    ok("\"total\":${friends.len()},\"friends\":[${std.text.join(friends, ",")}]")
-}
-
-priv fn sharing_shared_with(w: World, c: Call) -> Reply fails { Refusal } {
-    let message = "putilator only knows shared-with-v2 for owned folders below the root"
-    if c.id == 0 { return unknown(message) }
-    let .Some(place) = file_index(w.files, c.id) else {
-        fail Refusal { reply: not_found() }
-    }
-    if w.files.items[place].kind != "FOLDER" || sharing_is_friends(w.files, place) {
-        return unknown(message)
-    }
-    ok("\"share_type\":\"friends\",\"shares\":[]")
-}
-
-/// Whether the file, or a folder above it, belongs to a friend.
-priv fn sharing_is_friends(files: Files, place: u64) -> bool {
-    let at = place
-    while true {
-        if !files.items[at].shared_by.is_empty() { return true }
-        let parent = files.items[at].parent
-        if parent == 0 { return false }
-        let .Some(above) = file_index(files, parent) else { return false }
-        at = above
-    }
-    false
 }
 
 /// A link that has ended stays in the list until its owner revokes it.
@@ -106,6 +84,7 @@ priv fn sharing_create_link(mut w: World, c: Call) -> Reply fails { Refusal } {
     if c.id == 0 {
         return api_error(400, "PUBLIC_SHARE_FOLDER_ROOT_NOT_ALLOWED", "The root folder cannot have a link")
     }
+    friends_require_own(w.files, c.id)?
     let link = ShareLink { id: w.sharing.links_made + 1, file: c.id, made_at: c.now }
     let .Some(json) = sharing_link_json(w, link, .Some(c.micros)) else { fail sharing_no_file() }
     w.sharing.links_made += 1

@@ -312,3 +312,11 @@ test "small account answers keep their shape" {
     assert avatar.content_type == "image/png" && !avatar.body.is_empty()
     assert account_reply(mut w, account_test_call("account.nope")).status == 501
 }
+
+test "a username or mail of anyone in search is taken" {
+    let w = World { sharing: sample_sharing() }
+    let name = account_test_save(mut w, r#"{"username":"alex"}"#)
+    assert name.status == 400 && account_test_error(name) == "USERNAME_EXISTS"
+    let mail = account_test_save(mut w, r#"{"mail":"alex@example.com","current_password":"putilator-password"}"#)
+    assert mail.status == 409 && account_test_error(mail) == "EXISTING_MAIL"
+}

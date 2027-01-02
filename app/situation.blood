@@ -15,15 +15,24 @@ priv struct SituationRefused {
 priv struct Situation {
     status: str = "active"
     days_until_files_are_deleted: Option<u64> = .None
+    friend_invite_eligible: bool = false
     has_files: bool = false
     /// Each folder comes before the files in it.
     files: Vec<SituationFile> = []
     has_feeds: bool = false
     feeds: Vec<SituationFeed> = []
+    has_friends: bool = false
+    friends: Vec<SituationFriend> = []
     lost_files: Vec<u64> = []
     multi_audio: bool = false
     /// A JSON array.
     faults: str = "[]"
+}
+
+/// A person that a situation describes: a friend, a waiting request or a sent request.
+priv struct SituationFriend {
+    name: Option<str> = .None
+    state: Option<str> = .None
 }
 
 /// A file that a situation describes. One with `files` is a folder.
@@ -124,6 +133,12 @@ priv fn situation_read(json: str) -> Situation fails { std.json.Bad, SituationRe
                     situation_read_feeds(member.value, mut situation.feeds)?
                 }
             }
+            "friends" => {
+                if !situation_is_null(member.value)? {
+                    situation.has_friends = true
+                    situation_read_friends(member.value, mut situation.friends)?
+                }
+            }
             "lost_files" => {
                 let items = member.value
                 while items.next_elem()? is .Some(item) {
@@ -165,6 +180,9 @@ priv fn situation_read_account(
                 } else {
                     .Some(situation_number(member.value, name, 65_535)?)
                 }
+            }
+            "is_eligible_for_friend_invitation" => {
+                situation.friend_invite_eligible = situation_flag(member.value, name)?
             }
             _ => { fail situation_unknown_field(name) }
         }
@@ -221,6 +239,50 @@ priv fn situation_read_file(
     file.is_folder = below.is_some()
     files.push(move file)
     if below is .Some(inside) { situation_read_files(inside, id, mut files)? }
+}
+
+priv fn situation_read_friends(
+    c: std.json.Cursor,
+    mut friends: Vec<SituationFriend>,
+) fails { std.json.Bad, SituationRefused } {
+    let items = c
+    while items.next_elem()? is .Some(item) {
+        situation_read_friend(item, mut friends)?
+    }
+}
+
+priv fn situation_read_friend(
+    c: std.json.Cursor,
+    mut friends: Vec<SituationFriend>,
+) fails { std.json.Bad, SituationRefused } {
+    let friend = SituationFriend {}
+    let seen: Vec<str> = []
+    let members = c
+    while members.next_field()? is .Some(member) {
+        let name = member.key_str()?
+        situation_once(seen, name)?
+        match name {
+            "name" => {
+                let text = situation_text(member.value, name)?
+                if text.is_empty() { fail SituationRefused { message: "a friend has an empty name" } }
+                friend.name = .Some(text)
+            }
+            "state" => {
+                let state = situation_text(member.value, name)?
+                let known: Vec<str> = ["friend", "waiting", "asked"]
+                if !known.contains(state) {
+                    fail SituationRefused {
+                        message: "unknown variant `$state`, expected friend, waiting or asked",
+                    }
+                }
+                friend.state = .Some(state)
+            }
+            _ => { fail situation_unknown_field(name) }
+        }
+        seen.push(move name)
+    }
+    if friend.name.is_none() { fail SituationRefused { message: "missing field `name`" } }
+    friends.push(move friend)
 }
 
 priv fn situation_read_feeds(
@@ -400,11 +462,54 @@ priv fn situation_apply(
         situation_replace_feeds(mut w.rss, situation.feeds, w.files)?
     }
 
+    if situation.has_friends {
+        situation_replace_friends(mut w.sharing, situation.friends)?
+    }
+    for file in w.files.items {
+        if file.shared_by.is_empty() { continue }
+        let sharer = file.shared_by.clone()
+        if situation.has_friends {
+            if !w.sharing.friends.contains(sharer) {
+                fail SituationRefused { message: "file ${file.name} is shared by $sharer, who is not a friend" }
+            }
+            friends_ensure_person(mut w.sharing, sharer)
+        } else {
+            friends_make_friend(mut w.sharing, sharer)
+        }
+    }
+
     w.faults = faults_from_json(situation.faults)?
     w.lost_files = move lost
     w.multi_audio = situation.multi_audio
     w.account.status = situation.status.clone()
     w.account.days_until_files_are_deleted = situation.days_until_files_are_deleted
+    w.account.friend_invite_eligible = situation.friend_invite_eligible
+}
+
+/// Puts the friends and requests of a situation into the world. The sample has kim only.
+priv fn situation_replace_friends(
+    mut sharing: Sharing,
+    own: Vec<SituationFriend>,
+) fails { SituationRefused } {
+    sharing.friends.clear()
+    sharing.waiting.clear()
+    sharing.sent.clear()
+    let seen: Vec<str> = []
+    for described in own {
+        let name = described.name.clone() ?? ""
+        if seen.contains(name) {
+            fail SituationRefused { message: "two friends have the name $name" }
+        }
+        seen.push(name.clone())
+        let state = described.state.clone() ?? "friend"
+        match state {
+            "friend" => { if !sharing.friends.contains(name) { sharing.friends.push(name.clone()) } }
+            "waiting" => sharing.waiting.push(name.clone()),
+            "asked" => sharing.sent.push(name.clone()),
+            _ => {}
+        }
+        friends_ensure_person(mut sharing, name)
+    }
 }
 
 /// Puts the feeds of a situation into the world. The sample has none.
@@ -451,6 +556,9 @@ priv fn situation_replace_feeds(
         }
         if files.items[folder_at].kind != "FOLDER" {
             fail SituationRefused { message: "file $folder is not a folder" }
+        }
+        if friends_incoming(files, folder_at) {
+            fail SituationRefused { message: "folder $folder belongs to a friend" }
         }
         let items: Vec<RssItem> = []
         for described_item in described.items {

@@ -234,8 +234,9 @@ priv fn conv_queue(w: World, now: i64) -> Reply {
 /// Puts the copy next to its video.
 priv fn conv_save_copy(mut w: World, c: Call) -> Reply fails { MediaRefusal } {
     let at = conv_completed_file(w, c.id, 400)?
+    let parent: u64 = if friends_incoming(w.files, at) { 0 } else { w.files.items[at].parent }
     let copy = File {
-        parent: w.files.items[at].parent,
+        parent,
         name: "${media_stem(w.files.items[at].name)}.mp4",
         kind: "VIDEO",
         mime: "video/mp4",

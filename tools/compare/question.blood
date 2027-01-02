@@ -44,7 +44,7 @@ priv fn part_of(label: str) -> Part {
     match label {
         "account" | "account + platform" | "confirmations" | "confirmations + type" | "routes" | "RSS feeds" | "a config value" | "settings" | "IFTTT" | "app-specific passwords" => .Types
         "plan" => .Plan
-        "validate" | "details of the root" | "number of transfers" | "friends" | "friend requests" | "number of friend requests" | "shared files" | "public links" => .Types
+        "validate" | "details of the root" | "number of transfers" | "friends" | "friend requests" | "number of friend requests" | "sent friend requests" | "search for a friend that cannot exist" | "shared files" | "public links" => .Types
         "config" => .Config
         "list the root" | "list the root + parent_id" => .RootList
         "shared with you" => .ParentTypes

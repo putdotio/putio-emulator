@@ -283,7 +283,10 @@ priv fn upload_settle(
     c: Call,
 ) -> Uploads.Progress fails { Refusal } {
     if progress.state is .Ready(handoff) {
-        let parent = if file_index(w.files, handoff.parent).is_some() { handoff.parent } else { 0 }
+        let parent = if file_index(w.files, handoff.parent).is_some() {
+            friends_require_own(w.files, handoff.parent)?
+            handoff.parent
+        } else { 0 }
         let owner = upload_keep(mut w, handoff, parent, c)?
         return w.uploads.made(progress.id, owner) catch { e => fail upload_refusal(e) }
     }

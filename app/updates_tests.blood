@@ -215,3 +215,27 @@ test "changes between two looks become one frame with the last state" {
     assert updates_advance(mut u, mut connection, last.clone(), 9_999).text == ""
     assert updates_advance(mut u, mut connection, move last, 10_000).text == "h\n"
 }
+
+test "an open update stream hears a finished copy" {
+    let w = World { files: sample_files(), sharing: sample_sharing() }
+    let .Some(at) = file_index(w.files, 1004) else { fail NotFound {} }
+    w.files.items[at].shared_by = "kim"
+    let made_call = Call {
+        operation: "sharing.clone",
+        method: "POST",
+        base: "http://putilator.test",
+        now: 1_767_607_200,
+    }
+    made_call.form.insert("file_ids", "1004")
+    made_call.form.insert("parent_id", "101")
+    assert friends_reply(mut w, made_call).status == 200
+    let connection = updates_test_started(mut w, "one")
+    assert updates_test_send(mut w, "one", "[\"putilator-push-token\"]") == 204
+    let q = Request { world: 1, generation: 0 }
+    q.call.now = 1_767_607_204
+    q.wake = 0
+    q.reply.updates = .Some(connection)
+    assert next_output(mut w, mut q, 4_000)
+    let text = q.reply.body.to_str()?
+    assert text.contains("file_create") && text.contains("Low Tide – Episode 2.mp4")
+}

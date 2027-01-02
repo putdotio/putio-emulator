@@ -1,0 +1,713 @@
+namespace putilator
+
+/// 2030-01-01T12:00:00Z
+priv const FRIENDS_TEST_NOON: i64 = 1_893_499_200
+
+priv fn friends_test_world() -> World {
+    World { files: sample_files(), sharing: sample_sharing() }
+}
+
+priv fn friends_test_call(operation: str, id: u64, now: i64) -> Call {
+    Call {
+        operation: operation.clone(),
+        method: "GET",
+        id,
+        base: "http://putilator",
+        scope: "account",
+        session: 1,
+        now,
+    }
+}
+
+priv fn friends_test_text(reply: Reply) -> str { reply.body.to_str() ?? "not UTF-8" }
+
+priv fn friends_test_get(mut w: World, operation: str, id: u64) -> Reply {
+    friends_reply(mut w, friends_test_call(operation, id, FRIENDS_TEST_NOON))
+}
+
+priv fn friends_test_post_at(
+    mut w: World,
+    operation: str,
+    id: u64,
+    now: i64,
+    fields: Vec<(str, str)>,
+) -> Reply {
+    let c = friends_test_call(operation, id, now)
+    c.method = "POST"
+    for pair in fields { c.form.insert(pair.0.clone(), pair.1.clone()) }
+    friends_reply(mut w, c)
+}
+
+priv fn friends_test_post(mut w: World, operation: str, id: u64, fields: Vec<(str, str)>) -> Reply {
+    friends_test_post_at(mut w, operation, id, FRIENDS_TEST_NOON, fields)
+}
+
+priv fn friends_test_name_at(mut w: World, operation: str, name: str, method: str, now: i64) -> Reply {
+    let c = friends_test_call(operation, 0, now)
+    c.method = method.clone()
+    c.key = name.clone()
+    friends_reply(mut w, c)
+}
+
+priv fn friends_test_name(mut w: World, operation: str, name: str, method: str) -> Reply {
+    friends_test_name_at(mut w, operation, name, method, FRIENDS_TEST_NOON)
+}
+
+priv fn friends_test_error(reply: Reply) -> str {
+    json_text(friends_test_text(reply), "error_type")
+}
+
+priv fn friends_test_info(mut w: World) -> str {
+    let c = friends_test_call("account.info", 0, FRIENDS_TEST_NOON)
+    json_raw(friends_test_text(account_reply(mut w, c)), "info")
+}
+
+/// Calls an operation through the same dispatch that the server uses.
+priv fn friends_test_dispatch_at(
+    mut w: World,
+    method: str,
+    path: str,
+    query: Vec<(str, str)>,
+    form: Vec<(str, str)>,
+    now: i64,
+) -> Reply {
+    let ops = operations()
+    let .Some(i) = resolve(ops, method, path) else { return not_found() }
+    let op = ops[i].clone()
+    let c = Call { method: method.clone(), path: path.clone(), base: "http://putilator", now }
+    c.headers.insert("authorization", "Bearer ${w.token}")
+    bind_path(mut c, op)
+    for pair in query { c.query.insert(pair.0.clone(), pair.1.clone()) }
+    for pair in form { c.form.insert(pair.0.clone(), pair.1.clone()) }
+    let upload = UploadRequest {}
+    dispatch(mut w, mut c, op, mut upload)
+}
+
+priv fn friends_test_dispatch(
+    mut w: World,
+    method: str,
+    path: str,
+    query: Vec<(str, str)>,
+    form: Vec<(str, str)>,
+) -> Reply {
+    friends_test_dispatch_at(mut w, method, path, query, form, FRIENDS_TEST_NOON)
+}
+
+priv fn friends_test_file(w: World, id: u64) -> File fails { NotFound } {
+    for file in w.files.items {
+        if file.id == id { return file.clone() }
+    }
+    fail NotFound {}
+}
+
+priv fn friends_test_trashed(mut w: World, ids: Vec<u64>) fails { NotFound } {
+    let files: Vec<File> = []
+    for id in ids { files.push(friends_test_file(w, id)?) }
+    w.files.trash.push(Trashed { files: move files, deleted_at: FRIENDS_TEST_NOON })
+}
+
+priv fn friends_test_situation() -> str {
+    r#"{"files":[
+        {"id":30,"name":"Mine","files":[]},
+        {"id":10,"name":"Shared","shared_by":"kim","files":[{"id":11,"name":"Tide.mp4"}]},
+        {"id":20,"name":"Else.mp4"}
+    ],"friends":[
+        {"name":"kim","state":"friend"},
+        {"name":"sam","state":"friend"},
+        {"name":"dana","state":"waiting"},
+        {"name":"erin","state":"asked"}
+    ]}"#
+}
+
+priv fn friends_test_situation_world() -> World {
+    let w = friends_test_world()
+    assert apply_situation(mut w, friends_test_situation()) == ""
+    w
+}
+
+test "the sample has kim as a friend, alex in search and no requests or shares" {
+    let w = friends_test_world()
+    let list = friends_test_text(friends_test_get(mut w, "friends.list", 0))
+    assert list.contains("\"total\":1")
+    assert list.contains("\"id\":2,\"name\":\"kim\"")
+    assert list.contains("http://putilator/avatars/kim.png")
+    assert list.contains("\"has_received_files\":false,\"has_shared_files\":false")
+
+    let alex = friends_test_text(friends_test_get(mut w, "friends.search", 0))
+    assert alex.contains("\"name\":\"alex\"") && alex.contains("\"invited\":false")
+    let friendless = friends_test_name(mut w, "friends.search", "kim", "GET")
+    assert friends_test_text(friendless).ends_with("\"users\":[]}")
+    let nobody = friends_test_name(mut w, "friends.search", "putilator-nobody", "GET")
+    assert friends_test_text(nobody).ends_with("\"users\":[]}")
+
+    assert friends_test_text(friends_test_get(mut w, "friends.requests", 0)) == "{\"status\":\"OK\",\"friends\":[]}"
+    assert friends_test_text(friends_test_get(mut w, "friends.requests.count", 0)) == "{\"status\":\"OK\",\"count\":0}"
+    assert friends_test_text(friends_test_get(mut w, "friends.sent-requests", 0)) == "{\"status\":\"OK\",\"friends\":[]}"
+    assert friends_test_text(friends_test_get(mut w, "sharing.files", 0)) == "{\"status\":\"OK\",\"shared\":[]}"
+}
+
+test "a request to alex or to a name ending in -accepts becomes a friendship at once" {
+    let w = friends_test_world()
+    let sent = friends_test_name(mut w, "friends.request", "alex", "POST")
+    assert sent.status == 200 && friends_test_text(sent) == "{\"status\":\"OK\"}"
+    let list = friends_test_text(friends_test_get(mut w, "friends.list", 0))
+    assert list.contains("\"total\":2") && list.contains("\"name\":\"alex\"")
+    assert friends_test_text(friends_test_get(mut w, "friends.sent-requests", 0)).ends_with("\"friends\":[]}")
+    let alex = friends_test_name(mut w, "friends.search", "alex", "GET")
+    assert !friends_test_text(alex).contains("\"name\":\"alex\"")
+    assert friends_test_text(alex).contains("\"name\":\"alex-accepts\"")
+
+    let accepted = friends_test_name(mut w, "friends.request", "alex-accepts", "POST")
+    assert accepted.status == 200
+    let list_after = friends_test_text(friends_test_get(mut w, "friends.list", 0))
+    assert list_after.contains("\"total\":3") && list_after.contains("\"name\":\"alex-accepts\"")
+}
+
+test "unknown people and yourself are refused" {
+    let w = friends_test_world()
+    for operation in ["friends.request", "friends.unfriend", "friends.approve", "friends.deny"] {
+        let unknown = friends_test_name(mut w, operation.clone(), "nobody", "POST")
+        assert unknown.status == 404
+        assert friends_test_error(unknown) == "USER_NOT_FOUND"
+        let own = friends_test_name(mut w, operation.clone(), "robin", "POST")
+        assert own.status == 400
+    }
+    let not_friend = friends_test_name(mut w, "friends.unfriend", "alex", "POST")
+    assert not_friend.status == 404 && friends_test_error(not_friend) == "USER_NOT_FOUND"
+    let folder = friends_test_name(mut w, "friends.shared-folder", "nobody", "GET")
+    assert folder.status == 404 && friends_test_error(folder) == "NotFound"
+}
+
+test "a situation describes friends, waiting requests, sent requests and their shared files" {
+    let w = friends_test_situation_world()
+    let list = friends_test_text(friends_test_get(mut w, "friends.list", 0))
+    assert list.contains("\"total\":2") && list.contains("\"name\":\"kim\"") && list.contains("\"name\":\"sam\"")
+    assert !list.contains("\"name\":\"dana\"") && !list.contains("\"name\":\"erin\"")
+    let kim = friends_test_text(friends_test_get(mut w, "friends.list", 0))
+    assert kim.contains("\"has_received_files\":false,\"has_shared_files\":true")
+    let waiting = friends_test_text(friends_test_get(mut w, "friends.requests", 0))
+    assert waiting.contains("\"name\":\"dana\"") && !waiting.contains("\"name\":\"erin\"")
+    assert friends_test_text(friends_test_get(mut w, "friends.requests.count", 0)) == "{\"status\":\"OK\",\"count\":1}"
+    let sent = friends_test_text(friends_test_get(mut w, "friends.sent-requests", 0))
+    assert sent.contains("\"name\":\"erin\"") && !sent.contains("\"name\":\"dana\"")
+
+    let folder = friends_test_name(mut w, "friends.shared-folder", "kim", "GET")
+    assert folder.status == 200
+    let body = json_raw(friends_test_text(folder), "file")
+    assert json_raw(body, "folder_type") == "\"SHARED_FRIEND\""
+    assert json_text(body, "name") == "kim"
+    assert json_raw(body, "id") == "-3"
+    assert json_raw(body, "is_shared") == "true"
+    let none = friends_test_name(mut w, "friends.shared-folder", "sam", "GET")
+    assert none.status == 200 && friends_test_text(none) == "{\"status\":\"OK\",\"file\":null}"
+
+    let root = Call { operation: "files.list", id: 0, base: "http://putilator", scope: "account", session: 1, now: FRIENDS_TEST_NOON }
+    root.query.insert("parent_id", "-3")
+    let listed = files_reply(mut w, root)
+    assert listed.status == 200 && friends_test_text(listed).contains("\"name\":\"Shared\"")
+    let inside = Call { operation: "files.list", id: 0, base: "http://putilator", scope: "account", session: 1, now: FRIENDS_TEST_NOON }
+    inside.query.insert("parent_id", "10")
+    assert friends_test_text(files_reply(mut w, inside)).contains("\"name\":\"Tide.mp4\"")
+}
+
+test "waiting requests are approved or denied and other requests wait" {
+    let w = friends_test_situation_world()
+    assert friends_test_name(mut w, "friends.deny", "dana", "POST").status == 200
+    assert friends_test_text(friends_test_get(mut w, "friends.requests.count", 0)) == "{\"status\":\"OK\",\"count\":0}"
+    let again = friends_test_name(mut w, "friends.deny", "dana", "POST")
+    assert again.status == 404 && friends_test_error(again) == "USER_NOT_FOUND"
+
+    assert friends_test_name(mut w, "friends.request", "dana", "POST").status == 200
+    let sent = friends_test_text(friends_test_get(mut w, "friends.sent-requests", 0))
+    assert sent.contains("\"name\":\"dana\"")
+    let approve_sent = friends_test_name(mut w, "friends.approve", "dana", "POST")
+    assert approve_sent.status == 404 && friends_test_error(approve_sent) == "USER_NOT_FOUND"
+    let already = friends_test_name(mut w, "friends.approve", "kim", "POST")
+    assert already.status == 404 && friends_test_error(already) == "USER_NOT_FOUND"
+
+    let waiting = apply_situation(mut w, r#"{"files":[{"id":30,"name":"Mine"}],"friends":[{"name":"dana","state":"waiting"}]}"#)
+    assert waiting == ""
+    assert friends_test_name(mut w, "friends.approve", "dana", "POST").status == 200
+    let list = friends_test_text(friends_test_get(mut w, "friends.list", 0))
+    assert list.contains("\"total\":1") && list.contains("\"name\":\"dana\"")
+    assert friends_test_text(friends_test_get(mut w, "friends.requests", 0)).ends_with("\"friends\":[]}")
+    assert friends_test_name(mut w, "friends.request", "dana", "POST").status == 200
+}
+
+test "unfriending removes their shared files and shares with them" {
+    let w = friends_test_situation_world()
+    let shared = friends_test_post(mut w, "sharing.share", 0, [("file_ids", "20"), ("friends", "kim")])
+    assert shared.status == 200
+    let list = friends_test_text(friends_test_get(mut w, "sharing.files", 0))
+    assert list.contains("\"id\":20") && list.contains("\"shared_with\":1")
+    assert friends_test_name(mut w, "friends.unfriend", "kim", "POST").status == 200
+    assert friends_test_text(friends_test_get(mut w, "sharing.files", 0)) == "{\"status\":\"OK\",\"shared\":[]}"
+    let after = Call { operation: "files.list", id: 0, base: "http://putilator", scope: "account", session: 1, now: FRIENDS_TEST_NOON }
+    after.query.insert("parent_id", "-2")
+    let shared_now = friends_test_text(files_reply(mut w, after))
+    assert shared_now.contains("\"files\":[]") && shared_now.contains("\"total\":0")
+    let folder = friends_test_name(mut w, "friends.shared-folder", "kim", "GET")
+    assert folder.status == 404
+}
+
+test "a file shared with everyone lists, reads and unshares" {
+    let w = friends_test_world()
+    let share = friends_test_post(mut w, "sharing.share", 0, [("file_ids", "1001"), ("friends", "everyone")])
+    assert share.status == 200 && friends_test_text(share) == "{\"status\":\"OK\"}"
+    let list = friends_test_text(friends_test_get(mut w, "sharing.files", 0))
+    assert list.contains("\"id\":1001") && list.contains("\"shared_with\":\"everyone\"") && list.contains("\"is_shared\":false")
+    let with = friends_test_text(friends_test_get(mut w, "sharing.shared-with-v2", 1001))
+    assert with == "{\"status\":\"OK\",\"share_type\":\"everyone\"}"
+    let again = friends_test_post(mut w, "sharing.share", 0, [("file_ids", "1001"), ("friends", "everyone")])
+    assert again.status == 400 && friends_test_error(again) == "ALREADY_SHARED"
+    let unshare = friends_test_post(mut w, "sharing.unshare", 1001, [])
+    assert unshare.status == 200
+    assert friends_test_text(friends_test_get(mut w, "sharing.files", 0)) == "{\"status\":\"OK\",\"shared\":[]}"
+    assert friends_test_text(friends_test_get(mut w, "sharing.shared-with-v2", 1001)) == "{\"status\":\"OK\",\"share_type\":\"friends\",\"shares\":[]}"
+    let missing = friends_test_post(mut w, "sharing.unshare", 1001, [])
+    assert missing.status == 400 && friends_test_error(missing) == "NOT_SHARED"
+    let gone = friends_test_post(mut w, "sharing.unshare", 999_999, [])
+    assert gone.status == 404
+}
+
+test "sharing with friends adds and removes one share at a time" {
+    let w = friends_test_world()
+    let share = friends_test_post(mut w, "sharing.share", 0, [("file_ids", "102"), ("friends", "kim")])
+    assert share.status == 200
+    let list = friends_test_text(friends_test_get(mut w, "friends.list", 0))
+    assert list.contains("\"has_received_files\":true")
+    let with = friends_test_text(friends_test_get(mut w, "sharing.shared-with-v2", 102))
+    assert with.contains("\"share_type\":\"friends\"")
+    assert with.contains("\"share_id\":1") && with.contains("\"user_name\":\"kim\"") && with.contains("\"user_avatar_url\":\"http://putilator/avatars/kim.png\"")
+    let child = friends_test_post(mut w, "sharing.share", 0, [("file_ids", "101"), ("friends", "kim")])
+    assert child.status == 200
+    let blocked = friends_test_post(mut w, "sharing.share", 0, [("file_ids", "1001"), ("friends", "kim")])
+    assert blocked.status == 400 && friends_test_error(blocked) == "ALREADY_SHARED"
+    let wrong = friends_test_post(mut w, "sharing.share", 0, [("file_ids", "102"), ("friends", "alex")])
+    assert wrong.status == 400 && friends_test_error(wrong) == "BadRequest"
+    let unshare_one = friends_test_post(mut w, "sharing.unshare", 101, [("shares", "2")])
+    assert unshare_one.status == 200
+    let still = friends_test_text(friends_test_get(mut w, "sharing.shared-with-v2", 102))
+    assert still.contains("\"share_id\":1")
+    let wrong_id = friends_test_post(mut w, "sharing.unshare", 102, [("shares", "99")])
+    assert wrong_id.status == 400 && friends_test_error(wrong_id) == "NOT_SHARED"
+    let all = friends_test_post(mut w, "sharing.unshare", 102, [])
+    assert all.status == 200
+    assert friends_test_text(friends_test_get(mut w, "sharing.files", 0)) == "{\"status\":\"OK\",\"shared\":[]}"
+    let folder = Call { operation: "files.list", id: 0, base: "http://putilator", scope: "account", session: 1, now: FRIENDS_TEST_NOON }
+    folder.query.insert("parent_id", "-2")
+    assert files_reply(mut w, folder).status == 200
+}
+
+test "a file shared with friends can change to everyone and back" {
+    let w = friends_test_world()
+    assert friends_test_post(mut w, "sharing.share", 0, [("file_ids", "102"), ("friends", "kim")]).status == 200
+    let everyone = friends_test_post(mut w, "sharing.share", 0, [("file_ids", "102"), ("friends", "everyone")])
+    assert everyone.status == 200 && friends_test_text(everyone) == "{\"status\":\"OK\"}"
+    let with = friends_test_text(friends_test_get(mut w, "sharing.shared-with-v2", 102))
+    assert with == "{\"status\":\"OK\",\"share_type\":\"everyone\"}"
+    let list = friends_test_text(friends_test_get(mut w, "sharing.files", 0))
+    assert list.contains("\"shared_with\":\"everyone\"")
+    assert !list.contains("\"shared_with\":1")
+    assert friends_test_post(mut w, "sharing.share", 0, [("file_ids", "102"), ("friends", "everyone")]).status == 400
+    assert friends_test_post(mut w, "sharing.unshare", 102, []).status == 200
+    assert friends_test_post(mut w, "sharing.share", 0, [("file_ids", "102"), ("friends", "kim")]).status == 200
+    let back = friends_test_text(friends_test_get(mut w, "sharing.shared-with-v2", 102))
+    assert back.contains("\"share_type\":\"friends\"") && back.contains("\"user_name\":\"kim\"")
+    let duplicate = friends_test_post(mut w, "sharing.share", 0, [("file_ids", "102"), ("friends", "kim")])
+    assert duplicate.status == 200 && friends_test_text(duplicate) == "{\"status\":\"OK\"}"
+    let after_duplicate = friends_test_text(friends_test_get(mut w, "sharing.shared-with-v2", 102))
+    assert after_duplicate.split("\"user_name\":\"kim\"").len() == 2
+}
+
+test "sharing refuses a file that is not yours and shared-with needs an owned file" {
+    let w = friends_test_situation_world()
+    let incoming = friends_test_post(mut w, "sharing.share", 0, [("file_ids", "11"), ("friends", "kim")])
+    assert incoming.status == 400 && friends_test_error(incoming) == "NOT_OWNER"
+    let missing = friends_test_post(mut w, "sharing.share", 0, [("file_ids", "999999"), ("friends", "kim")])
+    assert missing.status == 400 && friends_test_error(missing) == "BadRequest"
+    let root = friends_test_post(mut w, "sharing.share", 0, [("file_ids", "0"), ("friends", "kim")])
+    assert root.status == 400
+    let unshare_incoming = friends_test_post(mut w, "sharing.unshare", 11, [])
+    assert unshare_incoming.status == 400 && friends_test_error(unshare_incoming) == "NOT_OWNER"
+
+    assert friends_test_get(mut w, "sharing.shared-with-v2", 30).status == 200
+    let video = friends_test_get(mut w, "sharing.shared-with-v2", 20)
+    assert video.status == 200 && friends_test_text(video).contains("\"share_type\":\"friends\",\"shares\":[]")
+    assert friends_test_get(mut w, "sharing.shared-with-v2", 0).status == 501
+    assert friends_test_get(mut w, "sharing.shared-with-v2", 10).status == 501
+    let no = friends_test_get(mut w, "sharing.shared-with-v2", 999_999)
+    assert no.status == 404 && friends_test_error(no) == "NotFound"
+}
+
+test "a copy of a shared folder takes world time and lands in an own folder" {
+    let w = friends_test_situation_world()
+    let made = friends_test_post(mut w, "sharing.clone", 0, [("file_ids", "10"), ("parent_id", "30")])
+    assert made.status == 200 && friends_test_text(made) == "{\"status\":\"OK\",\"id\":1}"
+    let new_info = friends_test_get(mut w, "sharing.clone.info", 1)
+    assert new_info.status == 200 && friends_test_text(new_info) == "{\"status\":\"OK\",\"shared_file_clone_status\":\"NEW\"}"
+    let processing = friends_test_post_at(mut w, "sharing.clone.info", 1, FRIENDS_TEST_NOON + 2, [])
+    assert friends_test_text(processing) == "{\"status\":\"OK\",\"shared_file_clone_status\":\"PROCESSING\"}"
+    assert w.files.items.len() == 5
+    let done = friends_test_post_at(mut w, "sharing.clone.info", 1, FRIENDS_TEST_NOON + 4, [])
+    assert friends_test_text(done) == "{\"status\":\"OK\",\"shared_file_clone_status\":\"DONE\"}"
+    assert w.files.items.len() == 7
+    let new_children = files_children(w.files, 30)
+    assert new_children.len() == 1
+    let folder = w.files.items[new_children[0]]
+    assert folder.name == "Shared" && folder.shared_by == ""
+    let below = files_children(w.files, folder.id)
+    assert below.len() == 1
+    let copy = w.files.items[below[0]]
+    assert copy.name == "Tide.mp4" && copy.shared_by == "" && copy.kind == "VIDEO"
+    assert file_size(copy) == asset_bytes("counter.mp4").len()
+
+    let owned = friends_test_post(mut w, "sharing.clone", 0, [("file_ids", "20"), ("parent_id", "30")])
+    assert owned.status == 400 && friends_test_error(owned) == "NOT_SHARED"
+    let incoming_parent = friends_test_post(mut w, "sharing.clone", 0, [("file_ids", "10"), ("parent_id", "10")])
+    assert incoming_parent.status == 400 && friends_test_error(incoming_parent) == "NOT_OWNER"
+    let missing_parent = friends_test_post(mut w, "sharing.clone", 0, [("file_ids", "10"), ("parent_id", "999999")])
+    assert missing_parent.status == 404
+    let missing = friends_test_get(mut w, "sharing.clone.info", 999)
+    assert missing.status == 404 && friends_test_error(missing) == "SHARED_FILE_CLONE_NOT_FOUND"
+}
+
+test "friend invitations need the account flag and stop at the made-up limit" {
+    let w = friends_test_world()
+    assert friends_test_info(mut w).contains("\"is_eligible_for_friend_invitation\":false")
+    let refused = friends_test_post(mut w, "friends.invites.create", 0, [])
+    assert refused.status == 403 && friends_test_error(refused) == "FRIEND_INVITATION_NOT_ALLOWED"
+    assert friends_test_text(friends_test_get(mut w, "friends.invites", 0)) == "{\"status\":\"OK\",\"invites\":[],\"remaining_limit\":0}"
+
+    let flag = r#"{"account":{"is_eligible_for_friend_invitation":true}}"#
+    assert apply_situation(mut w, flag) == ""
+    assert friends_test_info(mut w).contains("\"is_eligible_for_friend_invitation\":true")
+    let first = friends_test_post(mut w, "friends.invites.create", 0, [])
+    assert first.status == 200 && friends_test_text(first) == "{\"status\":\"OK\",\"code\":\"putilator-invite-1\"}"
+    let listed = friends_test_text(friends_test_get(mut w, "friends.invites", 0))
+    assert listed.contains("\"code\":\"putilator-invite-1\"")
+    assert listed.contains("\"created_at\":\"2030-01-01T12:00:00\"")
+    assert listed.contains("\"user\":null") && listed.contains("\"remaining_limit\":4")
+    for _ in 1..FRIENDS_INVITE_LIMIT {
+        assert friends_test_post(mut w, "friends.invites.create", 0, []).status == 200
+    }
+    assert friends_test_text(friends_test_get(mut w, "friends.invites", 0)).contains("\"remaining_limit\":0")
+    let too_many = friends_test_post(mut w, "friends.invites.create", 0, [])
+    assert too_many.status == 403 && friends_test_error(too_many) == "FRIEND_INVITATION_LIMIT_EXCEEDED"
+}
+
+test "account.clear with friends clears friends, requests and friend shares" {
+    let w = friends_test_situation_world()
+    assert friends_test_post(mut w, "sharing.share", 0, [("file_ids", "20"), ("friends", "kim")]).status == 200
+    friends_test_trashed(mut w, [10, 11])?
+    friends_test_trashed(mut w, [20])?
+    let c = friends_test_call("account.clear", 0, FRIENDS_TEST_NOON)
+    c.method = "POST"
+    c.form.insert("friends", "1")
+    assert account_reply(mut w, c).status == 200
+    assert w.sharing.friends.is_empty() && w.sharing.waiting.is_empty() && w.sharing.sent.is_empty()
+    assert w.sharing.shares.is_empty()
+    assert friends_test_text(friends_test_get(mut w, "friends.list", 0)) == "{\"status\":\"OK\",\"total\":0,\"friends\":[]}"
+    assert friends_test_text(friends_test_get(mut w, "sharing.files", 0)) == "{\"status\":\"OK\",\"shared\":[]}"
+    assert file_index(w.files, 10) is .None && file_index(w.files, 11) is .None
+    assert file_index(w.files, 20) is .Some(_) && file_index(w.files, 30) is .Some(_)
+    assert w.files.trash.len() == 1 && w.files.trash[0].files[0].name == "Else.mp4"
+    let shared = Call { operation: "files.list", id: 0, base: "http://putilator", scope: "account", session: 1, now: FRIENDS_TEST_NOON }
+    shared.query.insert("parent_id", "-2")
+    assert friends_test_text(files_reply(mut w, shared)).contains("\"files\":[]")
+}
+
+test "a situation refuses friends it cannot read" {
+    let w = friends_test_world()
+    assert apply_situation(mut w, r#"{"friends":[{"name":"dana","state":"enemy"}]}"#).contains("unknown variant `enemy`")
+    assert apply_situation(mut w, r#"{"friends":[{"state":"friend"}]}"#).contains("missing field `name`")
+    assert apply_situation(mut w, r#"{"friends":[{"name":"kim"},{"name":"kim"}]}"#).contains("two friends have the name kim")
+    assert apply_situation(mut w, r#"{"friends":[{"name":""}]}"#).contains("empty name")
+    assert apply_situation(mut w, r#"{"friends":[{"name":"kim","state":"friend","extra":1}]}"#).contains("unknown field `extra`")
+}
+
+test "a reset restores the friends and the invitation flag of its situation" {
+    provide { std.sys.Random.Fixed } {
+        let w = World {}
+        let options = r#"{"situation":{"account":{"is_eligible_for_friend_invitation":true},"friends":[{"name":"dana","state":"waiting"},{"name":"kim","state":"friend"}]}}"#
+        assert setup_world(mut w, options, 1) == ""
+        assert w.account.friend_invite_eligible
+        assert w.sharing.friends.contains("kim") && w.sharing.waiting.contains("dana")
+        assert friends_test_name(mut w, "friends.approve", "dana", "POST").status == 200
+        assert friends_test_post(mut w, "friends.invites.create", 0, []).status == 200
+        assert control(mut w, "POST", "reset", "", FRIENDS_TEST_NOON).status == 200
+        assert w.account.friend_invite_eligible
+        assert w.sharing.friends.contains("kim") && !w.sharing.friends.contains("dana")
+        assert w.sharing.waiting.contains("dana") && w.sharing.invites.is_empty()
+    }
+}
+
+test "a friend's files and folders refuse changes, uploads, transfers and public links" {
+    let w = friends_test_situation_world()
+    let rename = friends_test_dispatch(mut w, "POST", "/v2/files/rename", [], [("file_id", "11"), ("name", "Taken")])
+    assert rename.status == 400 && friends_test_error(rename) == "NOT_OWNER"
+    let move_file = friends_test_dispatch(mut w, "POST", "/v2/files/move", [], [("file_ids", "11"), ("parent_id", "30")])
+    assert move_file.status == 200
+    assert friends_test_text(move_file).contains("\"error_type\":\"NOT_OWNER\",\"id\":11,\"name\":\"Tide.mp4\",\"status_code\":400")
+    assert friends_test_file(w, 11)?.parent == 10
+    let move_into = friends_test_dispatch(mut w, "POST", "/v2/files/move", [], [("file_ids", "20"), ("parent_id", "10")])
+    assert move_into.status == 400 && friends_test_error(move_into) == "NOT_OWNER"
+    let delete = friends_test_dispatch(mut w, "POST", "/v2/files/delete", [], [("file_ids", "11")])
+    assert delete.status == 400 && friends_test_error(delete) == "NOT_OWNER"
+    let create = friends_test_dispatch(mut w, "POST", "/v2/files/create-folder", [], [("name", "New"), ("parent_id", "10")])
+    assert create.status == 400 && friends_test_error(create) == "NOT_OWNER"
+    let link = friends_test_dispatch(mut w, "POST", "/v2/public_share/11", [], [])
+    assert link.status == 400 && friends_test_error(link) == "NOT_OWNER"
+    assert w.sharing.links.is_empty()
+    let transfer = friends_test_dispatch(mut w, "POST", "/v2/transfers/add", [], [("url", "https://example.com/a.mp4"), ("save_parent_id", "10")])
+    assert transfer.status == 400 && friends_test_error(transfer) == "NOT_OWNER"
+    assert w.transfers.items.is_empty()
+    let many = friends_test_dispatch(mut w, "POST", "/v2/transfers/add-multi", [], [("urls", r#"[{"url":"https://example.com/a.mp4","save_parent_id":10}]"#)])
+    assert many.status == 200 && friends_test_text(many).contains("NOT_OWNER")
+    assert w.transfers.items.is_empty()
+    w.uploads = Uploads.new(255)
+    let upload = uphttp_upload(mut w, uphttp_form("x.bin", "10", "abc"), 5)
+    assert upload.status == 400 && uphttp_error(upload) == "NOT_OWNER"
+    let tus = uphttp_create(mut w, "3", "name eC5iaW4,parent_id MTA")
+    assert tus.status == 400 && uphttp_error(tus) == "NOT_OWNER"
+    assert friends_test_file(w, 11)?.name == "Tide.mp4"
+    assert friends_test_file(w, 11)?.parent == 10
+    assert friends_test_file(w, 20)?.parent == 0
+
+    // An own file and an own folder still change.
+    assert friends_test_dispatch(mut w, "POST", "/v2/files/rename", [], [("file_id", "20"), ("name", "Mine.mp4")]).status == 200
+    assert friends_test_dispatch(mut w, "POST", "/v2/public_share/20", [], []).status == 200
+    assert friends_test_dispatch(mut w, "POST", "/v2/files/create-folder", [], [("name", "New"), ("parent_id", "30")]).status == 200
+}
+
+test "unfriending one friend drops only their files and trash, and nothing of theirs answers" {
+    let w = friends_test_world()
+    let raw = r#"{"files":[
+        {"id":100,"name":"Mine","files":[]},
+        {"id":10,"name":"KimShare","shared_by":"kim","files":[{"id":11,"name":"Kim.mp4"}]},
+        {"id":20,"name":"SamShare","shared_by":"sam","files":[{"id":21,"name":"Sam.mp4"}]},
+        {"id":30,"name":"Own.mp4"}
+    ],"friends":[{"name":"kim","state":"friend"},{"name":"sam","state":"friend"}]}"#
+    assert apply_situation(mut w, raw) == ""
+    friends_test_trashed(mut w, [10, 11])?
+    friends_test_trashed(mut w, [20, 21])?
+    friends_test_trashed(mut w, [30])?
+    let unfriended = friends_test_dispatch(mut w, "POST", "/v2/friends/kim/unfriend", [], [])
+    assert unfriended.status == 200
+    assert file_index(w.files, 10) is .None && file_index(w.files, 11) is .None
+    assert file_index(w.files, 20) is .Some(_) && file_index(w.files, 21) is .Some(_) && file_index(w.files, 30) is .Some(_)
+    assert w.files.trash.len() == 2
+    let trash = friends_test_dispatch(mut w, "GET", "/v2/trash/list", [], [])
+    assert trash.status == 200
+    let trash_text = friends_test_text(trash)
+    assert trash_text.contains("Own.mp4") && trash_text.contains("SamShare") && !trash_text.contains("KimShare")
+    assert friends_test_dispatch(mut w, "GET", "/v2/files/11", [], []).status == 404
+    assert friends_test_dispatch(mut w, "GET", "/stream/11", [], []).status == 404
+    assert friends_test_dispatch(mut w, "GET", "/v2/files/21", [], []).status == 200
+    assert friends_test_dispatch(mut w, "GET", "/v2/files/30", [], []).status == 200
+}
+
+test "two sharing friends work through dispatch with a page, an encoded name, a search and a copy" {
+    let w = friends_test_world()
+    let raw = r#"{"files":[
+        {"id":100,"name":"Mine","files":[]},
+        {"id":10,"name":"Alpha.mp4","shared_by":"kim+lee"},
+        {"id":11,"name":"Beta.mp4","shared_by":"kim+lee"},
+        {"id":20,"name":"Gamma.mp4","shared_by":"sam"}
+    ],"friends":[
+        {"name":"kim+lee","state":"friend"},
+        {"name":"sam","state":"friend"}
+    ]}"#
+    assert apply_situation(mut w, raw) == ""
+    friends_ensure_person(mut w.sharing, "dana")
+    let .Some(kim_place) = friends_person_place(w.sharing, "kim+lee") else { fail NotFound {} }
+    let .Some(sam_place) = friends_person_place(w.sharing, "sam") else { fail NotFound {} }
+    let kim_folder = friends_folder_id(kim_place)
+    let sam_folder = friends_folder_id(sam_place)
+    assert kim_folder < -2 && sam_folder < -2 && kim_folder != sam_folder
+
+    let by_name = friends_test_dispatch(mut w, "GET", "/v2/friends/kim+lee/files", [], [])
+    assert by_name.status == 200
+    let by_name_text = friends_test_text(by_name)
+    assert by_name_text.contains("\"id\":$kim_folder") && by_name_text.contains("\"name\":\"kim+lee\"")
+    assert json_raw(by_name_text, "file").contains("\"size\":${FILES_VIDEO_SIZE * 2}")
+    let encoded = friends_test_dispatch(mut w, "GET", "/v2/friends/kim%2Blee/files", [], [])
+    assert encoded.status == 200
+    assert friends_test_text(encoded).contains("\"id\":$kim_folder") && friends_test_text(encoded).contains("\"name\":\"kim+lee\"")
+
+    let page = friends_test_dispatch(mut w, "GET", "/v2/files/list", [("parent_id", "$kim_folder"), ("per_page", "1")], [])
+    assert page.status == 200
+    let page_text = friends_test_text(page)
+    assert page_text.contains("\"name\":\"Alpha.mp4\"") && !page_text.contains("Beta.mp4")
+    let cursor = json_text(page_text, "cursor")
+    assert !cursor.is_empty()
+    let parent = json_raw(page_text, "parent")
+    assert json_text(parent, "name") == "kim+lee"
+    assert json_raw(parent, "is_shared") == "true"
+    assert json_raw(parent, "size") == "${FILES_VIDEO_SIZE * 2}"
+    let next = friends_test_dispatch(mut w, "POST", "/v2/files/list/continue", [], [("cursor", cursor)])
+    assert friends_test_text(next).contains("\"name\":\"Beta.mp4\"")
+
+    assert friends_test_dispatch(mut w, "POST", "/v2/friends/dana/request", [], []).status == 200
+    let found = friends_test_dispatch(mut w, "GET", "/v2/friends/user-search/dana", [], [])
+    assert friends_test_text(found).contains("\"name\":\"dana\"") && friends_test_text(found).contains("\"invited\":true")
+
+    let made = friends_test_dispatch(mut w, "POST", "/v2/sharing/clone", [], [("file_ids", "10"), ("parent_id", "100")])
+    assert made.status == 200
+    let listed = friends_test_dispatch_at(mut w, "GET", "/v2/files/list", [("parent_id", "100")], [], FRIENDS_TEST_NOON + 4)
+    assert listed.status == 200 && friends_test_text(listed).contains("\"name\":\"Alpha.mp4\"")
+
+    let unfriended = friends_test_dispatch(mut w, "POST", "/v2/friends/kim+lee/unfriend", [], [])
+    assert unfriended.status == 200
+    assert file_index(w.files, 10) is .None && file_index(w.files, 11) is .None
+    assert file_index(w.files, 20) is .Some(_)
+    assert friends_test_dispatch(mut w, "GET", "/v2/files/list", [("parent_id", "$kim_folder")], []).status == 404
+    let sam_list = friends_test_dispatch(mut w, "GET", "/v2/files/list", [("parent_id", "$sam_folder")], [])
+    assert sam_list.status == 200 && friends_test_text(sam_list).contains("\"name\":\"Gamma.mp4\"")
+    let own_list = friends_test_dispatch(mut w, "GET", "/v2/files/list", [("parent_id", "100")], [])
+    assert own_list.status == 200 && friends_test_text(own_list).contains("\"name\":\"Alpha.mp4\"")
+}
+
+test "a copy of a lost shared video is lost too" {
+    let w = friends_test_world()
+    let raw = r#"{"files":[
+        {"id":30,"name":"Mine","files":[]},
+        {"id":10,"name":"Lost.mp4","shared_by":"kim"}
+    ],"lost_files":[10],"friends":[{"name":"kim","state":"friend"}]}"#
+    assert apply_situation(mut w, raw) == ""
+    let made = friends_test_post(mut w, "sharing.clone", 0, [("file_ids", "10"), ("parent_id", "30")])
+    assert made.status == 200
+    let done = friends_test_post_at(mut w, "sharing.clone.info", 1, FRIENDS_TEST_NOON + 4, [])
+    assert friends_test_text(done) == "{\"status\":\"OK\",\"shared_file_clone_status\":\"DONE\"}"
+    let children = files_children(w.files, 30)
+    assert children.len() == 1
+    let copy_id = w.files.items[children[0]].id
+    assert w.lost_files.contains(copy_id)
+    let c = Call { operation: "media.content", id: copy_id, base: "http://putilator", now: FRIENDS_TEST_NOON + 5 }
+    let played = playback_reply(mut w, c)
+    assert played.status == 410 && friends_test_text(played).contains("\"error_type\":\"FILE_LOST\"")
+}
+
+test "moving several files reports NOT_OWNER for a friend's file and moves the rest" {
+    let w = friends_test_situation_world()
+    let moved = friends_test_dispatch(mut w, "POST", "/v2/files/move", [], [("file_ids", "20,11"), ("parent_id", "30")])
+    assert moved.status == 200
+    assert friends_test_text(moved).contains("\"error_type\":\"NOT_OWNER\",\"id\":11,\"name\":\"Tide.mp4\",\"status_code\":400")
+    assert friends_test_file(w, 20)?.parent == 30
+    assert friends_test_file(w, 11)?.parent == 10
+}
+
+test "deleting several files refuses before removing anything, and a cursor leaves friend files out" {
+    let w = friends_test_world()
+    let raw = r#"{"files":[
+        {"id":30,"name":"Mine","files":[]},
+        {"id":10,"name":"Shared","shared_by":"kim","files":[{"id":11,"name":"Both.mp4"}]},
+        {"id":20,"name":"Both.mp4"}
+    ],"friends":[{"name":"kim","state":"friend"}]}"#
+    assert apply_situation(mut w, raw) == ""
+    let explicit = friends_test_dispatch(mut w, "POST", "/v2/files/delete", [], [("file_ids", "20,11")])
+    assert explicit.status == 400 && friends_test_error(explicit) == "NOT_OWNER"
+    assert file_index(w.files, 20) is .Some(_) && file_index(w.files, 11) is .Some(_)
+    let found = friends_test_dispatch(mut w, "GET", "/v2/files/search", [("query", "both"), ("per_page", "1")], [])
+    assert found.status == 200
+    let cursor = json_text(friends_test_text(found), "cursor")
+    assert !cursor.is_empty()
+    let removed = friends_test_dispatch(mut w, "POST", "/v2/files/delete", [], [("cursor", cursor)])
+    assert removed.status == 200
+    assert file_index(w.files, 20) is .None
+    assert file_index(w.files, 10) is .Some(_) && file_index(w.files, 11) is .Some(_)
+    assert w.files.trash.len() == 1 && w.files.trash[0].files[0].id == 20
+}
+
+test "the MP4 copy of a friend's video goes to the root and stays after unfriending" {
+    let w = friends_test_world()
+    let raw = r#"{"files":[
+        {"id":30,"name":"Mine","files":[]},
+        {"id":10,"name":"Shared","shared_by":"kim","files":[{"id":11,"name":"Tide.mkv"}]}
+    ],"friends":[{"name":"kim","state":"friend"}]}"#
+    assert apply_situation(mut w, raw) == ""
+    let started = friends_test_dispatch(mut w, "POST", "/v2/files/11/mp4", [], [])
+    assert started.status == 200
+    let state = friends_test_dispatch_at(mut w, "GET", "/v2/files/11/mp4", [], [], FRIENDS_TEST_NOON + 12)
+    assert state.status == 200 && friends_test_text(state).contains("\"status\":\"COMPLETED\"")
+    let saved = friends_test_dispatch_at(mut w, "GET", "/v2/files/11/put-mp4-to-my-folders", [], [], FRIENDS_TEST_NOON + 12)
+    assert saved.status == 200
+    let copy_id = 0u64
+    for file in w.files.items {
+        if file.name == "Tide.mp4" { copy_id = file.id }
+    }
+    assert copy_id != 0 && friends_test_file(w, copy_id)?.parent == 0
+    assert friends_test_dispatch(mut w, "POST", "/v2/friends/kim/unfriend", [], []).status == 200
+    assert file_index(w.files, 10) is .None && file_index(w.files, 11) is .None
+    assert file_index(w.files, copy_id) is .Some(_) && friends_test_file(w, copy_id)?.parent == 0
+}
+
+test "clearing files keeps what friends shared" {
+    let w = friends_test_world()
+    let raw = r#"{"files":[
+        {"id":30,"name":"Mine","files":[{"id":31,"name":"Own.mp4"}]},
+        {"id":10,"name":"Shared","shared_by":"kim","files":[{"id":11,"name":"Kim.mp4"}]},
+        {"id":20,"name":"Else.mp4"}
+    ],"friends":[{"name":"kim","state":"friend"}]}"#
+    assert apply_situation(mut w, raw) == ""
+    let cleared = friends_test_dispatch(mut w, "POST", "/v2/account/clear", [], [("files", "1")])
+    assert cleared.status == 200
+    assert file_index(w.files, 0) is .Some(_)
+    assert file_index(w.files, 10) is .Some(_) && file_index(w.files, 11) is .Some(_)
+    assert file_index(w.files, 30) is .None && file_index(w.files, 31) is .None && file_index(w.files, 20) is .None
+}
+
+test "clearing files keeps a friend's folder that lay in an own one" {
+    let w = friends_test_world()
+    assert apply_situation(mut w, r#"{"files":[{"id":30,"name":"Mine","files":[{"id":10,"name":"Shared","shared_by":"kim","files":[{"id":11,"name":"Tide.mp4"}]}]}]}"#) == ""
+    let c = friends_test_call("account.clear", 0, FRIENDS_TEST_NOON)
+    c.method = "POST"
+    c.form.insert("files", "1")
+    assert account_reply(mut w, c).status == 200
+    assert file_index(w.files, 30) is .None
+    let .Some(folder) = file_index(w.files, 10) else { fail NotFound {} }
+    let .Some(video) = file_index(w.files, 11) else { fail NotFound {} }
+    assert w.files.items[folder].parent == 0 && w.files.items[video].parent == 10
+}
+
+test "a file or a folder that everyone has cannot be shared with one friend" {
+    let w = friends_test_world()
+    assert friends_test_post(mut w, "sharing.share", 0, [("file_ids", "101"), ("friends", "everyone")]).status == 200
+    for id in ["101", "1001"] {
+        let again = friends_test_post(mut w, "sharing.share", 0, [("file_ids", id.clone()), ("friends", "kim")])
+        assert again.status == 400 && friends_test_error(again) == "ALREADY_SHARED"
+    }
+    assert w.sharing.shares.len() == 1 && w.sharing.shares[0].everyone
+}
+
+test "a copy of a shared folder keeps a lost video lost" {
+    let w = friends_test_world()
+    let raw = r#"{"files":[
+        {"id":30,"name":"Mine","files":[]},
+        {"id":10,"name":"Shared","shared_by":"kim","files":[{"id":11,"name":"Lost.mp4"}]}
+    ],"lost_files":[11],"friends":[{"name":"kim","state":"friend"}]}"#
+    assert apply_situation(mut w, raw) == ""
+    let made = friends_test_post(mut w, "sharing.clone", 0, [("file_ids", "10"), ("parent_id", "30")])
+    assert made.status == 200
+    let done = friends_test_post_at(mut w, "sharing.clone.info", 1, FRIENDS_TEST_NOON + 4, [])
+    assert friends_test_text(done) == "{\"status\":\"OK\",\"shared_file_clone_status\":\"DONE\"}"
+    let top = files_children(w.files, 30)
+    assert top.len() == 1
+    let copied_folder = w.files.items[top[0]].clone()
+    let below = files_children(w.files, copied_folder.id)
+    assert below.len() == 1
+    let copy_id = w.files.items[below[0]].id
+    assert w.lost_files.contains(copy_id)
+    let c = Call { operation: "media.content", id: copy_id, base: "http://putilator", now: FRIENDS_TEST_NOON + 5 }
+    let played = playback_reply(mut w, c)
+    assert played.status == 410 && friends_test_text(played).contains("\"error_type\":\"FILE_LOST\"")
+}
+
+test "a folder number that nobody has is unknown, also the smallest one" {
+    let w = friends_test_world()
+    for id in ["-99", "-9223372036854775808"] {
+        let c = friends_test_call("files.list", 0, FRIENDS_TEST_NOON)
+        c.query.insert("parent_id", id.clone())
+        assert files_reply(mut w, c).status == 501
+    }
+}

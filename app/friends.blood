@@ -1,0 +1,825 @@
+namespace putilator
+
+/// These keep a test short. They say nothing about put.io.
+priv const FRIENDS_INVITE_LIMIT: u64 = 5
+priv const FRIENDS_CLONE_SECONDS: i64 = 4
+priv const FRIENDS_CLONE_WAIT_US: i64 = 4_000_000
+priv const FRIENDS_DEFAULT_PAGE: u64 = 777
+
+@derive(Copy, std.Eq)
+pub enum CloneEnd {
+    Open
+    Completed
+    Failed
+}
+
+priv struct FriendsCloneCopy {
+    id: u64
+    lost: Vec<u64>
+}
+
+priv struct FriendsCloneResult {
+    problem: str
+    lost: Vec<u64>
+}
+
+/// A copy of shared files into an own folder, in the order of their IDs.
+pub struct CloneTask {
+    pub id: u64 = 0
+    pub begins_at_us: i64 = 0
+    pub made_at: i64 = 0
+    pub made_micros: i64 = 0
+    pub sources: Vec<u64> = []
+    pub parent: u64 = 0
+    pub end: CloneEnd = .Open
+    pub error: str = ""
+}
+
+/// One friend with whom a file is shared.
+pub struct FriendShare {
+    pub id: u64 = 0
+    pub name: str = ""
+}
+
+/// A file of the account that is shared with everyone or with friends.
+pub struct FileShare {
+    pub file: u64 = 0
+    pub everyone: bool = false
+    pub shares: Vec<FriendShare> = []
+}
+
+/// A friend invitation that the account made.
+pub struct FriendInvite {
+    pub code: str = ""
+    pub created_at: str = ""
+}
+
+pub fn friends_reply(mut w: World, c: Call) -> Reply {
+    friends_answer(mut w, c) catch { Refusal { reply } => reply }
+}
+
+priv fn friends_answer(mut w: World, c: Call) -> Reply fails { Refusal } {
+    match c.operation {
+        "friends.list" => friends_list(w, c),
+        "friends.search" => friends_search(w, c),
+        "friends.requests" => friends_list_names(w, c, w.sharing.waiting.clone()),
+        "friends.requests.count" => ok("\"count\":${w.sharing.waiting.len()}"),
+        "friends.sent-requests" => friends_list_names(w, c, w.sharing.sent.clone()),
+        "friends.request" => friends_request(mut w, c)?,
+        "friends.unfriend" => friends_unfriend(mut w, c)?,
+        "friends.approve" => friends_approve(mut w, c)?,
+        "friends.deny" => friends_deny(mut w, c)?,
+        "friends.shared-folder" => friends_shared_folder(w, c)?,
+        "friends.invites" => friends_invites(w),
+        "friends.invites.create" => friends_invite_create(mut w, c),
+        "sharing.files" => friends_shared_files(w, c),
+        "sharing.shared-with-v2" => friends_shared_with(w, c)?,
+        "sharing.share" => friends_share(mut w, c)?,
+        "sharing.unshare" => friends_unshare(mut w, c)?,
+        "sharing.clone" => friends_clone_create(mut w, c)?,
+        "sharing.clone.info" => friends_clone_info(mut w, c)?,
+        _ => unknown("putilator does not know ${c.operation} yet"),
+    }
+}
+
+pub fn op_area_friends() -> Vec<Operation> {
+    [
+        op_entry("friends.list", "GET", "/v2/friends/list", .Account, .Live, [], []),
+        op_entry("friends.search", "GET", "/v2/friends/user-search/{name}", .Account, .Documented, [], []),
+        op_entry("friends.requests", "GET", "/v2/friends/waiting-requests", .Account, .Live, [], []),
+        op_entry("friends.requests.count", "GET", "/v2/friends/waiting-requests-count", .Account, .Live, [], []),
+        op_entry("friends.sent-requests", "GET", "/v2/friends/sent-requests", .Account, .Documented, [], []),
+        op_entry("friends.request", "POST", "/v2/friends/{name}/request", .Account, .Documented, [], []),
+        op_entry("friends.approve", "POST", "/v2/friends/{name}/approve", .Account, .Documented, [], []),
+        op_entry("friends.deny", "POST", "/v2/friends/{name}/deny", .Account, .Documented, [], []),
+        op_entry("friends.unfriend", "POST", "/v2/friends/{name}/unfriend", .Account, .Documented, [], []),
+        op_entry("friends.shared-folder", "GET", "/v2/friends/{name}/files", .Account, .Documented, [], []),
+        op_entry("friends.invites", "GET", "/v2/account/friend_invites", .Account, .Documented, [], []),
+        op_entry("friends.invites.create", "POST", "/v2/account/create_friend_invitation", .Account, .Documented, [], []),
+        op_entry("sharing.files", "GET", "/v2/files/shared", .Account, .Documented, [], []),
+        op_entry("sharing.share", "POST", "/v2/files/share", .Account, .Documented, [], [
+            op_option("cursor", .Text),
+            op_option("exclude_ids", .Text),
+            op_option("file_ids", .Text),
+            op_option("friends", .Text),
+        ]),
+        op_entry("sharing.unshare", "POST", "/v2/files/{id}/unshare", .Account, .Documented, [], [
+            op_option("shares", .Text),
+        ]),
+        op_entry("sharing.shared-with-v2", "GET", "/v2/files/{id}/shared-with-v2", .Account, .Live, [], []),
+        op_entry("sharing.clone", "POST", "/v2/sharing/clone", .Account, .Documented, [], [
+            op_option("cursor", .Text),
+            op_option("exclude_ids", .Text),
+            op_option("file_ids", .Text),
+            op_option("parent_id", .Number),
+        ]),
+        op_entry("sharing.clone.info", "GET", "/v2/sharing/clone/{id}", .Account, .Documented, [], []),
+    ]
+}
+
+// Errors and common helpers
+
+priv fn friends_user_not_found() -> Refusal {
+    Refusal { reply: api_error(404, "USER_NOT_FOUND", "User not found") }
+}
+
+priv fn friends_not_owner() -> Refusal {
+    Refusal { reply: api_error(400, "NOT_OWNER", "The file does not belong to you") }
+}
+
+priv fn friends_not_shared() -> Refusal {
+    Refusal { reply: api_error(400, "NOT_SHARED", "The file is not shared") }
+}
+
+priv fn friends_yourself() -> Refusal {
+    Refusal { reply: api_error(400, "BadRequest", "You cannot do that to yourself") }
+}
+
+priv fn friends_avatar(base: str, name: str) -> str {
+    quote("${base}/avatars/$name.png")
+}
+
+priv fn friends_path_name(c: Call) -> str {
+    transfers_decode(c.key, false)
+}
+
+priv fn friends_index(s: Sharing, name: str) -> Option<u64> {
+    for i in 0..s.friends.len() {
+        if s.friends[i] == name { return .Some(i) }
+    }
+    .None
+}
+
+pub fn friends_ensure_person(mut s: Sharing, name: str) {
+    if !name.is_empty() && !s.people.contains(name) { s.people.push(name.clone()) }
+}
+
+priv fn friends_person_place(s: Sharing, name: str) -> Option<u64> {
+    for i in 0..s.people.len() {
+        if s.people[i] == name { return .Some(i) }
+    }
+    .None
+}
+
+priv fn friends_person_id(s: Sharing, name: str) -> u64 {
+    match friends_person_place(s, name) {
+        .Some(place) => place + 2,
+        .None => 0,
+    }
+}
+
+priv fn friends_base_fields(c: Call, s: Sharing, name: str) -> str {
+    let avatar = friends_avatar(c.base, name)
+    "\"avatar_url\":$avatar,\"id\":${friends_person_id(s, name)},\"name\":${quote(name)}"
+}
+
+priv fn friends_base_json(c: Call, s: Sharing, name: str) -> str {
+    "{${friends_base_fields(c, s, name)}}"
+}
+
+priv fn friends_list_names(w: World, c: Call, names: Vec<str>) -> Reply {
+    let friends: Vec<str> = []
+    for i in 0..names.len() {
+        let name = names[i].clone()
+        friends.push(friends_base_json(c, w.sharing, name))
+    }
+    ok("\"friends\":[${std.text.join(friends, ",")}]")
+}
+
+/// The friend who shared this file, or a folder above it.
+pub fn friends_sharer(files: Files, at: u64) -> Option<str> {
+    if !files.items[at].shared_by.is_empty() { return .Some(files.items[at].shared_by.clone()) }
+    let parent = files.items[at].parent
+    while parent != 0 {
+        let .Some(above) = file_index(files, parent) else { return .None }
+        if !files.items[above].shared_by.is_empty() { return .Some(files.items[above].shared_by.clone()) }
+        parent = files.items[above].parent
+    }
+    .None
+}
+
+/// Whether a friend shared this file, or a folder above it.
+pub fn friends_incoming(files: Files, at: u64) -> bool {
+    friends_sharer(files, at).is_some()
+}
+
+pub fn friends_incoming_id(files: Files, id: u64) -> bool {
+    let .Some(at) = file_index(files, id) else { return false }
+    friends_incoming(files, at)
+}
+
+/// Refuses a change of a file that a friend shared.
+pub fn friends_require_own(files: Files, id: u64) -> () fails { Refusal } {
+    if friends_incoming_id(files, id) { fail friends_not_owner() }
+}
+
+priv fn friends_has_shared_file(w: World, name: str) -> bool {
+    for file in w.files.items {
+        if file.id != 0 && file.shared_by == name { return true }
+    }
+    false
+}
+
+priv fn friends_received_files(w: World, name: str) -> bool {
+    for share in w.sharing.shares {
+        if share.everyone && friends_file_exists(w.files, share.file) { return true }
+        if friends_file_exists(w.files, share.file) {
+            for one in share.shares {
+                if one.name == name { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn friends_file_exists(files: Files, id: u64) -> bool {
+    if id == 0 { return false }
+    file_index(files, id) is .Some(_)
+}
+
+// Friends
+
+priv fn friends_list(w: World, c: Call) -> Reply {
+    let friends: Vec<str> = []
+    for i in 0..w.sharing.friends.len() {
+        let name = w.sharing.friends[i].clone()
+        let shared = friends_has_shared_file(w, name.clone())
+        let received = friends_received_files(w, name.clone())
+        let base = friends_base_fields(c, w.sharing, name)
+        friends.push("{${base},\"has_received_files\":$received,\"has_shared_files\":$shared}")
+    }
+    ok("\"total\":${friends.len()},\"friends\":[${std.text.join(friends, ",")}]")
+}
+
+priv fn friends_search(w: World, c: Call) -> Reply {
+    let query = friends_path_name(c)
+    let lower = files_lower(query)
+    let users: Vec<str> = []
+    for i in 0..w.sharing.people.len() {
+        let name = w.sharing.people[i].clone()
+        if name == w.account.username || w.sharing.friends.contains(name) { continue }
+        let lowered = files_lower(name.clone())
+        if !lowered.contains(lower) { continue }
+        let invited = w.sharing.sent.contains(name)
+        let base = friends_base_fields(c, w.sharing, name)
+        users.push("{${base},\"invited\":$invited}")
+    }
+    ok("\"users\":[${std.text.join(users, ",")}]")
+}
+
+pub fn friends_make_friend(mut s: Sharing, name: str) {
+    s.waiting.retain { one => one != name }
+    s.sent.retain { one => one != name }
+    if !s.friends.contains(name) { s.friends.push(name.clone()) }
+    friends_ensure_person(mut s, name)
+}
+
+priv fn friends_request(mut w: World, c: Call) -> Reply fails { Refusal } {
+    let name = friends_path_name(c)
+    if name == w.account.username { fail friends_yourself() }
+    if !w.sharing.people.contains(name) { fail friends_user_not_found() }
+    if w.sharing.friends.contains(name) { return ok("") }
+    if w.sharing.waiting.contains(name) {
+        friends_make_friend(mut w.sharing, name)
+        return ok("")
+    }
+    if w.sharing.sent.contains(name) { return ok("") }
+    // A request to alex or to a person whose name ends in -accepts is accepted at once.
+    if name == "alex" || name.ends_with("-accepts") {
+        friends_make_friend(mut w.sharing, name)
+        return ok("")
+    }
+    w.sharing.sent.push(name)
+    ok("")
+}
+
+priv fn friends_approve(mut w: World, c: Call) -> Reply fails { Refusal } {
+    let name = friends_path_name(c)
+    if name == w.account.username { fail friends_yourself() }
+    if !w.sharing.people.contains(name) { fail friends_user_not_found() }
+    if w.sharing.waiting.contains(name) {
+        friends_make_friend(mut w.sharing, name)
+        return ok("")
+    }
+    fail friends_user_not_found()
+}
+
+priv fn friends_deny(mut w: World, c: Call) -> Reply fails { Refusal } {
+    let name = friends_path_name(c)
+    if name == w.account.username { fail friends_yourself() }
+    if !w.sharing.people.contains(name) { fail friends_user_not_found() }
+    if !w.sharing.waiting.contains(name) { fail friends_user_not_found() }
+    w.sharing.waiting.retain { one => one != name }
+    ok("")
+}
+
+/// Whether a file in a trash entry belongs to a friend, by itself, a folder in the entry, or a live folder above it.
+priv fn friends_trash_file_shared(files: Files, entry: Trashed, file: File, name: str, all: bool) -> bool {
+    let current = file.clone()
+    loop {
+        if !current.shared_by.is_empty() {
+            if all || current.shared_by == name { return true }
+        }
+        let parent = current.parent
+        if parent == 0 { return false }
+        let found = false
+        for one in entry.files {
+            if one.id == parent {
+                current = one.clone()
+                found = true
+                break
+            }
+        }
+        if found { continue }
+        let .Some(above) = file_index(files, parent) else { return false }
+        current = files.items[above].clone()
+    }
+    false
+}
+
+priv fn friends_drop_shared_files(mut files: Files, name: str, all: bool) {
+    let old = std.mem.replace(mut files.trash, [])
+    for entry in old {
+        let kept: Vec<File> = []
+        for file in entry.files {
+            if !friends_trash_file_shared(files, entry, file.clone(), name, all) { kept.push(file.clone()) }
+        }
+        if !kept.is_empty() {
+            files.trash.push(Trashed { files: move kept, deleted_at: entry.deleted_at })
+        }
+    }
+    let ids: Vec<u64> = []
+    for file in files.items {
+        if file.id == 0 { continue }
+        if all {
+            if !file.shared_by.is_empty() { ids.push(file.id) }
+        } else if file.shared_by == name {
+            ids.push(file.id)
+        }
+    }
+    for id in ids {
+        if file_index(files, id) is .Some(_) { let _ = files_take_tree(mut files, id) }
+    }
+}
+
+pub fn friends_clear_shared_files(mut files: Files) {
+    friends_drop_shared_files(mut files, "", true)
+}
+
+priv fn friends_unfriend(mut w: World, c: Call) -> Reply fails { Refusal } {
+    let name = friends_path_name(c)
+    if name == w.account.username { fail friends_yourself() }
+    if !w.sharing.friends.contains(name) { fail friends_user_not_found() }
+    w.sharing.friends.retain { one => one != name }
+    w.sharing.waiting.retain { one => one != name }
+    w.sharing.sent.retain { one => one != name }
+    for i in 0..w.sharing.shares.len() {
+        w.sharing.shares[i].shares.retain { one => one.name != name }
+    }
+    w.sharing.shares.retain { share => share.everyone || !share.shares.is_empty() }
+    friends_drop_shared_files(mut w.files, name, false)
+    ok("")
+}
+
+// Friend shared folders
+
+pub fn friends_folder_id(place: u64) -> i64 {
+    -(place.to_i64() + 3)
+}
+
+/// The person in `people` that a negative folder ID stands for.
+pub fn friends_folder_person(w: World, folder: i64) -> Option<u64> {
+    if folder > -3 { return .None }
+    for place in 0..w.sharing.people.len() {
+        if friends_folder_id(place) == folder { return .Some(place) }
+    }
+    .None
+}
+
+pub fn friends_folder_index(w: World, folder: i64) -> Option<u64> {
+    let .Some(place) = friends_folder_person(w, folder) else { return .None }
+    let name = w.sharing.people[place].clone()
+    friends_index(w.sharing, name)
+}
+
+priv fn friends_shared_size(files: Files, name: str) -> u64 {
+    let size: u64 = 0
+    for file in files.items {
+        if file.id == 0 || file.shared_by != name { continue }
+        let parent = file.parent
+        let below_shared = false
+        while parent != 0 {
+            let .Some(above) = file_index(files, parent) else { break }
+            if files.items[above].shared_by == name { below_shared = true }
+            parent = files.items[above].parent
+        }
+        if !below_shared { size += files_tree_size(files, file) }
+    }
+    size
+}
+
+priv fn friends_root_fields(w: World, c: Call, index: u64) -> Map<str, str> {
+    let name = w.sharing.friends[index].clone()
+    let .Some(root) = file_index(w.files, 0) else { return Map.new() }
+    let .Some(place) = friends_person_place(w.sharing, name) else { return Map.new() }
+    let fields = files_fields(w, c, w.files.items[root], "")
+    fields.insert("id", "${friends_folder_id(place)}")
+    fields.insert("name", quote(name.clone()))
+    fields.insert("parent_id", "0")
+    fields.insert("folder_type", "\"SHARED_FRIEND\"")
+    fields.insert("is_shared", "true")
+    fields.insert("size", "${friends_shared_size(w.files, name)}")
+    fields.insert("sort_by", "\"NAME_ASC\"")
+    fields
+}
+
+pub fn friends_shared_root_reply(w: World, c: Call, index: u64) -> Reply fails { Refusal } {
+    let name = w.sharing.friends[index].clone()
+    let listing = FilesListing {
+        size: files_page_size(c) ?? FRIENDS_DEFAULT_PAGE,
+        sort_by: c.query.get("sort_by") ?? "NAME_ASC",
+        types: files_types(c)?,
+        content_type: c.query.get("content_type") ?? "",
+        source: .Friend { name: name },
+    }
+    let fields = files_page(w, c, listing)
+    let root = friends_root_fields(w, c, index)
+    fields.push(",\"parent\":${files_object(root)},\"total\":${files_listed(w.files, listing).len()}")
+    if flag(c, "breadcrumbs") { fields.push(",\"breadcrumbs\":[[0,\"Your Files\"]]") }
+    ok(fields)
+}
+
+priv fn friends_shared_folder(w: World, c: Call) -> Reply fails { Refusal } {
+    let name = friends_path_name(c)
+    let .Some(index) = friends_index(w.sharing, name) else {
+        fail Refusal { reply: not_found() }
+    }
+    if !friends_has_shared_file(w, name) { return ok("\"file\":null") }
+    let fields = friends_root_fields(w, c, index)
+    ok("\"file\":${files_object(fields)}")
+}
+
+// Sharing with friends
+
+priv fn friends_share_index(w: World, file: u64) -> Option<u64> {
+    for i in 0..w.sharing.shares.len() {
+        if w.sharing.shares[i].file == file { return .Some(i) }
+    }
+    .None
+}
+
+priv fn friends_share_blocks(w: World, file: u64, everyone: bool, names: Vec<str>) -> bool {
+    for share in w.sharing.shares {
+        if share.file != file { continue }
+        if share.everyone { return true }
+        if everyone { continue }
+        for i in 0..names.len() {
+            let name = names[i].clone()
+            for one in share.shares {
+                if one.name == name { return true }
+            }
+        }
+    }
+    false
+}
+
+priv fn friends_ancestor_blocks(w: World, id: u64, everyone: bool, names: Vec<str>) -> bool {
+    let .Some(at) = file_index(w.files, id) else { return false }
+    let parent = w.files.items[at].parent
+    while parent != 0 {
+        if friends_share_blocks(w, parent, everyone, names) { return true }
+        let .Some(above) = file_index(w.files, parent) else { break }
+        parent = w.files.items[above].parent
+    }
+    false
+}
+
+priv fn friends_direct_blocks(w: World, file: u64) -> bool {
+    for share in w.sharing.shares {
+        if share.file == file && share.everyone { return true }
+    }
+    false
+}
+
+priv fn friends_share_plan_ok(w: World, id: u64, everyone: bool, names: Vec<str>) -> Option<Refusal> {
+    let .Some(at) = file_index(w.files, id) else {
+        return .Some(Refusal { reply: api_error(400, "BadRequest", "File not found.") })
+    }
+    if id == 0 { return .Some(Refusal { reply: api_error(400, "BadRequest", "The root folder cannot be shared") }) }
+    if friends_incoming(w.files, at) { return .Some(friends_not_owner()) }
+    // A child of a shared folder is already shared. A direct share to a named friend is skipped later.
+    if friends_ancestor_blocks(w, id, everyone, names) || friends_direct_blocks(w, id) {
+        return .Some(Refusal { reply: api_error(400, "ALREADY_SHARED", "The file is already shared") })
+    }
+    .None
+}
+
+priv fn friends_share(mut w: World, c: Call) -> Reply fails { Refusal } {
+    let target = c.form.get_cloned("friends") ?? ""
+    if target.is_empty() { fail Refusal { reply: invalid_value("friends") } }
+    let everyone = target == "everyone"
+    let names: Vec<str> = []
+    if !everyone {
+        for part in target.split(",") {
+            let name = part.trim()
+            if name.is_empty() { continue }
+            if !names.contains(name) { names.push(name.clone()) }
+        }
+        if names.is_empty() { fail Refusal { reply: invalid_value("friends") } }
+        for name in names.clone() {
+            if !w.sharing.friends.contains(name) {
+                fail Refusal { reply: api_error(400, "BadRequest", "User is not a friend") }
+            }
+        }
+    }
+    let ids = files_selected(w, c)?
+    if ids.is_empty() { return ok("") }
+    for id in ids.clone() {
+        if friends_share_plan_ok(w, id, everyone, names.clone()) is .Some(refusal) {
+            return refusal.reply
+        }
+    }
+    for id in ids {
+        if everyone {
+            if friends_share_index(w, id) is .Some(index) {
+                w.sharing.shares[index].everyone = true
+                w.sharing.shares[index].shares.clear()
+            } else {
+                w.sharing.shares.push(FileShare { file: id, everyone: true, shares: [] })
+            }
+        } else {
+            let at = friends_share_index(w, id)
+            if at is .None {
+                w.sharing.shares.push(FileShare { file: id, everyone: false, shares: [] })
+            }
+            let .Some(index) = friends_share_index(w, id) else { continue }
+            for name in names.clone() {
+                let already = false
+                for one in w.sharing.shares[index].shares {
+                    if one.name == name { already = true }
+                }
+                if !already {
+                    let share_id = w.sharing.shares_made + 1
+                    w.sharing.shares_made = share_id
+                    w.sharing.shares[index].shares.push(FriendShare { id: share_id, name: name.clone() })
+                }
+            }
+        }
+    }
+    ok("")
+}
+
+priv fn friends_shared_files(w: World, c: Call) -> Reply {
+    let shared: Vec<str> = []
+    for share in w.sharing.shares {
+        let .Some(at) = file_index(w.files, share.file) else { continue }
+        if share.file == 0 { continue }
+        let fields = files_fields(w, c, w.files.items[at], "")
+        if share.everyone {
+            fields.insert("shared_with", "\"everyone\"")
+        } else {
+            fields.insert("shared_with", "${share.shares.len()}")
+        }
+        shared.push(files_object(fields))
+    }
+    ok("\"shared\":[${std.text.join(shared, ",")}]")
+}
+
+priv fn friends_shared_with(w: World, c: Call) -> Reply fails { Refusal } {
+    let message = "putilator only knows shared-with-v2 for owned files below the root"
+    if c.id == 0 { return unknown(message) }
+    let .Some(place) = file_index(w.files, c.id) else {
+        fail Refusal { reply: not_found() }
+    }
+    if friends_incoming(w.files, place) { return unknown(message) }
+    let .Some(index) = friends_share_index(w, c.id) else {
+        return ok("\"share_type\":\"friends\",\"shares\":[]")
+    }
+    if w.sharing.shares[index].everyone { return ok("\"share_type\":\"everyone\"") }
+    let shares: Vec<str> = []
+    for one in w.sharing.shares[index].shares.clone() {
+        let avatar = friends_avatar(c.base, one.name.clone())
+        shares.push("{\"share_id\":${one.id},\"user_avatar_url\":$avatar,\"user_name\":${quote(one.name)}}")
+    }
+    ok("\"share_type\":\"friends\",\"shares\":[${std.text.join(shares, ",")}]")
+}
+
+priv fn friends_unshare(mut w: World, c: Call) -> Reply fails { Refusal } {
+    let .Some(at) = file_index(w.files, c.id) else {
+        fail Refusal { reply: not_found() }
+    }
+    if friends_incoming(w.files, at) { fail friends_not_owner() }
+    let .Some(index) = friends_share_index(w, c.id) else { fail friends_not_shared() }
+    let text = c.form.get_cloned("shares") ?? "everyone"
+    let parts: Vec<str> = []
+    if text.trim().is_empty() {
+        parts.push("everyone")
+    } else {
+        for part in text.split(",") {
+            let value = part.trim()
+            if !value.is_empty() { parts.push(value.clone()) }
+        }
+    }
+    if parts.is_empty() || parts.contains("everyone") {
+        let _ = w.sharing.shares.try_remove(index)
+        return ok("")
+    }
+    let ids: Vec<u64> = []
+    for part in parts {
+        let .Some(id) = whole_number(part) else {
+            fail Refusal { reply: invalid_value("shares") }
+        }
+        ids.push(id)
+    }
+    let removed: u64 = 0
+    for id in ids {
+        let before = w.sharing.shares[index].shares.len()
+        w.sharing.shares[index].shares.retain { one => one.id != id }
+        if w.sharing.shares[index].shares.len() < before { removed += 1 }
+    }
+    if removed == 0 { fail friends_not_shared() }
+    if !w.sharing.shares[index].everyone && w.sharing.shares[index].shares.is_empty() {
+        let _ = w.sharing.shares.try_remove(index)
+    }
+    ok("")
+}
+
+// Copies of shared files
+
+pub fn settle_clones(mut w: World, now: i64, micros: i64 = 0) {
+    let now_us = now * 1_000_000 + micros
+    for i in 0..w.sharing.clones.len() {
+        if w.sharing.clones[i].end != .Open { continue }
+        if now_us - w.sharing.clones[i].begins_at_us < FRIENDS_CLONE_WAIT_US { continue }
+        let sources = w.sharing.clones[i].sources.clone()
+        let parent = w.sharing.clones[i].parent
+        let done_at = w.sharing.clones[i].made_at + FRIENDS_CLONE_SECONDS
+        let at = exact_time(done_at, w.sharing.clones[i].made_micros)
+        let result = friends_clone_apply(mut w.files, sources, parent, at, w.lost_files.clone())
+        if result.problem.is_empty() {
+            for id in result.lost {
+                if !w.lost_files.contains(id) { w.lost_files.push(id) }
+            }
+            w.sharing.clones[i].end = .Completed
+        } else {
+            w.sharing.clones[i].end = .Failed
+            w.sharing.clones[i].error = result.problem
+        }
+    }
+}
+
+priv fn friends_clone_copy(mut files: Files, source: u64, target: u64, at: str, lost_files: Vec<u64>) -> Option<FriendsCloneCopy> {
+    let .Some(src_at) = file_index(files, source) else { return .None }
+    if files.items[src_at].id == 0 { return .None }
+    let original = files.items[src_at].clone()
+    let children: Vec<u64> = []
+    for file in files.items {
+        if file.id != 0 && file.parent == original.id { children.push(file.id) }
+    }
+    let copy = File {
+        parent: target,
+        name: original.name.clone(),
+        kind: original.kind.clone(),
+        mime: original.mime.clone(),
+        created_at: at.clone(),
+        updated_at: at.clone(),
+        sort_by: original.sort_by.clone(),
+        shared_by: "",
+        language: original.language.clone(),
+        start_from: original.start_from,
+        asset: original.asset.clone(),
+        bytes: original.bytes.clone(),
+        crc32: original.crc32,
+        uploaded: original.uploaded,
+    }
+    let id = add_file(mut files, move copy)
+    let copied_lost: Vec<u64> = []
+    if lost_files.contains(source) { copied_lost.push(id) }
+    for child in children {
+        if friends_clone_copy(mut files, child, id, at, lost_files) is .Some(copy) {
+            for one in copy.lost { copied_lost.push(one) }
+        }
+    }
+    .Some(FriendsCloneCopy { id, lost: move copied_lost })
+}
+
+priv fn friends_clone_apply(
+    mut files: Files,
+    sources: Vec<u64>,
+    parent: u64,
+    at: str,
+    lost_files: Vec<u64>,
+) -> FriendsCloneResult {
+    let .Some(parent_at) = file_index(files, parent) else {
+        return FriendsCloneResult { problem: "The destination folder is gone", lost: [] }
+    }
+    if files.items[parent_at].kind != "FOLDER" {
+        return FriendsCloneResult { problem: "The destination is not a folder", lost: [] }
+    }
+    if friends_incoming(files, parent_at) {
+        return FriendsCloneResult { problem: "The destination folder does not belong to you", lost: [] }
+    }
+    for id in sources.clone() {
+        let .Some(at_place) = file_index(files, id) else {
+            return FriendsCloneResult { problem: "The shared file is gone", lost: [] }
+        }
+        if id == 0 || !friends_incoming(files, at_place) {
+            return FriendsCloneResult { problem: "The shared file is gone", lost: [] }
+        }
+    }
+    let copied_lost: Vec<u64> = []
+    for id in sources {
+        if friends_clone_copy(mut files, id, parent, at, lost_files) is .Some(copy) {
+            for one in copy.lost { copied_lost.push(one) }
+        }
+    }
+    FriendsCloneResult { problem: "", lost: move copied_lost }
+}
+
+priv fn friends_clone_create(mut w: World, c: Call) -> Reply fails { Refusal } {
+    let parent: u64 = if c.form.contains("parent_id") {
+        let .Some(id) = whole_number(c.form.get("parent_id") ?? "") else {
+            fail Refusal { reply: invalid_value("parent_id") }
+        }
+        id
+    } else { 0 }
+    let _ = files_folder_at(w.files, parent)?
+    let sources = files_selected(w, c)?
+    if sources.is_empty() {
+        return api_error(400, "BadRequest", "No files were selected")
+    }
+    for id in sources.clone() {
+        let .Some(at) = file_index(w.files, id) else {
+            return api_error(400, "NOT_SHARED", "Only shared files can be copied")
+        }
+        if id == 0 || !friends_incoming(w.files, at) {
+            return api_error(400, "NOT_SHARED", "Only shared files can be copied")
+        }
+    }
+    let id = w.sharing.clones_made + 1
+    w.sharing.clones_made = id
+    w.sharing.clones.push(CloneTask {
+        id,
+        begins_at_us: c.now * 1_000_000 + c.micros,
+        made_at: c.now,
+        made_micros: c.micros,
+        sources,
+        parent,
+        end: .Open,
+        error: "",
+    })
+    ok("\"id\":$id")
+}
+
+priv fn friends_clone_index(s: Sharing, id: u64) -> Option<u64> {
+    for i in 0..s.clones.len() {
+        if s.clones[i].id == id { return .Some(i) }
+    }
+    .None
+}
+
+priv fn friends_clone_info(mut w: World, c: Call) -> Reply fails { Refusal } {
+    settle_clones(mut w, c.now, c.micros)
+    let .Some(index) = friends_clone_index(w.sharing, c.id) else {
+        fail Refusal { reply: api_error(404, "SHARED_FILE_CLONE_NOT_FOUND", "Shared file clone not found") }
+    }
+    match w.sharing.clones[index].end {
+        .Completed => ok("\"shared_file_clone_status\":\"DONE\""),
+        .Failed => ok("\"error_msg\":${quote(w.sharing.clones[index].error)},\"shared_file_clone_status\":\"ERROR\""),
+        .Open => {
+            let elapsed = c.now * 1_000_000 + c.micros - w.sharing.clones[index].begins_at_us
+            if elapsed < 1_000_000 {
+                ok("\"shared_file_clone_status\":\"NEW\"")
+            } else {
+                ok("\"shared_file_clone_status\":\"PROCESSING\"")
+            }
+        }
+    }
+}
+
+// Friend invitations
+
+priv fn friends_invites(w: World) -> Reply {
+    let invites: Vec<str> = []
+    for invite in w.sharing.invites {
+        invites.push("{\"code\":${quote(invite.code)},\"created_at\":${quote(invite.created_at)},\"user\":null}")
+    }
+    let remaining = if !w.account.friend_invite_eligible || w.sharing.invites.len() >= FRIENDS_INVITE_LIMIT {
+        0
+    } else {
+        FRIENDS_INVITE_LIMIT - w.sharing.invites.len()
+    }
+    ok("\"invites\":[${std.text.join(invites, ",")}],\"remaining_limit\":$remaining")
+}
+
+priv fn friends_invite_create(mut w: World, c: Call) -> Reply {
+    if !w.account.friend_invite_eligible {
+        return api_error(403, "FRIEND_INVITATION_NOT_ALLOWED", "Friend invitations are not allowed for this account")
+    }
+    if w.sharing.invites.len() >= FRIENDS_INVITE_LIMIT {
+        return api_error(403, "FRIEND_INVITATION_LIMIT_EXCEEDED", "Friend invitation limit exceeded")
+    }
+    let code = "putilator-invite-${w.sharing.invites.len() + 1}"
+    w.sharing.invites.push(FriendInvite { code: code.clone(), created_at: time_text(c.now) })
+    ok("\"code\":${quote(code)}")
+}

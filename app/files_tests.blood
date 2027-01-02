@@ -411,3 +411,47 @@ test "a shared file is in the shared list" {
         assert text.contains("\"folder_type\":\"SHARED_ROOT\"") && text.contains("\"id\":-2")
     }
 }
+
+test "shared files come from a friend and show the friend as sender" {
+    let w = files_test_world()
+    w.sharing = sample_sharing()
+    let .Some(folder) = file_index(w.files, 102) else { fail NotFound {} }
+    w.files.items[folder].shared_by = "kim"
+    w.sharing.shares.push(FileShare {
+        file: 1001,
+        everyone: false,
+        shares: [FriendShare { id: 1, name: "kim" }],
+    })
+
+    let own = files_test_text(files_test_get(mut w, "files.details", 1001, []))
+    assert own.contains("\"is_shared\":false")
+    let nested = files_test_text(files_test_get(mut w, "files.details", 1004, []))
+    assert nested.contains("\"is_shared\":true")
+
+    let own_list = files_test_text(files_test_get(mut w, "files.list", 0, [("parent_id", "101")]))
+    assert !own_list.contains("sender_name") && own_list.contains("\"is_shared\":false")
+
+    let friend_list = files_test_text(files_test_get(mut w, "files.list", 0, [("parent_id", "102")]))
+    assert friend_list.contains("\"sender_name\":\"kim\"") && friend_list.contains("\"name\":\"Low Tide\"")
+    assert !friend_list.contains("\"sender_name\":\"robin\"")
+    let friend_children = files_test_text(files_test_get(mut w, "files.list", 0, [("parent_id", "103")]))
+    assert friend_children.contains("\"name\":\"Low Tide – Episode 1.mp4\"")
+    assert friend_children.contains("\"sender_name\":\"kim\"")
+    assert friend_children.split("\"is_shared\":true").len() == 4
+
+    for pair in [("files.list", "-2"), ("files.list.shared-with-you", "0")] {
+        let operation = pair.0.clone()
+        let parent = pair.1.clone()
+        let shared = files_test_text(files_test_get(mut w, operation, 0, [("parent_id", parent)]))
+        assert shared.contains("\"name\":\"Shows\"") && shared.contains("\"sender_name\":\"kim\"")
+        assert shared.contains("\"is_shared\":true")
+        let parent_json = json_raw(shared, "parent")
+        assert json_raw(parent_json, "id") == "-2" && json_raw(parent_json, "is_shared") == "true"
+    }
+
+    let found_friend = files_test_text(files_test_get(mut w, "files.search", 0, [("query", "low tide")]))
+    assert found_friend.contains("\"sender_name\":\"kim\"")
+    assert found_friend.split("\"is_shared\":true").len() == 4
+    let found_own = files_test_text(files_test_get(mut w, "files.search", 0, [("query", "northbound")]))
+    assert found_own.contains("\"sender_name\":\"robin\"") && found_own.contains("\"is_shared\":false")
+}

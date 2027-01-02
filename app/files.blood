@@ -376,6 +376,8 @@ priv enum FilesSource {
     Folder { id: u64 }
     Shared
     Search { text: str }
+    /// The files that one friend shared.
+    Friend { name: str }
 }
 
 /// One view of the files. A cursor is the text of it, so `putilator` keeps no list.
@@ -393,6 +395,7 @@ priv fn files_cursor(listing: FilesListing, start: u64) -> str {
         .Folder(id) => "folder:$id",
         .Shared => "shared:",
         .Search(text) => "search:$text",
+        .Friend { name } => "friend:$name",
     }
     "putilator:$start:${listing.size}:${listing.sort_by}:${listing.types}:${listing.content_type}:$source"
 }
@@ -411,6 +414,7 @@ priv fn files_of_cursor(cursor: str) -> Option<FilesListing> {
         }
         "shared" => .Shared,
         "search" => .Search(parts[7].clone()),
+        "friend" => .Friend { name: parts[7].clone() },
         _ => return .None,
     }
     .Some(FilesListing {
@@ -458,6 +462,7 @@ priv fn files_matches(file: File, listing: FilesListing) -> bool {
         .Folder(id) => files_is_child(file, id),
         .Shared => !file.shared_by.is_empty(),
         .Search(text) => file.id != 0 && files_has_words(file.name, text),
+        .Friend { name } => file.id != 0 && file.shared_by == name,
     }
     if !is_there { return false }
     if !listing.types.is_empty() && !listing.types.split(",").contains(file.kind) { return false }
@@ -601,7 +606,11 @@ priv fn files_listed_folder(c: Call) -> i64 {
 priv fn files_list(w: World, c: Call) -> Reply fails { Refusal } {
     let folder = files_listed_folder(c)
     if folder == FILES_SHARED_WITH_YOU { return files_list_shared(w, c)? }
-    if folder < 0 { fail Refusal { reply: unknown("putilator has no folder $folder") } }
+    if folder < 0 {
+        if friends_folder_index(w, folder) is .Some(index) { return friends_shared_root_reply(w, c, index)? }
+        if friends_folder_person(w, folder) is .Some(_) { fail Refusal { reply: not_found() } }
+        fail Refusal { reply: unknown("putilator has no folder $folder") }
+    }
     let .Some(at) = file_index(w.files, folder.to_u64()) else { fail Refusal { reply: not_found() } }
     let listing = FilesListing {
         size: files_page_size(c) ?? FILES_DEFAULT_PAGE,
@@ -640,6 +649,7 @@ priv fn files_list_shared(w: World, c: Call) -> Reply fails { Refusal } {
     parent.insert("name", "\"Items shared with you\"")
     parent.insert("parent_id", "0")
     parent.insert("folder_type", "\"SHARED_ROOT\"")
+    parent.insert("is_shared", "true")
     let fields = files_page(w, c, listing)
     fields.push(",\"parent\":${files_object(parent)},\"total\":${files_listed(w.files, listing).len()}")
     if flag(c, "breadcrumbs") { fields.push(",\"breadcrumbs\":[[0,${quote(w.files.items[root].name)}]]") }
@@ -691,8 +701,18 @@ priv fn files_page(w: World, c: Call, listing: FilesListing) -> str {
     let is_search = listing.source is .Search(_)
     let files: Vec<str> = []
     for i in listing.start..std.num.min(end, all.len()) {
-        let fields = files_fields(w, c, w.files.items[all[i]], "")
-        if is_search { fields.insert("sender_name", quote(w.account.username)) }
+        let at = all[i]
+        let fields = files_fields(w, c, w.files.items[at], "")
+        let sharer = friends_sharer(w.files, at)
+        if is_search {
+            if sharer is .Some(name) {
+                fields.insert("sender_name", quote(name))
+            } else {
+                fields.insert("sender_name", quote(w.account.username))
+            }
+        } else if sharer is .Some(name) {
+            fields.insert("sender_name", quote(name))
+        }
         files.push(files_object(fields))
     }
     "\"cursor\":$cursor,\"files\":[${std.text.join(files, ",")}]"
@@ -766,7 +786,7 @@ pub fn files_fields(w: World, c: Call, f: File, suffix: str) -> Map<str, str> {
     fields.insert("id", "${f.id}")
     fields.insert("is_hidden", "false")
     fields.insert("is_mp4_available", "$has_mp4")
-    fields.insert("is_shared", "${!f.shared_by.is_empty()}")
+    fields.insert("is_shared", "${friends_incoming_id(w.files, f.id)}")
     fields.insert("name", quote(f.name))
     fields.insert("opensubtitles_hash", "null")
     fields.insert("parent_id", if f.id == 0 { "null" } else { "${f.parent}" })
