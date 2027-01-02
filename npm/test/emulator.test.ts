@@ -4,7 +4,20 @@ import { after, before, test } from "node:test";
 import { promisify } from "node:util";
 
 import { account, PutilatorError, startPutilator } from "../src/index.ts";
-import type { FaultEffect, Putilator, World } from "../src/index.ts";
+import type {
+  FaultEffect,
+  OwnFamily,
+  OwnFamilyInvite,
+  OwnFamilyMember,
+  OwnLastPayment,
+  OwnPayment,
+  OwnPaymentPlan,
+  OwnPlan,
+  OwnSubscription,
+  Putilator,
+  Situation,
+  World,
+} from "../src/index.ts";
 import { findProgram } from "../src/program.ts";
 
 const program = process.env.PUTILATOR ?? "";
@@ -41,6 +54,63 @@ test("every world has its own data", async () => {
   const [record] = await world.records();
   assert.deepEqual(record?.query, { parent_id: "0" });
   assert.deepEqual(await putilator.log(), []);
+});
+
+test("a situation can give the account a plan, payments and a family", async () => {
+  const subscription: OwnSubscription = { status: "ACTIVE", next_billing_date: "2027-02-01" };
+  const plan: OwnPlan = { type: "subscription", subscription };
+  const lastPayment: OwnLastPayment = { method: "card", provider: "Paddle" };
+  const paymentPlan: OwnPaymentPlan = { name: "Shelf", price: "15.00", type: "subscription" };
+  const payment: OwnPayment = { id: 1, amount: "15.00", date: "2027-01-02", plan: paymentPlan };
+  const member: OwnFamilyMember = { id: 1, name: "robin", is_owner: true };
+  const invite: OwnFamilyInvite = { code: "JOIN1" };
+  const family: OwnFamily = { owner: "robin", members: [member], invites: [invite] };
+  const situation: Situation = {
+    account: {
+      can_create_sub_account: true,
+      expiration_date: "2027-02-01",
+      last_payment: lastPayment,
+      plan,
+    },
+    family,
+    payments: [payment],
+  };
+  await using world = await putilator.openWorld({ situation });
+  const get = (path: string) =>
+    fetch(`${world.url}${path}`, { headers: { authorization: `Bearer ${world.token}` } }).then((reply) =>
+      reply.json(),
+    );
+  const info = (await get("/v2/payment/info")) as {
+    expiration_date: string;
+    last_payment: { provider: string };
+    plan: { code: string };
+  };
+  assert.equal(info.plan.code, "shelf-monthly");
+  assert.equal(info.expiration_date, "2027-02-01T00:00:00");
+  assert.equal(info.last_payment.provider, "Paddle");
+  const history = (await get("/v2/payment/history")) as { payments: Array<{ amount: string }> };
+  assert.equal(history.payments[0]?.amount, "15.00");
+  const members = (await get("/v2/family/members")) as { members: Array<{ name: string }> };
+  assert.deepEqual(
+    members.members.map(({ name }) => name),
+    ["robin"],
+  );
+  const invites = (await get("/v2/family/invites")) as { invites: Array<{ code: string }> };
+  assert.deepEqual(
+    invites.invites.map(({ code }) => code),
+    ["JOIN1"],
+  );
+
+  const memberSituation: Situation = {
+    account: { family_owner: "kim", is_sub_account: true },
+    family: { owner: "kim", plan: "family" },
+  };
+  await using memberWorld = await putilator.openWorld({ situation: memberSituation });
+  const memberInfo = (await fetch(`${memberWorld.url}/v2/account/info`, {
+    headers: { authorization: `Bearer ${memberWorld.token}` },
+  }).then((reply) => reply.json())) as { info: { family_owner: string; is_sub_account: boolean } };
+  assert.equal(memberInfo.info.family_owner, "kim");
+  assert.equal(memberInfo.info.is_sub_account, true);
 });
 
 test("a world can offer two HLS audio tracks", async () => {

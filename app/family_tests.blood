@@ -1,0 +1,544 @@
+namespace putilator
+
+/// 2030-01-01T12:00:00Z
+priv const FAMILY_TEST_NOON: i64 = 1_893_499_200
+
+priv fn family_test_world() -> World {
+    World { files: sample_files() }
+}
+
+priv fn family_test_call(operation: str) -> Call {
+    Call {
+        operation: operation.clone(),
+        base: "http://putilator",
+        scope: "account",
+        now: FAMILY_TEST_NOON,
+    }
+}
+
+priv fn family_test_text(r: Reply) -> str { r.body.to_str() ?? "not UTF-8" }
+
+priv fn family_test_error(r: Reply) -> str { json_text(family_test_text(r), "error_type") }
+
+priv fn family_test_send(mut w: World, operation: str) -> Reply {
+    family_reply(mut w, family_test_call(operation))
+}
+
+priv fn family_test_dispatch(mut w: World, method: str, path: str, token: str) -> Reply {
+    let ops = operations()
+    let .Some(at) = resolve(ops, method, path) else { assert false; return Reply {} }
+    let c = Call { method: method.clone(), path: path.clone(), now: FAMILY_TEST_NOON }
+    bind_path(mut c, ops[at])
+    c.token = token.clone()
+    let upload = UploadRequest {}
+    dispatch(mut w, mut c, ops[at], mut upload)
+}
+
+priv fn family_test_situation(raw: str) -> World {
+    let w = family_test_world()
+    assert apply_situation(mut w, raw) == ""
+    w
+}
+
+priv fn family_test_account(mut w: World) -> str {
+    let info = family_test_text(account_reply(mut w, family_test_call("account.info")))
+    json_raw(info, "info")
+}
+
+priv fn family_test_members(mut w: World) -> Vec<str> {
+    let text = family_test_text(family_test_send(mut w, "family.members"))
+    let body = std.json.Value.parse(text) ?? std.json.Value.Null
+    let out: Vec<str> = []
+    let .Some(list) = body.get_view("members") else { return out }
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(item) { out.push(std.json.encode(item)) }
+    }
+    out
+}
+
+priv fn family_test_invites(mut w: World) -> str {
+    family_test_text(family_test_send(mut w, "family.invites"))
+}
+
+priv fn family_test_create(mut w: World) -> Reply {
+    family_reply(mut w, family_test_call("family.invite.create"))
+}
+
+priv fn family_test_remove(mut w: World, username: str) -> Reply {
+    let c = family_test_call("family.member.remove")
+    c.key = username.clone()
+    family_reply(mut w, c)
+}
+
+priv fn family_test_join(mut w: World, code: str) -> Reply {
+    let c = family_test_call("family.join")
+    c.key = code.clone()
+    family_reply(mut w, c)
+}
+
+priv fn family_test_lookup(mut w: World, code: str) -> Reply {
+    let c = family_test_call("family.invite.lookup")
+    c.key = code.clone()
+    family_reply(mut w, c)
+}
+
+test "the sample account is not in a family and cannot invite" {
+    let w = family_test_world()
+    let info = family_test_account(mut w)
+    assert json_raw(info, "can_create_sub_account") == "false"
+    assert json_raw(info, "is_sub_account") == "false"
+    assert json_text(info, "family_owner") == "robin"
+    let members = family_test_members(mut w)
+    assert members.len() == 1
+    assert json_text(members[0].clone(), "name") == "robin"
+    assert json_raw(members[0].clone(), "is_owner") == "true"
+    let used = json_raw(json_raw(info, "disk"), "used")
+    assert json_raw(members[0].clone(), "disk_used") == used
+    assert family_test_invites(mut w) == "{\"status\":\"OK\",\"invites\":[],\"limit\":3,\"remaining_limit\":3}"
+    let refused = family_test_create(mut w)
+    assert refused.status == 403 && family_test_error(refused) == "FAMILY_SUB_ACCOUNT_NOT_ALLOWED"
+}
+
+test "an owner creates invites that show in the list until the limit" {
+    let w = family_test_situation(r#"{"account":{"can_create_sub_account":true}}"#)
+    assert json_raw(family_test_account(mut w), "can_create_sub_account") == "true"
+    let members = family_test_members(mut w)
+    assert members.len() == 1
+    let owner = members[0].clone()
+    assert json_text(owner, "name") == "robin"
+    assert json_raw(owner, "is_owner") == "true"
+    assert json_text(owner, "avatar_url") == "http://putilator/avatars/robin.png"
+    assert json_text(owner, "created_at") == SITUATION_DATE
+
+    let made = family_test_create(mut w)
+    assert made.status == 200 && family_test_text(made) == "{\"status\":\"OK\",\"code\":\"putilator-code-1\"}"
+    let listed = family_test_invites(mut w)
+    assert listed.contains("\"invites\":[{\"code\":\"putilator-code-1\",\"created_at\":\"${time_text(FAMILY_TEST_NOON)}\",\"user_id\":null}]")
+    assert listed.contains("\"limit\":3,\"remaining_limit\":2")
+    let second = family_test_create(mut w)
+    assert second.status == 200 && json_text(family_test_text(second), "code") == "putilator-code-2"
+    assert family_test_invites(mut w).contains("\"remaining_limit\":1")
+    assert family_test_create(mut w).status == 200
+    assert family_test_invites(mut w).contains("\"remaining_limit\":0")
+    let refused = family_test_create(mut w)
+    assert refused.status == 403 && family_test_error(refused) == "FAMILY_UNUSED_INVITE_LIMIT_EXCEEDED"
+    let lookup = family_test_lookup(mut w, "putilator-code-1")
+    assert lookup.status == 200
+    assert family_test_text(lookup) == "{\"status\":\"OK\",\"invite\":{\"owner\":\"robin\",\"plan\":\"family\"}}"
+}
+
+test "a family invite code says whose it is and unknown codes are missing" {
+    let w = family_test_situation(r#"{"account":{"can_create_sub_account":true},"family":{"plan":"attic","invites":[{"code":"JOIN1"}]}}"#)
+    let r = family_test_lookup(mut w, "JOIN1")
+    assert r.status == 200
+    assert family_test_text(r) == "{\"status\":\"OK\",\"invite\":{\"owner\":\"robin\",\"plan\":\"attic\"}}"
+    let missing = family_test_lookup(mut w, "NOPE")
+    assert missing.status == 404 && family_test_error(missing) == "INVALID_FAMILY_INVITE_CODE"
+    let ops = operations()
+    let .Some(at) = resolve(ops, "GET", "/v2/registration/family/JOIN1") else { assert false; return }
+    assert ops[at].name == "family.invite.lookup"
+    assert ops[at].access == .Public
+    assert ops[at].evidence == .Documented
+}
+
+test "joining a code makes this account a member of that family" {
+    let raw = r#"{"family":{"owner":"kim","plan":"family","invites":[{"code":"JOIN1"}]}}"#
+    let w = family_test_situation(raw)
+    let before = family_test_account(mut w)
+    assert json_raw(before, "is_sub_account") == "false"
+    assert json_text(before, "family_owner") == "robin"
+    let joined = family_test_join(mut w, "JOIN1")
+    assert joined.status == 200 && family_test_text(joined) == "{\"status\":\"OK\"}"
+    let after = family_test_account(mut w)
+    assert json_raw(after, "is_sub_account") == "true"
+    assert json_raw(after, "can_create_sub_account") == "false"
+    assert json_text(after, "family_owner") == "kim"
+    let members = family_test_members(mut w)
+    assert members.len() == 2
+    let owner = members[0].clone()
+    assert json_text(owner, "name") == "kim" && json_raw(owner, "is_owner") == "true"
+    let member = members[1].clone()
+    assert json_text(member, "name") == "robin" && json_raw(member, "is_owner") == "false"
+    assert json_text(member, "created_at") == time_text(FAMILY_TEST_NOON)
+    assert json_raw(member, "id") == "2"
+    assert family_test_invites(mut w).contains("\"user_id\":2")
+
+    let again = family_test_join(mut w, "JOIN1")
+    assert again.status == 403 && family_test_error(again) == "FAMILY_INVITE_INVALID_CODE"
+    let bad = family_test_join(mut w, "NOPE")
+    assert bad.status == 403 && family_test_error(bad) == "FAMILY_INVITE_INVALID_CODE"
+}
+
+test "a full family refuses a join" {
+    let raw = r#"{
+        "family": {
+            "owner": "kim",
+            "invites": [{"code": "JOIN1"}],
+            "members": [
+                {"id": 1, "name": "kim", "is_owner": true},
+                {"id": 2, "name": "pat"},
+                {"id": 3, "name": "sam"},
+                {"id": 4, "name": "lee"},
+                {"id": 5, "name": "ana"},
+                {"id": 6, "name": "bo"}
+            ]
+        }
+    }"#
+    let w = family_test_situation(raw)
+    let refused = family_test_join(mut w, "JOIN1")
+    assert refused.status == 403 && family_test_error(refused) == "FAMILY_LIMIT_EXCEEDED"
+    assert w.family.members.len() == 6
+}
+
+test "a member leaves the family and the invitation works again" {
+    let raw = r#"{"family":{"owner":"kim","invites":[{"code":"JOIN1"}]}}"#
+    let w = family_test_situation(raw)
+    assert family_test_join(mut w, "JOIN1").status == 200
+    let left = family_test_remove(mut w, "robin")
+    assert left.status == 200 && family_test_text(left) == "{\"status\":\"OK\"}"
+    let info = family_test_account(mut w)
+    assert json_raw(info, "is_sub_account") == "false"
+    assert json_raw(info, "can_create_sub_account") == "false"
+    assert json_text(info, "family_owner") == "robin"
+    let own = family_test_members(mut w)
+    assert own.len() == 1
+    assert json_text(own[0].clone(), "name") == "robin" && json_raw(own[0].clone(), "is_owner") == "true"
+    assert family_test_invites(mut w) == "{\"status\":\"OK\",\"invites\":[],\"limit\":3,\"remaining_limit\":3}"
+    let lookup = family_test_lookup(mut w, "JOIN1")
+    assert lookup.status == 200
+    assert family_test_text(lookup) == "{\"status\":\"OK\",\"invite\":{\"owner\":\"kim\",\"plan\":\"family\"}}"
+    let joined = family_test_join(mut w, "JOIN1")
+    assert joined.status == 200 && family_test_text(joined) == "{\"status\":\"OK\"}"
+    let after = family_test_account(mut w)
+    assert json_raw(after, "is_sub_account") == "true"
+    assert json_text(after, "family_owner") == "kim"
+    let members = family_test_members(mut w)
+    assert members.len() == 2
+    assert json_text(members[0].clone(), "name") == "kim"
+    assert json_text(members[1].clone(), "name") == "robin"
+    let invites = family_test_invites(mut w)
+    assert invites.contains("\"code\":\"JOIN1\"") && !invites.contains("\"user_id\":null")
+    assert family_test_join(mut w, "JOIN1").status == 403
+}
+
+test "an owner removes a member and its invite becomes unused again" {
+    let raw = r#"{
+        "account": {"can_create_sub_account": true},
+        "family": {
+            "members": [
+                {"id": 1, "name": "robin", "is_owner": true},
+                {"id": 2, "name": "kim"}
+            ],
+            "invites": [{"code": "USED", "user_id": 2}]
+        }
+    }"#
+    let w = family_test_situation(raw)
+    assert family_test_members(mut w).len() == 2
+    let removed = family_test_remove(mut w, "kim")
+    assert removed.status == 200 && family_test_text(removed) == "{\"status\":\"OK\"}"
+    let members = family_test_members(mut w)
+    assert members.len() == 1
+    assert json_text(members[0].clone(), "name") == "robin"
+    let invites = family_test_invites(mut w)
+    assert invites.contains("{\"code\":\"USED\",\"created_at\":\"${SITUATION_DATE}\",\"user_id\":null}")
+    assert family_test_remove(mut w, "robin").status == 404
+    assert family_test_remove(mut w, "nobody").status == 404
+}
+
+test "joining needs a free account without a plan and an unused code" {
+    let member = family_test_situation(
+        r#"{"account":{"is_sub_account":true,"family_owner":"kim"},"family":{"owner":"kim","invites":[{"code":"OPEN"}]}}"#,
+    )
+    let refused = family_test_join(mut member, "OPEN")
+    assert refused.status == 403 && family_test_error(refused) == "FAMILY_INVITE_ANOTHER_FAMILY"
+
+    let owner = family_test_situation(
+        r#"{"account":{"can_create_sub_account":true},"family":{"owner":"robin","invites":[{"code":"OPEN"}]}}"#,
+    )
+    let other = family_test_join(mut owner, "OPEN")
+    assert other.status == 403 && family_test_error(other) == "FAMILY_INVITE_ANOTHER_FAMILY"
+
+    let own_family = family_test_situation(
+        r#"{"family":{"owner":"robin","invites":[{"code":"OPEN"}]}}"#,
+    )
+    let self_join = family_test_join(mut own_family, "OPEN")
+    assert self_join.status == 403 && family_test_error(self_join) == "FAMILY_INVITE_ANOTHER_FAMILY"
+
+    let paid = family_test_situation(
+        r#"{"account":{"plan":{"type":"subscription"}},"family":{"owner":"kim","invites":[{"code":"OPEN"}]}}"#,
+    )
+    let active = family_test_join(mut paid, "OPEN")
+    assert active.status == 403 && family_test_error(active) == "FAMILY_INVITE_ACTIVE_USER"
+
+    let expired = family_test_situation(
+        r#"{
+            "account":{"status":"inactive","days_until_files_are_deleted":9,"plan":{"type":"onetime"},"expiration_date":"2026-01-01"},
+            "payments":[{"id":3,"amount":"10.00"}],
+            "family":{"owner":"kim","invites":[{"code":"OPEN"}]}
+        }"#,
+    )
+    let joined = family_test_join(mut expired, "OPEN")
+    assert joined.status == 200 && family_test_text(joined) == "{\"status\":\"OK\"}"
+    assert expired.account.status == "active" && expired.account.days_until_files_are_deleted.is_none()
+    assert expired.billing.plan is .None
+    assert expired.billing.payments.len() == 1 && expired.billing.payments[0].id == 3
+    let info = family_test_text(account_reply(mut expired, family_test_call("account.plan")))
+    assert json_raw(info, "expiration_date") == "null" && json_raw(info, "plan") == "null"
+
+    let used = family_test_situation(
+        r#"{"family":{"owner":"kim","members":[{"id":1,"name":"kim","is_owner":true},{"id":2,"name":"pat"}],"invites":[{"code":"USED","user_id":2}]}}"#,
+    )
+    let again = family_test_join(mut used, "USED")
+    assert again.status == 403 && family_test_error(again) == "FAMILY_INVITE_INVALID_CODE"
+}
+
+test "somebody in no family gets only its own member and no invites" {
+    let w = family_test_situation(
+        r#"{"family":{"owner":"kim","plan":"family","invites":[{"code":"JOIN1","user_id":null}]}}"#,
+    )
+    let own_members = family_test_send(mut w, "family.members")
+    assert own_members.status == 200
+    let own = family_test_members(mut w)
+    assert own.len() == 1
+    assert json_text(own[0].clone(), "name") == "robin" && json_raw(own[0].clone(), "is_owner") == "true"
+    let own_invites = family_test_send(mut w, "family.invites")
+    assert own_invites.status == 200
+    assert family_test_text(own_invites) == "{\"status\":\"OK\",\"invites\":[],\"limit\":3,\"remaining_limit\":3}"
+    assert family_test_join(mut w, "JOIN1").status == 200
+    let members = family_test_members(mut w)
+    assert members.len() == 2
+    assert json_text(members[0].clone(), "name") == "kim"
+    assert family_test_invites(mut w).contains("\"code\":\"JOIN1\"")
+}
+
+test "a member cannot remove somebody else" {
+    let w = family_test_situation(
+        r#"{"account":{"is_sub_account":true,"family_owner":"kim"},"family":{"owner":"kim","members":[{"id":1,"name":"kim","is_owner":true},{"id":2,"name":"robin"},{"id":3,"name":"pat"}]}}"#,
+    )
+    let refused = family_test_remove(mut w, "pat")
+    assert refused.status == 404
+    let members = family_test_members(mut w)
+    assert members.len() == 3
+    assert json_text(members[2].clone(), "name") == "pat"
+}
+
+test "an invite shows its user_id from the situation" {
+    let w = family_test_situation(
+        r#"{"account":{"is_sub_account":true,"family_owner":"kim"},"family":{"owner":"kim","members":[{"id":1,"name":"kim","is_owner":true},{"id":2,"name":"pat"}],"invites":[{"code":"USED","user_id":2}]}}"#,
+    )
+    assert family_test_invites(mut w).contains("{\"code\":\"USED\",\"created_at\":\"${SITUATION_DATE}\",\"user_id\":2}")
+}
+
+test "new invite codes skip the codes that the situation already has" {
+    let w = family_test_situation(
+        r#"{"account":{"can_create_sub_account":true},"family":{"owner":"robin","invites":[{"code":"putilator-code-1"}]}}"#,
+    )
+    let made = family_test_create(mut w)
+    assert made.status == 200 && family_test_text(made) == "{\"status\":\"OK\",\"code\":\"putilator-code-2\"}"
+}
+
+test "a family member with its own ID after a made-up one keeps both" {
+    let w = family_test_situation(
+        r#"{"account":{"can_create_sub_account":true},"family":{"owner":"robin","members":[{"name":"pat"},{"id":1,"name":"robin","is_owner":true}]}}"#,
+    )
+    let members = family_test_members(mut w)
+    assert members.len() == 2
+    assert json_text(members[0].clone(), "name") == "pat"
+    assert json_raw(members[0].clone(), "id") == "2"
+    assert json_text(members[1].clone(), "name") == "robin"
+    assert json_raw(members[1].clone(), "id") == "1"
+}
+
+test "the family area answers through dispatch" {
+    let w = family_test_world()
+    let token = w.token.clone()
+    let r = family_test_dispatch(mut w, "GET", "/v2/family/members", token)
+    assert r.status == 200 && family_test_text(r).contains("\"name\":\"robin\"")
+}
+
+test "a situation opens the member screen and bad family fields are refused" {
+    let w = family_test_situation(r#"{"account":{"is_sub_account":true,"family_owner":"kim"}}"#)
+    let info = family_test_account(mut w)
+    assert json_raw(info, "is_sub_account") == "true"
+    assert json_text(info, "family_owner") == "kim"
+    let members = family_test_members(mut w)
+    assert members.len() == 2
+    assert json_text(members[0].clone(), "name") == "kim"
+    assert json_text(members[1].clone(), "name") == "robin"
+
+    let cases: Vec<(str, str)> = [
+        (r#"{"account":{"is_sub_account":true}}"#, "missing field `family_owner`"),
+        (r#"{"account":{"is_sub_account":true,"family_owner":"robin"}}"#, "`is_sub_account` needs a family owner other than robin"),
+        (r#"{"account":{"is_sub_account":true,"family_owner":"kim"},"family":{"owner":"robin"}}"#, "`is_sub_account` needs a family owner other than robin"),
+        (r#"{"account":{"family_owner":"kim"}}"#, "`family_owner` needs `is_sub_account`"),
+        (r#"{"account":{"is_sub_account":true,"family_owner":""}}"#, "the family owner is empty"),
+        (r#"{"account":{"is_sub_account":true,"family_owner":"kim"},"family":{"owner":""}}"#, "the family owner is empty"),
+        (r#"{"family":{"members":[{"name":"pat"},{"name":"pat"}]}}"#, "two family members have the name pat"),
+        (r#"{"account":{"can_create_sub_account":true},"family":{"owner":"kim"}}"#, "`can_create_sub_account` needs the family owner to be robin, not kim"),
+        (r#"{"account":{"can_create_sub_account":true},"family":{"owner":"kim","members":[{"id":1,"name":"kim","is_owner":true}]}}"#, "not kim"),
+        (r#"{"family":{"owner":5}}"#, "owner is a text"),
+        (r#"{"family":{"plan":5}}"#, "plan is a text"),
+        (r#"{"family":{"members":[{}]}}"#, "missing field `name`"),
+        (r#"{"family":{"members":[{"name":""}]}}"#, "name is empty"),
+        (r#"{"family":{"members":[{"id":0,"name":"a"}]}}"#, "a whole number from 1"),
+        (r#"{"family":{"members":[{"id":4503599627370497,"name":"a"}]}}"#, "is at most"),
+        (r#"{"family":{"members":[{"id":1,"name":"a"},{"id":1,"name":"b"}]}}"#, "two family members have the ID 1"),
+        (r#"{"family":{"members":[{"name":"a","created_at":"today"}]}}"#, "has a wrong date"),
+        (r#"{"family":{"members":[{"name":"a","is_owner":"yes"}]}}"#, "is_owner is true or false"),
+        (r#"{"family":{"members":[{"name":"a","extra":1}]}}"#, "unknown field `extra`"),
+        (r#"{"family":{"invites":[{}]}}"#, "missing field `code`"),
+        (r#"{"family":{"invites":[{"code":""}]}}"#, "code is empty"),
+        (r#"{"family":{"invites":[{"code":"A"},{"code":"A"}]}}"#, "two family invites have the code A"),
+        (r#"{"family":{"invites":[{"code":"A","user_id":0}]}}"#, "a whole number from 1"),
+        (r#"{"family":{"invites":[{"code":"A","user_id":4503599627370497}]}}"#, "is at most"),
+        (r#"{"family":{"invites":[{"code":"A","created_at":"today"}]}}"#, "has a wrong date"),
+        (r#"{"family":{"owner":"kim","extra":1}}"#, "unknown field `extra`"),
+    ]
+    for one in cases {
+        let bad = family_test_world()
+        let error = apply_situation(mut bad, one.0)
+        assert !error.is_empty() && error.contains(one.1)
+    }
+}
+
+test "a new username changes the family owner and the matching member" {
+    let owner = family_test_situation(
+        r#"{"account":{"can_create_sub_account":true},"family":{"owner":"robin","plan":"family","members":[{"id":1,"name":"robin","is_owner":true},{"id":2,"name":"pat"}],"invites":[{"code":"KEEP"}]}}"#,
+    )
+    let c = family_test_call("account.settings.save")
+    c.form.insert("username", "alice")
+    assert account_reply(mut owner, c).status == 200
+    assert owner.account.username == "alice" && owner.family.owner == "alice"
+    let members = family_test_members(mut owner)
+    assert members.len() == 2
+    assert json_text(members[0].clone(), "name") == "alice"
+    assert json_text(members[1].clone(), "name") == "pat"
+    assert json_text(family_test_account(mut owner), "family_owner") == "alice"
+    let lookup = family_test_lookup(mut owner, "KEEP")
+    assert json_raw(family_test_text(lookup), "invite") == "{\"owner\":\"alice\",\"plan\":\"family\"}"
+
+    let member = family_test_situation(
+        r#"{"account":{"is_sub_account":true,"family_owner":"kim"},"family":{"owner":"kim","plan":"family","members":[{"id":1,"name":"kim","is_owner":true},{"id":2,"name":"robin"}]}}"#,
+    )
+    let rename = family_test_call("account.settings.save")
+    rename.form.insert("username", "alice")
+    assert account_reply(mut member, rename).status == 200
+    assert member.account.username == "alice" && member.family.owner == "kim"
+    let member_list = family_test_members(mut member)
+    assert json_text(member_list[0].clone(), "name") == "kim"
+    assert json_text(member_list[1].clone(), "name") == "alice"
+    assert json_text(family_test_account(mut member), "family_owner") == "kim"
+}
+
+test "a name of somebody in the family is taken" {
+    for (raw, name) in [
+        (r#"{"account":{"can_create_sub_account":true},"family":{"members":[{"name":"robin","is_owner":true},{"name":"patty"}]}}"#, "patty"),
+        (r#"{"account":{"is_sub_account":true,"family_owner":"zoe"}}"#, "zoe"),
+    ] {
+        let w = family_test_situation(raw)
+        let c = family_test_call("account.settings.save")
+        c.method = "POST"
+        c.form.insert("username", name.clone())
+        let refused = account_reply(mut w, c)
+        assert refused.status == 400 && family_test_error(refused) == "USERNAME_EXISTS"
+        assert w.account.username == "robin"
+    }
+}
+
+test "family names need no friend" {
+    let raw = r#"{
+        "account":{"is_sub_account":true,"family_owner":"zoe"},
+        "friends":[{"name":"kim"}],
+        "family":{
+            "owner":"zoe",
+            "plan":"family",
+            "members":[{"id":1,"name":"zoe","is_owner":true},{"id":2,"name":"robin"},{"id":3,"name":"yuri"}],
+            "invites":[{"code":"JOIN1"}]
+        }
+    }"#
+    let w = family_test_situation(raw)
+    assert w.sharing.friends.len() == 1 && w.sharing.friends[0] == "kim"
+    assert !w.sharing.friends.contains("zoe") && !w.sharing.friends.contains("yuri")
+    assert json_text(family_test_account(mut w), "family_owner") == "zoe"
+    let members = family_test_members(mut w)
+    assert members.len() == 3
+    assert json_text(members[0].clone(), "name") == "zoe"
+    assert json_text(members[0].clone(), "avatar_url") == "http://putilator/avatars/zoe.png"
+    assert json_text(members[2].clone(), "name") == "yuri"
+    let lookup = family_test_lookup(mut w, "JOIN1")
+    assert lookup.status == 200
+    assert json_raw(family_test_text(lookup), "invite") == "{\"owner\":\"zoe\",\"plan\":\"family\"}"
+}
+
+test "clearing data keeps family and billing and deleting the account clears both and refuses tokens" {
+    let raw = r#"{
+        "account":{"can_create_sub_account":true,"plan":{"type":"subscription"}},
+        "payments":[{"id":3,"amount":"15.00"}],
+        "family":{"owner":"robin","invites":[{"code":"KEEP"}]}
+    }"#
+    let w = family_test_situation(raw)
+    let cleared = family_test_call("account.clear")
+    cleared.form.insert("friends", "1")
+    cleared.form.insert("files", "1")
+    assert account_reply(mut w, cleared).status == 200
+    assert w.family.owner == "robin" && w.family.invites.len() == 1
+    assert w.billing.plan is .Some(_) && w.billing.payments.len() == 1
+    assert json_raw(family_test_account(mut w), "can_create_sub_account") == "true"
+    let plan = family_test_text(account_reply(mut w, family_test_call("account.plan")))
+    assert json_text(json_raw(plan, "plan"), "code") == "shelf-monthly"
+
+    let destroy = family_test_call("account.destroy")
+    destroy.form.insert("current_password", "putilator-password")
+    assert apps_reply(mut w, destroy).status == 200
+    assert w.family.owner.is_empty() && w.family.invites.is_empty()
+    assert w.billing.plan is .None && w.billing.payments.is_empty()
+    let token = w.token.clone()
+    let info_refused = family_test_dispatch(mut w, "GET", "/v2/account/info", token.clone())
+    assert info_refused.status == 401 && family_test_error(info_refused) == "Unauthorized"
+    let plan_refused = family_test_dispatch(mut w, "GET", "/v2/payment/info", token.clone())
+    assert plan_refused.status == 401 && family_test_error(plan_refused) == "Unauthorized"
+    let history_refused = family_test_dispatch(mut w, "GET", "/v2/payment/history", token.clone())
+    assert history_refused.status == 401 && family_test_error(history_refused) == "Unauthorized"
+    let change_refused = family_test_dispatch(mut w, "GET", "/v2/payment/change_plan/shelf_monthly", token.clone())
+    assert change_refused.status == 401 && family_test_error(change_refused) == "Unauthorized"
+    let members_refused = family_test_dispatch(mut w, "GET", "/v2/family/members", token.clone())
+    assert members_refused.status == 401 && family_test_error(members_refused) == "Unauthorized"
+    let invites_refused = family_test_dispatch(mut w, "GET", "/v2/family/invites", token.clone())
+    assert invites_refused.status == 401 && family_test_error(invites_refused) == "Unauthorized"
+    let create_refused = family_test_dispatch(mut w, "POST", "/v2/family/sub_account", token.clone())
+    assert create_refused.status == 401 && family_test_error(create_refused) == "Unauthorized"
+    let join_refused = family_test_dispatch(mut w, "POST", "/v2/family/join/KEEP", token.clone())
+    assert join_refused.status == 401 && family_test_error(join_refused) == "Unauthorized"
+    let remove_refused = family_test_dispatch(mut w, "DELETE", "/v2/family/sub_account/robin", token.clone())
+    assert remove_refused.status == 401 && family_test_error(remove_refused) == "Unauthorized"
+    let gone = family_test_dispatch(mut w, "GET", "/v2/registration/family/KEEP", "")
+    assert gone.status == 404 && family_test_error(gone) == "INVALID_FAMILY_INVITE_CODE"
+}
+
+test "family requests stay in their paths and the sign-up stays unknown" {
+    let ops = operations()
+    assert resolve(ops, "GET", "/v2/family/members") is .Some(_)
+    assert resolve(ops, "GET", "/v2/family/invites") is .Some(_)
+    assert resolve(ops, "POST", "/v2/family/sub_account") is .Some(_)
+    assert resolve(ops, "DELETE", "/v2/family/sub_account/robin") is .Some(_)
+    assert resolve(ops, "POST", "/v2/family/join/JOIN1") is .Some(_)
+    assert resolve(ops, "GET", "/v2/registration/family/JOIN1") is .Some(_)
+    assert resolve(ops, "POST", "/v2/registration/register") is .None
+    assert resolve(ops, "POST", "/v2/registration/family/JOIN1") is .None
+    assert resolve(ops, "GET", "/v2/family/sub_account") is .None
+}
+
+test "a reset restores the family of its situation" {
+    provide { std.sys.Random.Fixed } {
+        let w = family_test_world()
+        let options = r#"{"situation":{"account":{"can_create_sub_account":true},"family":{"invites":[{"code":"KEEP"}]}}}"#
+        assert setup_world(mut w, options, 1) == ""
+        assert w.account.can_create_sub_account
+        assert w.family.invites.len() == 1 && w.family.invites[0].code == "KEEP"
+        w.account.can_create_sub_account = false
+        w.family.invites.clear()
+        assert control(mut w, "POST", "reset", "", FAMILY_TEST_NOON).status == 200
+        assert w.account.can_create_sub_account
+        assert w.family.invites.len() == 1 && w.family.invites[0].code == "KEEP"
+    }
+}

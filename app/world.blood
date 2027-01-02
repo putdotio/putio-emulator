@@ -41,6 +41,8 @@ pub struct World {
     pub rss: Rss = Rss {},
     pub apps: Apps = Apps {},
     pub downloads: Downloads = Downloads {},
+    pub billing: Billing = Billing {},
+    pub family: Family = Family {},
     pub conversions: Conversions = Conversions {},
     pub updates: Updates = Updates {},
     pub uploads: Uploads = Uploads.new(0),

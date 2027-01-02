@@ -16,6 +16,12 @@ priv struct Situation {
     status: str = "active"
     days_until_files_are_deleted: Option<u64> = .None
     friend_invite_eligible: bool = false
+    billing: Billing = Billing {}
+    can_create_sub_account: bool = false
+    is_sub_account: bool = false
+    family_owner: Option<str> = .None
+    has_family: bool = false
+    family: SituationFamily = SituationFamily {}
     has_files: bool = false
     /// Each folder comes before the files in it.
     files: Vec<SituationFile> = []
@@ -49,6 +55,16 @@ priv struct SituationFile {
     text: Option<str> = .None
     /// JSON with `code`, `name` and `default`.
     language: Option<str> = .None
+}
+
+/// A family that a situation describes.
+priv struct SituationFamily {
+    owner: Option<str> = .None
+    plan: str = "family"
+    has_members: bool = false
+    members: Vec<FamilyMember> = []
+    has_invites: bool = false
+    invites: Vec<FamilyInvite> = []
 }
 
 /// An RSS feed that a situation describes.
@@ -139,6 +155,17 @@ priv fn situation_read(json: str) -> Situation fails { std.json.Bad, SituationRe
                     situation_read_friends(member.value, mut situation.friends)?
                 }
             }
+            "payments" => {
+                if !situation_is_null(member.value)? {
+                    situation_read_payments(member.value, mut situation.billing.payments)?
+                }
+            }
+            "family" => {
+                if !situation_is_null(member.value)? {
+                    situation.has_family = true
+                    situation_read_family(member.value, mut situation.family)?
+                }
+            }
             "lost_files" => {
                 let items = member.value
                 while items.next_elem()? is .Some(item) {
@@ -184,6 +211,40 @@ priv fn situation_read_account(
             "is_eligible_for_friend_invitation" => {
                 situation.friend_invite_eligible = situation_flag(member.value, name)?
             }
+            "plan" => {
+                if situation_is_null(member.value)? {
+                    situation.billing.plan = .None
+                } else {
+                    situation.billing.plan = .Some(situation_read_plan(member.value)?)
+                }
+            }
+            "expiration_date" => {
+                situation.billing.expiration_date = situation_opt_date(member.value, name)?
+            }
+            "extend_30" => {
+                situation.billing.extend_30 = situation_read_optional_text(member.value, name)?
+            }
+            "extend_365" => {
+                situation.billing.extend_365 = situation_read_optional_text(member.value, name)?
+            }
+            "has_pending_payment" => {
+                situation.billing.has_pending_payment = situation_flag(member.value, name)?
+            }
+            "last_payment" => {
+                situation.billing.last_payment = if situation_is_null(member.value)? {
+                    .None
+                } else {
+                    .Some(situation_read_last_payment(member.value)?)
+                }
+            }
+            "pending_bitpay" => {
+                situation.billing.pending_bitpay = situation_read_optional_text(member.value, name)?
+            }
+            "can_create_sub_account" => {
+                situation.can_create_sub_account = situation_flag(member.value, name)?
+            }
+            "is_sub_account" => { situation.is_sub_account = situation_flag(member.value, name)? }
+            "family_owner" => { situation.family_owner = situation_read_optional_text(member.value, name)? }
             _ => { fail situation_unknown_field(name) }
         }
         seen.push(move name)
@@ -382,6 +443,490 @@ priv fn situation_read_feed_item(
     items.push(move item)
 }
 
+priv fn situation_read_optional_text(
+    c: std.json.Cursor,
+    name: str,
+) -> Option<str> fails { std.json.Bad, SituationRefused } {
+    if situation_is_null(c)? { return .None }
+    .Some(situation_text(c, name)?)
+}
+
+priv fn situation_opt_date(
+    c: std.json.Cursor,
+    name: str,
+) -> Option<str> fails { std.json.Bad, SituationRefused } {
+    let .Some(text) = situation_read_optional_text(c, name)? else { return .None }
+    let .Some(date) = situation_civil(text) else {
+        fail SituationRefused { message: "$name has a wrong date: $text" }
+    }
+    .Some(move date)
+}
+
+priv fn situation_read_plan(c: std.json.Cursor) -> BillingPlan fails { std.json.Bad, SituationRefused } {
+    let code: Option<str> = .None
+    let group: Option<str> = .None
+    let period: Option<u64> = .None
+    let storage: Option<u64> = .None
+    let kind: Option<str> = .None
+    let subscription: Option<BillingSubscription> = .None
+    let has_subscription = false
+    let seen: Vec<str> = []
+    let members = c
+    while members.next_field()? is .Some(member) {
+        let name = member.key_str()?
+        situation_once(seen, name)?
+        match name {
+            "code" => { code = .Some(situation_text(member.value, name)?) }
+            "group_code" => { group = .Some(situation_text(member.value, name)?) }
+            "period_days" => {
+                if !situation_is_null(member.value)? {
+                    let days = situation_number(member.value, name, 3650)?
+                    if days == 0 { fail SituationRefused { message: "$name is at least 1" } }
+                    period = .Some(days)
+                }
+            }
+            "storage_space" => {
+                if !situation_is_null(member.value)? {
+                    storage = .Some(situation_number(member.value, name, 1_000_000)?)
+                }
+            }
+            "type" => {
+                if !situation_is_null(member.value)? {
+                    let value = situation_text(member.value, name)?
+                    if value != "onetime" && value != "subscription" {
+                        fail SituationRefused {
+                            message: "unknown plan type `$value`, expected onetime or subscription",
+                        }
+                    }
+                    kind = .Some(value)
+                }
+            }
+            "subscription" => {
+                has_subscription = true
+                subscription = if situation_is_null(member.value)? {
+                    .None
+                } else {
+                    .Some(situation_read_subscription(member.value)?)
+                }
+            }
+            _ => { fail situation_unknown_field(name) }
+        }
+        seen.push(move name)
+    }
+    let group_code = group ?? "shelf"
+    let plan_type = kind ?? "subscription"
+    let days = period ?? 30
+    let plan_code = match code {
+        .Some(value) => value,
+        .None => {
+            if plan_type == "onetime" {
+                "${group_code}-once"
+            } else if days == 365 {
+                "${group_code}-yearly"
+            } else {
+                "${group_code}-monthly"
+            }
+        },
+    }
+    let sub: Option<BillingSubscription> = if has_subscription {
+        subscription
+    } else if plan_type == "subscription" {
+        .Some(BillingSubscription {})
+    } else {
+        .None
+    }
+    BillingPlan {
+        code: plan_code,
+        group_code,
+        period_days: days,
+        storage_space: storage ?? 70,
+        subscription: sub,
+        kind: plan_type,
+    }
+}
+
+priv fn situation_read_subscription(
+    c: std.json.Cursor,
+) -> BillingSubscription fails { std.json.Bad, SituationRefused } {
+    let sub = BillingSubscription {}
+    let seen: Vec<str> = []
+    let members = c
+    while members.next_field()? is .Some(member) {
+        let name = member.key_str()?
+        situation_once(seen, name)?
+        match name {
+            "id" => {
+                if !situation_is_null(member.value)? {
+                    let id = situation_number(member.value, name, SITUATION_LAST_ID)?
+                    if id == 0 { fail SituationRefused { message: "$name is a whole number from 1" } }
+                    sub.id = id
+                }
+            }
+            "need_payment_information_update" => {
+                sub.need_payment_information_update = situation_flag(member.value, name)?
+            }
+            "next_billing_date" => { sub.next_billing_date = situation_opt_date(member.value, name)? }
+            "next_retry_date" => { sub.next_retry_date = situation_opt_date(member.value, name)? }
+            "status" => {
+                if situation_is_null(member.value)? {
+                    sub.status = .None
+                } else {
+                    let value = situation_text(member.value, name)?
+                    let known: Vec<str> = ["ACTIVE", "CANCELED", "PAST_DUE", "TRIALING"]
+                    if !known.contains(value) {
+                        fail SituationRefused {
+                            message: "unknown subscription status `$value`",
+                        }
+                    }
+                    sub.status = .Some(value)
+                }
+            }
+            "update_url" => { sub.update_url = situation_read_optional_text(member.value, name)? }
+            _ => { fail situation_unknown_field(name) }
+        }
+        seen.push(move name)
+    }
+    sub
+}
+
+priv fn situation_read_last_payment(
+    c: std.json.Cursor,
+) -> BillingLastPayment fails { std.json.Bad, SituationRefused } {
+    let payment = BillingLastPayment {}
+    let seen: Vec<str> = []
+    let members = c
+    while members.next_field()? is .Some(member) {
+        let name = member.key_str()?
+        situation_once(seen, name)?
+        match name {
+            "method" => { payment.method = situation_text(member.value, name)? }
+            "provider" => { payment.provider = situation_text(member.value, name)? }
+            _ => { fail situation_unknown_field(name) }
+        }
+        seen.push(move name)
+    }
+    payment
+}
+
+priv fn situation_read_payments(
+    c: std.json.Cursor,
+    mut payments: Vec<BillingPayment>,
+) fails { std.json.Bad, SituationRefused } {
+    let taken: Set<u64> = Set.new()
+    let items_out: Vec<BillingPayment> = []
+    let items = c
+    while items.next_elem()? is .Some(item) {
+        let payment = situation_read_payment(item)?
+        if payment.id != 0 && !taken.insert(payment.id) {
+            fail SituationRefused { message: "two payments have the ID ${payment.id}" }
+        }
+        items_out.push(payment)
+    }
+    let next: u64 = 1
+    for payment in move items_out {
+        if payment.id == 0 {
+            while taken.contains(next) { next += 1 }
+            payment.id = next
+            let _ = taken.insert(next)
+            next += 1
+        }
+        payments.push(move payment)
+    }
+}
+
+priv fn situation_read_payment(
+    c: std.json.Cursor,
+) -> BillingPayment fails { std.json.Bad, SituationRefused } {
+    let payment = BillingPayment {}
+    let amount_seen = false
+    let date: Option<str> = .None
+    let plan_name: Option<str> = .None
+    let plan_period: Option<u64> = .Some(30)
+    let plan_price: Option<str> = .None
+    let plan_price_given = false
+    let plan_type: Option<str> = .None
+    let plan_type_given = false
+    let seen: Vec<str> = []
+    let members = c
+    while members.next_field()? is .Some(member) {
+        let name = member.key_str()?
+        situation_once(seen, name)?
+        match name {
+            "id" => {
+                if !situation_is_null(member.value)? {
+                    let id = situation_number(member.value, name, SITUATION_LAST_ID)?
+                    if id == 0 { fail SituationRefused { message: "$name is a whole number from 1" } }
+                    payment.id = id
+                }
+            }
+            "amount" => { payment.amount = situation_text(member.value, name)?; amount_seen = true }
+            "amount_actual" => {
+                payment.amount_actual = situation_read_optional_text(member.value, name)?
+            }
+            "amount_currency" => { payment.amount_currency = situation_text(member.value, name)? }
+            "actual_currency_code" => {
+                payment.actual_currency_code = situation_read_optional_text(member.value, name)?
+            }
+            "coupon_code" => { payment.coupon_code = situation_read_optional_text(member.value, name)? }
+            "date" => { date = situation_opt_date(member.value, name)? }
+            "invoice" => { payment.invoice = situation_read_optional_text(member.value, name)? }
+            "plan" => {
+                if !situation_is_null(member.value)? {
+                    let plan_seen: Vec<str> = []
+                    let plan_members = member.value
+                    while plan_members.next_field()? is .Some(field) {
+                        let field_name = field.key_str()?
+                        situation_once(plan_seen, field_name)?
+                        match field_name {
+                            "name" => { plan_name = .Some(situation_text(field.value, field_name)?) }
+                            "period_days" => {
+                                if situation_is_null(field.value)? {
+                                    plan_period = .None
+                                } else {
+                                    plan_period = .Some(situation_number(field.value, field_name, 3650)?)
+                                }
+                            }
+                            "price" => {
+                                plan_price_given = true
+                                plan_price = situation_read_optional_text(field.value, field_name)?
+                            }
+                            "type" => {
+                                plan_type_given = true
+                                if situation_is_null(field.value)? {
+                                    plan_type = .None
+                                } else {
+                                    let value = situation_text(field.value, field_name)?
+                                    if value != "onetime" && value != "subscription" {
+                                        fail SituationRefused {
+                                            message: "unknown plan type `$value`, expected onetime or subscription",
+                                        }
+                                    }
+                                    plan_type = .Some(value)
+                                }
+                            }
+                            _ => { fail situation_unknown_field(field_name) }
+                        }
+                        plan_seen.push(move field_name)
+                    }
+                }
+            }
+            "refunded" => { payment.refunded = situation_flag(member.value, name)? }
+            "refunds" => {
+                if !situation_is_null(member.value)? {
+                    situation_read_refunds(member.value, mut payment.refunds)?
+                }
+            }
+            "return_status" => { payment.return_status = situation_text(member.value, name)? }
+            "type" => { payment.kind = situation_text(member.value, name)? }
+            _ => { fail situation_unknown_field(name) }
+        }
+        seen.push(move name)
+    }
+    if !amount_seen { fail SituationRefused { message: "missing field `amount`" } }
+    payment.date = date ?? SITUATION_DATE.clone()
+    payment.plan_name = plan_name ?? "Shelf"
+    payment.plan_period_days = plan_period
+    if !plan_price_given { plan_price = .Some(payment.amount.clone()) }
+    payment.plan_price = plan_price
+    if !plan_type_given {
+        plan_type = if payment.kind == "onetime" || payment.kind == "subscription" {
+            .Some(payment.kind.clone())
+        } else {
+            .None
+        }
+    }
+    payment.plan_type = plan_type
+    payment
+}
+
+priv fn situation_read_refunds(
+    c: std.json.Cursor,
+    mut refunds: Vec<BillingRefund>,
+) fails { std.json.Bad, SituationRefused } {
+    let items = c
+    while items.next_elem()? is .Some(item) {
+        let refund = BillingRefund {}
+        let seen: Vec<str> = []
+        let members = item
+        let has_amount = false
+        while members.next_field()? is .Some(member) {
+            let name = member.key_str()?
+            situation_once(seen, name)?
+            match name {
+                "amount_actual" => {
+                    refund.amount_actual = situation_text(member.value, name)?
+                    has_amount = true
+                }
+                _ => { fail situation_unknown_field(name) }
+            }
+            seen.push(move name)
+        }
+        if !has_amount { fail SituationRefused { message: "missing field `amount_actual`" } }
+        refunds.push(refund)
+    }
+}
+
+priv fn situation_read_family(
+    c: std.json.Cursor,
+    mut family: SituationFamily,
+) fails { std.json.Bad, SituationRefused } {
+    let seen: Vec<str> = []
+    let members = c
+    while members.next_field()? is .Some(member) {
+        let name = member.key_str()?
+        situation_once(seen, name)?
+        match name {
+            "owner" => { family.owner = situation_read_optional_text(member.value, name)? }
+            "plan" => {
+                if !situation_is_null(member.value)? {
+                    family.plan = situation_text(member.value, name)?
+                }
+            }
+            "members" => {
+                if !situation_is_null(member.value)? {
+                    family.has_members = true
+                    situation_read_family_members(member.value, mut family.members)?
+                }
+            }
+            "invites" => {
+                if !situation_is_null(member.value)? {
+                    family.has_invites = true
+                    situation_read_family_invites(member.value, mut family.invites)?
+                }
+            }
+            _ => { fail situation_unknown_field(name) }
+        }
+        seen.push(move name)
+    }
+}
+
+priv fn situation_read_family_members(
+    c: std.json.Cursor,
+    mut members_out: Vec<FamilyMember>,
+) fails { std.json.Bad, SituationRefused } {
+    let taken: Set<u64> = Set.new()
+    let names: Set<str> = Set.new()
+    let items_out: Vec<FamilyMember> = []
+    let items = c
+    while items.next_elem()? is .Some(item) {
+        let member = situation_read_family_member(item)?
+        if member.id != 0 && !taken.insert(member.id) {
+            fail SituationRefused { message: "two family members have the ID ${member.id}" }
+        }
+        if !names.insert(member.name.clone()) {
+            fail SituationRefused { message: "two family members have the name ${member.name}" }
+        }
+        items_out.push(member)
+    }
+    let next: u64 = 1
+    for member in move items_out {
+        if member.id == 0 {
+            while taken.contains(next) { next += 1 }
+            member.id = next
+            let _ = taken.insert(next)
+            next += 1
+        }
+        members_out.push(move member)
+    }
+}
+
+priv fn situation_read_family_member(
+    c: std.json.Cursor,
+) -> FamilyMember fails { std.json.Bad, SituationRefused } {
+    let member = FamilyMember {}
+    let seen: Vec<str> = []
+    let has_name = false
+    let created: Option<str> = .None
+    let members = c
+    while members.next_field()? is .Some(field) {
+        let name = field.key_str()?
+        situation_once(seen, name)?
+        match name {
+            "id" => {
+                if !situation_is_null(field.value)? {
+                    let id = situation_number(field.value, name, SITUATION_LAST_ID)?
+                    if id == 0 { fail SituationRefused { message: "$name is a whole number from 1" } }
+                    member.id = id
+                }
+            }
+            "name" => {
+                let value = situation_text(field.value, name)?
+                if value.is_empty() { fail SituationRefused { message: "${name} is empty" } }
+                member.name = value
+                has_name = true
+            }
+            "is_owner" => { member.is_owner = situation_flag(field.value, name)? }
+            "created_at" => { created = situation_opt_date(field.value, name)? }
+            "disk_used" => {
+                if !situation_is_null(field.value)? {
+                    member.disk_used = situation_number(field.value, name, std.u64.MAX)?
+                }
+            }
+            _ => { fail situation_unknown_field(name) }
+        }
+        seen.push(move name)
+    }
+    if !has_name { fail SituationRefused { message: "missing field `name`" } }
+    member.created_at = created ?? SITUATION_DATE.clone()
+    member
+}
+
+priv fn situation_read_family_invites(
+    c: std.json.Cursor,
+    mut invites_out: Vec<FamilyInvite>,
+) fails { std.json.Bad, SituationRefused } {
+    let items = c
+    while items.next_elem()? is .Some(item) {
+        let invite = situation_read_family_invite(item)?
+        if situation_family_invite_exists(invites_out, invite.code) {
+            fail SituationRefused { message: "two family invites have the code ${invite.code}" }
+        }
+        invites_out.push(invite)
+    }
+}
+
+priv fn situation_family_invite_exists(invites: Vec<FamilyInvite>, code: str) -> bool {
+    for invite in invites {
+        if invite.code == code { return true }
+    }
+    false
+}
+
+priv fn situation_read_family_invite(
+    c: std.json.Cursor,
+) -> FamilyInvite fails { std.json.Bad, SituationRefused } {
+    let invite = FamilyInvite {}
+    let seen: Vec<str> = []
+    let has_code = false
+    let created: Option<str> = .None
+    let members = c
+    while members.next_field()? is .Some(field) {
+        let name = field.key_str()?
+        situation_once(seen, name)?
+        match name {
+            "code" => {
+                let value = situation_text(field.value, name)?
+                if value.is_empty() { fail SituationRefused { message: "${name} is empty" } }
+                invite.code = value
+                has_code = true
+            }
+            "created_at" => { created = situation_opt_date(field.value, name)? }
+            "user_id" => {
+                if !situation_is_null(field.value)? {
+                    let id = situation_number(field.value, name, SITUATION_LAST_ID)?
+                    if id == 0 { fail SituationRefused { message: "$name is a whole number from 1" } }
+                    invite.user_id = .Some(id)
+                }
+            }
+            _ => { fail situation_unknown_field(name) }
+        }
+        seen.push(move name)
+    }
+    if !has_code { fail SituationRefused { message: "missing field `code`" } }
+    invite.created_at = created ?? SITUATION_DATE.clone()
+    invite
+}
+
 priv fn situation_read_language(c: std.json.Cursor) -> str fails { std.json.Bad, SituationRefused } {
     let code: Option<str> = .None
     let title: Option<str> = .None
@@ -484,6 +1029,50 @@ priv fn situation_apply(
     w.account.status = situation.status.clone()
     w.account.days_until_files_are_deleted = situation.days_until_files_are_deleted
     w.account.friend_invite_eligible = situation.friend_invite_eligible
+    w.billing = situation.billing.clone()
+    w.account.can_create_sub_account = situation.can_create_sub_account
+    w.account.is_sub_account = situation.is_sub_account
+    let has_family_owner = situation.has_family && situation.family.owner is .Some(_)
+    if situation.family_owner == .Some("") || situation.family.owner == .Some("") {
+        fail SituationRefused { message: "the family owner is empty" }
+    }
+    if situation.family_owner is .Some(_) && !situation.is_sub_account {
+        fail SituationRefused { message: "`family_owner` needs `is_sub_account`" }
+    }
+    if situation.is_sub_account && !has_family_owner && situation.family_owner is .None {
+        fail SituationRefused { message: "missing field `family_owner`" }
+    }
+    let owner = situation.family.owner.clone() ?? (situation.family_owner.clone() ?? w.account.username.clone())
+    if situation.is_sub_account && owner == w.account.username {
+        fail SituationRefused {
+            message: "`is_sub_account` needs a family owner other than ${w.account.username}",
+        }
+    }
+    if situation.can_create_sub_account && owner != w.account.username {
+        fail SituationRefused {
+            message: "`can_create_sub_account` needs the family owner to be ${w.account.username}, not $owner",
+        }
+    }
+    let has_family = situation.has_family || situation.can_create_sub_account ||
+        situation.is_sub_account || situation.family_owner is .Some(_)
+    if has_family {
+        w.family = Family {}
+        w.family.owner = owner
+        if situation.has_family { w.family.plan = situation.family.plan.clone() }
+        if situation.has_family && situation.family.has_members {
+            w.family.members = situation.family.members.clone()
+        }
+        if situation.has_family && situation.family.has_invites {
+            w.family.invites = situation.family.invites.clone()
+        }
+        let next: u64 = 2
+        for member in w.family.members {
+            if member.id >= next { next = member.id + 1 }
+        }
+        w.family.next_id = next
+    } else {
+        w.family = Family {}
+    }
 }
 
 /// Puts the friends and requests of a situation into the world. The sample has kim only.

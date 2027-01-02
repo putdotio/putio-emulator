@@ -408,6 +408,9 @@ priv fn apps_destroy(mut w: World, c: Call) -> Reply {
     w.apps.codes.clear()
     w.auth.codes.clear()
     w.account.confirmations.clear()
+    // A deleted account has no plan or family.
+    w.billing = Billing {}
+    w.family = Family {}
     // This ends the open streams.
     w.updates.sessions.clear()
     ok("")

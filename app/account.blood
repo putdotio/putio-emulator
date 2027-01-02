@@ -69,6 +69,8 @@ pub struct Account {
     /// After the account is destroyed, every token of the world is refused.
     pub destroyed: bool = false,
     pub friend_invite_eligible: bool = false,
+    pub can_create_sub_account: bool = false,
+    pub is_sub_account: bool = false,
     /// The other settings that a client changed, as JSON. `account_setting` reads all of them.
     pub changed: Map<str, str> = Map.new(),
     /// What clients keep for themselves, as JSON.
@@ -107,7 +109,7 @@ priv fn account_first_setting(name: str) -> str {
     ""
 }
 
-priv fn account_bool(on: bool) -> str {
+pub fn account_bool(on: bool) -> str {
     if on { "true" } else { "false" }
 }
 
@@ -118,8 +120,7 @@ pub fn account_reply(mut w: World, c: Call) -> Reply {
         "account.settings.save" => account_save_settings(mut w, c),
         "account.confirmations" => account_confirmations(w, c),
         "account.routes" => account_routes(c),
-        // The sample account has no plan, and nothing else about payments is known.
-        "account.plan" => ok("\"expiration_date\":null,\"extend_30\":null,\"extend_365\":null,\"has_pending_payment\":false,\"last_payment\":null,\"pending_bitpay\":null,\"plan\":null"),
+        "account.plan" => billing_info_reply(w, c),
         "account.ifttt" => ok("\"enabled\":false"),
         "account.clear" => account_clear(mut w, c),
         "config" => ok("\"config\":${account_object_json(w.account.config)}"),
@@ -234,10 +235,9 @@ priv fn account_username_error(w: World, username: str) -> Option<Reply> {
     if !account_username_ok(username) {
         return .Some(api_error(400, "INVALID_USERNAME", "The username is not valid"))
     }
-    for person in w.sharing.people {
-        if person == username {
-            return .Some(api_error(400, "USERNAME_EXISTS", "The username is already in use"))
-        }
+    let taken = w.sharing.people.contains(username) || w.family.owner == username
+    if taken || (for member in w.family.members { if member.name == username { break true } } else { false }) {
+        return .Some(api_error(400, "USERNAME_EXISTS", "The username is already in use"))
     }
     .None
 }
@@ -352,7 +352,14 @@ priv fn account_save_settings(mut w: World, c: Call) -> Reply {
     for change in changes {
         account_change(mut w, change.0, change.1)
     }
-    if has_username { w.account.username = username }
+    if has_username {
+        let old = w.account.username.clone()
+        if w.family.owner == old { w.family.owner = username.clone() }
+        for member in mut w.family.members {
+            if member.name == old { member.name = username.clone() }
+        }
+        w.account.username = username
+    }
     if has_mail { account_ask(mut w.account, "mail_change", mail, c.now) }
     if has_password { account_ask(mut w.account, "password_change", password, c.now) }
     ok("")
@@ -540,7 +547,7 @@ priv fn account_trash_size(files: Files) -> u64 {
 }
 
 /// Everything that takes space of the account outside the trash.
-priv fn account_used(w: World) -> u64 {
+pub fn account_used(w: World) -> u64 {
     if file_index(w.files, 0) is .Some(root) {
         files_tree_size(w.files, w.files.items[root])
     } else { 0u64 }
@@ -556,16 +563,21 @@ priv fn account_info(w: World, c: Call) -> Reply {
         deleted_at = quote(time_text(c.now + days.to_i64() * ACCOUNT_DAY))
     }
     let active = a.status == "active"
+    let owner = if a.is_sub_account && !w.family.owner.is_empty() {
+        w.family.owner.clone()
+    } else {
+        a.username.clone()
+    }
     let info: str = "{\"account_active\":$active,\"account_status\":${quote(a.status)}"
-    info.push(",\"avatar_url\":${quote(avatar)},\"can_create_sub_account\":false")
+    info.push(",\"avatar_url\":${quote(avatar)},\"can_create_sub_account\":${account_bool(a.can_create_sub_account)}")
     info.push(",\"disk\":{\"avail\":$avail,\"size\":${a.disk_size},\"used\":$used}")
-    info.push(",\"family_owner\":${quote(a.username)},\"files_will_be_deleted_at\":$deleted_at")
     let last_changed = match a.password_last_changed_at {
         .Some(value) => quote(value),
         .None => "null",
     }
     let invite_eligible = a.friend_invite_eligible
-    info.push(",\"is_eligible_for_friend_invitation\":$invite_eligible,\"is_sub_account\":false")
+    info.push(",\"is_eligible_for_friend_invitation\":$invite_eligible,\"is_sub_account\":${account_bool(a.is_sub_account)}")
+    info.push(",\"family_owner\":${quote(owner)},\"files_will_be_deleted_at\":$deleted_at")
     info.push(",\"mail\":${quote(a.mail)},\"monthly_bandwidth_usage\":0")
     info.push(",\"password_last_changed_at\":$last_changed,\"private_download_host_ip\":null")
     info.push(",\"settings\":${account_settings_json(a)},\"trash_size\":${account_trash_size(w.files)}")

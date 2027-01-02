@@ -24,7 +24,20 @@ export { PutilatorError };
 
 export type { Fault, FaultEffect, Situation, SituationName };
 
-export type { OwnFeed, OwnFile } from "./situation.ts";
+export type {
+  OwnFamily,
+  OwnFamilyInvite,
+  OwnFamilyMember,
+  OwnFeed,
+  OwnFile,
+  OwnLastPayment,
+  OwnPayment,
+  OwnPaymentPlan,
+  OwnPlan,
+  OwnPlanType,
+  OwnRefund,
+  OwnSubscription,
+} from "./situation.ts";
 
 /** The made-up account of every world. */
 export const account = {

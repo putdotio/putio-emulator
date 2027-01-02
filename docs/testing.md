@@ -101,6 +101,50 @@ The sample world has `kim` as a friend and `alex` as a person that search finds.
 become friendships at once; other requests stay in the sent list. The sample has
 no waiting requests and no shared files.
 
+`account` can also give the account a plan and its payment fields:
+
+```json
+{
+  "account": {
+    "plan": {
+      "type": "subscription",
+      "subscription": { "status": "ACTIVE", "next_billing_date": "2027-02-01" }
+    },
+    "expiration_date": "2027-02-01"
+  },
+  "payments": [
+    { "id": 1, "amount": "15.00", "date": "2027-01-02", "plan": { "name": "Shelf" } }
+  ]
+}
+```
+
+A plan needs only what a screen reads. `type` is `subscription` or `onetime`;
+`subscription.status` is `ACTIVE`, `CANCELED`, `PAST_DUE` or `TRIALING`. An
+expired plan is a `onetime` plan with an old `expiration_date` and
+`"status": "inactive"` in `account`. `payments` is the payment history, oldest
+first. A plan without an `expiration_date` gets one `period_days` from now, and
+a plan without a `last_payment` leaves that field out. Every other field has a
+made-up default.
+
+`account` also sets `can_create_sub_account`, `is_sub_account` and
+`family_owner`. `family` gives the owner, plan, members and invite codes of the
+family that the account owns or joins:
+
+```json
+{
+  "account": { "can_create_sub_account": true },
+  "family": {
+    "owner": "robin",
+    "plan": "family",
+    "members": [{ "id": 1, "name": "robin", "is_owner": true }],
+    "invites": [{ "code": "JOIN1", "user_id": null }]
+  }
+}
+```
+
+The account is `robin`, so `can_create_sub_account` needs `robin` as the family
+owner. `account.family_owner` goes with `is_sub_account`.
+
 ## Break replies
 
 `putilator fault --help` lists the effects. Some examples:
@@ -218,6 +262,27 @@ Rename the file and start again to get a copy.
   file replaces its earlier extraction.
 - Download links are ready after 2 seconds and hold the current download token. Podcast
   feeds filter by `all`, `audio`, `video` or `mp4` and their enclosures use the same token.
+
+### Billing
+
+The sample account has no plan. A situation can give it one, in the active,
+cancelled or expired form. The plans, prices, dates and payment history are
+made up. Reading plans, history, options, invites, a plan-change preview and
+an invoice link all work. Checkout, changing a plan, vouchers and payment
+providers are unknown requests. An invoice link exists only for a payment in
+the history.
+
+### Family
+
+An owner can create up to three invitations. A new invitation appears in the
+list, and joining its code adds the account to the family as a member. The
+family has up to six members. Removing a member frees the invitation that the
+member used. A member can leave the family and becomes independent again; the
+family stays and the invitation can be looked up and used again. Somebody in no
+family gets only its own member and no invitations, both still with 200. The
+family's own members and invitations stay visible to a member or the owner. A
+family member cannot preview a plan change. The sign-up form is an unknown
+request.
 
 ### Live updates
 

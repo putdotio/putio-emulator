@@ -1,0 +1,274 @@
+namespace putilator
+
+/// Made-up limits and dates for the account, not those of put.io.
+priv const FAMILY_INVITE_LIMIT: u64 = 3
+priv const FAMILY_MEMBER_LIMIT: u64 = 6
+
+pub struct FamilyMember {
+    pub id: u64 = 0
+    pub name: str = ""
+    pub is_owner: bool = false
+    pub created_at: str = ""
+    pub disk_used: u64 = 0
+}
+
+pub struct FamilyInvite {
+    pub code: str = ""
+    pub created_at: str = ""
+    pub user_id: Option<u64> = .None
+}
+
+/// The family that the account belongs to, as its owner or as a sub-account.
+pub struct Family {
+    pub owner: str = ""
+    pub plan: str = "family"
+    pub members: Vec<FamilyMember> = []
+    pub invites: Vec<FamilyInvite> = []
+    pub next_id: u64 = 2
+    pub codes_made: u64 = 0
+}
+
+pub fn op_area_family() -> Vec<Operation> {
+    [
+        op_entry("family.members", "GET", "/v2/family/members", .Account, .Documented, [], []),
+        op_entry("family.invites", "GET", "/v2/family/invites", .Account, .Documented, [], []),
+        op_entry("family.invite.create", "POST", "/v2/family/sub_account", .Account, .Documented, [], []),
+        op_entry(
+            "family.member.remove", "DELETE", "/v2/family/sub_account/{username}", .Account,
+            .Documented,
+            [],
+            [],
+        ),
+        op_entry("family.join", "POST", "/v2/family/join/{code}", .Account, .Documented, [], []),
+        op_entry(
+            "family.invite.lookup", "GET", "/v2/registration/family/{code}", .Public, .Documented,
+            [],
+            [],
+        ),
+    ]
+}
+
+pub fn family_reply(mut w: World, c: Call) -> Reply {
+    match c.operation {
+        "family.members" => family_members_reply(w, c),
+        "family.invites" => family_invites_reply(w),
+        "family.invite.create" => family_invite_create(mut w, c),
+        "family.member.remove" => family_member_remove(mut w, c),
+        "family.join" => family_join(mut w, c),
+        "family.invite.lookup" => family_invite_lookup(w, c),
+        _ => unknown("putilator does not know ${c.operation} yet"),
+    }
+}
+
+priv fn family_owner(w: World) -> str {
+    if w.family.owner.is_empty() { w.account.username.clone() } else { w.family.owner.clone() }
+}
+
+/// A member, the owner, or the account of its own family.
+priv fn family_is_member(w: World) -> bool {
+    w.account.is_sub_account || family_owner(w) == w.account.username
+}
+
+/// The owner first. A family without members still has its owner.
+priv fn family_effective_members(w: World) -> Vec<FamilyMember> {
+    if !w.family.members.is_empty() { return w.family.members.clone() }
+    let members: Vec<FamilyMember> = []
+    let owner = family_owner(w)
+    members.push(FamilyMember {
+        id: 1,
+        name: owner.clone(),
+        is_owner: true,
+        created_at: SITUATION_DATE.clone(),
+        disk_used: 0,
+    })
+    if w.account.is_sub_account && owner != w.account.username {
+        members.push(FamilyMember {
+            id: 2,
+            name: w.account.username.clone(),
+            is_owner: false,
+            created_at: SITUATION_DATE.clone(),
+            disk_used: 0,
+        })
+    }
+    members
+}
+
+priv fn family_ensure_members(mut w: World) {
+    if !w.family.members.is_empty() { return }
+    let members = family_effective_members(w)
+    w.family.members = members
+    let next: u64 = 2
+    for member in w.family.members {
+        if member.id >= next { next = member.id + 1 }
+    }
+    w.family.next_id = next
+}
+
+priv fn family_member_index(members: Vec<FamilyMember>, name: str) -> Option<u64> {
+    for i in 0..members.len() {
+        if members[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+priv fn family_invite_index(invites: Vec<FamilyInvite>, code: str) -> Option<u64> {
+    for i in 0..invites.len() {
+        if invites[i].code == code { return .Some(i) }
+    }
+    .None
+}
+
+priv fn family_member_json(c: Call, member: FamilyMember) -> str {
+    let avatar = quote("${c.base}/avatars/${member.name}.png")
+    "{\"avatar_url\":$avatar,\"created_at\":${quote(member.created_at)},\"disk_used\":${member.disk_used},\"id\":${member.id},\"is_owner\":${account_bool(member.is_owner)},\"name\":${quote(member.name)}}"
+}
+
+priv fn family_members_reply(w: World, c: Call) -> Reply {
+    let members: Vec<str> = []
+    if family_is_member(w) {
+        let used = account_used(w)
+        for member in family_effective_members(w) {
+            let shown = member
+            if shown.name == w.account.username { shown.disk_used = used }
+            members.push(family_member_json(c, shown))
+        }
+    } else {
+        let own = FamilyMember {
+            id: 1,
+            name: w.account.username.clone(),
+            is_owner: true,
+            created_at: SITUATION_DATE.clone(),
+            disk_used: account_used(w),
+        }
+        members.push(family_member_json(c, own))
+    }
+    ok("\"members\":[${std.text.join(members, ",")}]")
+}
+
+priv fn family_invite_json(invite: FamilyInvite) -> str {
+    let user = match invite.user_id {
+        .Some(id) => "$id",
+        .None => "null",
+    }
+    "{\"code\":${quote(invite.code)},\"created_at\":${quote(invite.created_at)},\"user_id\":$user}"
+}
+
+priv fn family_invites_reply(w: World) -> Reply {
+    if !family_is_member(w) {
+        return ok("\"invites\":[],\"limit\":$FAMILY_INVITE_LIMIT,\"remaining_limit\":$FAMILY_INVITE_LIMIT")
+    }
+    let invites: Vec<str> = []
+    for invite in w.family.invites { invites.push(family_invite_json(invite)) }
+    let remaining = if w.family.invites.len() < FAMILY_INVITE_LIMIT {
+        FAMILY_INVITE_LIMIT - w.family.invites.len()
+    } else {
+        0
+    }
+    ok("\"invites\":[${std.text.join(invites, ",")}],\"limit\":$FAMILY_INVITE_LIMIT,\"remaining_limit\":$remaining")
+}
+
+priv fn family_new_code(mut w: World) -> str {
+    loop {
+        w.family.codes_made += 1
+        let code = "putilator-code-${w.family.codes_made}"
+        if family_invite_index(w.family.invites, code) is .None { return code }
+    }
+    ""
+}
+
+priv fn family_invite_create(mut w: World, c: Call) -> Reply {
+    if w.account.is_sub_account || !w.account.can_create_sub_account {
+        return api_error(403, "FAMILY_SUB_ACCOUNT_NOT_ALLOWED", "This account cannot create family invitations")
+    }
+    if w.family.invites.len() >= FAMILY_INVITE_LIMIT {
+        return api_error(403, "FAMILY_UNUSED_INVITE_LIMIT_EXCEEDED", "This family has too many invitations")
+    }
+    if w.family.owner.is_empty() { w.family.owner = w.account.username.clone() }
+    let code = family_new_code(mut w)
+    w.family.invites.push(FamilyInvite {
+        code: code.clone(),
+        created_at: time_text(c.now),
+        user_id: .None,
+    })
+    ok("\"code\":${quote(code)}")
+}
+
+priv fn family_member_remove(mut w: World, c: Call) -> Reply {
+    let target = c.key
+    if w.account.is_sub_account && target == w.account.username {
+        family_ensure_members(mut w)
+        let removed: Option<u64> = .None
+        if family_member_index(w.family.members, w.account.username) is .Some(at) {
+            removed = .Some(w.family.members[at].id)
+            let _ = w.family.members.try_remove(at)
+        }
+        for i in 0..w.family.invites.len() {
+            if w.family.invites[i].user_id == removed {
+                w.family.invites[i].user_id = .None
+            }
+        }
+        w.account.is_sub_account = false
+        w.account.can_create_sub_account = false
+        return ok("")
+    }
+    if !w.account.can_create_sub_account || w.account.is_sub_account {
+        return not_found()
+    }
+    family_ensure_members(mut w)
+    let .Some(at) = family_member_index(w.family.members, target) else {
+        return not_found()
+    }
+    if w.family.members[at].is_owner { return not_found() }
+    let removed = w.family.members[at].id
+    let _ = w.family.members.try_remove(at)
+    for i in 0..w.family.invites.len() {
+        if w.family.invites[i].user_id == .Some(removed) {
+            w.family.invites[i].user_id = .None
+        }
+    }
+    ok("")
+}
+
+priv fn family_join(mut w: World, c: Call) -> Reply {
+    let .Some(at) = family_invite_index(w.family.invites, c.key) else {
+        return api_error(403, "FAMILY_INVITE_INVALID_CODE", "This family invitation code is not valid")
+    }
+    if w.family.invites[at].user_id is .Some(_) {
+        return api_error(403, "FAMILY_INVITE_INVALID_CODE", "This family invitation code was already used")
+    }
+    if family_is_member(w) || w.account.can_create_sub_account {
+        return api_error(403, "FAMILY_INVITE_ANOTHER_FAMILY", "This account already belongs to a family")
+    }
+    if w.billing.plan is .Some(_) && w.account.status == "active" {
+        return api_error(403, "FAMILY_INVITE_ACTIVE_USER", "This account has a plan")
+    }
+    family_ensure_members(mut w)
+    if w.family.members.len() >= FAMILY_MEMBER_LIMIT {
+        return api_error(403, "FAMILY_LIMIT_EXCEEDED", "This family is full")
+    }
+    let id = w.family.next_id
+    w.family.next_id += 1
+    w.family.members.push(FamilyMember {
+        id,
+        name: w.account.username.clone(),
+        is_owner: false,
+        created_at: time_text(c.now),
+        disk_used: 0,
+    })
+    w.family.invites[at].user_id = .Some(id)
+    w.account.is_sub_account = true
+    w.account.can_create_sub_account = false
+    w.account.status = "active"
+    w.account.days_until_files_are_deleted = .None
+    let payments = w.billing.payments.clone()
+    w.billing = Billing { payments: payments }
+    ok("")
+}
+
+priv fn family_invite_lookup(w: World, c: Call) -> Reply {
+    if family_invite_index(w.family.invites, c.key) is .None {
+        return api_error(404, "INVALID_FAMILY_INVITE_CODE", "This family invitation code is not valid")
+    }
+    let owner = family_owner(w)
+    ok("\"invite\":{\"owner\":${quote(owner)},\"plan\":${quote(w.family.plan)}}")
+}
