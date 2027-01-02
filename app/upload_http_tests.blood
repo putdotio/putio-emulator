@@ -484,3 +484,81 @@ test "metadata can come without padding" {
     assert upload_metadata("name VGlk=ZS5i") is .None
     assert upload_metadata("name  VGlk") is .None
 }
+
+test "upload metadata flags accept only true or false" {
+    let w = uphttp_world()
+    let cases: Vec<(str, str)> = [
+        ("name VGlkZS5iaW4=,parent_id MTAx,no-torrent eWVz", "no-torrent"),
+        ("name VGlkZS5iaW4=,parent_id MTAx,overwrite MQ==", "overwrite"),
+    ]
+    for case in cases {
+        let reply = uphttp_create(mut w, "1", case.0)
+        assert reply.status == 400
+        assert uphttp_message(reply) == "Invalid value for key: '${case.1}'"
+    }
+}
+
+test "no-torrent keeps a torrent file and false starts a transfer" {
+    let w = uphttp_world()
+    let kept = uphttp_create(mut w, "3", "name VGlkZS50b3JyZW50,parent_id MTAx,no-torrent dHJ1ZQ==")
+    let key = uphttp_key(kept)
+    let done = uphttp_patch(mut w, key, "0", "abc")
+    assert done.status == 204
+    assert uphttp_header(done, "putio-transfer-id") == ""
+    let id = std.num.parse_u64(uphttp_header(done, "putio-file-id"))?
+    let at = file_index(w.files, id) ?? { fail NotFound {} }
+    assert w.files.items[at].name == "Tide.torrent" && w.files.items[at].parent == 101
+    assert std.bytes.eq(file_bytes(w.files.items[at]), b"abc")
+    assert w.transfers.items.len() == 0 && uploads_usage(w.uploads) == 0
+
+    let sent = uphttp_create(mut w, "3", "name VGlkZS50b3JyZW50,parent_id MTAx,no-torrent ZmFsc2U=")
+    let done = uphttp_patch(mut w, uphttp_key(sent), "0", "xyz")
+    assert done.status == 204
+    assert uphttp_header(done, "putio-file-id") == ""
+    let transfer = std.num.parse_u64(uphttp_header(done, "putio-transfer-id"))?
+    assert json_text(transfer_json(w, transfer, 1_700_000_000), "name") == "Tide.torrent"
+    assert w.transfers.items.len() == 1
+}
+
+test "overwrite replaces the same-name file only when the upload is complete" {
+    let w = uphttp_world()
+    let first = uphttp_upload(mut w, uphttp_form("Tide.bin", "101", "old"), 4)
+    assert first.status == 200
+    let old = std.num.parse_u64(json_raw(json_raw(first.body.to_str()?, "file"), "id"))?
+    let kept = uphttp_upload(mut w, uphttp_form("Tide.bin", "101", "both"), 4)
+    assert kept.status == 200
+    let second = std.num.parse_u64(json_raw(json_raw(kept.body.to_str()?, "file"), "id"))?
+    assert second != old && json_text(json_raw(kept.body.to_str()?, "file"), "name") != "Tide.bin"
+    let _ = w.files.items.try_remove(file_index(w.files, second) ?? { fail NotFound {} })
+
+    let created = uphttp_create(mut w, "3", "name VGlkZS5iaW4=,parent_id MTAx,overwrite dHJ1ZQ==")
+    let key = uphttp_key(created)
+    let count = w.files.items.len()
+    assert file_index(w.files, old) is .Some(_)
+    assert uphttp_patch(mut w, key, "0", "ne").status == 204
+    assert file_index(w.files, old) is .Some(_) && w.files.items.len() == count
+    let done = uphttp_patch(mut w, key, "2", "w")
+    assert done.status == 204
+    let fresh = std.num.parse_u64(uphttp_header(done, "putio-file-id"))?
+    assert fresh != old && file_index(w.files, old) is .None && w.files.trash.len() == 0
+    let at = file_index(w.files, fresh) ?? { fail NotFound {} }
+    assert w.files.items[at].name == "Tide.bin" && w.files.items[at].parent == 101
+    assert std.bytes.eq(file_bytes(w.files.items[at]), b"new")
+
+    // Names compare like `files_free_name`, and the new file keeps the name that it was given.
+    let upper = uphttp_create(mut w, "5", "name VElERS5CSU4=,parent_id MTAx,overwrite dHJ1ZQ==")
+    let done = uphttp_patch(mut w, uphttp_key(upper), "0", "upper")
+    let renamed = std.num.parse_u64(uphttp_header(done, "putio-file-id"))?
+    assert renamed != fresh && file_index(w.files, fresh) is .None
+    let at = file_index(w.files, renamed) ?? { fail NotFound {} }
+    assert w.files.items[at].name == "TIDE.BIN"
+
+    // A folder with that name stays.
+    let folder = uphttp_create(mut w, "2", "name RmlsbXM=,parent_id MA==,overwrite dHJ1ZQ==")
+    let done = uphttp_patch(mut w, uphttp_key(folder), "0", "hi")
+    let added = std.num.parse_u64(uphttp_header(done, "putio-file-id"))?
+    let at = file_index(w.files, added) ?? { fail NotFound {} }
+    assert w.files.items[at].name != "Films" && w.files.items[at].parent == 0
+    let films = file_index(w.files, 101) ?? { fail NotFound {} }
+    assert w.files.items[films].kind == "FOLDER" && w.files.items[films].name == "Films"
+}

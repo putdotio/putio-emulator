@@ -52,6 +52,7 @@ pub struct Uploads.Handoff {
     pub parent: u64
     pub length: u64
     pub is_torrent: bool
+    pub overwrite: bool = false
 }
 
 pub enum Uploads.State {
@@ -87,6 +88,8 @@ priv struct UploadSession {
     name: str
     parent: u64
     length: u64
+    no_torrent: bool
+    overwrite: bool
     bytes: Vec<u8>
     turn: u64
     stage: UploadStage
@@ -172,7 +175,14 @@ pub fn Uploads.finish_form(mut u: Uploads, turn: Uploads.Turn, name: str, parent
 // Resumable uploads
 
 /// Starts a resumable upload. One without bytes is `Ready` at once.
-pub fn Uploads.create(mut u: Uploads, name: str, parent: u64, length: u64) -> Uploads.Progress fails { Uploads.Error } {
+pub fn Uploads.create(
+    mut u: Uploads,
+    name: str,
+    parent: u64,
+    length: u64,
+    no_torrent: bool = false,
+    overwrite: bool = false,
+) -> Uploads.Progress fails { Uploads.Error } {
     if length > u.room() { fail .NoRoom }
     upload_check_name(name)?
     u.count += 1
@@ -182,6 +192,8 @@ pub fn Uploads.create(mut u: Uploads, name: str, parent: u64, length: u64) -> Up
         name: name.clone(),
         parent,
         length,
+        no_torrent,
+        overwrite,
         bytes: [],
         turn: 0,
         stage: .Receiving,
@@ -327,7 +339,14 @@ priv fn Uploads.progress(mut u: Uploads, i: u64) -> Uploads.Progress {
     let stage: UploadStage = u.sessions[i].stage
     let state: Uploads.State = match stage {
         .Receiving => .Open,
-        .Ready(blob) => .Ready(upload_handoff(blob, u.sessions[i].name, u.sessions[i].parent, length)),
+        .Ready(blob) => .Ready(upload_handoff(
+            blob,
+            u.sessions[i].name,
+            u.sessions[i].parent,
+            length,
+            u.sessions[i].no_torrent,
+            u.sessions[i].overwrite,
+        )),
         .Made(owner) => .Made(owner),
     }
     Uploads.Progress { id: u.sessions[i].id, offset: u.offset_at(i), length, state: move state }
@@ -338,7 +357,14 @@ priv fn upload_check_name(name: str) fails { Uploads.Error } {
     if name.contains("/") || name.len() > UPLOAD_NAME_LIMIT { fail .UnknownName }
 }
 
-priv fn upload_handoff(blob: u64, name: str, parent: u64, length: u64) -> Uploads.Handoff {
-    let is_torrent = std.text.ascii_lower_str(name).ends_with(".torrent")
-    Uploads.Handoff { blob, name: name.clone(), parent, length, is_torrent }
+priv fn upload_handoff(
+    blob: u64,
+    name: str,
+    parent: u64,
+    length: u64,
+    no_torrent: bool = false,
+    overwrite: bool = false,
+) -> Uploads.Handoff {
+    let is_torrent = !no_torrent && std.text.ascii_lower_str(name).ends_with(".torrent")
+    Uploads.Handoff { blob, name: name.clone(), parent, length, is_torrent, overwrite }
 }
