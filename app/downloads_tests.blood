@@ -531,14 +531,23 @@ test "an archive is extracted into a folder with one made-up text file" {
     assert dl_text(dl_send(mut w, "files.extract.list", 0, DL_NOON + 20, [])) == "{\"status\":\"OK\",\"extractions\":[]}"
 }
 
-test "extraction refuses other files and missing files, and delete stops one" {
+test "extraction skips what is no archive, looks into folders, and delete stops one" {
     let w = dl_world()
-    let not_archive: Vec<(str, str)> = [("user_file_ids", "1001")]
-    let refused = dl_send(mut w, "files.extract", 0, DL_NOON, not_archive)
-    assert refused.status == 400 && dl_error(refused) == "BadRequest"
-    let missing: Vec<(str, str)> = [("user_file_ids", "999999")]
-    let gone = dl_send(mut w, "files.extract", 0, DL_NOON, missing)
-    assert gone.status == 404 && dl_error(gone) == "FileNotFound"
+    // 1001 is a video, 101 a folder with a video, and 999999 is not there.
+    for id in ["1001", "101", "999999", "1001,101"] {
+        let nothing = dl_send(mut w, "files.extract", 0, DL_NOON, [("user_file_ids", id.clone())])
+        assert nothing.status == 200 && dl_text(nothing) == "{\"status\":\"OK\",\"extractions\":[]}"
+    }
+    let inner = files_add_folder(mut w.files, 101, "Inner", "NAME_ASC", DL_NOON)
+    let deep = dl_add_archive(mut w, "Deep.zip", inner, DL_NOON)
+    let both = dl_send(mut w, "files.extract", 0, DL_NOON, [("user_file_ids", "101,$deep,1001")])
+    assert both.status == 200 && w.downloads.extractions.len() == 1
+    assert dl_text(both).contains("\"files\":[$deep]") && dl_text(both).contains("\"name\":\"Deep.zip\"")
+    assert dl_send(mut w, "files.extract.delete", 1, DL_NOON, []).status == 200
+}
+
+test "deleting an extraction stops it" {
+    let w = dl_world()
     let archive = dl_add_archive(mut w, "Music.rar", 102, DL_NOON)
     let fields: Vec<(str, str)> = [("user_file_ids", "$archive")]
     let made = dl_send(mut w, "files.extract", 0, DL_NOON, fields)

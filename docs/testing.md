@@ -260,7 +260,7 @@ Rename the file and start again to get a copy.
   once, and putilator checks the size again before it builds the archive. A chosen file
   whose content is lost makes the zip `ERROR`.
 - Extracting a `.zip`, `.rar` or similar file makes a folder named after it with one
-  `readme.txt` file. Other files are refused. A finished extraction leaves
+  `readme.txt` file. Folders are searched for archives, and other files are skipped. A finished extraction leaves
   `GET /v2/files/extract` after 3 seconds more.
 - An archive whose name starts with `locked` answers `PASSWORD` until the same request
   carries `password=open-sesame`; another password keeps `PASSWORD`. A retry for the same

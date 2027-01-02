@@ -484,22 +484,27 @@ priv fn downloads_extraction_list(w: World, c: Call) -> Reply {
     ok("\"extractions\":[${std.text.join(entries, ",")}]")
 }
 
+/// The archives among the chosen files and in the chosen folders. put.io skips everything else without an error.
+priv fn downloads_find_archives(w: World, id: u64, mut archives: Vec<u64>) {
+    let .Some(at) = file_index(w.files, id) else { return }
+    if w.files.items[at].kind == "FOLDER" {
+        for place in files_children(w.files, id) { downloads_find_archives(w, w.files.items[place].id, mut archives) }
+    } else if downloads_is_archive(w.files.items[at].name) && !archives.contains(id) {
+        archives.push(id)
+    }
+}
+
 priv fn downloads_extraction_create(mut w: World, c: Call) -> Reply fails { Refusal } {
     let cursor = c.form.get("cursor") ?? ""
     let ids = files_selected(w, c, "user_file_ids")?
     if cursor.is_empty() && ids.is_empty() { fail Refusal { reply: invalid_value("user_file_ids") } }
-    for id in ids.clone() {
-        let .Some(at) = file_index(w.files, id) else { fail files_missing(id) }
-        let file = w.files.items[at]
-        // The files of an archive go next to it.
-        friends_require_own(w.files, id)?
-        if file.kind == "FOLDER" || !downloads_is_archive(file.name) {
-            return api_error(400, "BadRequest", "Only archive files can be extracted")
-        }
-    }
+    let archives: Vec<u64> = []
+    for id in ids { downloads_find_archives(w, id, mut archives) }
+    // The files of an archive go next to it.
+    for id in archives { friends_require_own(w.files, id)? }
     let password = c.form.get("password") ?? ""
     let created: Vec<str> = []
-    for id in ids {
+    for id in archives {
         let .Some(at) = file_index(w.files, id) else { continue }
         let name = w.files.items[at].name.clone()
         let locked = files_lower(name).starts_with("locked")
