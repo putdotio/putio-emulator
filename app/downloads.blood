@@ -486,6 +486,8 @@ priv fn downloads_extraction_list(w: World, c: Call) -> Reply {
 
 /// The archives among the chosen files and in the chosen folders. put.io skips everything else without an error.
 priv fn downloads_find_archives(w: World, id: u64, mut archives: Vec<u64>) {
+    // Nobody chooses the root folder. Its ID would mean every archive of the account.
+    if id == 0 { return }
     let .Some(at) = file_index(w.files, id) else { return }
     if w.files.items[at].kind == "FOLDER" {
         for place in files_children(w.files, id) { downloads_find_archives(w, w.files.items[place].id, mut archives) }

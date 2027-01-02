@@ -544,6 +544,8 @@ test "extraction skips what is no archive, looks into folders, and delete stops 
     assert both.status == 200 && w.downloads.extractions.len() == 1
     assert dl_text(both).contains("\"files\":[$deep]") && dl_text(both).contains("\"name\":\"Deep.zip\"")
     assert dl_send(mut w, "files.extract.delete", 1, DL_NOON, []).status == 200
+    let root = dl_send(mut w, "files.extract", 0, DL_NOON, [("user_file_ids", "0")])
+    assert root.status == 200 && w.downloads.extractions.is_empty()
 }
 
 test "deleting an extraction stops it" {
