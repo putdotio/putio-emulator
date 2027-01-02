@@ -397,6 +397,18 @@ test "a watched file keeps its position" {
     assert refused.status == 400 && files_test_text(refused).contains("FEATURE_DISABLED")
 }
 
+test "a null watched clears the position" {
+    let w = files_test_world()
+    let .Some(at) = file_index(w.files, 1003) else { fail NotFound {} }
+    w.files.items[at].start_from = 40
+    let c = Call { operation: "files.watch-status", method: "POST" }
+    c.headers.insert("content-type", "application/json")
+    let body = std.bytes.of_str(r#"{"file_ids":"1003","watched":null}"#)
+    assert read_fields(mut c, body.view_of()) is .None
+    assert files_reply(mut w, c).status == 200
+    assert w.files.items[at].start_from == 0
+}
+
 test "a shared file is in the shared list" {
     let w = files_test_world()
     let shared: Vec<(str, str)> = [("parent_id", "-2")]

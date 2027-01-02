@@ -142,6 +142,7 @@ priv fn answers_not_compared() -> Vec<Excuse> {
         excuse("files.create-folder", "a file or folder of a friend", FRIEND_FILES),
         excuse("files.delete", "a file or folder of a friend", FRIEND_FILES),
         excuse("files.move", "a file or folder of a friend", FRIEND_FILES),
+        excuse("files.move", "nothing chosen, or a field that it does not know", "the comparison sends only what put.io's clients send"),
         excuse("files.rename", "a file or folder of a friend", FRIEND_FILES),
         excuse("files.upload", "a file or folder of a friend", FRIEND_FILES),
         excuse("sharing.links.create", "a file or folder of a friend", FRIEND_FILES),

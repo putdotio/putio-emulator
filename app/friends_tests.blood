@@ -270,7 +270,7 @@ test "a file shared with everyone lists, reads and unshares" {
     assert gone.status == 404
 }
 
-test "a JSON null field counts as not sent, and settings still read it" {
+test "a null cursor counts as not sent" {
     let w = friends_test_world()
     let c = friends_test_call("sharing.share", 0, FRIENDS_TEST_NOON)
     c.method = "POST"

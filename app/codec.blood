@@ -117,7 +117,8 @@ priv fn read_fields(mut c: Call, body: [u8], record: bool = false) -> Option<Rep
         }
         for key in raw.keys_view() {
             let value = raw.get(key) ?? ""
-            if value.trim() == "null" && c.operation != "account.settings.save" { continue }
+            // The web app sends this next to the files that somebody chose. Any other null is for the operation to read.
+            if key == "cursor" && value.trim() == "null" { continue }
             c.form.insert(key.clone(), json_form_text(value))
         }
         c.json = move text
